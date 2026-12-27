@@ -55,7 +55,7 @@ public sealed class BubblewrapTests
         var launch = await RealIsolation.StepLaunchAsync(temp, home, platform);
 
         Task<ProcessResult> Run(string script) => RealIsolation.Runner().RunAsync(
-            new ProcessRequest { FileName = "/bin/sh", Arguments = ["-c", script], WorkingDirectory = launch.Worktree, ApartFromTerminal = true, Isolation = launch.Work, Timeout = TimeSpan.FromSeconds(60) },
+            new ProcessRequest { FileName = "/bin/sh", Arguments = ["-c", script], WorkingDirectory = launch.Worktree, ApartFromTerminal = true, Isolation = launch.Work, Timeout = TestBound.Hang.Span },
             Token);
 
         for (var at = 0; at < 10; at++)
@@ -65,10 +65,10 @@ public sealed class BubblewrapTests
             Assert.Equal((0, "done", null), (result.ExitCode, result.StandardOutput.Trim(), result.OutputHeld));
         }
 
-        var left = await Run("sleep 20 & echo done");
+        var left = await Run("sleep 300 & echo done");
 
         Assert.Contains("left a process running that holds its output", left.OutputHeld, StringComparison.Ordinal);
-        Assert.InRange(left.Duration, TimeSpan.Zero, TimeSpan.FromSeconds(15));
+        Assert.False(left.TimedOut, "the process left was waited for");
     }
 
     /// <summary>
@@ -683,7 +683,7 @@ public sealed class BubblewrapTests
         {
             foreach (var socket in new[] { inside, elsewhere })
             {
-                var started = await runner.RunAsync(new ProcessRequest { FileName = "ssh-agent", Arguments = ["-s", "-a", socket], Timeout = TimeSpan.FromSeconds(30) }, Token);
+                var started = await runner.RunAsync(new ProcessRequest { FileName = "ssh-agent", Arguments = ["-s", "-a", socket], Timeout = TestBound.Hang.Span }, Token);
 
                 Assert.True(started.ExitCode == 0, $"ssh-agent -a '{socket}' exited {started.ExitCode}: {started.StandardError}");
                 agents.Add(int.Parse(System.Text.RegularExpressions.Regex.Match(started.StandardOutput, "SSH_AGENT_PID=([0-9]+);").Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture));

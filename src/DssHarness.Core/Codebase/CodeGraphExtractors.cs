@@ -30,6 +30,7 @@ public sealed class CodeGraphExtractors
     private static CodeGraphExtractors? _thisBuild;
 
     private readonly ICodeGraphExtractor _fallback;
+    private readonly HashSet<string> _alone;
 
     /// <summary>Of each implementation, itself and those it shares names with (<see cref="Naming"/>).</summary>
     private readonly Dictionary<string, IReadOnlyList<string>> _naming;
@@ -105,6 +106,7 @@ public sealed class CodeGraphExtractors
 
         All = all;
         _fallback = fallbacks[0];
+        _alone = all.SelectMany(extractor => extractor.Help.DoesNotSee).Where(limit => limit.StandsAlone).SelectMany(limit => limit.Signs).ToHashSet(StringComparer.Ordinal);
         _named = all.ToDictionary(extractor => extractor.Language, StringComparer.Ordinal);
 
         var sharing = all
@@ -167,6 +169,10 @@ public sealed class CodeGraphExtractors
     /// </summary>
     /// <param name="language">A language's name.</param>
     public IReadOnlyList<string> Naming(string language) => _naming.TryGetValue(language, out var naming) ? naming : [language];
+
+    /// <summary>Whether what a mark of the kind <paramref name="sign"/> tells is not read stands for its own lines, as the limits that name it say (<see cref="CodeGraphLimit.StandsAlone"/>).</summary>
+    /// <param name="sign">A mark's kind.</param>
+    public bool StandsAlone(string sign) => _alone.Contains(sign);
 
     /// <summary>The implementation named <paramref name="language"/>, or <see langword="null"/> where none is.</summary>
     /// <param name="language">A language's name.</param>

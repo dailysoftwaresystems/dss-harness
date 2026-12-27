@@ -15,14 +15,14 @@ and every member of its input.
 - **Capability.** An agent definition says what the agent may do: `read`, `write`, `run`, `web`. A definition that
   names none gets all four. `run` gives the leg tools, `run_program` and
   `run_programs`: no tool runs a command line. A tool is offered only where its
-  capability is given - three excepted: `read_result`, offered to every step, for it reads the step's own
+  capability is given - five excepted: `read_result`, offered to every step, for it reads the step's own
   conversation's records alone; `graph`, offered wherever the run gives it, its operations chosen by the capabilities
-  already; and `search_issues`, offered wherever the run gives the step a look at its issues. The run's reporter and its report analyst get `read` alone, held to the run's records: never `git_history`
+  already; `search_issues`, offered wherever the run gives the step a look at its issues; `keep_standing`, which touches nothing; and `request_test_tree`, an advisor's, with which it is given `measure` and `list_tests` too. The run's reporter and its report analyst get `read` alone, held to the run's records: never `git_history`
   or `harness_read`, which read past them.
-- **The run's tools.** `graph`, the leg tools - `measure`, `list_tests`, `build_leg` and `run_runner` - `run_program`, `run_programs`, `search_issues`, `list_slices`, `note_slice`,
-  and `file_issue`, `amend_issue` and `close_issue` are the run's: offered only where the run gives them - a step whose graph is `tools`; a repository that declares legs,
+- **The run's tools.** `graph`, `request_test_tree`, the leg tools - `measure`, `list_tests`, `build_leg` and `run_runner` - `run_program`, `run_programs`, `search_issues`, `list_slices`, `note_slice`,
+  `file_issue`, `amend_issue` and `close_issue`, and `keep_standing` are the run's: offered only where the run gives them - a step whose graph is `tools`; a repository that declares legs,
   and for `run_runner` runners; a reason step or a side-task, for `run_program` and `run_programs`; a reason step that reports issues, and a triage, for `search_issues`; a reason step that stands in a work item, for `list_slices`; one that writes its work item's code, for `note_slice`; a reason step that says `filesIssues`, where the
-  repository keeps issues for later, for the last three and `search_issues` - and never by a
+  repository keeps issues for later, for `file_issue`, `amend_issue`, `close_issue` and `search_issues`; a reason step or a side-task, for `keep_standing` - and never by a
   capability alone. A reason step and a side-task are given the leg tools alike.
 - **Alone in its turn.** Calls that read run side by side. A tool that writes or runs waits for the calls before it,
   and the calls after it wait for it. Answers come back in the order the calls were made.
@@ -59,7 +59,7 @@ and every member of its input.
   every tool's glob is read by ([below](#how-tools-are-decided)).
 - **Input:** `pattern` (required); `path` (the working directory where it is left out).
 - **Answers:** every matching path, a page at a time; where there is none, that no file's path matches the glob. In a
-  git work tree, what git lists, its ignore rules applied; a submodule's files only where `path` is its directory or one in it. The harness's own files below the directory - `.harness-config`
+  git work tree, what git lists, its ignore rules applied; a repository of its own in it, a submodule or a clone, is not looked in, and a last line names each: one given as `path` is. The harness's own files below the directory - `.harness-config`
   and what it keeps beside it - are left out, and a last line says how many and the `path` that reaches them.
 - **Touches:** reads the names under the directory; writes nothing.
 - **Refuses:** a directory outside the roots; a glob that cannot be read. A credential slot below it is left out and
@@ -72,7 +72,7 @@ and every member of its input.
 - **Input:** `pattern` (required); `path` (a directory or one file; the working directory where it is left out); `glob`; `case_insensitive`; `context` (lines given around each hit).
 - **Answers:** each matching line as `path:line: text`, context as `path-line- text`, every hit, a page at a time.
   Binary files and files that are no text are passed over; a file that could not be read is counted with why. With no
-  hit, that no file's path matches the `glob`, where it takes none; else that no line matches, in how many files read. The harness's own files below the directory are left out
+  hit, that no file's path matches the `glob`, where it takes none; else that no line matches, in how many files read. A repository of its own in the directory is named as `find_files` names it. The harness's own files below the directory are left out
   and said as `find_files` says them; a `path` inside `.harness-config` searches them. A file given as `path` is searched
   though git ignores it.
 - **Touches:** reads every file under the directory, each decided as its own read; writes nothing.
@@ -408,6 +408,22 @@ and every member of its input.
 - **Refuses:** an operation the step was not given; an edit whose hash moved; a path the policy refuses.
 - **Outside a run:** a person asks the read operations of a checkout's own graph by `query-codebase-graph`, and gives them
   to their own agent, the same tool with no `edit`, by `query-codebase-graph --serve`.
+
+### `request_test_tree`
+
+- **Names:** `request_test_tree`; Claude Code: `mcp__dssharness__request_test_tree`. **Capability:** read. **Alone in its turn.** The run's:
+  offered to a run's advisor where the repository declares legs, whatever its capabilities, and to no other agent. With it an advisor, which
+  only reads, is given `list_tests` and `measure`, and nothing else that builds, runs or writes.
+- **For:** asking for a tree to run tests in, where what the run's records and its legs' logs show does not answer. `list_tests` and `measure`
+  run nothing until it is asked for.
+- **Input:** nothing.
+- **Answers:** `ready`, and `code`, the code tested by name: the commit, or a tree as it stands with its changes in no commit; `reason`
+  where there is no tree; `waitedForRoomSeconds` where it waited.
+- **Touches:** where the advisor reads a commit, a worktree of it in the run's temp, which is the advisor's alone and is taken away as it ends;
+  where it reads an agent's tree, or the main checkout for a `commit` step, nothing: its legs then work in their own local copy of that tree.
+  Nothing of either reaches the repository.
+- **Waits** where the disk has no room for the tree, or for a leg's copy as `measure` or `list_tests` first needs it, until it has: the
+  question says why, it stays open to an answer, which ends the wait, and neither the advisor's time limit nor its stall counts it.
 
 ### `measure`
 
@@ -811,6 +827,21 @@ and every member of its input.
   the issue stays open where it is not.
 - **Refuses:** what `amend_issue` refuses, and a `done` or a `shown_by` that says nothing.
 - **Touches:** what `file_issue` does.
+
+### `keep_standing`
+
+- **Names:** `keep_standing`; Claude Code: `mcp__dssharness__keep_standing`. **Capability:** read; offered to every reason
+  step and side-task, whatever its capabilities.
+- **For:** saying where the work stands, for the conversation that takes this one's place where it fills its model's
+  context: that one is told what the agent wrote and called, and no result of a call but the last iterations'. Called as a
+  unit of a long task is finished, beside the next call; a task done in a few calls needs none.
+- **Input:** `done`, `left` and `next`, and `decided` (optional), each in the agent's own words. The whole each time: it
+  replaces what was kept before.
+- **Answers:** `kept; it stands until you keep it anew`.
+- **Touches:** nothing: the call in the step's stream is the record, and the compaction of the conversation gives the last
+  one after the task. An attempt after one that ended with no handoff is told it in the engine's account of that one, and
+  a launch the run begins anew - a retry, a move to another client or provider - in its first message. It is the agent's claim, and the harness reads nothing of it as a fact.
+- **Refuses:** as a failed call, what was kept before standing: a field that is blank.
 
 ## Claude Code's own tools
 

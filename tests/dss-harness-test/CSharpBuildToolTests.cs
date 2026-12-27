@@ -9,7 +9,7 @@ using DssHarness.Core.Processes;
 namespace DssHarness.Tests;
 
 /// <summary>The program C#'s projects are asked of MSBuild through, against a start of the build tool for each question, by the machine's own SDKs.</summary>
-public sealed class CSharpBuildToolTests : IDisposable
+public sealed partial class CSharpBuildToolTests : IDisposable
 {
     private readonly TempDirectory _temp = new();
     private readonly TempDirectory _other = new();
@@ -366,6 +366,24 @@ public sealed class CSharpBuildToolTests : IDisposable
     }
 
     /// <summary>
+    /// An item of a project referred to that hangs on the folder is compared though another of its type, or another of its own metadata, is another each time it is made. Red where all items of a type are one value, which
+    /// is then passed over whole.
+    /// </summary>
+    [Theory]
+    [InlineData("<Near Include='$([System.Guid]::NewGuid())' /><Near Include=\"$([System.IO.Path]::GetFullPath('near'))\" />", "'Near' item 2")]
+    [InlineData("<Near Include='one' Made='$([System.Guid]::NewGuid())' At=\"$([System.IO.Path]::GetFullPath('near'))\" />", "'At' of 'Near' item 1")]
+    [InlineData("<Near Include='$([System.Guid]::NewGuid())' /><Near Include='one' Condition=\"$([System.IO.File]::Exists('near.txt'))\" />", "'Near' item 2")]
+    public async Task AnItemThatIsTheFolders_IsComparedBesideOneMadeAnewEachTime(string items, string named)
+    {
+        Referring($"<ItemGroup>{items}</ItemGroup><Target Name='Reading' BeforeTargets='GetTargetPath'><Message Text='@(Near)' /></Target>");
+        await RestoreAsync(_temp.Combine("Two", "Two.csproj"));
+
+        var (_, anew) = await AskedAsync(Asker(CSharpBuildTool.Program), [_temp.Combine("App", "App.csproj"), _temp.Combine("Two", "Two.csproj")]);
+
+        Assert.Contains($"its {named} is another", Assert.Single(anew), StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// What a project of several frameworks costs each that refers to it is one evaluation of it for each set of properties it is asked under, and none is made again: its evaluations differ by the folder in what nothing
     /// reads, whichever folder. Red where each that refers to it has it evaluated anew.
     /// </summary>
@@ -397,11 +415,11 @@ public sealed class CSharpBuildToolTests : IDisposable
     /// two; and one that reads the time of an item's file, asked last from the one folder that holds a file of that name. Red where two folders of one depth are compared alone, and where such a time is not told for a read by the folder.
     /// </summary>
     [Theory]
-    [InlineData("<ArtifactsPath Condition=\"'$(MSBuildProjectName)' == 'Lib'\">../artifacts</ArtifactsPath>", "", "SourceRoot", "App", "Two", "deep/Three")]
-    [InlineData("", "<ItemGroup><Near Include=\"near.txt\"><Time>%(ModifiedTime)</Time></Near></ItemGroup>", "Near", "Two", "deep/Three", "App")]
-    public async Task AProjectReferredToThatIsAnotherFurtherOn_LeavesTheOneThatRefersToItFromThereToAStart(string shared, string lib, string type, params string[] order)
+    [InlineData("<ArtifactsPath Condition=\"'$(MSBuildProjectName)' == 'Lib'\">../artifacts</ArtifactsPath>", "", "'SourceRoot' item 1", "App", "Two", "deep/Three")]
+    [InlineData("", "<ItemGroup><Near Include=\"near.txt\"><Time>%(ModifiedTime)</Time></Near></ItemGroup>", "'Time' of 'Near' item 1", "Two", "deep/Three", "App")]
+    public async Task AProjectReferredToThatIsAnotherFurtherOn_LeavesTheOneThatRefersToItFromThereToAStart(string shared, string lib, string named, params string[] order)
     {
-        Referring($"{lib}<Target Name=\"Reading\" BeforeTargets=\"GetTargetPath\"><Message Text=\"@({type})\" /></Target>");
+        Referring($"{lib}<Target Name=\"Reading\" BeforeTargets=\"GetTargetPath\"><Message Text=\"@(SourceRoot)@(Near)\" /></Target>");
         _ = CSharpTrees.Write(
             _temp,
             ("Directory.Build.props", $"<Project><PropertyGroup>{shared}</PropertyGroup></Project>\n"),
@@ -417,25 +435,34 @@ public sealed class CSharpBuildToolTests : IDisposable
 
         var said = Assert.Single(anew);
         Assert.StartsWith($"'{projects[^1]}' ", said, StringComparison.Ordinal);
-        Assert.Contains($"its list of '{type}' items is another", said, StringComparison.Ordinal);
+        Assert.Contains($"its {named} is another", said, StringComparison.Ordinal);
     }
 
     /// <summary>
     /// Off Windows MSBuild writes a value <c>made\</c> as a path of the system's where a folder <c>made</c> stands in the one it evaluates in: a project referred to whose files write one is left to a start by the one project that has such
-    /// a folder, asked after two that have none, and on Windows by none: where the name is written before the <c>\</c>, and where it is a metadata's value, or a folder of the item's own. Red where what two folders tell is taken for every
+    /// a folder, asked after two that have none, and on Windows by none: where the name is written before the <c>\</c>, and where it is a metadata's value, a folder of the item's own, the item's name without its ending or that ending, the first folder of its whole path, or the name of the file that names it. Those of the item's name without its folder, of its path and of its file are of a
+    /// value a condition reads and that is written over, so that value tells nothing of it once the project is evaluated in a folder with no such folder; the first folder of its path a property of MSBuild's own begins with all the same. Red where what two folders tell is taken for every
     /// one, whatever stands in it, or where only what is written or a property's value counts as such a name.
     /// </summary>
     [Theory]
     [InlineData("<PropertyGroup><Made>made\\out</Made></PropertyGroup>", "$(Made)", "property 'Made'")]
-    [InlineData("<ItemGroup><Kept Include=\"a.txt\"><Dir>made</Dir><To>%(Dir)\\a.txt</To></Kept></ItemGroup>", "@(Kept)", "list of 'Kept' items")]
-    [InlineData("<ItemGroup><Kept Include=\"made/a.txt\"><To>%(RelativeDir)\\a.txt</To></Kept></ItemGroup>", "@(Kept)", "list of 'Kept' items")]
-    [InlineData("<ItemGroup><Kept Include=\"made\" /><Placed Include=\"a.txt\"><To>@(Kept)\\a.txt</To></Placed></ItemGroup>", "@(Placed)", "list of 'Placed' items")]
-    public async Task AProjectReferredToThatNamesAFolderOneOfThoseThatReferToItHas_IsWhatAStartMakesOfItThere(string lib, string read, string named)
+    [InlineData("<ItemGroup><Kept Include=\"a.txt\"><Dir>made</Dir><To>%(Dir)\\a.txt</To></Kept></ItemGroup>", "@(Kept)", "'To' of 'Kept' item 1")]
+    [InlineData("<ItemGroup><Kept Include=\"made/a.txt\"><To>%(RelativeDir)\\a.txt</To></Kept></ItemGroup>", "@(Kept)", "'To' of 'Kept' item 1")]
+    [InlineData("<ItemGroup><Kept Include=\"made.txt\"><Passing>%(Filename)\\a.txt</Passing>[passed]</Kept></ItemGroup>", "@(Kept)", "'To' of 'Kept' item 1")]
+    [InlineData("<ItemGroup><Kept Include=\"a.made\"><Passing>%(Extension)\\a.txt</Passing>[passed]</Kept></ItemGroup>", "@(Kept)", "'To' of 'Kept' item 1", ".made")]
+    [InlineData("<ItemGroup><Kept Include=\"a.txt\"><Passing>%(Directory)\\a.txt</Passing>[passed]</Kept></ItemGroup>", "@(Kept)", "'To' of 'Kept' item 1", null)]
+    [InlineData("<Import Project=\"../start.props\" />", "@(Kept)", "'To' of 'Kept' item 1", "start", "<Project><ItemGroup><Kept Include=\"a.txt\"><Passing>%(DefiningProjectName)\\a.txt</Passing>[passed]</Kept></ItemGroup></Project>")]
+    [InlineData("<ItemGroup><Kept Include=\"made\" /><Placed Include=\"a.txt\"><To>@(Kept)\\a.txt</To></Placed></ItemGroup>", "@(Placed)", "'To' of 'Placed' item 1")]
+    public async Task AProjectReferredToThatNamesAFolderOneOfThoseThatReferToItHas_IsWhatAStartMakesOfItThere(string lib, string read, string named, string? folder = "made", string? start = null)
     {
-        Referring($"{lib}<Target Name=\"Reading\" BeforeTargets=\"GetTargetPath\"><Message Text=\"{read}\" /></Target>");
+        // Null is the first folder of the tree's own path. MSBuild writes a run of separators as one, so what it makes of that path is the item's directory, which ends in one, and the name.
+        var passed = $"<To Condition=\"'%(Passing)' == '{(folder is null ? "%(Directory)" : $"{folder}/")}a.txt'\">apart</To><Passing>none</Passing>";
+        folder ??= _temp.Path.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries)[0].TrimEnd(':');
+        (lib, start) = (lib.Replace("[passed]", passed, StringComparison.Ordinal), start?.Replace("[passed]", passed, StringComparison.Ordinal));
+        Referring($"{lib}<Target Name=\"Reading\" BeforeTargets=\"GetTargetPath\"><Message Text=\"{read}\" /></Target>", start: start);
         _ = CSharpTrees.Write(
             _temp,
-            ("App/made/kept.txt", "kept\n"),
+            ($"App/{folder}/kept.txt", "kept\n"),
             ("deep/Three/Three.csproj", File.ReadAllText(_temp.Combine("Two", "Two.csproj")).Replace("../Lib/", "../../Lib/", StringComparison.Ordinal)));
         string[] projects = [_temp.Combine("Two", "Two.csproj"), _temp.Combine("deep", "Three", "Three.csproj"), _temp.Combine("App", "App.csproj")];
 
@@ -452,7 +479,8 @@ public sealed class CSharpBuildToolTests : IDisposable
             return;
         }
 
-        var said = Assert.Single(anew);
+        Assert.True(anew.Count == 1, $"said {anew.Count} times, of the folder '{folder}' in a tree at '{_temp.Path}': {string.Join(" | ", anew)}");
+        var said = anew[0];
         Assert.StartsWith($"'{projects[^1]}' ", said, StringComparison.Ordinal);
         Assert.Contains($"its {named} is another", said, StringComparison.Ordinal);
     }
@@ -461,13 +489,14 @@ public sealed class CSharpBuildToolTests : IDisposable
     /// What a tree costs to compare grows with its projects, not with what each refers to at any depth: a chain of projects each referring to the one before is ten projects with 45 such pairs, and each is evaluated anew twice at most. The SDK's own files
     /// call functions, and the chain's a comparison of versions, that read nothing by the folder. So it is where each lies a folder deeper than the one before. Red where any function counts, one evaluation for each pair; and
     /// where what was compared no deeper than it had to be is compared anew for each deeper folder; and, off Windows, where each folder a project's sources lie in counts as one MSBuild may read a value by, of which no two of these projects have the same;
-    /// and where a file an installed workload's pack gives every project counts as the project's own, for the functions it calls.
+    /// and where a file an installed workload's pack gives every project counts as the project's own, for the functions it calls, or, off Windows, for the <c>\</c> it writes after what it reads of an item.
     /// </summary>
     [Theory]
     [InlineData("", false)]
     [InlineData("in/", false)]
     [InlineData("", true)]
     [InlineData("", false, true)]
+    [InlineData("", true, true)]
     public async Task ATreesProjects_AreEvaluatedAnewByTheirNumber_NotByWhatEachRefersTo(string deeper, bool folders, bool workload = false)
     {
         const int Chain = 10;
@@ -477,7 +506,7 @@ public sealed class CSharpBuildToolTests : IDisposable
         if (workload)
         {
             // As Apple's give every project, whatever its platform.
-            _ = CSharpTrees.Write(_temp, ("installed/packs/Phone.Sdk/1.0.0/Sdk/AutoImport.props", "<Project><ItemGroup Condition=\"'$(TargetPlatformIdentifier)' == 'phone'\"><Kept Include=\"**/*.kept\"><Link>$([MSBuild]::MakeRelative ('$(MSBuildProjectDirectory)', '%(FullPath)'))</Link></Kept></ItemGroup></Project>\n"));
+            _ = CSharpTrees.Write(_temp, ("installed/packs/Phone.Sdk/1.0.0/Sdk/AutoImport.props", "<Project><ItemGroup Condition=\"'$(TargetPlatformIdentifier)' == 'phone'\"><Kept Include=\"**/*.kept\"><Link>$([MSBuild]::MakeRelative ('$(MSBuildProjectDirectory)', '%(FullPath)'))</Link><Under>%(RecursiveDir)\\%(Filename)</Under></Kept></ItemGroup></Project>\n"));
             _machine.Sets = (CSharpSdkReads.PackRoots, _temp.Combine("installed"));
             given = $"<Import Project=\"{_temp.Combine("installed", "packs", "Phone.Sdk", "1.0.0", "Sdk", "AutoImport.props")}\" />";
         }
@@ -502,6 +531,41 @@ public sealed class CSharpBuildToolTests : IDisposable
         Assert.InRange(tool!.Compared, 1, 2 * Chain);
 
         string FileOf(int at) => $"{string.Concat(Enumerable.Repeat(deeper, at))}P{at}/P{at}.csproj";
+    }
+
+    /// <summary>
+    /// A project whose output's folder is made whole from the folder its build begins in writes another file in each build that references it than in its own: the code of the project that references it is bound to it all the
+    /// same, by the build of the framework the build tool names, of one framework or of several. One referenced in a configuration of its own is another build, which none stands for. Red where a reference is to a build by the file it writes alone.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task AProjectWhoseOutputHangsOnWhereABuildBegins_IsReferencedAllTheSame(bool several, bool configured)
+    {
+        Write(null, Framework, near: false);
+        File.WriteAllText(_temp.Combine("Directory.Build.props"), "<Project><PropertyGroup><OutDir>$([System.IO.Path]::GetFullPath('out'))/$(TargetFramework)/</OutDir><ProduceReferenceAssembly>false</ProduceReferenceAssembly></PropertyGroup></Project>\n");
+
+        if (several)
+        {
+            var lib = _temp.Combine("Lib", "Lib.csproj");
+            File.WriteAllText(lib, File.ReadAllText(lib).Replace($"<TargetFrameworks>{Framework}<", $"<TargetFrameworks>netstandard2.1;{Framework}<", StringComparison.Ordinal));
+        }
+
+        if (configured)
+        {
+            var project = _temp.Combine("App", "App.csproj");
+            File.WriteAllText(project, File.ReadAllText(project).Replace("../Lib/Lib.csproj\"", "../Lib/Lib.csproj\" SetConfiguration=\"Configuration=Release\"", StringComparison.Ordinal));
+        }
+
+        File.WriteAllText(_temp.Combine("Lib", "Lib.cs"), "public class Lib { public static int Now() => 1; }\n#if NETSTANDARD\n#error Of the other framework.\n#endif\n");
+        File.WriteAllText(_temp.Combine("App", "App.cs"), "public class App : Lib { public static int Then() => Now(); }\n");
+        await RestoreAsync(_temp.Combine("App", "App.csproj"));
+
+        var app = (await BoundAsync()).Files["App/App.cs"].Extract;
+
+        Assert.Equal(configured, app.Dynamic.Any(mark => mark.Why.Contains("none of its builds writes", StringComparison.Ordinal)));
+        Assert.Equal(!configured, app.References.Any(reference => reference.Name == "Now" && reference.Targets is [_, ..]));
     }
 
     /// <summary>App, in whose folder near.txt is, and Two, in whose folder it is not, each referring to Lib, whose file holds <paramref name="lib"/>.</summary>
@@ -667,11 +731,11 @@ public sealed class CSharpBuildToolTests : IDisposable
     {
         ["Microsoft.Build.Construction.ElementLocation"] = "get_LocationString",
         ["Microsoft.Build.Construction.ProjectElement"] = "get_Condition get_Location get_OuterElement",
-        ["Microsoft.Build.Construction.ProjectRootElement"] = "Open get_FullPath get_Targets get_UsingTasks",
+        ["Microsoft.Build.Construction.ProjectRootElement"] = "Create Open get_FullPath get_Targets get_UsingTasks set_FullPath",
         ["Microsoft.Build.Construction.ProjectTargetElement"] = "get_AfterTargets get_BeforeTargets get_DependsOnTargets get_Name",
         ["Microsoft.Build.Construction.ProjectUsingTaskElement"] = "get_AssemblyFile get_AssemblyName get_TaskName",
         ["Microsoft.Build.Definition.ProjectOptions"] = ".ctor set_GlobalProperties set_ProjectCollection",
-        ["Microsoft.Build.Evaluation.Project"] = "CreateProjectInstance GetPropertyValue SaveLogicalProject get_FullPath get_GlobalProperties get_Imports",
+        ["Microsoft.Build.Evaluation.Project"] = ".ctor CreateProjectInstance GetPropertyValue SaveLogicalProject get_FullPath get_GlobalProperties get_Imports",
         ["Microsoft.Build.Evaluation.ProjectCollection"] = ".ctor Dispose LoadProject UnloadAllProjects UnloadProject",
         ["Microsoft.Build.Evaluation.ResolvedImport"] = "get_ImportedProject",
         ["Microsoft.Build.Execution.BuildManager"] = "BeginBuild EndBuild PendBuildRequest ResetCaches get_DefaultBuildManager",
@@ -743,7 +807,7 @@ public sealed class CSharpBuildToolTests : IDisposable
     {
         var entries = CSharpTrees.Write(tree, [.. Directory.EnumerateFiles(tree.Path, "*", SearchOption.AllDirectories)
             .Select(file => (Path: Path.GetRelativePath(tree.Path, file).Replace('\\', '/'), Text: File.ReadAllText(file)))
-            .Where(file => !file.Path.Contains("/obj/", StringComparison.Ordinal))]);
+            .Where(file => !file.Path.Contains("/obj/", StringComparison.Ordinal) && !file.Path.StartsWith('.'))]);
         return resolvers.BindAsync(
             resolvers.All[0],
             new CodeGraphTree(tree.Path, tree.Combine(".resolved"), entries),

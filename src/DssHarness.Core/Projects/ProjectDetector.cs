@@ -13,7 +13,7 @@ public sealed class ProjectDetector(IFileSystem fileSystem) : IProjectDetector
     private static readonly (string Marker, string Type)[] Markers =
     [
         ("CMakeLists.txt", "cmake"),
-        ("pubspec.yaml", "dart"),
+        (Pubspec.FileName, "dart"),
     ];
 
     /// <summary>What a project is found by at the tree's root, as a line that found none says it.</summary>
@@ -44,9 +44,12 @@ public sealed class ProjectDetector(IFileSystem fileSystem) : IProjectDetector
         // file in it, and its project would be passed over unsaid.
         foreach (var (marker, type) in Markers)
         {
-            if (names.Any(name => string.Equals(name, marker, SolutionFile.ComparisonOn(os))))
+            if (names.FirstOrDefault(name => string.Equals(name, marker, SolutionFile.ComparisonOn(os))) is { } found)
             {
-                detected.Add(new DetectedProject(type, ".", marker));
+                detected.Add(new DetectedProject(type, ".", marker)
+                {
+                    Flutter = type == "dart" && Pubspec.TakesFlutter(_fileSystem.ReadAllText(Path.Combine(treeRoot, found))),
+                });
             }
         }
 

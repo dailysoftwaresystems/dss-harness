@@ -1194,12 +1194,13 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         _ = await Runner(kit, agents, issues: issues).RunAsync(run, Token);
         var judge = Assert.Single(agents.Asked).Output!.Corrections!;
 
-        Assert.Empty(await judge(new JsonObject()));
-        Assert.Empty(await judge(new JsonObject { ["asks"] = "Read the rest of the buffer" }));
-        var told = Assert.Single(await judge(new JsonObject { ["asks"] = "Close D-NOT-THERE first" }));
+        Assert.Empty(await judge(new(new JsonObject())));
+        Assert.Empty(await judge(new(new JsonObject { ["asks"] = "Read the rest of the buffer" })));
+        Assert.Empty(await judge(new(new JsonObject { ["asks"] = "Close D-NOT-THERE first" }) { Unread = new HashSet<string> { "of" } }));
+        var told = Assert.Single(await judge(new(new JsonObject { ["asks"] = "Close D-NOT-THERE first" })));
         Assert.StartsWith("the issue could not be filed as you word it, were the person to answer file - its problem is your description, and what remains your solution: ", told, StringComparison.Ordinal);
         Assert.Contains("D-NOT-THERE", told, StringComparison.Ordinal);
-        Assert.StartsWith("$.output.issue-2: the issue could not be filed", Assert.Single(await judge(new JsonObject { ["asks"] = "Close D-NOT-THERE first", ["of"] = "issue-2" })), StringComparison.Ordinal);
+        Assert.StartsWith("$.output.issue-2: the issue could not be filed", Assert.Single(await judge(new(new JsonObject { ["asks"] = "Close D-NOT-THERE first", ["of"] = "issue-2" }))), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -4793,6 +4794,117 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
                 + $"The task again:{NL}{NL}{first}",
             asked.Compaction!.Record);
         Assert.Equal(session, asked.Compaction.Left);
+    }
+
+    /// <summary>
+    /// A step's agent may keep where its work stands, and its full context answered <c>compact</c> goes on from that and from
+    /// the files its own tree says the work changed, right after the task. Red where the request does not give the tool, or
+    /// the compaction is not given the changed files.
+    /// </summary>
+    [Fact]
+    public async Task AFullContextAnsweredCompact_GoesOnFromWhereTheAgentKeptItsWorkStands_AndTheFilesItChanged()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateAgentAsync("ag");
+        OrchestrationKit.Write(kit.Worktree("ag"), "two.cs", "two");
+        var directory = kit.Layout.AgentStepDirectory("ag", "think");
+        Directory.CreateDirectory(directory);
+
+        var stream = StoredStream.Open(kit.Harness.FileSystem, directory, new Masking());
+        await stream.EmitAsync(new RunStarted(1));
+        await stream.EmitAsync(new MessageSent("the task", AgentMessageKind.FirstPrompt));
+        await stream.EmitAsync(new TurnStarted(1));
+        await stream.EmitAsync(new AssistantMessage(string.Empty, [new AgentToolCall("k-1", "keep_standing")]));
+        await stream.EmitAsync(new ToolCallFinished("k-1", Ok: true, TimeSpan.Zero, """{"done":"the parser","left":"the printer","next":"print one line"}""", "kept"));
+        await stream.EmitAsync(new RunFinished(AgentRunStatus.ContextExhausted));
+        stream.Dispose();
+
+        await Runner(kit, agents).RunAsync(
+            Run(kit, agent: "ag", answers: [new FlowAnswerGiven("q1", "compact", null, "contextLimit", Attempt: 1)]),
+            Token);
+
+        var asked = agents.Asked.Single();
+
+        Assert.True(asked.KeepsStanding);
+        Assert.Contains(
+            $"the task{NL}{NL}Where your work stood, as you kept it at iteration 1:{NL}- Done: the parser{NL}- Left: the printer{NL}- Next: print one line{NL}{NL}"
+                + $"The files your work has changed so far, as its tree says:{NL}two.cs{NL}{NL}",
+            asked.Compaction!.Record,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A step's agent is asked for a handoff before its conversation is full, and keeps where it stands; the step that ends on
+    /// one is at its context's limit, a question and no failure, with what the agent left for whoever goes on. Red where the
+    /// request says neither, or the handoff is not handed on.
+    /// </summary>
+    [Fact]
+    public async Task AStepHandedOffAsItsContextFills_IsAtItsLimit_WithWhatItsAgentLeft()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        agents.Answer = _ => AgentEndings.ContextHandedOff("Done: a. Left: b.", null, "nearly full", new Masking());
+
+        var result = await Runner(kit, agents).RunAsync(Run(kit, agent: "reader"), Token);
+
+        Assert.Equal((true, true), (agents.Asked.Single().HandsOffFull, agents.Asked.Single().KeepsStanding));
+        Assert.Equal(("context", "nearly full", "Done: a. Left: b."), (result.Limit, result.LimitDetail, result.LimitHandoff));
+    }
+
+    /// <summary>
+    /// A conversation its context ended is kept in its attempt's account with what it held, how it ended and what it came to,
+    /// measured of the step's own stream; one that ends with its step says neither of the last two. Red where the runner measures
+    /// nothing.
+    /// </summary>
+    [Fact]
+    public async Task AConversationItsContextEnded_IsMeasured_IntoItsAttemptsAccount()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        agents.Stores = kit.Harness.FileSystem;
+        agents.Says.AddRange(
+        [
+            new SessionStarted("claude-api", "claude-opus-5-5", "sha", [], [], HandedConversation: false),
+            new ToolCallStarted("c1", AgentTools.ViewFile, AgentToolRunner.Harness),
+            new ToolCallFinished("c1", true, TimeSpan.Zero, """{"path":"a.txt"}""", "alpha"),
+            new ContextFill(900, 1000, 60),
+            new RunFinished(AgentRunStatus.ContextHandedOff),
+        ]);
+        agents.Answer = _ => AgentEndings.ContextHandedOff("Done: a.", null, "nearly full", new Masking());
+
+        var full = await Runner(kit, agents).RunAsync(Run(kit, agent: "reader"), Token);
+
+        var held = Assert.Single(full.Attempt!.Conversations!);
+        Assert.Equal((900, 1000, FlowStepConversation.HandedOff), (held.Tokens, held.Context, held.Ended));
+        Assert.Equal(["it read 1 place(s) of the code no conversation before it had"], held.Progress);
+    }
+
+    /// <summary>
+    /// A run that ended at its context stands with what its agent left where its records cannot be read then: the conversation is
+    /// one not measured, so its limit's question is a person's, and nothing is lost. Red where the read's failure is the run's.
+    /// </summary>
+    [Fact]
+    public async Task ARunHandedOffAtItsContext_KeepsWhatItsAgentLeft_WhereItsRecordsCannotBeRead()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        agents.Works = step =>
+        {
+            Directory.CreateDirectory(step.RecordDirectory!);
+            File.WriteAllText(Path.Combine(step.RecordDirectory!, "stream.jsonl"), "no event\n");
+            return Task.CompletedTask;
+        };
+        agents.Says.AddRange([new SessionStarted("claude-api", "claude-opus-5-5", "sha", [], [], HandedConversation: false), new ContextFill(900, 1000, 60), new RunFinished(AgentRunStatus.ContextHandedOff)]);
+        agents.Answer = _ => AgentEndings.ContextHandedOff("Done: a. Left: b.", null, "nearly full", new Masking());
+
+        var full = await Runner(kit, agents).RunAsync(Run(kit, agent: "reader"), Token);
+
+        Assert.Equal(("context", "Done: a. Left: b."), (full.Limit, full.LimitHandoff));
+        Assert.Equal((900, FlowStepConversation.HandedOff, null), (full.Attempt!.Conversations!.Single().Tokens, full.Attempt.Conversations!.Single().Ended, full.Attempt.Conversations!.Single().Progress));
     }
 
     /// <summary>

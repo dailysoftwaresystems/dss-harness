@@ -86,7 +86,7 @@ public sealed class SharedTasksTests
             await first.DisposeAsync();
         }
 
-        foreach (var start in await Task.WhenAll(others).WaitAsync(TimeSpan.FromMinutes(1), Token))
+        foreach (var start in await Task.WhenAll(others).WaitAsync(TestBound.Hang, Token))
         {
             await start.DisposeAsync();
         }

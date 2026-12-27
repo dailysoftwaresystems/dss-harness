@@ -711,6 +711,26 @@ public sealed class GraphToolchainTests
     }
 
     /// <summary>
+    /// An agent's file-based C# app is restored and bound inside this machine's own isolation, which writes none of the folder of the user's the SDK builds one in, just as a person's own copy of it is with none held:
+    /// what it calls of the library it names is linked. Red where it is built in that folder of the user's: its restore cannot write there, and it is bound to nothing.
+    /// </summary>
+    [Fact]
+    public async Task InsideTheSystemsOwnIsolation_AFileBasedApp_IsBoundAsOutsideIt()
+    {
+        var (outside, inside) = await BoundAsync("tools/app.cs", worktree =>
+        {
+            Directory.CreateDirectory(Path.Combine(worktree, "Lib"));
+            Directory.CreateDirectory(Path.Combine(worktree, "tools"));
+            File.WriteAllText(Path.Combine(worktree, "Lib", "Lib.csproj"), $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net{Environment.Version.Major}.0</TargetFramework></PropertyGroup></Project>");
+            File.WriteAllText(Path.Combine(worktree, "Lib", "Prices.cs"), "public static class Prices\n{\n    public static int Of(int cents) => cents;\n}\n");
+            File.WriteAllText(Path.Combine(worktree, "tools", "app.cs"), "#:project ../Lib/Lib.csproj\n#:property PublishAot=false\n\nSystem.Console.WriteLine(Prices.Of(1));\n");
+        });
+
+        Assert.Contains("Prices.Of(int)", outside, StringComparison.Ordinal);
+        Assert.Equal(outside, inside);
+    }
+
+    /// <summary>
     /// An agent's Dart package is bound inside this machine's own isolation by the analyzer of the machine's own SDK, which writes its
     /// cache and its settings in the folders named for it, just as a person's own copy of it is with none held.
     /// </summary>

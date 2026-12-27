@@ -998,6 +998,11 @@ public sealed class GlobPatternTests
     {
         Assert.Equal(matches, GlobPattern.OfFiles(pattern).Matches(path));
         Assert.Equal(HarnessExit.ConfigInvalid, Assert.Throws<HarnessException>(() => GlobPattern.OfFiles($"../{pattern}")).ExitCode);
+
+        // A path is met by each pattern of files that matches it, and where one names a folder the other is below: the two are one place.
+        var meets = matches || path.StartsWith($"{pattern}/", StringComparison.Ordinal) || pattern.StartsWith($"{path}/", StringComparison.Ordinal);
+        Assert.Equal(meets, GlobPattern.OfFiles(pattern).Overlaps(GlobPattern.OfFiles(path)));
+        Assert.Equal(meets, GlobPattern.OfFiles(path).Overlaps(GlobPattern.OfFiles(pattern)));
     }
 
     /// <summary>

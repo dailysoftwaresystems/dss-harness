@@ -59,8 +59,9 @@ public sealed partial class HelpTests
             "A test application that runs its own tests is given their classes, or else their methods, where it takes either as xUnit v3 does "
                 + "and the leg's command gives it no filter that goes with neither; else it is given their ids.",
             "has other ids in each, so where ids are what is given it is refused, by name.",
-            "So is a test whose id the file of arguments its ids are given in would read as something else: one that is empty, begins with "
-                + "'-', '@' or '#', or holds a blank or '\"'.",
+            "So is a test whose id the application would read as something else: one that is empty, begins with '-' or '@', begins or ends with "
+                + "a blank, or stands between two quotation marks or two apostrophes. One that holds a quotation mark, as NUnit's of a case "
+                + "given a text, is given on the command line, in as many processes as command lines hold them.",
             "jest, vitest, Playwright, mocha, jasmine, Cypress, PHPUnit, Dart's runner and Flutter's are known where what a shard is given is "
                 + "sure to reach them.",
             "Pest is known where php is given its file, vendor/bin/pest or vendor/pestphp/pest/bin/pest, or where its own program is started. "
@@ -154,7 +155,7 @@ public sealed partial class HelpTests
             "node --test reads each file it is given as a pattern of its glob, so each '*', '?', '[' and '(' of a shard's "
                 + "file is given as the class of it alone, as '[*]'; a file whose braces Node would expand, or that holds a '\\', is "
                 + "refused as its files are listed, naming it.",
-            "Playwright is 1.56 or later, which reads the tests it runs from a file.",
+            "Playwright is 1.59 or later, whose list of tests takes a file whole.",
             "A test left marked only keeps the rest of its shard from running, and that shard is red.",
             $"They end with {new DartShards().NoTests} where they find no test",
             "that passes where another shard here ran a test, and fails where --shard runs it alone.",
@@ -212,7 +213,7 @@ public sealed partial class HelpTests
                 + "or a long s, which runtimes fold differently. A "
                 + "shards run lists ctest alone. An entry whose command names no such option - the bare program, a script, a program of its own "
                 + "environment - one its framework's listing is refused for, as a Catch2 spec that begins with / on a Windows leg, which Catch2 "
-                + "reads there as an option, and xUnit.net's tests given by their ids (-id, -run) or in its file of arguments (@@), or one whose "
+                + "reads there as an option, and xUnit.net's tests given as it serialized them (-run), or one whose "
                 + "listing fails, as where a second Catch2 file of specs has the program refuse it, or of an xUnit.net before 4, is "
                 + "known to none. It is chosen where its program, or the script its command names by its path, runs what changed, as CMake says "
                 + "what the program is made of and links, and otherwise, where nothing tells, is said by name; the other entries are chosen as if it "
@@ -234,7 +235,7 @@ public sealed partial class HelpTests
             "A leg the changes leave whole is dealt every unit its command runs; one they choose none of is skipped-not-selected, and so is the "
                 + "one shard --shard asks for that the units chosen, dealt, do not reach.",
             "A leg whose command has its runner collect its tests by what the codebase graph does not read - pytest given -c, --config-file, "
-                + "--rootdir, -p, or -o of python_files, python_classes or python_functions - has its line name each option (not -c or --config-file of a file that names tests as the configuration above them does), and each unit it lists "
+                + "--rootdir, -p of a plugin it loads, or -o of python_files, python_classes or python_functions - has its line name each option (not -c or --config-file of a file that names tests as the configuration above them does and whose addopts give none of these), and each unit it lists "
                 + "that is told to hold no test the graph knows, none of which is chosen for it.",
             "A unit is chosen by the name its runner lists it by: of .NET a class, each time it is run with types or values of its own - "
                 + "NUnit's Cart<Int32>(\"eu\") - among them. Where which tests a unit holds cannot be told, and it may hold one a change "
@@ -463,7 +464,7 @@ public sealed partial class HelpTests
             (architecture, "A row that restores or installs a project's packages (`ShardsEndToEndTests`) fetches nothing on a developer's machine: a "
                 + "package is taken from what the machine keeps, and a row that cannot skips, naming what it lacks. Only where the machine has "
                 + "declared that tools must be there - by the one variable on every continuous integration runner, or by the other on the one "
-                + "that installs the runners, which alone fetches for a runner's project - does its restore fetch (`BuildTools.MayFetch`). "
+                + "that installs the runners, which alone fetches for a runner's project - does its restore fetch (`BuildTools.MayFetch`); Pest's never does, for that machine fills Composer's cache as it installs its runners. "
                 + "Where a .NET project's may, one that fails fails the row (`BuildTools.LacksPackages`)"),
         ])
         {

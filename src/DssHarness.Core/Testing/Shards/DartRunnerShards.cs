@@ -1,4 +1,8 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
@@ -84,6 +88,134 @@ public abstract class DartRunnerShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public virtual string? OneAtATime => $"each run of {Runner} writes the one file that every other's compiler starts from";
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Read of test_core's own code, 0.6.16 through 0.6.18 (<c>executable.dart</c>, <c>Runner.run</c>, <c>Engine.success</c>):
+    /// it ends 1 only where a test it ran did not pass - a file's loading and what sets a group up and takes it down are tests
+    /// of its own, which its report names - or where it was closed before they ended, which its report ends by saying
+    /// (<c>done</c>, its <c>success</c> null); 64, 65 and 66 say what it was given could not be read, 70 an error of its own,
+    /// what its coverage could not write among them, and 79 that it found no test. A test that ends the process itself, 1
+    /// among its codes, leaves the report without its end.
+    /// </remarks>
+    public abstract string? Tells { get; }
+
+    /// <inheritdoc/>
+    /// <remarks>All it reads is read of the run as it ended, and of the report its own command names (<see cref="Tells"/>).</remarks>
+    public async Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(ended);
+
+        if (ended.ExitCode != TestFailed)
+        {
+            return $"{Runner} ended {ended.Code}, and it ends {TestFailed} where a test did not pass";
+        }
+
+        var why = new List<string>();
+        var start = StartOf(ended.Tests, ended.Command)!;
+        var words = Options.Read(start.Own);
+
+        if (words.Values(Report).LastOrDefault() is not { } report || !report.StartsWith(Json, StringComparison.Ordinal))
+        {
+            why.Add($"its command names no file for its JSON report, by '{Report}={Json}' and a path, so how it says its run ended is not read");
+        }
+        else
+        {
+            why.AddRange(EndOf(ended.Tests, ShardReports.At(ended.Tests, report[Json.Length..])));
+        }
+
+        if (ended.Reported is false)
+        {
+            why.Add("its report does not hold a test of each file it was dealt, or could not be read whole");
+        }
+
+        await MoreAsync(ended, start, words, why, cancellationToken).ConfigureAwait(false);
+
+        return why.Count == 0 ? null : $"{Runner} ends {TestFailed} where a test did not pass, and {ReportText.Apart(why)}";
+    }
+
+    /// <summary>What it ends with where a test did not pass.</summary>
+    private protected const int TestFailed = 1;
+
+    /// <summary>
+    /// What the runner's report calls the releases read, by the version of the package <c>test</c> that made it: 1.30.0 holds
+    /// test_core 0.6.16, 1.31.0 0.6.17 and 1.31.1 0.6.18.
+    /// </summary>
+    private protected static readonly RunnerReleases Releases = RunnerReleases.Through("test", new Version(1, 30, 0), new Version(1, 31));
+
+    /// <summary>
+    /// Why the version of the runner a report names is not one read: <paramref name="version"/>, as its first event says it,
+    /// or that it names none; <see langword="null"/> where it is, or where another reading says it (<see cref="MoreAsync"/>).
+    /// </summary>
+    /// <param name="version">The version; <see langword="null"/> where it names none.</param>
+    private protected abstract string? UnreadVersion(string? version);
+
+    /// <summary>Adds to <paramref name="why"/> what else of a run that ended <see cref="TestFailed"/> may have failed it beside its tests, each as a clause.</summary>
+    /// <param name="ended">How the run ended.</param>
+    /// <param name="start">How its command starts the runner.</param>
+    /// <param name="words">What its command gives the runner.</param>
+    /// <param name="why">What leaves it untold already, each as a clause: the runner is asked nothing where there is any.</param>
+    /// <param name="cancellationToken">Cancels what it asks.</param>
+    private protected abstract Task MoreAsync(RedRunEnded ended, RunnerStart start, RunnerWords words, List<string> why, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// What the report at <paramref name="path"/> says of its run that leaves it untold, each as a clause: a version not read,
+    /// by its first event, and any end but that every test ended and one did not pass, by its last.
+    /// </summary>
+    private IEnumerable<string> EndOf(SplitTests tests, string path)
+    {
+        string? first = null;
+        string? last = null;
+
+        if (ShardReports.SaysOfItsRun(tests.Files, path, stream =>
+        {
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+
+            while (reader.ReadLine() is { } line)
+            {
+                if (!string.IsNullOrWhiteSpace(line))
+                {
+                    first ??= line;
+                    last = line;
+                }
+            }
+        }) is { } unread)
+        {
+            yield return unread;
+            yield break;
+        }
+
+        if (Event(first, "start") is not { } began)
+        {
+            yield return "its report does not begin by saying what wrote it";
+        }
+        else if (UnreadVersion(ResultFiles.TextOf(ResultFiles.Member(began, "runnerVersion"))) is { } unknown)
+        {
+            yield return unknown;
+        }
+
+        if (Event(last, "done") is not { } done)
+        {
+            yield return "its report does not end by saying its run is done, as that of a run ended as its tests ran does not";
+        }
+        else if (ResultFiles.Member(done, "success")?.GetValueKind() != JsonValueKind.False)
+        {
+            yield return "its report does not end by saying that every test ended and one did not pass, as that of a run closed before its last test does not";
+        }
+
+        // The event a line of the report is, where it is one of that type.
+        static JsonObject? Event(string? line, string type)
+        {
+            try
+            {
+                return line is not null && JsonDepth.ParseNode(line, JsonDepth.LastStands) is JsonObject told && ResultFiles.TextOf(ResultFiles.Member(told, "type")) == type ? told : null;
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+    }
 
     /// <summary>The program whose <c>test</c> command it is.</summary>
     protected abstract string Program { get; }
@@ -305,6 +437,21 @@ public abstract class DartRunnerShards : ITestShardStrategy
 public sealed class DartShards : DartRunnerShards
 {
     /// <inheritdoc/>
+    public override string? Tells
+        => $"its exit code {TestFailed}, which it ends with where a test did not pass, a file's loading among them - and with none of its other codes: 64, 65 "
+            + "and 66 for what it was given, 70 at an error of its own, 79 where it found no test - where the JSON report its command has it "
+            + $"write to a file names a final release of test {Releases.Said} as what wrote it and ends by saying that every test ended and one did not pass";
+
+    /// <inheritdoc/>
+    private protected override string? UnreadVersion(string? version)
+        => version is null ? "its report names no version of what wrote it" : Releases.Unknown(version) is { } unknown ? $"its report was written by {unknown}" : null;
+
+    /// <inheritdoc/>
+    /// <remarks>Nothing: whatever of its own fails after its tests ends it otherwise.</remarks>
+    private protected override Task MoreAsync(RedRunEnded ended, RunnerStart start, RunnerWords words, List<string> why, CancellationToken cancellationToken)
+        => Task.CompletedTask;
+
+    /// <inheritdoc/>
     protected override string Program => "dart";
 
     /// <inheritdoc/>
@@ -383,6 +530,82 @@ public sealed class DartShards : DartRunnerShards
 public sealed class FlutterShards : DartRunnerShards
 {
     private const string Integration = "integration_test";
+
+    /// <summary>The releases of Flutter whose own code was read for what fails a run of it beside its tests.</summary>
+    private static readonly RunnerReleases Flutters = RunnerReleases.Through("Flutter", new Version(3, 44, 0), new Version(3, 47));
+
+    /// <summary>What has it collect coverage once its tests ended, which ends it as a test does where it fails.</summary>
+    private static readonly string[] Coverage = ["--coverage", "--merge-coverage", "--branch-coverage"];
+
+    /// <summary>What has it run every file in one engine by a way of its own, whose end was not read.</summary>
+    private const string Faster = "--experimental-faster-testing";
+
+    /// <summary>
+    /// What it writes to stderr where it ends by an error of its own, each a part of a line: as it writes a report of the
+    /// crash, and as it writes none, on what it takes for continuous integration.
+    /// </summary>
+    private static readonly string[] Crashes = ["Oops; flutter has exited unexpectedly", "Feature flags enabled:"];
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Read of Flutter's own code, 3.44.0 through 3.47.2 (<c>commands/test.dart</c>, <c>test/runner.dart</c>, <c>runner.dart</c>):
+    /// it runs Dart's runner in its own process and ends as that ends, but it ends 1 too where the coverage it is asked for
+    /// could not be collected, and by an error of its own as it takes its tests' platform down, which it says on stderr.
+    /// </remarks>
+    public override string? Tells
+        => $"its exit code {TestFailed}, which it ends with where Dart's runner, which it runs, ends so, a test of it having not passed, where the JSON report its command "
+            + "has it write to a file ends by saying that every test ended and one did not pass, it says it is a final release of Flutter "
+            + $"{Flutters.Said}, asked with --version, nothing it was given has it collect coverage or run by {Faster}, either of which may end it so "
+            + $"too, and what it wrote to stderr, kept apart from its stdout, holds neither {Crashes[0]} nor {Crashes[1]}, one of which it writes where an error of its own ends it";
+
+    /// <inheritdoc/>
+    /// <remarks>None: Flutter's report names none, so Flutter is asked for its own (<see cref="MoreAsync"/>).</remarks>
+    private protected override string? UnreadVersion(string? version) => null;
+
+    /// <inheritdoc/>
+    private protected override async Task MoreAsync(RedRunEnded ended, RunnerStart start, RunnerWords words, List<string> why, CancellationToken cancellationToken)
+    {
+        foreach (var option in Coverage.Append(Faster).Where(option => words.Gives(option)))
+        {
+            why.Add($"it was given {option}, by which it may end {TestFailed} too");
+        }
+
+        try
+        {
+            if (ended.Output.Errors is not { } errors)
+            {
+                why.Add("what it wrote to stderr was not kept apart from what it wrote to stdout, so whether an error of its own ended it is not read");
+            }
+            else if (errors.Lines().Any(line => Crashes.Any(crash => line.Contains(crash, StringComparison.Ordinal))))
+            {
+                why.Add("it wrote to stderr what it writes where an error of its own ends it");
+            }
+        }
+        catch (Execution.PhaseOutputUnreadException ex)
+        {
+            why.Add($"what it wrote to stderr could not be read: {ex.Message.TrimEnd('.')}");
+        }
+
+        // Asked only of a run nothing else leaves untold: it is a start of Flutter's.
+        if (why.Count == 0
+            && await Flutters.UnreadAsync(ended, start.Program, [.. start.Before.SkipLast(1), "--version", "--machine"], Version, cancellationToken).ConfigureAwait(false) is { } unread)
+        {
+            why.Add(unread);
+        }
+
+        // What it prints asked so is one JSON object.
+        static string? Version(string answer)
+        {
+            try
+            {
+                return ResultFiles.TextOf(ResultFiles.Member(JsonDepth.ParseNode(answer, JsonDepth.LastStands), "frameworkVersion"));
+            }
+            catch (JsonException)
+            {
+                return null;
+            }
+        }
+    }
 
     /// <inheritdoc/>
     protected override string Program => "flutter";

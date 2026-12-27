@@ -9,6 +9,7 @@ using DssHarness.Core.Platform;
 using DssHarness.Core.Projects;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Shards;
+using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Testing;
 
@@ -20,7 +21,7 @@ namespace DssHarness.Core.Testing;
 /// is never worked out from its args: MSBuild says it (<see cref="MSBuildWitness"/>). What a <c>dotnet test</c> that names
 /// none of them tests is not worked out either: which project or solution it takes, and what it builds of it, differ by
 /// SDK, by test platform and by option. And how it is started on Microsoft.Testing.Platform where xUnit v3 writes its
-/// own report: its test applications one at a time (<see cref="OneApplicationAtATime"/>).
+/// own report: its test applications each with a folder of its own, or one at a time (<see cref="KeepingEachReport"/>).
 /// </summary>
 internal static class DotnetTest
 {
@@ -29,6 +30,19 @@ internal static class DotnetTest
 
     /// <summary>The option that says how many test applications <c>dotnet test</c> on Microsoft.Testing.Platform runs at once.</summary>
     public const string ParallelApplicationsOption = "--max-parallel-test-modules";
+
+    /// <summary>The option that says how <c>dotnet test</c> on Microsoft.Testing.Platform lays out its results directory, from the .NET SDK <see cref="LaysOutFrom"/> on.</summary>
+    public const string LayoutOption = "--results-directory-layout";
+
+    /// <summary>
+    /// The value of <see cref="LayoutOption"/> that gives each test application a folder of its own there:
+    /// <c>&lt;project&gt;/&lt;framework&gt;_&lt;architecture&gt;</c>, a digest after the project's name where two have one name
+    /// (measured with 11.0.101).
+    /// </summary>
+    public const string OwnFolders = "per-module";
+
+    /// <summary>The first major version of the .NET SDK whose <c>dotnet test</c> takes <see cref="LayoutOption"/>: 10.0.116's hands it to the applications, which end 5 (measured).</summary>
+    public const int LaysOutFrom = 11;
 
     /// <summary>
     /// What the name of every option of a report of Microsoft.Testing.Platform begins with, without its dashes: xUnit v3's own
@@ -63,15 +77,15 @@ internal static class DotnetTest
 
     /// <summary>
     /// Why xUnit v3's own report is lost where test applications that write it run side by side: said by every refusal and
-    /// note of it, in the targets file's words as in the harness's own (<see cref="OneApplicationAtATime"/>).
+    /// note of it, in the targets file's words as in the harness's own (<see cref="KeepingEachReport"/>).
     /// </summary>
     public const string ReportsLost =
         "which xUnit v3 names by the microsecond each application started in, in the one results directory they share: two "
         + "started together write one file, and the report of one of them is lost";
 
-    /// <summary>What has test applications that write xUnit v3's own report run one at a time: said after every refusal and note of it.</summary>
-    public const string OneAtATime =
-        $"ask for it in the leg's args, or give dotnet test {ParallelApplicationsOption} 1, and they run one at a time";
+    /// <summary>What has each of the test applications that write xUnit v3's own report keep it: said after every refusal and note of it.</summary>
+    public const string EachKept =
+        $"ask for it in the leg's args, or give dotnet test {ParallelApplicationsOption} 1, and each report is kept";
 
     /// <summary>The option that has <c>dotnet test</c> list the tests in place of running them.</summary>
     public const string ListTests = "--list-tests";
@@ -146,8 +160,8 @@ internal static class DotnetTest
 
     /// <summary>
     /// <paramref name="command"/>, a command of <paramref name="invocation"/>, as it is started: where it runs <c>dotnet
-    /// test</c> on Microsoft.Testing.Platform, with its test applications one at a time wherever xUnit v3 writes its own
-    /// report, asked wherever it is (<see cref="Asked"/>, <see cref="OneApplicationAtATime"/>); as it is otherwise.
+    /// test</c> on Microsoft.Testing.Platform, with each of its test applications' reports kept wherever xUnit v3 writes its
+    /// own, asked wherever it is (<see cref="Asked"/>, <see cref="KeepingEachReport"/>); as it is otherwise.
     /// </summary>
     /// <param name="command">The command.</param>
     /// <param name="invocation">The invocation it is of, merged for one operating system.</param>
@@ -165,6 +179,10 @@ internal static class DotnetTest
     /// process that starts them inherits (<see cref="Processes.IProcessRunner.Sees"/>).
     /// </param>
     /// <param name="refusedWith">What another number of applications at once is refused with.</param>
+    /// <param name="beside">
+    /// How many of them may run beside each other, each with a folder of its own (<see cref="LaysOutAsync"/>);
+    /// <see langword="null"/> where they run one at a time.
+    /// </param>
     /// <exception cref="HarnessException">
     /// The command gives <see cref="ParallelApplicationsOption"/> another value, or none; or a configuration file could not be read.
     /// </exception>
@@ -177,7 +195,8 @@ internal static class DotnetTest
         string tree,
         IReadOnlyList<string> applications,
         Func<TestCommand, IReadOnlyDictionary<string, string?>> variables,
-        int refusedWith)
+        int refusedWith,
+        int? beside = null)
     {
         ArgumentNullException.ThrowIfNull(command);
         ArgumentNullException.ThrowIfNull(variables);
@@ -185,14 +204,97 @@ internal static class DotnetTest
         return IsOnTheTestingPlatform(invocation, fileSystem, start)
             ? command with
             {
-                Arguments = OneApplicationAtATime(
+                Arguments = KeepingEachReport(
                     command.Arguments,
                     Asked(command.Arguments, fileSystem, start, applicationsStart, tree, applications, variables(command), refusedWith),
                     fileSystem,
                     start,
-                    refusedWith),
+                    refusedWith,
+                    beside is not null && OwnDirectory(command.Arguments, fileSystem, start, applicationsStart) ? beside : null),
             }
             : command;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="command"/> is one whose test applications' reports are kept by a folder of their own where its
+    /// SDK gives one (<see cref="KeepingEachReport"/>): a <c>dotnet test</c> on Microsoft.Testing.Platform, of no one
+    /// application alone, that is given no number of them at once, and that writes xUnit v3's own report, or is run
+    /// <paramref name="inShards"/>, whose every process writes one.
+    /// </summary>
+    public static bool KeepsReports(
+        TestCommand command,
+        ResolvedTestInvocation invocation,
+        IFileSystem fileSystem,
+        string start,
+        string? applicationsStart,
+        string tree,
+        IReadOnlyList<string> applications,
+        Func<TestCommand, IReadOnlyDictionary<string, string?>> variables,
+        bool inShards)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentNullException.ThrowIfNull(applications);
+        ArgumentNullException.ThrowIfNull(variables);
+
+        if (applications.Count == 1 || !IsOnTheTestingPlatform(invocation, fileSystem, start))
+        {
+            return false;
+        }
+
+        var asked = Asked(command.Arguments, fileSystem, start, applicationsStart, tree, applications, variables(command), HarnessExit.CommandFailed);
+
+        return !asked.Any(word => word.Own && (DotnetOptions.Is(word.Text, ParallelApplicationsOption) || DotnetOptions.Is(word.Text, LayoutOption)))
+            && OwnDirectory(command.Arguments, fileSystem, start, applicationsStart)
+            && (inShards || asked.Any(word => OptionBegins(word.Text, XunitReportsName)));
+    }
+
+    /// <summary>
+    /// Whether the <c>dotnet test</c> <paramref name="command"/> starts lays out its results directory by its test
+    /// applications (<see cref="LayoutOption"/>): as the version its <c>dotnet</c> names, asked where the command starts,
+    /// says - never by trying the option. <see langword="false"/> where it names none, and they run one at a time.
+    /// </summary>
+    /// <param name="command">The command.</param>
+    /// <param name="ask">Runs a command as the leg's tests run, and answers what it said.</param>
+    /// <param name="cancellationToken">Cancels the question.</param>
+    public static async Task<bool> LaysOutAsync(TestCommand command, Func<TestCommand, CancellationToken, Task<ShardAnswer>> ask, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+        ArgumentNullException.ThrowIfNull(ask);
+
+        var answer = await ask(command with { Arguments = ["--version"] }, cancellationToken).ConfigureAwait(false);
+
+        return answer.ExitCode == 0
+            && LineEnds.Lines(answer.Output).Select(line => line.Trim()).LastOrDefault(line => line.Length > 0) is { } version
+            && int.TryParse(version.Split('.')[0], NumberStyles.None, CultureInfo.InvariantCulture, out var major)
+            && major >= LaysOutFrom;
+    }
+
+    /// <summary>
+    /// Whether the reports of <paramref name="arguments"/>' test applications go to a results directory <c>dotnet test</c>
+    /// was itself given, which it can lay out by them: never one the applications are handed, which each writes to as it is.
+    /// </summary>
+    private static bool OwnDirectory(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start, string? applicationsStart)
+        => DotnetOptions.Values([.. Given(arguments, fileSystem, start, applicationsStart: null).Where(word => word.Own).Select(word => word.Text)], DotnetOptions.ResultsDirectory) is [.., { Length: > 0 }]
+            && OptionValues(
+                [.. Handed(Given(arguments, fileSystem, start, applicationsStart: null), fileSystem, applicationsStart).Select(word => word.Text), .. ApplicationsRead(arguments, fileSystem, start, applicationsStart)],
+                DotnetOptions.ResultsDirectoryName).Count == 0;
+
+    /// <summary>Whether <paramref name="arguments"/> have <c>dotnet test</c> give each test application a folder of its own (<see cref="OwnFolders"/>).</summary>
+    private static bool GivesOwnFolders(IReadOnlyList<string> arguments, IFileSystem fileSystem, string start, string? applicationsStart)
+        => DotnetOptions.Values([.. Given(arguments, fileSystem, start, applicationsStart: null).Where(word => word.Own).Select(word => word.Text)], LayoutOption) is [.., var layout]
+            && string.Equals(layout, OwnFolders, StringComparison.OrdinalIgnoreCase)
+            && OwnDirectory(arguments, fileSystem, start, applicationsStart);
+
+    /// <summary>
+    /// <paramref name="relative"/>, a file below a results directory laid out by its test applications
+    /// (<see cref="OwnFolders"/>), with forward slashes, from the folder of the application that wrote it;
+    /// <see langword="null"/> where it is in no such folder.
+    /// </summary>
+    public static string? FromItsFolder(string relative)
+    {
+        ArgumentNullException.ThrowIfNull(relative);
+
+        return relative.Split('/', 3) is [_, var built, { Length: > 0 } file] && built.StartsWith("net", StringComparison.OrdinalIgnoreCase) && built.Contains('_', StringComparison.Ordinal) ? file : null;
     }
 
     /// <summary>
@@ -768,7 +870,7 @@ internal static class DotnetTest
     /// the arguments the application is started with are made of it - word by word, a quote around one left out, each named
     /// by the property, and a response file among them read as the application reads one (<see cref="ApplicationGiven"/>),
     /// each of its words named by the file. Read before the build, so the rule its arguments are held to applies to them first
-    /// (<see cref="OneApplicationAtATime"/>); what a project or a response file MSBuild reads gives those properties, the
+    /// (<see cref="KeepingEachReport"/>); what a project or a response file MSBuild reads gives those properties, the
     /// targets file reads of MSBuild's final values as each project's tests start (<see cref="ReportsAtOnceOf"/>).
     /// </summary>
     /// <param name="given">The command's arguments, as <see cref="Given"/> reads them.</param>
@@ -801,15 +903,17 @@ internal static class DotnetTest
     }
 
     /// <summary>
-    /// <paramref name="arguments"/> of a <c>dotnet test</c> on Microsoft.Testing.Platform, with its test applications run one
-    /// at a time - <see cref="ParallelApplicationsOption"/> 1, last of its own arguments - wherever any of them has xUnit v3
-    /// write a report of its own (<see cref="XunitReports"/>), asked wherever it is (<paramref name="asked"/>): before
+    /// <paramref name="arguments"/> of a <c>dotnet test</c> on Microsoft.Testing.Platform, with each report of its test
+    /// applications kept - each application given a folder of its own (<see cref="LayoutOption"/>) and as many run at once as
+    /// <paramref name="beside"/> says, or, where that is <see langword="null"/>, one run at a time,
+    /// <see cref="ParallelApplicationsOption"/> 1; last of its own arguments - wherever any of them has xUnit v3 write a report of its own (<see cref="XunitReports"/>), asked wherever it is (<paramref name="asked"/>): before
     /// <c>--</c> or after it, by the leg's args, a response file they name, or an application's configuration file, or by
     /// the harness to a shard; as they are otherwise. xUnit v3 names that report by the user, the machine and the moment its
     /// process first read the clock, to the microsecond - never by the application - in the one results directory each
     /// application of the run is given, and <c>dotnet test</c> starts them side by side: two that read the clock in the same
     /// microsecond write one file, and one of the two reports is lost, so a shard's tests read as unreported and a run's
-    /// digest misses what that report said. One at a time, no two read it together. Arguments that already give the option 1
+    /// digest misses what that report said. In a folder of its own none is written over, whatever its name; and one at a time no
+    /// two read the clock together. Arguments that already give the option 1
     /// stand; any other value, or none, is refused, and never put aside unsaid.
     /// </summary>
     /// <remarks>
@@ -825,13 +929,15 @@ internal static class DotnetTest
     /// <param name="fileSystem">What a response file is read through, for where dotnet's own arguments end (<see cref="Added"/>).</param>
     /// <param name="start">Where the command starts.</param>
     /// <param name="refusedWith">What another number of applications at once is refused with: before the build, or after it.</param>
+    /// <param name="beside">How many may run at once, each with a folder of its own; <see langword="null"/> where <c>dotnet test</c> gives none.</param>
     /// <exception cref="HarnessException">They give <see cref="ParallelApplicationsOption"/> another value, or none.</exception>
-    public static IReadOnlyList<string> OneApplicationAtATime(
+    public static IReadOnlyList<string> KeepingEachReport(
         IReadOnlyList<string> arguments,
         IReadOnlyList<AskedArgument> asked,
         IFileSystem fileSystem,
         string start,
-        int refusedWith)
+        int refusedWith,
+        int? beside = null)
     {
         ArgumentNullException.ThrowIfNull(arguments);
         ArgumentNullException.ThrowIfNull(asked);
@@ -841,7 +947,13 @@ internal static class DotnetTest
             return arguments;
         }
 
-        var (given, values, one) = AtATime([.. asked.Where(word => word.Own).Select(word => word.Text)]);
+        IReadOnlyList<string> own = [.. asked.Where(word => word.Own).Select(word => word.Text)];
+        var (given, values, one) = AtATime(own);
+
+        if (given == 0 && beside is { } atOnce && !own.Any(argument => DotnetOptions.Is(argument, LayoutOption)))
+        {
+            return Added(arguments, fileSystem, start, LayoutOption, OwnFolders, ParallelApplicationsOption, atOnce.ToString(CultureInfo.InvariantCulture));
+        }
 
         if (given == 0)
         {
@@ -857,7 +969,7 @@ internal static class DotnetTest
             refusedWith,
             $"The leg's dotnet test gives {ParallelApplicationsOption} {(values.Count == given ? $"'{string.Join("', '", values)}'" : "no value")} "
             + $"while its test applications write xUnit v3's own report ({report.Said}), {ReportsLost}. No test was run; give it 1, "
-            + "or leave it out, and they run one at a time.");
+            + "or leave it out, and each report is kept.");
     }
 
     /// <summary>
@@ -879,10 +991,10 @@ internal static class DotnetTest
     /// How a process of <paramref name="command"/>, a command of <paramref name="invocation"/>, meets a project that asks its
     /// test application for xUnit v3's own report where nothing reads it before the tests start - in what MSBuild hands the
     /// application (TestingPlatformCommandLineArguments, StartArguments, RunArguments), a file one of them names, or a
-    /// variable the project gives it - by the rule the run's own arguments are held to (<see cref="OneApplicationAtATime"/>):
+    /// variable the project gives it - by the rule the run's own arguments are held to (<see cref="KeepingEachReport"/>):
     /// side by side, two that start in one microsecond write one file, and one report is lost. Nothing where its applications
     /// run one at a time - one alone, or given <see cref="ParallelApplicationsOption"/> 1, as that rule gives it wherever
-    /// what it reads before the run asks for the report - or where the command lists tests in place of running them, or does
+    /// what it reads before the run asks for the report - or where each has a folder of its own, or where the command lists tests in place of running them, or does
     /// not run <c>dotnet test</c> on Microsoft.Testing.Platform. Otherwise refused where the leg's results are read
     /// (<paramref name="read"/>): the harness tells the targets file so (<see cref="MSBuildWitness.Saying"/>), which alone sees
     /// MSBuild's final values, and it refuses the project as its tests are about to start, naming it and the property, so no
@@ -906,7 +1018,7 @@ internal static class DotnetTest
 
         IReadOnlyList<string> own = [.. Given(command.Arguments, fileSystem, start, applicationsStart: null).Where(word => word.Own).Select(word => word.Text)];
 
-        return own.Any(argument => DotnetOptions.Is(argument, ListTests)) || AtATime(own).One ? null
+        return own.Any(argument => DotnetOptions.Is(argument, ListTests)) || AtATime(own).One || GivesOwnFolders(command.Arguments, fileSystem, start, applicationsStart: null) ? null
             : read ? ReportsAtOnce.Refused
             : ReportsAtOnce.Said;
     }
@@ -953,14 +1065,14 @@ internal static class DotnetTest
 
         if (refused.Count > 0)
         {
-            said.Add($"{Asks(refused)}; MSBuild refused it before any test started, as dotnet test runs them side by side: {OneAtATime}");
+            said.Add($"{Asks(refused)}; MSBuild refused it before any test started, as dotnet test runs them side by side: {EachKept}");
         }
 
         if (ran.Count > 0)
         {
             said.Add(refuses
-                ? $"{Asks(ran)}; dotnet test ran them side by side, so the results the leg reads may lack one; {OneAtATime}"
-                : $"{Asks(ran)}; dotnet test ran them side by side, so one of them may be lost. {Sentence(OneAtATime)}");
+                ? $"{Asks(ran)}; dotnet test ran them side by side, so the results the leg reads may lack one; {EachKept}"
+                : $"{Asks(ran)}; dotnet test ran them side by side, so one of them may be lost. {Sentence(EachKept)}");
         }
 
         return said.Count == 0 ? null : ReportText.Clauses(said);
@@ -1089,7 +1201,9 @@ internal static class DotnetTest
         }
 
         var asked = Asked(command.Arguments, fileSystem, start, applicationsStart, tree, applications, variables(command), refusedWith);
-        var directory = WrittenUnder(command.Arguments, fileSystem, start, applicationsStart);
+
+        // Each in a folder of its own shares none, and only a name that is whole is one file of them all.
+        var directory = GivesOwnFolders(command.Arguments, fileSystem, start, applicationsStart) ? null : WrittenUnder(command.Arguments, fileSystem, start, applicationsStart);
         var notes = new List<string>();
         var files = new List<string>();
 
@@ -1137,7 +1251,7 @@ internal static class DotnetTest
 
         return Given(command.Arguments, fileSystem, start, applicationsStart: null).Any(word => word.Own && DotnetOptions.Is(word.Text, ListTests))
             ? null
-            : new TestReports(WrittenUnder(command.Arguments, fileSystem, start, applicationsStart));
+            : new TestReports(WrittenUnder(command.Arguments, fileSystem, start, applicationsStart), GivesOwnFolders(command.Arguments, fileSystem, start, applicationsStart));
     }
 
     /// <summary>
@@ -1699,7 +1813,8 @@ internal sealed record AskedArgument(string Text, string? In, bool Own)
 
 /// <summary>Where the test applications one process of <c>dotnet test</c> starts write their reports (<see cref="DotnetTest.ReportsOf"/>).</summary>
 /// <param name="Directory">The results directory its own arguments give them, whole; <see langword="null"/> where they give none, and each writes under its own.</param>
-internal sealed record TestReports(string? Directory);
+/// <param name="Apart">Whether each writes in a folder of its own below it (<see cref="DotnetTest.OwnFolders"/>).</param>
+internal sealed record TestReports(string? Directory, bool Apart = false);
 
 /// <summary>
 /// A test application one process of <c>dotnet test</c> started, with what its project handed it, as the targets file said

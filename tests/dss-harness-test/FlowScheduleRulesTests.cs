@@ -11,7 +11,7 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class FlowScheduleRulesTests
 {
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TestBound Bound = TestBound.Hang;
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -450,8 +450,10 @@ public sealed class FlowScheduleRulesTests
     /// <summary>
     /// How many records of the builds <c>b-0</c> to <c>b-<paramref name="size"/></c> - outside the planning, after <c>gate</c>,
     /// behind <c>hog</c> on a limit of one process - the run's step log puts where <paramref name="updates"/> amendments, handed over
-    /// while <c>hog</c> runs, are planned one after the other: each update's planning step holds the builds, <c>hog</c> ended as
-    /// they are handed over, and the builds start only once the last is planned, no record of one saying the hold's word.
+    /// while <c>hog</c> runs, are planned one after the other: each update's planning step holds the builds, <c>hog</c> ended while
+    /// the first runs, and the builds start only once the last is planned, no record of one saying the hold's word. An update
+    /// planned to its end while <c>hog</c> still ran would lift the hold over builds that wait on what <c>hog</c> claims again, which the
+    /// record of the first of them then says.
     /// </summary>
     private static async Task<int> PutsOfTheHeld(int size, int updates)
     {
@@ -468,6 +470,7 @@ public sealed class FlowScheduleRulesTests
         var (harness, layout, records) = FlowPlanUpdateTests.Records("r1", temp.Path, definition);
         var runner = new FlowPlanUpdateTests.FakeRunner();
         var hog = runner.Hold("hog");
+        var planned = runner.Hold("planupdate");
 
         using (records)
         {
@@ -488,15 +491,18 @@ public sealed class FlowScheduleRulesTests
                 Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync($"change {update}")));
             }
 
+            await runner.StartedAsync("planning.planupdate");
             _ = hog.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+            await FlowPlanUpdateTests.UntilItIsAsync(harness, layout, "hog", FlowInstanceState.Done);
+            _ = planned.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
             Assert.Equal(FlowRunStatus.Done, (await coordinator.Ends(session)).Status);
         }
 
         Assert.Equal(updates, harness.OrchestrationStore.ReadSpeltUpdates(layout)!.Updates.Count(update => update.State == FlowUpdateStates.Done));
 
         // Every build waited for the last update's plan: none started while one was planned.
-        var planned = runner.Started.FindLastIndex(started => started.StartsWith("planning.planupdate", StringComparison.Ordinal));
-        Assert.All(Enumerable.Range(0, size), at => Assert.True(runner.Started.IndexOf($"b-{at}") > planned, $"b-{at} started before the last update was planned"));
+        var last = runner.Started.FindLastIndex(started => started.StartsWith("planning.planupdate", StringComparison.Ordinal));
+        Assert.All(Enumerable.Range(0, size), at => Assert.True(runner.Started.IndexOf($"b-{at}") > last, $"b-{at} started before the last update was planned"));
 
         var ids = SpeltRun.IdsOf(layout);
         var puts = File.ReadAllText(layout.StepsFile).Split('\n', StringSplitOptions.RemoveEmptyEntries)

@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
 using DssHarness.Core.Agents.Runtime;
+using DssHarness.Core.Application;
 using DssHarness.Core.Application.Legs;
 using DssHarness.Core.Ci;
 using DssHarness.Core.Configuration;
@@ -8,6 +9,7 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Output;
 using DssHarness.Core.Pages;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
@@ -17,6 +19,7 @@ using DssHarness.Core.Runs;
 using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Testing.Shards;
 using DssHarness.Core.Worktrees;
+using Microsoft.Extensions.DependencyInjection;
 using ChangeAsked = DssHarness.Core.Testing.Affected.AffectedChange;
 
 namespace DssHarness.Tests;
@@ -37,7 +40,7 @@ public sealed partial class ImplementationFlowTests
     /// the bound ends a session that is truly hung, never one the machine is merely slow at, for a session cut off by
     /// it would keep running and hold its files.
     /// </summary>
-    private static readonly TimeSpan Bound = TimeSpan.FromMinutes(20);
+    private static readonly TestBound Bound = TestBound.Of(TimeSpan.FromMinutes(20));
 
     /// <summary>How often a wait of this class looks again at what it waits for, within <see cref="Bound"/>.</summary>
     private static readonly TimeSpan Poll = TimeSpan.FromMilliseconds(100);
@@ -294,6 +297,7 @@ public sealed partial class ImplementationFlowTests
             harness.PathBudget,
             harness.Output,
             harness.GitClient,
+            harness.WorktreeService,
             harness.AgentService,
             agents,
             keys,
@@ -325,6 +329,15 @@ public sealed partial class ImplementationFlowTests
     private static Task<CommandOutcome> AnswerAsync(Kit kit, string answer, string? text = null)
         => kit.Service.AnswerAsync(kit.Tree.Path, "r1", answer, question: null, text: text, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
 
+    /// <summary>The end of a run whose first round's gate is red and whose audit names nothing that would mend it: the run asks, and the red is accepted.</summary>
+    private static async Task<CommandOutcome> AcceptedRedAsync(Kit kit, CommandOutcome paused)
+    {
+        Assert.True(FlowExit.Paused == paused.ExitCode, $"{paused.Message} | {Shown(kit)}");
+        Assert.Equal("rounds#1.unsettled", Questions(kit).Open.Single().RaisedBy?.Step);
+
+        return await AnswerAsync(kit, "accept");
+    }
+
     /// <summary>An answer to one question the run holds open, by its id, within the bound.</summary>
     private static Task<CommandOutcome> AnswerOneAsync(Kit kit, string question, string answer, string? text = null)
         => kit.Service.AnswerAsync(kit.Tree.Path, "r1", answer, question: question, text: text, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
@@ -345,7 +358,7 @@ public sealed partial class ImplementationFlowTests
     private static async Task AnswerTakenAsync(Kit kit, string question, string answer, string? text = null)
     {
         // Each answer is given its slice of the class's bound to be taken, and the bound is spent in slices.
-        for (var tries = 0; tries < Bound / AnswerSlice; tries++)
+        for (var tries = 0; tries < Bound.Span / AnswerSlice; tries++)
         {
             _ = await AnswerOneAsync(kit, question, answer, text);
 
@@ -362,7 +375,7 @@ public sealed partial class ImplementationFlowTests
             }
         }
 
-        Assert.Fail($"the answer of '{question}' was never taken within {Bound}: {Shown(kit)}");
+        Assert.Fail($"the answer of '{question}' was never taken within {Bound.Span}: {Shown(kit)}");
     }
 
     /// <summary>The run's questions, as the store holds them now.</summary>
@@ -628,7 +641,7 @@ public sealed partial class ImplementationFlowTests
     /// <summary>Waits, a little at a time, for <paramref name="done"/>, and fails the test when it does not come within <see cref="Bound"/>.</summary>
     private static async Task WhenAsync(Func<bool> done, Func<string>? said = null)
     {
-        for (var waited = 0; waited < Bound / Poll && !done(); waited++)
+        for (var waited = 0; waited < Bound.Span / Poll && !done(); waited++)
         {
             await Task.Delay(Poll, Token);
         }
@@ -637,7 +650,7 @@ public sealed partial class ImplementationFlowTests
         // engine writes them and can fail a wait that was met.
         if (!done())
         {
-            Assert.Fail($"{said?.Invoke() ?? "what was waited for did not happen"} within {Bound}");
+            Assert.Fail($"{said?.Invoke() ?? "what was waited for did not happen"} within {Bound.Span}");
         }
     }
 
@@ -1397,6 +1410,7 @@ public sealed partial class ImplementationFlowTests
         {
             ["findings"] = new JsonArray([.. findings]),
             ["unchecked"] = new JsonArray(),
+            ["tests"] = new JsonArray(),
             ["closure"] = new JsonArray(),
             ["preExisting"] = new JsonArray(),
         };
@@ -1500,6 +1514,7 @@ public sealed partial class ImplementationFlowTests
         {
             ["findings"] = clean ? new JsonArray() : new JsonArray("the report does not ship"),
             ["unverified"] = new JsonArray(),
+            ["tests"] = new JsonArray(),
             ["items"] = new JsonArray([.. items ?? []]),
             ["preExisting"] = new JsonArray(),
         };
@@ -2374,6 +2389,106 @@ public sealed partial class ImplementationFlowTests
             // The clean self-audit ended the rounds by their until: no bound was met, and nothing was left.
             Assert.DoesNotContain(Questions(kit).Questions, question => question.Kind == "loopBound");
             Assert.Null(kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Step == "rounds" && step.Group).Leftover);
+        }
+
+        /// <summary>
+        /// A round whose gate is red and whose audit names nothing that would mend it asks a person, whatever the round: the
+        /// question shows what is red, its log and what was tried, and no agent is asked anything but the recommendation while it
+        /// waits. The person's words become the work items of a further round; asked for a round without them, the audit looks
+        /// again; and both rounds are made past the two the loop has of its own, its bound asked of nobody.
+        /// </summary>
+        [Fact]
+        public async Task ARedRoundNoAgentCanMend_AsksThePerson_WhoseWordsMakeTheNextRound_PastTheLoopsBound()
+        {
+            using var temp = new TempDirectory();
+            const string Red = "ReportTests.Totals: expected 3, was 2";
+            const string Log = "runs/gate/local.log";
+            const string Words = "The totals are read before the frame is closed: close it first.";
+            var gates = 0;
+            var kit = await PrepareAsync(
+                temp,
+                agents => agents.Queue(
+                    "auditor",
+                    Completed(SelfAudit(clean: true)),
+                    Completed(SelfAudit(clean: false, items: [One(name: "close-frame", owned: "src/two/**")])),
+                    Completed(SelfAudit(clean: true)),
+                    Completed(SelfAudit(clean: false, items: [One(name: "read-totals", owned: "src/three/**")])),
+                    Completed(SelfAudit(clean: true))),
+                ground: new Ground(Legs: true),
+                machine: steps => steps.Answer = run =>
+                {
+                    if (run.Step.Name != "gate" || Interlocked.Increment(ref gates) > 2)
+                    {
+                        return null;
+                    }
+
+                    var red = MachineSteps.RedHeld(Red);
+                    red.Output!["red"]![0]!["log"] = Log;
+                    return red;
+                });
+
+            var paused = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            Assert.True(FlowExit.Paused == paused.ExitCode, $"{paused.Message} | {Shown(kit)}");
+
+            var asked = Questions(kit).Open.Single();
+            var shown = asked.ProblemShown!.Happened;
+
+            Assert.Equal(("pause", "rounds#1.unsettled", "rounds"), (asked.Kind, asked.RaisedBy?.Step, asked.Loop));
+            Assert.Equal(["continue", "again", "accept", "plan", "abort", "idea"], asked.Options.Select(option => option.Answer));
+            Assert.Equal("given", asked.Recommendation?.State);
+            Assert.Contains("rounds#1.gate (test) in the main tree: local red at test", shown, StringComparison.Ordinal);
+            Assert.Contains($"rounds#1.gate (test) in the main tree: local: {Log}", shown, StringComparison.Ordinal);
+            Assert.Contains("- round 1, one: ", shown, StringComparison.Ordinal);
+
+            // Nothing more was asked of an agent: the one builder, the one audit.
+            Assert.Equal((1, 1), (kit.Agents.Of("implementer").Count, kit.Agents.Of("auditor").Count));
+
+            paused = await AnswerAsync(kit, "continue", Words);
+
+            // The person's words reached the audit, whose items the second round built; red still, and past its bound, it asks again.
+            Assert.True(FlowExit.Paused == paused.ExitCode, $"{paused.Message} | {Shown(kit)}");
+            Assert.Contains(Words, kit.Agents.Of("auditor")[1].Prompt, StringComparison.Ordinal);
+            Assert.Equal((2, 3), (kit.Agents.Of("implementer").Count, kit.Agents.Of("auditor").Count));
+
+            asked = Questions(kit).Open.Single();
+            Assert.Equal("rounds#2.unsettled", asked.RaisedBy?.Step);
+            Assert.Contains("- round 2, close-frame: ", asked.ProblemShown!.Happened, StringComparison.Ordinal);
+
+            var end = await AnswerAsync(kit, "again");
+
+            Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {string.Join(" | ", end.Details ?? [])} | {Shown(kit)}");
+            Assert.Equal((3, 5), (kit.Agents.Of("implementer").Count, kit.Agents.Of("auditor").Count));
+            Assert.DoesNotContain(Questions(kit).Questions, question => question.Kind == "loopBound");
+            Assert.Null(kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Single(step => step.Step == "rounds" && step.Group).Leftover);
+        }
+
+        /// <summary>
+        /// A red round a person accepts ends the rounds as they stand, at the first of them already: no further round is made, and
+        /// what the audit found reaches the scribe that files what is put off, and the run's report.
+        /// </summary>
+        [Fact]
+        public async Task ARedRoundAPersonAccepts_EndsTheRounds_WhatTheAuditFoundLeftToTheDeferrals()
+        {
+            using var temp = new TempDirectory();
+            const string Finding = "the totals are red, and nothing read says why";
+            var kit = await PrepareAsync(
+                temp,
+                agents =>
+                {
+                    var audit = SelfAudit(clean: true);
+                    audit["findings"] = new JsonArray(Finding);
+                    agents.Queue("auditor", Completed(audit));
+                },
+                ground: new Ground(Legs: true, Anchors: true),
+                machine: steps => steps.Answer = run => run.Step.Name == "gate" ? MachineSteps.RedHeld("ReportTests.Totals: expected 3, was 2") : null);
+
+            var end = await AcceptedRedAsync(kit, await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes"));
+
+            Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {string.Join(" | ", end.Details ?? [])} | {Shown(kit)}");
+            Assert.Equal((1, 1), (kit.Agents.Of("implementer").Count, kit.Agents.Of("auditor").Count));
+            Assert.Contains(Finding, kit.Agents.Of("scribe").Single(step => step.Prompt.StartsWith("Record what this run put off", StringComparison.Ordinal)).Prompt, StringComparison.Ordinal);
+            Assert.Contains(Finding, File.ReadAllText(kit.RunOf().ReportFile), StringComparison.Ordinal);
         }
 
         /// <summary>
@@ -3813,14 +3928,14 @@ public sealed partial class ImplementationFlowTests
             // The review's test ran in the reverify beside what the changes affect, named by a check.
             var reverify = Assert.Single(tests, run => run.Step.Name == "reverify");
 
-            Assert.Equal([new AffectedNamed("FrameTests", AffectedNamers.Check)], reverify.Named);
+            Assert.Equal([new AffectedNamed("FrameTests", AffectedNamers.Review)], reverify.Named);
 
             var entries = kit.Harness.OrchestrationStore.ReadSpeltAffectedTests(kit.RunOf())!.Entries;
 
             Assert.Equal(
                 [
                     "notes: legs none, untested docs/notes/a.md",
-                    "one: legs local ReportTests FrameTests, named FrameTests by check",
+                    "one: legs local ReportTests FrameTests, named FrameTests by review",
                 ],
                 entries.Select(entry => $"{entry.Name}: legs {(entry.Legs is { } legs ? string.Join("; ", legs.Select(leg => $"{leg.Leg} {string.Join(" ", leg.Names)}")) : "none")}"
                     + string.Concat(entry.Named.Select(named => $", named {named.Unit} by {named.By}"))
@@ -5140,7 +5255,7 @@ public sealed partial class ImplementationFlowTests
         /// holds its red, as failOn never holds one: no mend, and the item goes on to its fold. The gate meets it red again
         /// in the main tree, selected by a, which passed it in its own run, and by b, red there before: taking out a's
         /// changes alone makes it pass and b's does not; with a's alone it passes, and taking out c's makes it pass, so the
-        /// gate names a and c together too. The rounds end at the first, their bound accepted, as a red gate leaves them.
+        /// gate names a and c together too. The audit names nothing that would mend it, so a person is asked, and accepts it.
         /// </summary>
         [Fact]
         public async Task WhoBrokeATestTwoFoldsBrokeTogether_TheItemThatMeetsItHoldsItRedBefore_UnMended_AndBothAreNamedNeverOneAlone()
@@ -5165,9 +5280,9 @@ public sealed partial class ImplementationFlowTests
                     agents.Answer = step => Writes(step, ("src/a/**", AWrites, "a\n"), ("src/c/**", CWrites, "c\n"), ("src/b/**", BWrites, "b\n"));
                 });
 
-            await EditWorkflowAsync(kit, lines => WithLineInstead(WithLineInstead(lines, "maxOpenAgents: 4", "maxOpenAgents: 1"), "maxIterations: 2", "maxIterations: 1"));
+            await EditWorkflowAsync(kit, lines => WithLineInstead(lines, "maxOpenAgents: 4", "maxOpenAgents: 1"));
 
-            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=both");
+            var done = await AcceptedRedAsync(kit, await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=both"));
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
             Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
@@ -5191,7 +5306,7 @@ public sealed partial class ImplementationFlowTests
 
             Assert.Equal((B, BSaid, true), (proof.Item, proof.ItemSaid, proof.Ended));
             Assert.Equal((RatesTest, (string?)Rates, FlowProofVerdicts.Before, (string?)null, $"it was red without them, twice; {Together}", false), (test.Test, test.Unit, test.Verdict, test.Owner, test.Why, test.CombinedOnly));
-            Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, AgainOutcomes.Red, AgainOutcomes.Red, AgainOutcomes.Red), test.Runs);
+            Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, AgainOutcomes.Red, AgainOutcomes.Red, AgainOutcomes.Red) { InCopy = AgainOutcomes.Red }, test.Runs);
             Assert.Equal([(A, ASaid, AffectedSources.Named, 0, (string?)AgainOutcomes.Passed, (string?)null, (string?)"rounds#1.items[0].verify")], test.Evidence.Select(Reached));
             Assert.Equal(
                 [
@@ -5206,6 +5321,7 @@ public sealed partial class ImplementationFlowTests
             // with a's alone - b's own and c's taken out at once - and twice without c's.
             Assert.Equal(
                 [
+                    (null, string.Empty, string.Empty, 0, (string?)null),
                     (B, string.Empty, BWrites, 0, (string?)null),
                     (A, string.Empty, AWrites, 0, (string?)null),
                     (B, C, $"{BWrites}, {CWrites}", 0, (string?)null),
@@ -5215,6 +5331,7 @@ public sealed partial class ImplementationFlowTests
             Assert.Equal(
                 [
                     ("run again in the step's own tree, on the build its run made", true),
+                    ("in the copy with every change still in it, to tell whether the copy can be trusted, built there", false),
                     ($"without {BSaid}'s own changes, built there", false),
                     ($"without {BSaid}'s own changes, once more on that build", true),
                     ($"without {ASaid}'s folded changes, built there", false),
@@ -5240,7 +5357,7 @@ public sealed partial class ImplementationFlowTests
                 Told(gate));
             Assert.Equal(((string?)null, (string?)null, true), (atGate.Item, atGate.ItemSaid, atGate.Ended));
             Assert.Equal((FlowProofVerdicts.Red, (string?)null, GateWhy, false), (red.Verdict, red.Owner, red.Why, red.CombinedOnly));
-            Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, AgainOutcomes.Red, null, null), red.Runs);
+            Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, AgainOutcomes.Red, null, null) { InCopy = AgainOutcomes.Red }, red.Runs);
             Assert.Equal(
                 [
                     (A, ASaid, AffectedSources.Named, 0, (string?)AgainOutcomes.Passed, (string?)null, (string?)"rounds#1.items[0].verify"),
@@ -5258,6 +5375,7 @@ public sealed partial class ImplementationFlowTests
             Assert.Equal((AgainOutcomes.Passed, AgainOutcomes.Passed, (string?)null), (red.Alone.Without, red.Alone.WithoutAgain, red.Alone.Untold));
             Assert.Equal(
                 [
+                    (null, string.Empty, string.Empty, 0, (string?)null),
                     (A, string.Empty, AWrites, 0, (string?)null),
                     (B, string.Empty, BWrites, 0, (string?)null),
                     (B, C, $"{BWrites}, {CWrites}", 0, (string?)null),
@@ -5347,13 +5465,14 @@ public sealed partial class ImplementationFlowTests
 
             Assert.Equal((B, BSaid, true), (proof.Item, proof.ItemSaid, proof.Ended));
             Assert.Equal((RatesTest, (string?)Rates, FlowProofVerdicts.Own, (string?)B, "it passed without its changes, twice"), (test.Test, test.Unit, test.Verdict, test.Owner, test.Why));
-            Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, AgainOutcomes.Red, AgainOutcomes.Passed, AgainOutcomes.Passed), test.Runs);
+            Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, AgainOutcomes.Red, AgainOutcomes.Passed, AgainOutcomes.Passed) { InCopy = AgainOutcomes.Red }, test.Runs);
             Assert.Empty(test.Evidence);
             Assert.Empty(test.Candidates);
-            Assert.Equal([(B, string.Empty, BWrites, 0, (string?)null)], proof.Views.Select(Viewed));
+            Assert.Equal([(null, string.Empty, string.Empty, 0, null), (B, string.Empty, BWrites, 0, (string?)null)], proof.Views.Select(Viewed));
             Assert.Equal(
                 [
                     ("run again in the step's own tree, on the build its run made", true),
+                    ("in the copy with every change still in it, to tell whether the copy can be trusted, built there", false),
                     ($"without {BSaid}'s own changes, built there", false),
                     ($"without {BSaid}'s own changes, once more on that build", true),
                 ],
@@ -5366,6 +5485,117 @@ public sealed partial class ImplementationFlowTests
 
             Assert.True(gate.Output!["passed"]!.GetValue<bool>());
             Assert.Null(ProofOf(kit, gate));
+        }
+
+        /// <summary>
+        /// The same on legs that build and test for real, by the services a command resolves: item b's change makes a price
+        /// one cent more, its verify builds its tree and runs the tests the change affects, and they are red. The proof runs
+        /// them again there, then builds the copy without b's changes and runs them twice, green: each is b's own, b the
+        /// owner of each. The mend puts the price right, and b's verify, and the gate over both items, build and pass.
+        /// </summary>
+        [Fact]
+        public async Task WhoBrokeATest_OnALegThatBuildsAndTestsForReal_IsProvedTheItemsOwn_AndMended()
+        {
+            const string B = "rounds#1.items[1]";
+            const string BSaid = "work item 'b' (rounds#1.items[1])";
+            const string Price = "src/Price.cs";
+            const string Its = "=> cents;";
+
+            using var temp = new TempDirectory();
+
+            // Real builds, ordered by the times of the files they write: on a clock that steps, they prove nothing.
+            using var clock = new ClockWatch();
+            var real = new HarnessFactory();
+            BuildTools.Need(real.ProcessRunner, "a real build of a test program", "dotnet");
+            await using var services = TestRegistrations.Of(new SessionOptions { Command = "test", Prompting = false }, OperationId.New(), output: _ => real.Output).BuildServiceProvider();
+            string? bTree = null;
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                commits: true,
+                legs: services.GetRequiredService<ITestLegs>(),
+                builds: services.GetRequiredService<IBuildLegs>(),
+                adjust: config =>
+                {
+                    var shop = AffectedProofTests.Config(real);
+
+                    config.Projects.AddRange(shop.Projects);
+                    config.Legs[Leg] = shop.Legs["debug"];
+                    config.Toolchains.Clear();
+
+                    foreach (var (path, text) in AffectedProofTests.Files.Where(file => !file.Key.StartsWith("mutations/", StringComparison.Ordinal)))
+                    {
+                        temp.WriteFile(path, text + "\n");
+                    }
+
+                    // Ignored, as a repository ignores its builds; what the harness keeps for itself is added by its own set-up.
+                    System.IO.File.AppendAllText(temp.Combine(".gitignore"), "build/\nbin/\nobj/\n");
+                },
+                script: agents =>
+                {
+                    agents.Queue("planner", Completed(Plan(One("a", "src/a/**", tests: ["Shop.CartTests"]), One("b", Price, tests: ["Shop.PriceTests"]))));
+                    agents.Answer = step =>
+                    {
+                        if (step.AgentDefinition != "implementer" || step.Workspace.Worktree is not { } tree)
+                        {
+                            return null;
+                        }
+
+                        void Priced(string from, string to)
+                            => OrchestrationKit.Write(tree, Price, System.IO.File.ReadAllText(Path.Combine(tree, Price)).Replace(from, to, StringComparison.Ordinal));
+
+                        if (step.Prompt.StartsWith(Mend, StringComparison.Ordinal))
+                        {
+                            if (tree == bTree)
+                            {
+                                Priced("=> cents + 1;", "=> cents + 0;");
+                            }
+                        }
+                        else if (step.Prompt.Contains("src/a/**", StringComparison.Ordinal))
+                        {
+                            OrchestrationKit.Write(tree, "src/a/A.cs", "namespace Shop;\n\npublic static class A;\n");
+                        }
+                        else
+                        {
+                            bTree = tree;
+                            Priced(Its, "=> cents + 1;");
+                        }
+
+                        return null;
+                    };
+                });
+
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=both");
+            var said = $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)} | {real.StandardError}";
+
+            Assert.True(HarnessExit.Success == done.ExitCode, said);
+            Assert.Single(kit.Agents.Of("implementer"), step => step.Prompt.StartsWith(Mend, StringComparison.Ordinal));
+
+            var verify = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps.Where(step => step.Instance.StartsWith($"{B}.verify", StringComparison.Ordinal)).ToList();
+
+            Assert.True(verify.Count == 2, said);
+            Assert.Equal((nameof(FlowInstanceState.Failed), (int?)HarnessExit.CommandFailed, "mend"), (verify[0].State, verify[0].Exit, verify[0].HandledBy));
+            Assert.Equal(nameof(FlowInstanceState.Done), verify[1].State);
+
+            // Every test a price reaches, each named b's own; none the change reaches is left out, none beside them said.
+            const string Own = $"{BSaid}'s own: it passed without its changes, twice";
+            Assert.Equal(
+                [
+                    ("Shop.CartTests.ATotal_IsTheSum", "Shop.CartTests", FlowProofVerdicts.Own, B, false, Own),
+                    ("Shop.PriceTests.APrice_IsItsCents", "Shop.PriceTests", FlowProofVerdicts.Own, B, false, Own),
+                    ("Shop.ReportTests.ALine_SaysTheTotal", "Shop.ReportTests", FlowProofVerdicts.Own, B, false, Own),
+                ],
+                Told(verify[0]).OrderBy(test => test.Test, StringComparer.Ordinal));
+
+            var proof = ProofOf(kit, verify[0])!;
+
+            Assert.True(proof.Ended);
+            Assert.Equal([(null, string.Empty, string.Empty, 0, null), (B, string.Empty, Price, 0, (string?)null)], proof.Views.Select(Viewed));
+            Assert.All(Assert.Single(proof.Legs).Tests, test => Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, AgainOutcomes.Red, AgainOutcomes.Passed, AgainOutcomes.Passed) { InCopy = AgainOutcomes.Red }, test.Runs));
+
+            // The copy is the run's own, and it is where the second build was made.
+            Assert.Equal(kit.RunOf().Directory, Path.GetDirectoryName(Path.GetDirectoryName(proof.Views[0].Copy)));
+            Assert.Null(ProofOf(kit, Done(kit, "rounds#1.gate")));
         }
 
         /// <summary>
@@ -5435,9 +5665,7 @@ public sealed partial class ImplementationFlowTests
                 },
                 machine: steps => aChecks = steps.Hold("class-closure", run => run.Spelling.StartsWith($"{A}.", StringComparison.Ordinal)));
 
-            await EditWorkflowAsync(kit, lines => WithLineInstead(lines, "maxIterations: 2", "maxIterations: 1"));
-
-            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", $"affectedFrom={affectedFrom}");
+            var done = await AcceptedRedAsync(kit, await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", $"affectedFrom={affectedFrom}"));
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
             Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Status);
@@ -5468,7 +5696,7 @@ public sealed partial class ImplementationFlowTests
                 Told(gate));
             Assert.Equal(((string?)null, (string?)null, true), (atGate.Item, atGate.ItemSaid, atGate.Ended));
             Assert.Equal((FlowProofVerdicts.Red, (string?)null, GateWhy, true), (red.Verdict, red.Owner, red.Why, red.CombinedOnly));
-            Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, AgainOutcomes.Red, null, null), red.Runs);
+            Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, AgainOutcomes.Red, null, null) { InCopy = AgainOutcomes.Red }, red.Runs);
             Assert.Equal(
                 [
                     (A, ASaid, AffectedSources.Named, 0, (string?)AgainOutcomes.Passed, (string?)null, (string?)$"{A}.verify"),
@@ -5481,7 +5709,7 @@ public sealed partial class ImplementationFlowTests
                     new FlowProofCandidate(B, BSaid, FlowProofCandidateVerdicts.Needed, $"it passed without {BSaid}'s changes, twice", Known: true, AgainOutcomes.Passed, AgainOutcomes.Passed),
                 ],
                 red.Candidates);
-            Assert.Equal([(A, string.Empty, AWrites, 0, (string?)null), (B, string.Empty, BWrites, 0, (string?)null)], atGate.Views.Select(Viewed));
+            Assert.Equal([(null, string.Empty, string.Empty, 0, null), (A, string.Empty, AWrites, 0, (string?)null), (B, string.Empty, BWrites, 0, (string?)null)], atGate.Views.Select(Viewed));
         }
 
         /// <summary>
@@ -5647,7 +5875,7 @@ public sealed partial class ImplementationFlowTests
             => (reach.Item, reach.Name, reach.Source, reach.Path.Count, reach.Came, reach.Verdict, reach.By);
 
         /// <summary>A view as a test compares it: whose changes it took out, and whose with them, the paths it took them out of, how many it could not, and what it could not tell.</summary>
-        private static (string Without, string Also, string TakenOut, int Untaken, string? Untold) Viewed(FlowProofView view)
+        private static (string? Without, string Also, string TakenOut, int Untaken, string? Untold) Viewed(FlowProofView view)
             => (view.Without, string.Join(", ", view.Also), string.Join(", ", view.TakenOut), view.Untaken.Count, view.Untold);
 
         /// <summary>
@@ -9527,6 +9755,10 @@ public sealed partial class ImplementationFlowTests
                     stream.EmitAsync(new SessionStarted("scripted", ZaiModelOfItsTier(step), "hash", [], [], HandedConversation: false, Provider: "zai", SessionId: "session-one"));
                     stream.EmitAsync(new TurnStarted(1));
                     stream.EmitAsync(new AssistantMessage("Built the report's frame.", []));
+
+                    // It read a file none before it had, so the shipped answer, compact while: progress, goes on.
+                    stream.EmitAsync(new ToolCallStarted("view-1", AgentTools.ViewFile, AgentToolRunner.Harness));
+                    stream.EmitAsync(new ToolCallFinished("view-1", true, TimeSpan.Zero, """{"path":"src/orders.cs"}""", "1: orders"));
                     stream.EmitAsync(new RunFinished(AgentRunStatus.ContextExhausted));
                     stream.Dispose();
                     return Task.CompletedTask;

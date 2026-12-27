@@ -1234,6 +1234,10 @@ public sealed partial class CodebaseGraphQueries : IDisposable
     /// <summary>The files, by path, that write a reference named <paramref name="name"/>, bound or not: none of them read.</summary>
     internal IReadOnlyList<string> FilesNaming(string name) => _held.FilesNaming(name);
 
+    /// <summary>The files, by path, whose code no build compiles writes <paramref name="name"/> (<see cref="IGraphLookups.FilesLeavingOut"/>).</summary>
+    /// <param name="name">A declaration's simple name.</param>
+    internal IReadOnlyList<string> FilesLeavingOut(string name) => _held.FilesLeavingOut(name);
+
     /// <summary>Each file and line that writes a reference named <paramref name="name"/>, bound or not.</summary>
     internal IEnumerable<(string Path, int Line)> Writing(string name) => _held.References(name).Select(made => (made.Path, made.Line));
 
@@ -1576,6 +1580,7 @@ public sealed partial class CodebaseGraphQueries : IDisposable
         path = where;
         var callers = Counted(id, CallersOnly, HeldBy(id));
         var callees = Counted(id, CalleesOnly, []);
+        var (dynamic, dynamicAt) = UnboundIn(symbol.Kind, path, node.Start, node.End);
 
         return new GraphCard(
             id,
@@ -1592,10 +1597,12 @@ public sealed partial class CodebaseGraphQueries : IDisposable
             node.Digest is { } digest ? CodeGraphIds.HashOf(digest) : null,
             node.Summary,
             Generated(path),
-            Dynamic(path),
+            dynamic,
             callers,
             callees)
         {
+            DynamicAt = dynamicAt,
+
             // The one count a line would be read by as a use there is none of; a card that writes no count asks nothing.
             MayHaveCallers = callers == 0 && callees > 0 && _notBound.Value.MayHide(id, symbol.Kind, node.SubKind, path, node.Name),
         };
@@ -2754,13 +2761,73 @@ public sealed partial class CodebaseGraphQueries : IDisposable
     public bool Dynamic(string path) => _held.Said(path) is { Dynamic: true };
 
     /// <summary>
+    /// Whether a node of <paramref name="kind"/> on the lines <paramref name="start"/> to <paramref name="end"/> of the file at <paramref name="path"/> holds a place its implementation could not bind, and
+    /// where the first is and how many more it holds, each with why in what is said of the node asked about (<see cref="UnreadOf"/>): one in its lines, one before their end whose reading goes on past it (<see cref="ExtractDynamic.ReachesOn"/>), or one that is the whole file's, which names
+    /// no place. Of a file's own node, and of a declaration only generated code makes, which stands on no line of it, any the file holds. So a function beside the one that holds the place says nothing of it.
+    /// Work of two looks by line, however many places the file holds.
+    /// </summary>
+    internal (bool Holds, string? At) UnboundIn(string kind, string path, int start, int end)
+    {
+        if (!Dynamic(path))
+        {
+            return (false, null);
+        }
+
+        var marks = _unboundPlaces.GetOrAdd(path, of => UnboundPlaces.Of(MarksIn(of)));
+
+        if (marks.Whole)
+        {
+            return (true, null);
+        }
+
+        // Its marks are those of code of the file, each on a line of it.
+        if (kind is CodeNodeKinds.File or CodeNodeKinds.Generated)
+        {
+            (start, end) = (1, int.MaxValue);
+        }
+
+        var first = Walks.Bisect.First(marks.InOrder.Count, at => marks.InOrder[at].Line >= start);
+        var past = Walks.Bisect.First(marks.InOrder.Count, at => marks.InOrder[at].Line > end);
+        var before = marks.On is { } on && on.Line < start ? on : null;
+
+        return before is null && first == past ? (false, null)
+            : (true, Said(before ?? marks.InOrder[first], before is null ? past - first - 1 : past - first));
+
+        static string Said(ExtractDynamic mark, int more)
+            => string.Create(CultureInfo.InvariantCulture, $"{(mark.ReachesOn ? $"from line {mark.Line} on" : $"at line {mark.Line}")}{(more > 0 ? $" and {more} more" : string.Empty)}");
+    }
+
+    /// <summary>The places <see cref="UnboundIn"/> tells of, by path: each file's read once a view.</summary>
+    private readonly ConcurrentDictionary<string, UnboundPlaces> _unboundPlaces = new(StringComparer.Ordinal);
+
+    /// <summary>The places of a file its implementation could not bind.</summary>
+    /// <param name="Whole">Whether one is the whole file's.</param>
+    /// <param name="On">The first whose reading goes on past its line; null where none does.</param>
+    /// <param name="InOrder">Each on a line, by it.</param>
+    private sealed record UnboundPlaces(bool Whole, ExtractDynamic? On, IReadOnlyList<ExtractDynamic> InOrder)
+    {
+        public static UnboundPlaces Of(IReadOnlyList<ExtractDynamic> marks)
+        {
+            List<ExtractDynamic> inOrder = [.. Work.Each(marks).Where(mark => mark.IsUnbound && !CodeGraphResolverMarks.IsWholeFile(mark.Kind)).OrderBy(mark => mark.Line).ThenBy(mark => mark.Why, StringComparer.Ordinal)];
+            return new(marks.Any(mark => CodeGraphResolverMarks.IsWholeFile(mark.Kind)), inOrder.FirstOrDefault(mark => mark.ReachesOn), inOrder);
+        }
+    }
+
+    /// <summary>
     /// Each mark that some use of the node <paramref name="id"/>, a text that takes its name's place, may be told by nothing (<see cref="CodeGraphResolverMarks.UsesUntold"/>), with the file it stands
     /// in; none of any other node, for the mark is of the macro alone, whatever else holds its line.
     /// </summary>
     /// <param name="id">A node's id, the view's.</param>
     internal IReadOnlyList<(string Path, ExtractDynamic Mark)> UntoldUses(string id)
-        => [.. PartsOf(id).Where(part => part.Node.Textual)
-            .SelectMany(part => MarksIn(part.Path).Where(mark => mark.Kind == CodeGraphResolverMarks.UsesUntold && part.Node.Start <= mark.Line && mark.Line <= part.Node.End).Select(mark => (part.Path, mark)))];
+        => [.. PartsOf(id).Where(part => part.Node.Textual).SelectMany(part =>
+        {
+            var marked = _untoldUses.GetOrAdd(part.Path, path => [.. Work.Each(MarksIn(path)).Where(mark => mark.Kind == CodeGraphResolverMarks.UsesUntold).OrderBy(mark => mark.Line)]);
+            var first = Walks.Bisect.First(marked.Count, at => marked[at].Line >= part.Node.Start);
+            return Work.Each(marked.Skip(first).TakeWhile(mark => mark.Line <= part.Node.End)).Select(mark => (part.Path, mark));
+        })];
+
+    /// <summary>The marks <see cref="UntoldUses"/> tells of, by path, in the order of their lines: each file's read once a view, however many of its macros are asked of.</summary>
+    private readonly ConcurrentDictionary<string, IReadOnlyList<ExtractDynamic>> _untoldUses = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Whether the view holds the file at <paramref name="path"/> as one it parsed - the state the narrowing of a whole
@@ -2983,7 +3050,7 @@ public sealed partial class CodebaseGraphQueries : IDisposable
     /// <summary>
     /// What an answer about the node <paramref name="card"/> says the graph does not hold of it: of a file or a
     /// configuration key, what <see cref="Unread"/> says of its file; of any other node, what its language's resolver could
-    /// not bind of it (<see cref="CodeGraphResolverMarks"/>) - that no build binds its file, or that a build of it does not,
+    /// not bind of it (<see cref="CodeGraphResolverMarks"/>), and what its reader could not - a call on a value of no type told, a member by a computed name - that no build binds its file, or that a build of it does not,
     /// with why, then each place in
     /// its lines the compiler found in error or bound to a declaration the graph holds no node of, by line and with its
     /// resolver's words - its resolver's marks and the view's of a reference the link finds no node of the target of
@@ -3012,7 +3079,7 @@ public sealed partial class CodebaseGraphQueries : IDisposable
         return [
             .. marks.Where(mark => CodeGraphResolverMarks.IsWholeFile(mark.Kind))
                 .Select(mark => $"{ReportText.Printable(card.Path)} {CodeGraphResolverMarks.Said(mark.Kind)}: {ReportText.Printable(mark.Why)}"),
-            .. marks.Where(mark => CodeGraphResolverMarks.IsOne(mark.Kind) && !CodeGraphResolverMarks.IsWholeFile(mark.Kind) && card.Start <= mark.Line && mark.Line <= card.End)
+            .. marks.Where(mark => mark.IsUnbound && !CodeGraphResolverMarks.IsWholeFile(mark.Kind) && (card.Start <= mark.Line || mark.ReachesOn) && mark.Line <= card.End)
                 .Concat(UntoldUses(card.Id).Where(use => use.Path == card.Path).Select(use => use.Mark))
                 .OrderBy(mark => mark.Line)
                 .ThenBy(mark => mark.Why, StringComparer.Ordinal)

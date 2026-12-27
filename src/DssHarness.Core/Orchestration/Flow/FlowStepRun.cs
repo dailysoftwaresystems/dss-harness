@@ -363,6 +363,9 @@ public sealed record FlowStepRun(
     /// </summary>
     public required FlowRunHeld Held { get => field.Now(); init; }
 
+    /// <summary>Whether the attempt began to write, as its runner says it (<see cref="IFlowStepTypeRunner.TellsItsWrite"/>).</summary>
+    public FlowStepWrite Write { get; init; } = new();
+
     /// <summary>Whether the attempt holds the main tree whole, to write into config.json (<see cref="FlowStepResult.ThenWrites"/>).</summary>
     public bool WritesConfig { get; init; }
 
@@ -472,7 +475,7 @@ public sealed record FlowStepRun(
     /// it answers clean or gives an output it gave before, saying it cannot put right what is left, and never a failure of
     /// the step (<see cref="Agents.AgentOutput.Corrections"/>). Null where no check judges the answer.
     /// </summary>
-    public Func<JsonNode, Task<IReadOnlyList<string>>>? AnswerCorrections { get; init; }
+    public Func<Agents.AgentOutputJudged, Task<IReadOnlyList<string>>>? AnswerCorrections { get; init; }
 
     /// <summary>
     /// A test step's that runs the run's work items together (<c>filterFrom: items</c>): what they kept, read together leg by
@@ -579,10 +582,11 @@ public sealed record FlowAnswerCheck(FlowStepRun Run, IReadOnlyList<FlowAnswerRe
     /// <summary>
     /// What the check reads where the answer's output is <paramref name="output"/>: its run's read, and each key the answer
     /// fills, as the check's own start will read it (<see cref="FlowAnswerRead.Of"/>). Null where the answer does not decide
-    /// one of them: the check is then left to its own moment, never judged on a part of what it will read.
+    /// one of them, or a member that does not read has a part in one: the check is then left to its own moment, never judged on a part of what it will read.
     /// </summary>
     /// <param name="output">The answer's output, as its schema held it.</param>
-    public IReadOnlyDictionary<string, FlowValue>? ReadOf(JsonNode output)
+    /// <param name="unread">The members of it that do not read; null for none.</param>
+    public IReadOnlyDictionary<string, FlowValue>? ReadOf(JsonNode output, IReadOnlySet<string>? unread = null)
     {
         ArgumentNullException.ThrowIfNull(output);
 
@@ -590,7 +594,7 @@ public sealed record FlowAnswerCheck(FlowStepRun Run, IReadOnlyList<FlowAnswerRe
 
         foreach (var key in Answered)
         {
-            if (key.Of(output) is not { } value)
+            if (key.Of(output, unread ?? new HashSet<string>()) is not { } value)
             {
                 return null;
             }
@@ -606,9 +610,10 @@ public sealed record FlowAnswerCheck(FlowStepRun Run, IReadOnlyList<FlowAnswerRe
 /// <param name="Key">The key, as the check's runner reads it.</param>
 /// <param name="Of">
 /// What the key reads where the answer's output is the one given: its own expression, evaluated as the check's start
-/// evaluates it, over the output. Null where it reads anything the answer does not decide, or cannot be read.
+/// evaluates it, over the output, and the members of that which do not read. Null where it reads anything the answer does not decide, one of those members or the output whole beside
+/// one, or cannot be read.
 /// </param>
-public sealed record FlowAnswerRead(string Key, Func<JsonNode, FlowValue?> Of);
+public sealed record FlowAnswerRead(string Key, Func<JsonNode, IReadOnlySet<string>, FlowValue?> Of);
 
 /// <summary>
 /// The one who runs a step: the code a step type calls - a machine step's service, a reason step's client runner - asked
@@ -1006,6 +1011,12 @@ public sealed record FlowStepResult
     public FlowAffectedTests? Affected { get; init; }
 
     /// <summary>
+    /// Of a test step that ran what the run's work items kept (<c>filterFrom: items</c>), the units a check named that its legs ran, by the name, and of those the name alone chose whether
+    /// one came out red (<see cref="FlowNamedRan.Of"/>): kept with each item a check named it for (<see cref="FlowAffectedTests.NamedRan"/>). Null for every other result.
+    /// </summary>
+    public IReadOnlyDictionary<string, bool?>? NamedRan { get; init; }
+
+    /// <summary>
     /// What a test step's red legs were proved of - who broke each red test (<see cref="RedProof"/>) - read by the one owner
     /// of a step's ending from its legs, and by nothing else for it: a leg whose every red test is red without the work
     /// item's own changes too (<see cref="FlowProof.HeldOnly"/>) does not fail the step. <see langword="null"/> where no
@@ -1057,6 +1068,9 @@ public sealed record FlowStepResult
 
     /// <summary>What the limit's question says was spent against it, where the runner reports one.</summary>
     public string? LimitDetail { get; init; }
+
+    /// <summary>What the step's agent left as its conversation came near what its model's context holds, for whoever goes on with its work; null where it reached no such limit, or left nothing.</summary>
+    public string? LimitHandoff { get; init; }
 
     /// <summary>
     /// A wait for checks found none (<c>none</c>), found them still running (<c>pending</c>) or found one that ended
@@ -1462,6 +1476,12 @@ public sealed record FlowAdvisorCall(
     /// <summary>The person's idea the advisor weighs; null where it is asked for the question's recommendation.</summary>
     public FlowIdeaAsked? Idea { get; init; }
 
+    /// <summary>
+    /// Told what the advisor waits for before it can go on, as the wait begins and as it turns, and null as it ends, from the asking's own thread: said in the question until it is
+    /// recommended. Null where nothing says it.
+    /// </summary>
+    public Action<string?>? Waits { get; init; }
+
     /// <summary>The questions an agent or a step's output wrote into this one, which a person's idea answers; empty for the engine's own.</summary>
     public IReadOnlyList<Agents.AgentQuestion> AgentQuestions { get; init; } = [];
 
@@ -1536,6 +1556,12 @@ public sealed record FlowAdvice(
 {
     /// <summary>What the advisor says of the person's idea it weighed; null where it weighed none, or gave no answer.</summary>
     public FlowIdeaWeighed? Idea { get; init; }
+
+    /// <summary>The tests it ran, by the harness's own records of them (<see cref="AdvisorTests.Ran"/>): empty where it ran none, and null where it could run none.</summary>
+    public IReadOnlyList<FlowAdviceTest>? Tests { get; init; }
+
+    /// <summary>What is to be known of what it read: that it read no file of the repository and why, or that the main checkout it read changed meanwhile; null where there is nothing.</summary>
+    public string? Reading { get; init; }
 
     /// <summary>
     /// Why no advice was obtained where the asking was ended before its advisor answered - a person answered, or the run
@@ -1927,4 +1953,20 @@ public sealed record FlowIssueToFile(string Issue, string Title, string Problem,
     /// <param name="closed">Whether that one is closed.</param>
     public Agents.AgentIssueFields Added(bool closed)
         => Filed with { Title = null, Priority = null, OpenAgain = closed ? "it was found again, and what was built of it is a workaround, which leaves the rest open" : null };
+}
+
+/// <summary>
+/// Whether one attempt of a step began to write what it was asked to: a push once its git runs, a fold once its verb
+/// applies. Until then a machine that did not answer it cost nothing, and the step is run again; from then on what the
+/// step's runner says of its end stands (<see cref="FlowStepRunners"/>).
+/// </summary>
+public sealed class FlowStepWrite
+{
+    private volatile bool _begun;
+
+    /// <summary>Whether it began.</summary>
+    public bool Begun => _begun;
+
+    /// <summary>The write begins: said right before anything is written, or as the program that writes runs.</summary>
+    public void Begins() => _begun = true;
 }

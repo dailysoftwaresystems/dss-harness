@@ -332,13 +332,13 @@ public sealed class OwnedRecordTests
                     found = kept.Found(store!, run);
                     answered.Set();
                 });
-                atOnce = answered.Wait(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken);
+                atOnce = answered.Wait(TestBound.Hang.Span, TestContext.Current.CancellationToken);
             });
         store = Store(files);
 
         kept.Write(store, run, first);
 
-        Assert.True(reader!.Join(TimeSpan.FromMinutes(1)), "the read never ended");
+        Assert.True(reader!.Join(TestBound.Hang.Span), "the read never ended");
         Assert.True(atOnce, "the read waited for the make");
         // The make's put had not been made when the read was: the run held no record of it yet.
         Assert.Null(found);

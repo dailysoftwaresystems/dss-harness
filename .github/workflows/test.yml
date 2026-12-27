@@ -95,15 +95,13 @@ jobs:
           ls -l "$RUNNER_TEMP/test-build"
 
       - name: Hand on the build
-        # Packed already, so it is compressed no further. Overwrite, so "Re-run all jobs" replaces the build an earlier
-        # attempt of this run uploaded.
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # Packed already, so it is compressed no further. "Re-run all jobs" replaces the build an earlier attempt of this run
+        # handed on.
+        uses: ./.github/actions/hand-on-artifact
         with:
           name: test-build-${{ matrix.os }}
           path: ${{ runner.temp }}/test-build
           compression-level: 0
-          if-no-files-found: error
-          overwrite: true
 
   deal:
     # The run's one deal: every runner's shards, from one file of times a runner, before any shard
@@ -359,13 +357,11 @@ jobs:
           echo "matrix={\"include\":[$matrix]}" >> "$GITHUB_OUTPUT"
 
       - name: Hand on the deal
-        # Overwrite, so "Re-run all jobs" replaces the deal an earlier attempt of this run uploaded.
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        # "Re-run all jobs" replaces the deal an earlier attempt of this run handed on.
+        uses: ./.github/actions/hand-on-artifact
         with:
           name: test-deal
           path: ${{ runner.temp }}/test-deal
-          if-no-files-found: error
-          overwrite: true
 
   test:
     name: test (${{ matrix.os }}, ${{ matrix.shard }}/${{ matrix.shards }})
@@ -453,9 +449,9 @@ jobs:
       - name: Test runners
         # The end-to-end tests of shards really run every runner whose tests the harness splits, and on this one runner a
         # test that lacks its own fails (see the variable the Test step sets) rather than being skipped green on them all.
-        # The image carries Node.js, npm and PHP, and a PHPUnit too old to be split; Dart comes with Flutter, which
+        # The image carries Node.js, npm, PHP and Composer, and a PHPUnit too old to be split; Dart comes with Flutter, which
         # readies itself the first time it runs, here rather than within a test. What is not Ubuntu's own is held to the
-        # checksum its publisher gives. The tests fetch the packages of the projects they run over.
+        # checksum its publisher gives. The tests fetch the packages of the projects they run over, but Pest's (the step after this one).
         if: matrix.os == 'ubuntu-latest'
         shell: bash
         env:
@@ -463,6 +459,10 @@ jobs:
           PHPUNIT_SHA256: 260c6fb64aa6172a42f3b72e382441b8d80ed19d2e976bb7da0bed92c9deaaf0
           FLUTTER: flutter_linux_3.47.2-stable.tar.xz
           FLUTTER_SHA256: 447878859d01ca9bfdb99a85f245af07ed8a15fedcd9d189c4749e8e92d1f185
+          DOCTEST: "2.5.3"
+          DOCTEST_SHA256: cfd518a3ef90f67e1f3ba514df23fb3627437de1a2feeba78cf5062a40021421
+          BOOST: "1.92.0"
+          BOOST_SHA256: ea7b982002cc9dfbe59b0b217b206f470dc75f3de0bb2973d844118934d82411
           PYTHON: ${{ steps.python.outputs.python-path }}
         run: |
           set -eo pipefail
@@ -483,6 +483,19 @@ jobs:
           rm "$runners/$FLUTTER"
           "$runners/flutter/bin/flutter" --version
 
+          # doctest and Boost.Test are headers alone: each in a directory of its own, which the suite's CMake projects read of
+          # the variables set below.
+          mkdir -p "$runners/headers/doctest"
+          curl --fail --silent --show-error --location --output "$runners/headers/doctest/doctest.h" \
+            "https://raw.githubusercontent.com/doctest/doctest/v$DOCTEST/doctest/doctest.h"
+          echo "$DOCTEST_SHA256  $runners/headers/doctest/doctest.h" | sha256sum --check
+
+          curl --fail --silent --show-error --location --output "$runners/boost.tar.xz" \
+            "https://github.com/boostorg/boost/releases/download/boost-$BOOST/boost-$BOOST-b2-nodocs.tar.xz"
+          echo "$BOOST_SHA256  $runners/boost.tar.xz" | sha256sum --check
+          tar -xf "$runners/boost.tar.xz" -C "$runners/headers" --strip-components 1 "boost-$BOOST/boost"
+          rm "$runners/boost.tar.xz"
+
           # mypy and pytest in an environment of their own, each package held to its checksum by the file that names it.
           "$PYTHON" -m venv "$runners/python"
           "$runners/python/bin/python" -m pip install --require-hashes --only-binary :all: --no-deps --requirement .github/test-runners/python.txt
@@ -490,8 +503,25 @@ jobs:
           "$runners/python/bin/python" -m pytest --version
 
           echo "DSSHARNESS_TESTS_PYTHON=$runners/python/bin/python" >> "$GITHUB_ENV"
+          echo "DSSHARNESS_TESTS_DOCTEST=$runners/headers" >> "$GITHUB_ENV"
+          echo "DSSHARNESS_TESTS_BOOST=$runners/headers" >> "$GITHUB_ENV"
           echo "$runners/bin" >> "$GITHUB_PATH"
           echo "$runners/flutter/bin" >> "$GITHUB_PATH"
+
+      - name: Pest's packages
+        # Composer fetches each as GitHub's archive of the commit the lock of the test's project names, through an API that
+        # answers a request with no token only so often an hour for an address many runners share. So they are fetched here,
+        # by the job's own token, which no test is given, into the cache the test then installs them from with no network.
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        env:
+          COMPOSER_AUTH: '{ "github-oauth": { "github.com": "${{ github.token }}" } }'
+        run: |
+          set -eo pipefail
+          mkdir "$RUNNER_TEMP/pest"
+          cp tests/*/fixtures/shards/pest/composer.json tests/*/fixtures/shards/pest/composer.lock "$RUNNER_TEMP/pest"
+          composer install --working-dir "$RUNNER_TEMP/pest" --no-scripts --no-plugins --no-interaction --no-progress
+          rm -r "$RUNNER_TEMP/pest"
 
       - name: Packages of npm
         # pyright and Vue with its tools on Linux, and TypeScript's two compilers on Linux and on Windows, where they name a file
@@ -632,15 +662,14 @@ jobs:
 
       - name: Hand on the report
         # What each class of this shard took, for the times job, named by its runner and shard. A shard
-        # that wrote no report hands on none. Overwrite, so a shard run again replaces the report its
-        # earlier attempt handed on.
+        # that wrote no report hands on none. A shard run again replaces the report its earlier attempt
+        # handed on.
         if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/hand-on-artifact
         with:
           name: test-report-${{ matrix.os }}-${{ matrix.shard }}
           path: ${{ runner.temp }}/test-report/${{ matrix.os }}-${{ matrix.shard }}.xml
           if-no-files-found: ignore
-          overwrite: true
 
   times:
     # What each class took, and each method of one heavy enough to be cut, kept for the next run's deal once the shards have run, failed or not: one
@@ -757,12 +786,10 @@ jobs:
 
       - name: Hand on the times
         # The same files, for whoever makes the repository's own anew from them: see docs/releasing.md.
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        uses: ./.github/actions/hand-on-artifact
         with:
           name: test-times
           path: ${{ runner.temp }}/test-times
-          if-no-files-found: error
-          overwrite: true
 
       - name: Save test times
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0

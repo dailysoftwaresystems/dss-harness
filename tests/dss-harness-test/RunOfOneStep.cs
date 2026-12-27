@@ -18,7 +18,7 @@ internal static class RunOfOneStep
         var clock = new JumpingClock();
         var coordinator = TestAdvice.Coordinator(definition, new Told(runner, begins), new Facts(), clock, runName: run, place: new FlowRunPlace(repository, run, null, definition, branch));
 
-        _ = await coordinator.RunAsync(TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromMinutes(2), TestContext.Current.CancellationToken);
+        _ = await coordinator.RunAsync(TestContext.Current.CancellationToken).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
         return (coordinator.Instances[definition.Steps[0].Name], [.. clock.Waits.Select(wait => (int)wait.TotalSeconds)]);
     }

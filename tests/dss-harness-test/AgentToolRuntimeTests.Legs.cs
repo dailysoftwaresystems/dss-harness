@@ -114,11 +114,7 @@ public sealed partial class AgentToolRuntimeTests
             {
                 using var part = CallProgress.Current!.Begin(new WorkUnderWay("build", "win-s3cr3t-value", "step", 12, 400));
 
-                while (seen is null)
-                {
-                    seen = CallProgressFile.Read(_harness.FileSystem, _step, "call_1");
-                    await Task.Delay(5, token);
-                }
+                seen = await TestWaits.FoundAsync(() => CallProgressFile.Read(_harness.FileSystem, _step, "call_1"), token);
 
                 return new AgentLegRun(new JsonObject { ["passed"] = true }, Refusal: null);
             },

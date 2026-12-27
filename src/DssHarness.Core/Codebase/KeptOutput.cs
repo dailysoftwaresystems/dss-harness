@@ -157,7 +157,7 @@ internal sealed record OwnedOutput(
 /// holds - and shares every other with it; so what it answers is changed in steps of what changed, never made by a walk or
 /// a sort of the whole, and two outputs made from one share all neither changed.
 /// </summary>
-internal sealed partial class KeptOutput
+internal sealed partial class KeptOutput : ILinkSets
 {
     /// <summary>
     /// The one order of a link's edges: by the id each leaves, then the id it reaches, its kind and its line - the ids and
@@ -225,16 +225,7 @@ internal sealed partial class KeptOutput
     {
         var owned = new Dictionary<OutputOwner, OwnedOutput>();
         var given = new Dictionary<(string From, string To, string Kind, int Line), int[]>();
-        var external = new Dictionary<string, int>(StringComparer.Ordinal);
-        var signsGiven = new Dictionary<(string Id, string Sign), int>();
-        var signs = new Dictionary<string, List<string>>(StringComparer.Ordinal);
-        var setsHeld = new Dictionary<string, int>(StringComparer.Ordinal);
-        var sets = new Dictionary<string, CodeCandidateSet>(StringComparer.Ordinal);
-        var filesHeld = new Dictionary<string, int>(StringComparer.Ordinal);
-        var files = new Dictionary<string, CodeFileSet>(StringComparer.Ordinal);
-        var generatedHeld = new Dictionary<string, int>(StringComparer.Ordinal);
-
-        void Give(CodeEdge edge)
+        var gathered = new OutputGathered(edge =>
         {
             Work.Step();
 
@@ -246,55 +237,12 @@ internal sealed partial class KeptOutput
             }
 
             counts[CodeConfidences.Rank(edge.Confidence)]++;
-        }
+        });
 
         foreach (var (owner, part) in parts)
         {
             owned.Add(owner, part);
-
-            foreach (var edge in part.Edges)
-            {
-                Give(edge);
-            }
-
-            foreach (var id in Work.Each(part.External))
-            {
-                external[id] = external.GetValueOrDefault(id) + 1;
-            }
-
-            foreach (var (id, sign) in Work.Each(part.Signs))
-            {
-                if ((signsGiven[(id, sign)] = signsGiven.GetValueOrDefault((id, sign)) + 1) == 1)
-                {
-                    (signs.TryGetValue(id, out var of) ? of : signs[id] = []).Add(sign);
-                }
-            }
-
-            foreach (var set in Work.Each(part.Sets))
-            {
-                if ((setsHeld[set.Id] = setsHeld.GetValueOrDefault(set.Id) + 1) == 1)
-                {
-                    sets[set.Id] = set;
-
-                    foreach (var edge in MemberEdges(set))
-                    {
-                        Give(edge);
-                    }
-                }
-            }
-
-            foreach (var set in Work.Each(part.Files))
-            {
-                if ((filesHeld[set.Id] = filesHeld.GetValueOrDefault(set.Id) + 1) == 1)
-                {
-                    files[set.Id] = set;
-                }
-            }
-
-            foreach (var id in Work.Each(part.Generated))
-            {
-                generatedHeld[id] = generatedHeld.GetValueOrDefault(id) + 1;
-            }
+            gathered.Take(part);
         }
 
         var edges = ImmutableSortedSet.CreateRange(EdgeOrder, given.Select(pair => new CodeEdge(pair.Key.From, pair.Key.To, pair.Key.Kind, pair.Key.Line, Surest(pair.Value)!)));
@@ -303,20 +251,20 @@ internal sealed partial class KeptOutput
             KeptTable<OutputOwner, OwnedOutput>.Whole(owned),
             KeptTable<(string From, string To, string Kind, int Line), ImmutableArray<int>>.Whole(given.ToDictionary(pair => pair.Key, pair => ImmutableArray.Create(pair.Value))),
             edges,
-            external.ToImmutableSortedDictionary(StringComparer.Ordinal),
-            KeptCounts<(string Id, string Sign)>.Counted(signsGiven),
-            signs.ToImmutableSortedDictionary(pair => pair.Key, IReadOnlyList<string> (pair) => ImmutableSortedSet.CreateRange(StringComparer.Ordinal, pair.Value), StringComparer.Ordinal),
-            KeptCounts<string>.Counted(setsHeld, StringComparer.Ordinal),
-            sets.ToImmutableSortedDictionary(StringComparer.Ordinal),
+            gathered.External.ToImmutableSortedDictionary(StringComparer.Ordinal),
+            KeptCounts<(string Id, string Sign)>.Counted(gathered.SignsGiven),
+            gathered.Signs(),
+            KeptCounts<string>.Counted(gathered.SetsHeld, StringComparer.Ordinal),
+            gathered.Sets.ToImmutableSortedDictionary(StringComparer.Ordinal),
             ByNode(edges, edge => edge.From),
             ByNode(edges, edge => edge.To),
-            KeptCounts<string>.Counted(filesHeld, StringComparer.Ordinal),
-            files.ToImmutableSortedDictionary(StringComparer.Ordinal))
+            KeptCounts<string>.Counted(gathered.FilesHeld, StringComparer.Ordinal),
+            gathered.Files.ToImmutableSortedDictionary(StringComparer.Ordinal))
         {
             Kinds = KeptCounts.Of(edges.Select(edge => edge.Kind)),
-            Schemes = KeptCounts.Of(sets.Keys.Concat(files.Keys).Concat(generatedHeld.Keys).Select(CodeGraphIds.Scheme)),
-            GeneratedHeld = KeptCounts<string>.Counted(generatedHeld, StringComparer.Ordinal),
-            Generated = ImmutableSortedSet.CreateRange(StringComparer.Ordinal, generatedHeld.Keys),
+            Schemes = gathered.Schemes(),
+            GeneratedHeld = KeptCounts<string>.Counted(gathered.GeneratedHeld, StringComparer.Ordinal),
+            Generated = ImmutableSortedSet.CreateRange(StringComparer.Ordinal, gathered.GeneratedHeld.Keys),
         };
     }
 
@@ -419,6 +367,12 @@ internal sealed partial class KeptOutput
     /// <summary>Each set of files an owner holds (<see cref="OwnedOutput.Files"/>), by its id, in ordinal order.</summary>
     public ImmutableSortedDictionary<string, CodeFileSet> Files { get; }
 
+    IReadOnlyDictionary<string, CodeCandidateSet> ILinkSets.Sets => Sets;
+
+    IReadOnlyDictionary<string, CodeFileSet> ILinkSets.Files => Files;
+
+    IReadOnlySet<string> ILinkSets.Generated => Generated;
+
     /// <summary>How many of <see cref="Edges"/> are of each kind, by kind in ordinal order: changed as an edge comes or goes, never counted of every edge.</summary>
     public required ImmutableSortedDictionary<string, int> Kinds { get; init; }
 
@@ -461,7 +415,7 @@ internal sealed partial class KeptOutput
         };
 
     /// <summary>The changes of an output under way: each owner's part replaced in steps of what it held and holds.</summary>
-    internal sealed class Builder
+    internal sealed class Builder : ILinkOutput
     {
         private readonly KeptTable<OutputOwner, OwnedOutput>.Builder _owned;
         private readonly KeptTable<(string From, string To, string Kind, int Line), ImmutableArray<int>>.Builder _given;

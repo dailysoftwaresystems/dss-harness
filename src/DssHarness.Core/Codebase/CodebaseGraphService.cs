@@ -3117,7 +3117,7 @@ public sealed class CodebaseGraphService(
                 var relinked = new EntryMap(manifest.Files, _graph.Dropped, linked: CodeGraphLinkedFiles.Of(manifest.Files));
                 linked = await LinkAsync(
                     relinked,
-                    linked?.Linked is not null ? new Tree(BaseView, _tree, files, null, linked.Files, linked.Linked, digest) { Generated = linked.Generated } : from,
+                    linked is { Moving: null } ? new Tree(BaseView, _tree, files, null, linked.Files, linked.Linked, digest) { Generated = linked.Generated } : from,
                     failed,
                     preparation).ConfigureAwait(false);
 
@@ -3171,7 +3171,11 @@ public sealed class CodebaseGraphService(
             if (linked is not null)
             {
                 var moving = linked.Moving is { } change ? change with { Moved = [.. change.Moved.Union(Differing(linked.From!.Entries, entries, files), StringComparer.Ordinal)] } : null;
-                tree = !Tree.Untold(linked.Generated) ? _service.WriteLookups(_run, tree, moving, _shape.KeyNaming, _cancellationToken) : moving is not null ? _service.Layered(_run, tree, moving, _shape.KeyNaming) : tree;
+                tree = !Tree.Untold(linked.Generated) ? _service.WriteLookups(_run, tree, moving, _shape.KeyNaming, _cancellationToken)
+                    : moving is not null ? _service.Layered(_run, tree, moving, _shape.KeyNaming)
+                    : tree.Linked is null ? _service.LinkedWhole(tree, _shape.KeyNaming)
+                    : tree;
+                _found ??= tree.Linked?.References ?? tree.Lookups!.Made.References;
             }
 
             _graph.Base = tree;
@@ -4054,7 +4058,8 @@ public sealed class CodebaseGraphService(
         /// <summary>
         /// The name of every path whose entry differs between <paramref name="from"/>, the commit the tree's last sync
         /// recorded, and <paramref name="to"/>, the one its HEAD names now; null where git cannot say: either names none, or
-        /// the first is no longer held - let go by a clone, or amended and pruned.
+        /// the first is no longer held - let go by a clone, or amended and pruned. Whether it is held is asked only of a git
+        /// that failed to compare them: one that compared them held both.
         /// </summary>
         private async Task<IReadOnlyList<GitName>?> CommittedBetweenAsync(string? from, string? to)
         {
@@ -4063,18 +4068,31 @@ public sealed class CodebaseGraphService(
                 return null;
             }
 
+            var git = _service._gitClient;
+            Exception uncompared;
+
             try
             {
-                var git = _service._gitClient;
-
-                return await git.ResolveCommitAsync(_tree, from, _cancellationToken).ConfigureAwait(false) is null
-                    ? null
-                    : await git.ListNamesChangedBetweenAsync(_tree, from, to, _cancellationToken).ConfigureAwait(false);
+                return await git.ListNamesChangedBetweenAsync(_tree, from, to, _cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (KnownCauses.Answerable(ex) || ex is ProgramStartException)
             {
-                throw Unlisted(ex);
+                uncompared = ex;
             }
+
+            try
+            {
+                if (await git.ResolveCommitAsync(_tree, from, _cancellationToken).ConfigureAwait(false) is null)
+                {
+                    return null;
+                }
+            }
+            catch (Exception ex) when (KnownCauses.Answerable(ex) || ex is ProgramStartException)
+            {
+                // A git that cannot say this either is said by what it was first asked.
+            }
+
+            throw Unlisted(uncompared);
         }
 
         /// <summary>The blob git gives each of <paramref name="paths"/>' working files; null for each that was gone when git looked.</summary>
@@ -4818,7 +4836,7 @@ public sealed class CodebaseGraphService(
             var root = _service.RootOf(_tree);
             var settled = ReferenceEquals(Settled(settings), settings) ? settings : null;
 
-            if (from is { Linked: null })
+            if (from is { Linked: null, Lookups: not null })
             {
                 if (_service.MovingFrom(_run, from, files, path => files.GetValueOrDefault(path), files.Changed, root, _shape.KeyNaming, _cancellationToken) is { } moving)
                 {
@@ -4828,6 +4846,14 @@ public sealed class CodebaseGraphService(
 
                 from = null;
                 follows = false;
+            }
+
+            // The base's is made as its lookups are written (WriteLookups), once the manifest they are of stands: none of it is held for a link made from it in this process.
+            if (_view == BaseView && from?.Linked is null)
+            {
+                // Told as it is made: what a link let go of before it found is not this one's.
+                _found = null;
+                return new(files.ToImmutable(), null, null, from, settled, generated);
             }
 
             var linked = follows && from!.Linked is { Memory: not null } previous
@@ -4924,8 +4950,8 @@ public sealed class CodebaseGraphService(
 
         /// <summary>What a sync's link made (<see cref="LinkAsync"/>).</summary>
         /// <param name="Files">Each file as it was linked.</param>
-        /// <param name="Linked">The link, where every file was linked, or one this process holds was made again; null where a change of a tree's lookups was.</param>
-        /// <param name="Moving">What the change moved of those lookups; null where there is a link.</param>
+        /// <param name="Linked">The link, where every file was linked, or one this process holds was made again; null where a change of a tree's lookups was, and of the base where it is linked as its lookups are written.</param>
+        /// <param name="Moving">What the change moved of those lookups; null where none did.</param>
         /// <param name="From">The tree it follows; null where it follows none.</param>
         /// <param name="Settings">The settings its files' configurations give, where each was read with them.</param>
         /// <param name="Generated">What each resolver's telling of the generators answered.</param>
@@ -4964,6 +4990,12 @@ public sealed class CodebaseGraphService(
                 Func<string, FileExtract?> held = path => files.TryGetValue(path, out var file) ? file.Extract : null;
                 var why = failed?.GetValueOrDefault(resolver.Language);
 
+                // The name of each extract kept as the resolver was done with its file, while it bound the others.
+                var taken = new ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+
+                // Listed before the threads that bind ask it.
+                _ = Marked;
+
                 if (why is not null)
                 {
                     await owedAsync().ConfigureAwait(false);
@@ -4973,7 +5005,7 @@ public sealed class CodebaseGraphService(
 
                 var binding = why is not null
                     ? CodeGraphResolvers.Failing(resolver, tree, held, why)
-                    : await _service._resolvers.BindAsync(resolver, tree, held, preparation, _cancellationToken).UnwoundAsync().ConfigureAwait(false);
+                    : await _service._resolvers.BindAsync(resolver, tree, held, preparation, _cancellationToken, Taken).UnwoundAsync().ConfigureAwait(false);
 
                 if (binding.Failed is not null)
                 {
@@ -4996,7 +5028,7 @@ public sealed class CodebaseGraphService(
                 }
 
                 // Each file bound to another thing than it was, with the name its extract is kept by now: written all together, then taken by the entries.
-                var bound = new List<(string Path, CodeGraphFileEntry Entry, FileExtract Extract)>(binding.Files.Count);
+                var bound = new List<(string Path, CodeGraphFileEntry Entry, FileExtract? Extract)>(binding.Files.Count);
                 var written = new List<(string Name, CodeGraphStoredExtract Stored)>();
 
                 foreach (var (path, file) in binding.Files)
@@ -5012,17 +5044,21 @@ public sealed class CodebaseGraphService(
                     }
 
                     // A file a resolver binds is of a language it binds, each of which an implementation reads: the service refuses a resolver of one none does (Readable).
-                    var extractor = _service._extractors.Find(entry.Language!)!;
-                    var tag = CodeGraphReadings.WithBound(entry.Settings, file.Tag, extractor.Takes.Count > 0);
-                    var name = CodeGraphIds.ExtractName(entry.Blob!, path, extractor.Language, extractor.Version, tag);
+                    var (name, tag) = NameOf(path, entry, file);
 
                     if (name != entry.Extract)
                     {
-                        written.Add((name, new CodeGraphStoredExtract(CodeGraphManifest.CurrentSchema, extractor.Language, extractor.Version, entry.Blob!, path, entry.Lines ?? 1, file.Extract) { Settings = tag }));
+                        if (file.Kept?.Name != name)
+                        {
+                            written.Add((name, StoredOf(path, entry, file, tag)));
+                        }
+
                         entry = entry with { Extract = name, Settings = tag };
                     }
 
-                    bound.Add((path, entry, file.Extract));
+                    // One kept as it was bound is read back where it is asked, never held from here.
+                    bound.Add((path, entry, file.Kept is null ? file.Extract : null));
+                    file.Kept?.LetGo();
                 }
 
                 Keep(written);
@@ -5036,7 +5072,22 @@ public sealed class CodebaseGraphService(
                     if (entries[path].Extract != entry.Extract)
                     {
                         entries[path] = entry;
-                        _read[path] = extract;
+
+                        if (extract is null)
+                        {
+                            _read.TryRemove(path, out _);
+                        }
+                        else
+                        {
+                            _read[path] = extract;
+                        }
+                    }
+
+                    if (extract is null)
+                    {
+                        files[path] = Linked(path, entry, _graph.Extracts);
+                        _owed.TryRemove(path, out _);
+                        continue;
                     }
 
                     // The very extract it holds handed back keeps the very file, so nothing it is linked by moves: never one left to the resolver.
@@ -5047,6 +5098,17 @@ public sealed class CodebaseGraphService(
 
                     // Its extract is at hand from here on: a link made again in this sync, over another process's manifest, tells it as it stands.
                     _owed.TryRemove(path, out _);
+                }
+
+                // One kept that no entry came to name - its resolver failed after, or answered the file otherwise - is dropped.
+                foreach (var (path, name) in taken)
+                {
+                    Work.Step();
+
+                    if (entries.GetValueOrDefault(path)?.Extract != name)
+                    {
+                        _graph.Dropped(path, name);
+                    }
                 }
 
                 // Each project whose own code it bound: the extract its implementation read, with what that code reaches, named by
@@ -5077,9 +5139,43 @@ public sealed class CodebaseGraphService(
                         files[path] = Linked(path, entry, _graph.Extracts, project.Extract);
                     }
                 }
+
+                // Keeps the extract of a file the resolver is done with by the name its entry comes to give it.
+                CodeGraphBoundFile Taken(string path, CodeGraphBoundFile file)
+                {
+                    if (tree.Entries[path] is not { Extract: not null } entry)
+                    {
+                        return file;
+                    }
+
+                    var (name, tag) = NameOf(path, entry, file);
+
+                    if (name != entry.Extract)
+                    {
+                        taken[path] = name;
+                        Keep(name, StoredOf(path, entry, file, tag));
+                    }
+
+                    return file.KeptAs(_graph.Extracts.Of(path, name));
+                }
             }
 
             return unbound;
+
+            // The name and the settings of what a resolver bound the file at path to. A file a resolver binds is of a language it binds, each of which an
+            // implementation reads: the service refuses a resolver of one none does (Readable).
+            (string Name, string? Tag) NameOf(string path, CodeGraphFileEntry entry, CodeGraphBoundFile file)
+            {
+                var extractor = _service._extractors.Find(entry.Language!)!;
+                var tag = CodeGraphReadings.WithBound(entry.Settings, file.Tag, extractor.Takes.Count > 0);
+                return (CodeGraphIds.ExtractName(entry.Blob!, path, extractor.Language, extractor.Version, tag), tag);
+            }
+
+            CodeGraphStoredExtract StoredOf(string path, CodeGraphFileEntry entry, CodeGraphBoundFile file, string? tag)
+            {
+                var extractor = _service._extractors.Find(entry.Language!)!;
+                return new(CodeGraphManifest.CurrentSchema, extractor.Language, extractor.Version, entry.Blob!, path, entry.Lines ?? 1, file.Extract) { Settings = tag };
+            }
         }
 
         /// <summary>
@@ -5333,8 +5429,9 @@ public sealed class CodebaseGraphService(
     /// <summary>
     /// Writes the lookups of <paramref name="tree"/>, the base as it was linked just now, and answers it with them, its link let go: over those it was linked from
     /// what the change <paramref name="moving"/> moved, else whole. Their files are put in place first and the record that names them last, over the manifest
-    /// they are of alone (<see cref="OrchestrationStore.WriteGraphLookups"/>). Where that is no longer the one on disk, a tree linked whole keeps its link, and has
-    /// none; one linked by a change keeps what it was written, named by no record. Where a part of those it was linked from is met here first that does not read, it is linked whole
+    /// they are of alone (<see cref="OrchestrationStore.WriteGraphLookups"/>). A base with neither a link nor <paramref name="moving"/> is linked here, as it is written
+    /// (<see cref="CodeGraphLinker.Written"/>). Where that manifest is no longer the one on disk, a tree that holds a link keeps it, and has
+    /// no lookups; any other keeps what it was written, named by no record. Where a part of those it was linked from is met here first that does not read, it is linked whole
     /// under <paramref name="keyNaming"/>, and they are written whole.
     /// </summary>
     private Tree WriteLookups(OrchestratorLayout run, Tree tree, LinkMoving? moving, IReadOnlyList<string>? keyNaming, CancellationToken cancellationToken)
@@ -5349,28 +5446,28 @@ public sealed class CodebaseGraphService(
                 return tree with { Lookups = over with { Recorded = _store.WriteGraphLookups(run, over.Record) } };
             }
 
-            tree = LinkedWhole(tree, keyNaming);
+            tree = tree with { Lookups = null };
         }
 
-        var linked = tree.Linked!;
-        var (source, root, naming) = Whole(linked, tree);
+        var linked = tree.Linked;
+        var (source, whole) = linked is null ? Whole(CodeGraphLinker.Written([.. tree.Files!.Values], RootOf(tree.Path), keyNaming), tree) : Whole(linked, tree);
         var kept = new GraphLookupsWriter(source, beneath: null).Write(
             _fileSystem,
             run.GraphLookupsDirectory,
             counted => new(
                 tree.Base,
                 CodeGraphLinker.Revision,
-                root,
-                naming,
+                whole.Root,
+                whole.KeyNaming,
                 counted.Nodes,
-                linked.Edges.Count,
-                [.. linked.Kinds!.Select(kind => new CodebaseGraphEdgeKind(kind.Key, kind.Value))],
-                Sync.Languages(tree.Tally, linked.Schemes!),
+                whole.Edges,
+                [.. whole.Kinds.Select(kind => new CodebaseGraphEdgeKind(kind.Key, kind.Value))],
+                Sync.Languages(tree.Tally, whole.Schemes),
                 counted.Names,
                 counted.NextNode,
                 counted.NextFile)
             {
-                Schemes = linked.Schemes,
+                Schemes = whole.Schemes,
 
                 // Those of its files, not those this link found: it may have been made again from another.
                 References = Work.Each(tree.Files!.Values).Sum(file => file.Extract?.References.Count ?? 0),
@@ -5378,7 +5475,14 @@ public sealed class CodebaseGraphService(
             },
             cancellationToken);
 
-        return kept is not null && _store.WriteGraphLookups(run, kept.Record) ? tree with { Lookups = kept, Linked = null } : tree;
+        if (kept is null)
+        {
+            return linked is null ? LinkedWhole(tree, keyNaming) : tree;
+        }
+
+        return _store.WriteGraphLookups(run, kept.Record) ? tree with { Lookups = kept, Linked = null }
+            : linked is null ? tree with { Lookups = kept with { Recorded = false } }
+            : tree;
     }
 
     /// <summary>
@@ -5386,13 +5490,25 @@ public sealed class CodebaseGraphService(
     /// What the link was made with is in the source then, and is let go of (<see cref="CodeGraphLinked.Forget"/>), so it is not held beside what is written. A method
     /// of its own: one compiled without optimizing holds what it read of a link, in no local of it, until it returns.
     /// </summary>
-    private (GraphLookupsSource Source, string? Root, IReadOnlyList<string>? KeyNaming) Whole(CodeGraphLinked linked, Tree tree)
+    private (GraphLookupsSource Source, LinkedWholly Whole) Whole(CodeGraphLinked linked, Tree tree)
     {
-        var (root, naming) = (linked.Memory?.Root.Directory, linked.Memory?.KeyNaming);
+        var whole = new LinkedWholly(linked.Memory?.Root.Directory, linked.Memory?.KeyNaming, linked.Edges.Count, linked.Kinds!, linked.Schemes!);
         var source = GraphLookupsSource.Of(linked, tree.Entries, tree.Files!, TellsOfGenerators);
         linked.Forget();
-        return (source, root, naming);
+        return (source, whole);
     }
+
+    /// <summary>What the lookups of <paramref name="tree"/> are written from, <paramref name="linked"/> its link as it is written.</summary>
+    private (GraphLookupsSource Source, LinkedWholly Whole) Whole(LinkWritten linked, Tree tree)
+        => (GraphLookupsSource.Of(linked, tree.Entries, tree.Files!, TellsOfGenerators), new(linked.Root.Directory, linked.KeyNaming, linked.Output.Edges.Count, linked.Output.Kinds, linked.Schemes));
+
+    /// <summary>What the lookups of a whole link say of it beside their tables.</summary>
+    /// <param name="Root">The directory the tree stood at.</param>
+    /// <param name="KeyNaming">The naming policies its keys were joined by.</param>
+    /// <param name="Edges">How many edges it holds.</param>
+    /// <param name="Kinds">How many of each kind.</param>
+    /// <param name="Schemes">How many nodes of each scheme.</param>
+    private sealed record LinkedWholly(string? Root, IReadOnlyList<string>? KeyNaming, int Edges, IReadOnlyDictionary<string, int> Kinds, IReadOnlyDictionary<string, int> Schemes);
 
     /// <summary>
     /// <paramref name="tree"/> with the lookups it was linked from, what the change <paramref name="moving"/> moved over them in this process alone; linked whole under <paramref name="keyNaming"/>
@@ -6853,6 +6969,7 @@ public sealed class CodebaseGraphService(
             Mtime = written,
             Extract = CodeGraphIds.ExtractName(blob, path, extractor.Language, extractor.Version, digest),
             Settings = digest,
+            App = reader.AppOf(path, text),
         };
     }
 

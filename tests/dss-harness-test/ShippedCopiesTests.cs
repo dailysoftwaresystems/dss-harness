@@ -367,29 +367,31 @@ public sealed class ShippedCopiesTests
 
         // Held with no share of its deletion, as an editor may, from right before the write until its rename was refused.
         FileStream? holder = null;
-        Task? letsGo = null;
-        var disk = new BeforeEachWrite(harness.FileSystem, path =>
-        {
-            if (path == At(temp, "fixes.md"))
+        var disk = new BeforeEachWrite(
+            harness.FileSystem,
+            path =>
             {
-                holder = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
-                letsGo = Task.Run(async () =>
+                if (path == At(temp, "fixes.md"))
                 {
-                    await Task.Delay(TimeSpan.FromMilliseconds(300), Token);
-
+                    holder = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.ReadWrite);
+                }
+            },
+            path =>
+            {
+                if (path == At(temp, "fixes.md") && holder is { CanWrite: true } held)
+                {
                     if (saves)
                     {
-                        holder.SetLength(0);
-                        holder.Write("mine\n"u8);
+                        held.SetLength(0);
+                        held.Write("mine\n"u8);
                     }
 
-                    await holder.DisposeAsync();
-                }, Token);
-            }
-        });
+                    held.Dispose();
+                }
+            });
         var refusal = await Over(harness, disk).UpdateAsync(layout, Name, [Name], new(false, false), new List<string>(), Token);
 
-        await letsGo!;
+        Assert.False(holder?.CanWrite, "the write was never tried again while the file was held");
 
         Assert.Equal(saves ? "mine\n" : WorkflowTemplates.TextOf("fixes.md"), Text(temp, "fixes.md"));
         Assert.Equal(saves, refusal?.StartsWith($"'{Shown("fixes.md")}' was changed while this ran", StringComparison.Ordinal) == true);
@@ -688,7 +690,7 @@ public sealed class ShippedCopiesTests
     }
 
     /// <summary>The real file system, with something done, or raised, right before each whole write of a file.</summary>
-    private sealed class BeforeEachWrite(IFileSystem inner, Action<string> before) : PassThroughFileSystem(inner)
+    private sealed class BeforeEachWrite(IFileSystem inner, Action<string> before, Action<string>? beforeTryingAgain = null) : PassThroughFileSystem(inner)
     {
         public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         {
@@ -699,7 +701,22 @@ public sealed class ShippedCopiesTests
         public override bool WriteAtomicOver(string path, Action<Stream> write, Func<bool> stands, CancellationToken cancellationToken)
         {
             before(path);
-            return base.WriteAtomicOver(path, write, stands, cancellationToken);
+            var looks = 0;
+
+            return base.WriteAtomicOver(
+                path,
+                write,
+                () =>
+                {
+                    // Looked at before each try: a second look follows a try that was refused.
+                    if (++looks > 1)
+                    {
+                        beforeTryingAgain?.Invoke(path);
+                    }
+
+                    return stands();
+                },
+                cancellationToken);
         }
     }
 

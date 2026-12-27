@@ -349,7 +349,7 @@ public sealed partial class HelpTests
                 + "its last try ended, so a pass on a retry is none; of Dart's, one an error names after it ended in success too; of "
                 + "jest's and vitest's, a file that failed of itself, none of its tests red, by the file's name. Tests "
                 + "in shards, or chosen by a work item's changes, name with each the unit of the leg's listing that holds it and the "
-                + "shard that ran it. They are listed beneath the table, and --json carries them on the leg as red: tests, each one's "
+                + "shard that ran it, and a test a TRX names, the project whose program holds it. They are listed beneath the table, and --json carries them on the leg as red: tests, each one's "
                 + "name, class, source and project as its report named it, its unit and its shard, and unknown, which says why "
                 + "which tests are red is not known, or not all of it - "
                 + $"'{DssHarness.Core.Testing.LegRed.NoReport}', a report that could not be read whole, a unit a shard did not report whole, a "
@@ -459,6 +459,9 @@ public sealed partial class HelpTests
     {
         var untold = DssHarness.Core.Testing.Shards.TestShardStrategies.All.Where(strategy => strategy.Tells is null).Select(strategy => strategy.Runner).ToList();
 
+        var told = DssHarness.Core.Testing.Shards.TestShardStrategies.All.Where(strategy => strategy.Tells is not null).Select(strategy => $"{strategy.Runner} by {strategy.Tells}").ToList();
+        var words = Prose.Words(HelpText.Of("legs").StandardOutput);
+
         Assert.DoesNotContain("dotnet test on Microsoft.Testing.Platform", untold);
         Assert.DoesNotContain("pytest", untold);
         Assert.Contains("dotnet test on VSTest", untold);
@@ -469,7 +472,16 @@ public sealed partial class HelpTests
                 + "whose run may have failed beyond them. The one strategy that "
                 + "serves its runner says whether that failure is theirs alone, by what the runner itself defines - its exit codes, "
                 + "its report's own fields - read of that run where the runner reads it, and nothing else; anything it leaves unread "
-                + "leaves it untold, naming what: dotnet test on Microsoft.Testing.Platform by its exit code 2, which dotnet test "
+                + "leaves it untold, naming what: "
+                + string.Join("; ", told)
+                + ". Every other leaves it untold, naming why: "
+                + string.Join(", ", untold)
+                + "; and where no one strategy serves a runner, nothing it defines is read. A leg whose run may have failed beyond the "
+                + "tests it named is never held as red before a work item's changes ('help workflows').",
+            words,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "dotnet test on Microsoft.Testing.Platform by its exit code 2, which dotnet test "
                 + "ends with only where each test application that failed ended 2, as one does where a test failed, where each test "
                 + "it was dealt reported an outcome - a leg run as one process lists none it was dealt - and nothing its applications "
                 + "read - their command line, their configuration file, their variables, their project's own - asks for a least "
@@ -477,7 +489,11 @@ public sealed partial class HelpTests
                 + "Microsoft.Testing.Platform.MSBuild, Microsoft.Testing.Extensions.Telemetry, Microsoft.Testing.Extensions.TrxReport "
                 + "- what one registers read only of the entry point its build generates, where the platform's MSBuild package is "
                 + "there to generate it, never of its project's own - each as its build said it before the tests started, which the "
-                + "record MSBuild wrote as they started must say the same of; pytest by its exit code 1, which pytest ends with where "
+                + "record MSBuild wrote as they started must say the same of",
+            words,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "pytest by its exit code 1, which pytest ends with where "
                 + "tests it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an "
                 + "internal error, 4 at a usage error, 5 where it collected no test - where its header names a final release from "
                 + "9.0.0 through 9.2; it was started as pytest "
@@ -498,12 +514,8 @@ public sealed partial class HelpTests
                 + "each path it is given - its testpaths, or where it starts, where it is given none - up to its root directory, or "
                 + "past it up to where --confcutdir or its configuration file's directory stops it, "
                 + "and each below a directory it is given, ignored or not, as its tree's listing lists them, but in "
-                + "a directory pytest passes by - its norecursedirs, a virtual environment, __pycache__. "
-                + "Every other leaves it untold, naming why: "
-                + string.Join(", ", untold)
-                + "; and where no one strategy serves a runner, nothing it defines is read. A leg whose run may have failed beyond the "
-                + "tests it named is never held as red before a work item's changes ('help workflows').",
-            Prose.Words(HelpText.Of("legs").StandardOutput),
+                + "a directory pytest passes by - its norecursedirs, a virtual environment, __pycache__",
+            words,
             StringComparison.Ordinal);
         Assert.Contains(
             "Where a process, a shard or the whole command failed and its reports name red tests, `red` carries `beyond` - the "
@@ -523,7 +535,16 @@ public sealed partial class HelpTests
                 + "their project's own - asks for a least count of tests, coverage or a deadline, and their builds register no "
                 + "extension but those shown unable to end a session, read of the entry point a build generates and never of a "
                 + "project's own, as the build said it before the tests started - a test failed ends it 2 before it asks of any of "
-                + "those. A red read back that names red tests and not `told`, which every line this release writes holds, is read "
+                + "those; `dart test` and `flutter test`, by their exit code 1 where the JSON report their command has them write to "
+                + "a file ends by saying that every test ended and one did not pass, of the releases whose code was read, Flutter given "
+                + "nothing that collects coverage; "
+                + "jasmine, by its exit code 3 where the reporter it is given named no failure outside a spec; "
+                + "unittest, by its exit code 1 where the report of the program it is started as was written; "
+                + "Catch2, by its exit code 42 where its own XML report was written by a release whose code was read; "
+                + "Boost.Test, by its exit code 201 where its XML report counts no failed check outside a test; "
+                + "mocha, by its exit code where that is as many failures as its JSON report counts; "
+                + "Playwright, by its exit code 1 where its JSON report names no error outside a test and counts no flaky one; "
+                + "PHPUnit, by its exit codes 1 and 2 where it counts at its end nothing but tests, assertions, errors and failures, as many as its report. A red read back that names red tests and not `told`, which every line this release writes holds, is read "
                 + "as one whose run may have failed beyond them. Every other runner leaves it "
                 + "untold, naming why - VSTest ends 1 wherever its run failed, and jest's and vitest's reports say one success, "
                 + "false wherever a test failed - and `dssharness help legs` lists which runners say it and how. A leg whose run may "

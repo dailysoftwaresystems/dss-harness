@@ -1,6 +1,7 @@
 using System.Collections.Frozen;
 using System.Collections.Immutable;
 using System.Diagnostics.CodeAnalysis;
+using System.Runtime.ExceptionServices;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Output;
@@ -931,12 +932,35 @@ public sealed record CodeGraphResolveRequest(CodeGraphTree Tree, Func<string, Fi
     /// follows a link or not, for it is time the person waits. What a program it asked now does not say, of how much and why, is told so too.
     /// </summary>
     public Action<string> MadeAnew { get; init; } = _ => { };
+
+    /// <summary>
+    /// Takes a file the bind is done with while others are bound still - its path, and what the resolver answers of it - and gives what is
+    /// answered in its place: held to the contract as every answer is, and its extract kept on the disk, so a bind holds the extracts of the files
+    /// under way and never those of the whole tree. A resolver that gives it none answers them all at its end, which is as good an answer. Called
+    /// by several threads at once, once a file, for a file the graph links alone; null where the bind follows a change, whose files are few.
+    /// </summary>
+    internal Func<string, CodeGraphBoundFile, CodeGraphBoundFile>? Take { get; init; }
 }
 
 /// <summary>A file's bound extract and the tag its extract is named with.</summary>
 /// <param name="Extract">The extract, bound, every node's digest set.</param>
 /// <param name="Tag">What its extract's name holds as the settings it was read with: what it was bound from.</param>
-public sealed record CodeGraphBoundFile(FileExtract Extract, string Tag);
+public sealed record CodeGraphBoundFile(FileExtract Extract, string Tag)
+{
+    /// <summary>The extract, bound, every node's digest set: read from the disk where it is kept there (<see cref="Kept"/>).</summary>
+    public FileExtract Extract
+    {
+        get => Kept is null ? field : Kept.Value;
+        init => (Kept, field) = (null, value);
+    }
+    = Extract;
+
+    /// <summary>The extract where it is kept on the disk, this file holding none of it; null where it is held here.</summary>
+    internal CodeGraphKeptExtract? Kept { get; private init; }
+
+    /// <summary>This file with its extract as <paramref name="kept"/> keeps it on the disk, held here no more.</summary>
+    internal CodeGraphBoundFile KeptAs(CodeGraphKeptExtract kept) => this with { Extract = null!, Kept = kept };
+}
 
 /// <summary>
 /// The kinds of mark a resolver gives where its toolchain could not bind (<see cref="ExtractDynamic.Kind"/>), every
@@ -1121,7 +1145,8 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
     /// <param name="held">The extract the graph holds of a file now, by its path; null where it holds none.</param>
     /// <param name="preparation">The sync's preparation, each project prepared once in it and the resolver's judgement of the tree kept by it.</param>
     /// <param name="cancellationToken">Stops the resolver's toolchain.</param>
-    public async Task<CodeGraphBinding> BindAsync(ICodeGraphResolver resolver, CodeGraphTree tree, Func<string, FileExtract?> held, ResolverPreparation preparation, CancellationToken cancellationToken = default)
+    /// <param name="keep">Keeps on the disk the extract of a file the resolver is done with (<see cref="CodeGraphResolveRequest.Take"/>), and gives the file with it kept there; what it raises ends the bind as it is, never as the resolver's failure. Null where each is held until the bind ends.</param>
+    public async Task<CodeGraphBinding> BindAsync(ICodeGraphResolver resolver, CodeGraphTree tree, Func<string, FileExtract?> held, ResolverPreparation preparation, CancellationToken cancellationToken = default, Func<string, CodeGraphBoundFile, CodeGraphBoundFile>? keep = null)
     {
         ArgumentNullException.ThrowIfNull(resolver);
         ArgumentNullException.ThrowIfNull(tree);
@@ -1136,6 +1161,8 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
         IReadOnlyDictionary<string, CodeGraphBoundFile> answer = new Dictionary<string, CodeGraphBoundFile>(StringComparer.Ordinal);
         string? whole = null, failed = null;
         var anew = new List<string>();
+        var linked = tree.Linked(resolver.Languages);
+        ExceptionDispatchInfo? unkept = null;
 
         // What the resolver keeps running for this tree is this bind's alone, and ends with it however it ends.
         var bind = CodeGraphBind.Begin();
@@ -1157,7 +1184,14 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
                 },
                 BoundWhole = why => whole ??= why,
                 MadeAnew = anew.Add,
+                Take = keep is null || tree.Changed is not null ? null : Take,
             }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception) when (unkept is not null)
+        {
+            // An extract that could not be kept is the graph's own failure, whatever the resolver made of it.
+            unkept.Throw();
+            throw;
         }
         catch (Exception ex) when (!KnownCauses.Stop(ex) && !KnownCauses.OutOfMemory(ex, Longest(resolver, tree)) && ex is not (UntoldPathException or CodeGraphExtractUnreadException))
         {
@@ -1189,7 +1223,6 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
         // The files the resolver is asked to bind - of the change, where the tree follows a link - and each other of them it
         // answers, and no other: one the graph keeps out - generated code under generated: exclude - is never asked, keeps the
         // extract its implementation read, and is judged moved by what it holds.
-        var linked = tree.Linked(resolver.Languages);
         var asked = tree.Changed is { } changed
             ? Work.Each(changed).Where(linked.Contains).Concat(Work.Each(answer.Keys).Where(linked.Contains)).ToHashSet(StringComparer.Ordinal)
             : linked;
@@ -1198,21 +1231,7 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
         {
             Work.Step();
 
-            var entry = tree.Entries[path];
-            var given = answer.GetValueOrDefault(path) is { } said ? said with { Extract = said.Extract.LackAsMarked() } : null;
-
-            // Every answer is held to the contract here, whichever provider gave it: read with the compiler - bound, or bound to
-            // nothing with why - and sound by the extract's own checks, each of its references bound, to none where the compiler
-            // binds it to nothing - tagged in its own space, never the service's failed: tag. One that breaks it is told, never
-            // linked by a name.
-            var refused = given is null ? null
-                : given.Extract.Bound && (string.IsNullOrEmpty(given.Tag) || (InFailedSpace(given.Tag) && given.Extract.Lack is null)) ? NotOwnTag
-                : Refused(given.Extract, entry);
-            var why = given is null ? "its resolver gave no binding of it"
-                : refused is not null ? RefusedWith(refused)
-                : null;
-
-            bound[path] = why is null ? given! : UnboundAt(path, held, why);
+            bound[path] = answer.GetValueOrDefault(path) is { } said ? Answered(path, said) : UnboundAt(path, held, "its resolver gave no binding of it");
         }
 
         var projects = new Dictionary<string, CodeGraphBoundFile>(StringComparer.Ordinal);
@@ -1233,6 +1252,45 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
         }
 
         return new(bound, null) { Whole = whole, Projects = projects, Anew = anew };
+
+        // Every answer is held to the contract here, whichever provider gave it: read with the compiler - bound, or bound to
+        // nothing with why - and sound by the extract's own checks, each of its references bound, to none where the compiler
+        // binds it to nothing - tagged in its own space, never the service's failed: tag. One that breaks it is told, never
+        // linked by a name. One taken as the bind went on was held to it then.
+        CodeGraphBoundFile Answered(string path, CodeGraphBoundFile said)
+        {
+            if (said.Kept is not null)
+            {
+                return said;
+            }
+
+            var given = said with { Extract = said.Extract.LackAsMarked() };
+            var refused = given.Extract.Bound && (string.IsNullOrEmpty(given.Tag) || (InFailedSpace(given.Tag) && given.Extract.Lack is null)) ? NotOwnTag
+                : Refused(given.Extract, tree.Entries[path]);
+
+            return refused is null ? given : UnboundAt(path, held, RefusedWith(refused));
+        }
+
+        // What the resolver is done with, as it is answered: kept where the graph links the file. A stop is the caller's, no failure to keep.
+        CodeGraphBoundFile Take(string path, CodeGraphBoundFile said)
+        {
+            if (!linked.Contains(path))
+            {
+                return said;
+            }
+
+            var file = Answered(path, said);
+
+            try
+            {
+                return keep!(path, file);
+            }
+            catch (Exception ex) when (!KnownCauses.Stop(ex))
+            {
+                Interlocked.CompareExchange(ref unkept, ExceptionDispatchInfo.Capture(ex), null);
+                throw;
+            }
+        }
     }
 
     /// <summary>

@@ -37,6 +37,64 @@ public sealed class FlowAffectedRecordTests
     private static FlowAffectedTests Item(string item, string? name, IReadOnlyList<AffectedLeg>? legs)
         => new(item, [], $"{item}.verify", At) { Item = item, Name = name, Legs = legs };
 
+    /// <summary>The unit a review named that the rows of what the graph missed ask of.</summary>
+    private static readonly AffectedNamed Pay = new("pay", AffectedNamers.Review);
+
+    /// <summary>
+    /// A unit several checks name is held by each of them, so a review's name is never read as the plan's audit's alone; one the item's plan named is the plan's, whoever names it later; and
+    /// how a unit the gate ran for its name alone came out is told by each check that named it: red once, it is what the graph missed for good.
+    /// </summary>
+    [Fact]
+    public void AUnitSeveralChecksName_IsEachOnes_AndTheGateTellsHowItCameOut()
+    {
+        AffectedNamed Named(string unit, string by) => new(unit, by);
+        var named = AffectedNamed.Each([Named("P", AffectedNamers.Plan), Named("P", AffectedNamers.Review), Named("A", AffectedNamers.PlanAudit), Named("A", AffectedNamers.Review), Named("A", AffectedNamers.PlanAudit),
+            Named("B", AffectedNamers.SelfAudit), Named("B", AffectedNamers.Plan)]);
+
+        Assert.Equal([Named("P", AffectedNamers.Plan), Named("A", AffectedNamers.PlanAudit), Named("A", AffectedNamers.Review), Named("B", AffectedNamers.SelfAudit)], named);
+
+        var entry = Item("items[0]", "a", [Chose("native", "X")]) with { Named = named };
+        var passed = entry.RanByName(new Dictionary<string, bool?> { ["A"] = false, ["P"] = true, ["Other"] = true });
+        var red = passed.RanByName(new Dictionary<string, bool?> { ["A"] = true, ["B"] = false }).RanByName(new Dictionary<string, bool?> { ["A"] = false });
+
+        Assert.Same(entry, entry.RanByName(new Dictionary<string, bool?> { ["P"] = true, ["Other"] = true }));
+        Assert.Equal([new FlowNamedRan("A", false)], passed.NamedRan);
+        Assert.Equal([Named("A", AffectedNamers.PlanAudit), Named("A", AffectedNamers.Review)], passed.Besides);
+        Assert.Empty(passed.Missed);
+        Assert.Equal([new FlowNamedRan("A", true), new FlowNamedRan("B", false)], red.NamedRan);
+        Assert.Equal([Named("A", AffectedNamers.PlanAudit), Named("A", AffectedNamers.Review)], red.Missed);
+        Assert.Equal([Named("B", AffectedNamers.SelfAudit)], red.Besides);
+        Assert.Equal(red.NamedRan, red.With(Item("items[0]", "a", [Chose("native", "X")]), Items).NamedRan);
+        Assert.Null(red.Problem());
+        Assert.Equal("the entry 'items[0]' names the unit 'A' twice", (entry with { Named = [Named("A", AffectedNamers.Review), Named("A", AffectedNamers.Review)] }).Problem());
+        Assert.Equal("the entry 'items[0]' says of no unit, or twice of one, how it came out where its name alone chose it", (entry with { NamedRan = [new("A", true), new("A", false)] }).Problem());
+    }
+
+    /// <summary>
+    /// A unit a check named after the item's last test step, with no gate past it, is told as run by none, with who named it; one a leg listed, a leg run whole, or a gate ran, whatever chose
+    /// it, is not; nor is one found to be listed nowhere, which is told so.
+    /// </summary>
+    [Fact]
+    public void AUnitNamedWithNoRunAfter_IsToldSo()
+    {
+        var leg = Chose("native", "X") with { NamedUnits = [new AffectedNamedUnits("Listed", ["X"])], Unlisted = ["Gone"] };
+        var entry = Item("items[0]", "a", [leg]) with
+        {
+            Named = [new("Listed", AffectedNamers.Review), new("Gone", AffectedNamers.Review), new("Plan", AffectedNamers.Plan), new("Late", AffectedNamers.SelfAudit)],
+            Nowhere = ["Gone"],
+        };
+
+        Assert.Equal([new AffectedNamed("Late", AffectedNamers.SelfAudit)], entry.Unrun);
+        Assert.Empty(entry.RanByName(new Dictionary<string, bool?> { ["Late"] = null }).Unrun);
+        Assert.Empty((entry with { Legs = [leg, Whole("wsl", "why")] }).Unrun);
+        Assert.Equal(entry.Named.Where(named => named.By != AffectedNamers.Plan), (entry with { Legs = null, Nowhere = [] }).Unrun);
+
+        // What a gate answers: each unit it was asked for that a leg ran, and of those a name alone chose how it came out.
+        Assert.Equal(
+            [("Listed", null), ("Other", null)],
+            FlowNamedRan.Of([leg, Whole("wsl", "why") with { Unlisted = ["Gone", "Late"] }], [], ["Listed", "Gone", "Late", "Other"]).Select(ran => (ran.Key, ran.Value)).Order());
+    }
+
     /// <summary>
     /// Units a check named join a work item's entry and nothing else of it: a leg it owes a choice on stays owed, so the gate
     /// still runs it whole; what its changes reached no test of, and what ran nowhere, stay; each unit is named once, the
@@ -48,9 +106,9 @@ public sealed class FlowAffectedRecordTests
         var untested = new AffectedUntested(new ChangeAsked("README.md"), [new AffectedStep("readme:README.md", "README.md", "was changed")]);
         var owed = Item("items[0]", "a", []) with { Named = [new AffectedNamed("PlanTests", AffectedNamers.Plan)], Untested = [untested], Nowhere = ["PlanTests"] };
 
-        var named = owed.Naming([new AffectedNamed("CheckTests", AffectedNamers.Check), new AffectedNamed("PlanTests", AffectedNamers.Check)], "items[0]", "items[0].fix#1.route", At.AddMinutes(1), Items);
+        var named = owed.Naming([new AffectedNamed("CheckTests", AffectedNamers.Review), new AffectedNamed("PlanTests", AffectedNamers.Review)], "items[0]", "items[0].fix#1.route", At.AddMinutes(1), Items);
 
-        Assert.Equal([new AffectedNamed("PlanTests", AffectedNamers.Plan), new AffectedNamed("CheckTests", AffectedNamers.Check)], named.Named);
+        Assert.Equal([new AffectedNamed("PlanTests", AffectedNamers.Plan), new AffectedNamed("CheckTests", AffectedNamers.Review)], named.Named);
         // Owed on every leg still: a check chooses no leg's units.
         Assert.NotNull(named.Legs);
         Assert.Empty(named.Legs);
@@ -77,13 +135,13 @@ public sealed class FlowAffectedRecordTests
         var untested = new AffectedUntested(new ChangeAsked("docs/a.md") { Id = "md:docs/a.md#Use" }, [new AffectedStep("md:docs/a.md#Use", "Use", "was changed"), new AffectedStep("md:docs/b.md", "b.md", "links Use")]);
         var entry = Item("items[0]", "a", [Whole("native", "the run graphs no codebase"), chose]) with
         {
-            Named = [new AffectedNamed("CheckTests", AffectedNamers.Check)],
+            Named = [new AffectedNamed("CheckTests", AffectedNamers.Review)],
             Untested = [untested],
             Nowhere = ["CheckTests"],
         };
 
         Assert.Equal(
-            "work item 'a' (items[0]): named for it: CheckTests (by check); leg 'native': ran whole for its changes: the run graphs no codebase; "
+            "work item 'a' (items[0]): named for it: CheckTests (by review); leg 'native': ran whole for its changes: the run graphs no codebase; "
                 + "leg 'wsl': its changes chose 1 of its 3 unit(s); chose no test for match at 'src/a.cs': no unit holds it; "
                 + "docs/a.md (md:docs/a.md#Use) reaches no test: it reached Use, b.md; named for it and run nowhere: CheckTests",
             entry.Told());
@@ -182,7 +240,7 @@ public sealed class FlowAffectedRecordTests
     {
         var earlier = Item("items[0]", "a", [Chose("native", "A.1"), Whole("wsl", "first why")]) with { Named = [new AffectedNamed("N.1", AffectedNamers.Plan)] };
         var later = Item("items[0]", null, [Whole("native", "later why"), Chose("wsl", "W.1"), Chose("arm", "R.1")])
-            with { Named = [new AffectedNamed("N.1", AffectedNamers.Plan), new AffectedNamed("N.2", AffectedNamers.Check)], By = "items[0].again" };
+            with { Named = [new AffectedNamed("N.1", AffectedNamers.Plan), new AffectedNamed("N.2", AffectedNamers.Review)], By = "items[0].again" };
 
         var joined = earlier.With(later, Items);
         var legs = joined.Legs!;
@@ -198,6 +256,50 @@ public sealed class FlowAffectedRecordTests
         var chosen = Item("items[0]", "a", [Chose("native", "A.1")]).With(Item("items[0]", "a", [Chose("native", "A.2", "A.1")]), Items);
 
         Assert.Equal(["A.2", "A.1"], chosen.Legs!.Single().Names);
+    }
+
+    /// <summary>
+    /// An entry says whose choice its legs are where another keeps it since - a check that names units for its item, twice as once, or a visit whose changes reach nothing - and no longer once a visit chooses, or owes
+    /// a choice, again; one that holds no leg's choice says none, and is refused where it does.
+    /// </summary>
+    [Fact]
+    public void AnEntryKeptByAnother_SaysWhoseChoiceItsLegsAre()
+    {
+        FlowAffectedTests Named(FlowAffectedTests entry, string by) => entry.Naming([new AffectedNamed("Check.1", AffectedNamers.Review)], "items[0]", by, At, Items);
+
+        var chosen = Item("items[0]", "a", [Chose("native", "A")]);
+        var named = Named(chosen, "items[0].route");
+        var nothing = named.With(Item("items[0]", "a", null) with { By = "items[0].again" }, Items);
+
+        Assert.Equal(("items[0].verify", null), (chosen.By, chosen.ChosenBy));
+        Assert.Equal(("items[0].route", "items[0].verify"), (named.By, named.ChosenBy));
+        Assert.Equal(("items[0].judge", "items[0].verify"), (Named(named, "items[0].judge").By, Named(named, "items[0].judge").ChosenBy));
+        Assert.Equal(("items[0].again", "items[0].verify"), (nothing.By, nothing.ChosenBy));
+        Assert.Null(nothing.Problem());
+        Assert.Null(Item("items[0]", "a", []).With(Item("items[0]", "a", null) with { By = "items[0].again" }, Items).ChosenBy);
+        Assert.Null(nothing.With(Item("items[0]", "a", null), Items).ChosenBy);
+        Assert.Equal(("items[0].again", null), named.With(Item("items[0]", "a", []) with { By = "items[0].again" }, Items) is var owed ? (owed.By, owed.ChosenBy) : default);
+        Assert.Null(Named(Item("items[0]", "a", null), "items[0].route").ChosenBy);
+        Assert.Equal("the entry 'items[0]' says its legs' choice is of 'items[0].verify', and holds none", (nothing with { Legs = null }).Problem());
+        Assert.Equal("the entry 'items[0]' says its legs' choice is of 'no id', which is not an instance id", (nothing with { ChosenBy = "no id" }).Problem());
+    }
+
+    /// <summary>
+    /// A joined choice says how many units its newest visit was given, where it holds more: an earlier visit's units, or every one where that ran whole; never where the two are the same count, and of a third visit
+    /// joined in, that one's.
+    /// </summary>
+    [Fact]
+    public void AJoinedChoice_SaysHowManyUnitsItsNewestVisitWasGiven_WhereItHoldsMore()
+    {
+        var whole = Item("items[0]", "a", [Whole("native", "why"), Chose("wsl", "A", "B")]);
+        var second = whole.With(Item("items[0]", "a", [Chose("native", "A"), Chose("wsl", "B", "A")]), Items);
+        var third = second.With(Item("items[0]", "a", [Chose("native"), Chose("wsl", "C")]), Items);
+
+        Assert.Equal([(3, null), (2, null)], whole.Legs!.Select(leg => (leg.Run, leg.Newest)));
+        Assert.Equal([(1, 1), (2, null)], second.Legs!.Select(leg => (leg.Run, leg.Newest)));
+        Assert.Equal([(0, 0), (1, 1)], third.Legs!.Select(leg => (leg.Run, leg.Newest)));
+        Assert.Equal([true, false], third.Legs!.Select(leg => leg.Whole));
+        Assert.Null(third.Problem());
     }
 
     /// <summary>
@@ -222,17 +324,17 @@ public sealed class FlowAffectedRecordTests
             Assert.Throws<ArgumentException>(() => none.With(new FlowAffectedTests("a", ["B.1"], "items[0].again", At) { Item = "items[0]" }, Items)).Message);
         Assert.Equal(
             "the entry 'items[0]' holds the units of work item 'items[0]', and those of a step of no work item are never joined to them (Parameter 'item')",
-            Assert.Throws<ArgumentException>(() => item.Naming([new AffectedNamed("Check.1", AffectedNamers.Check)], null, "review", At, Items)).Message);
+            Assert.Throws<ArgumentException>(() => item.Naming([new AffectedNamed("Check.1", AffectedNamers.Review)], null, "review", At, Items)).Message);
         Assert.Equal(
             "the entry 'a' holds the units of steps of no work item, and those of work item 'items[1]' are never joined to them (Parameter 'item')",
-            Assert.Throws<ArgumentException>(() => none.Naming([new AffectedNamed("Check.1", AffectedNamers.Check)], "items[1]", "items[1].route", At, Items)).Message);
+            Assert.Throws<ArgumentException>(() => none.Naming([new AffectedNamed("Check.1", AffectedNamers.Review)], "items[1]", "items[1].route", At, Items)).Message);
 
         // Its own owner's join it, and it stays theirs.
         Assert.Equal(
             ["items[0]", "items[0]"],
-            new[] { item.With(Item("items[0]", null, [Chose("native", "A.2")]), Items).Item, item.Naming([new AffectedNamed("Check.1", AffectedNamers.Check)], "items[0]", "items[0].route", At, Items).Item });
+            new[] { item.With(Item("items[0]", null, [Chose("native", "A.2")]), Items).Item, item.Naming([new AffectedNamed("Check.1", AffectedNamers.Review)], "items[0]", "items[0].route", At, Items).Item });
         Assert.Equal(["Plan.1", "B.1"], none.With(new FlowAffectedTests("a", ["B.1"], "again", At), Items).Units);
-        Assert.Null(none.Naming([new AffectedNamed("Check.1", AffectedNamers.Check)], null, "review", At, Items).Item);
+        Assert.Null(none.Naming([new AffectedNamed("Check.1", AffectedNamers.Review)], null, "review", At, Items).Item);
     }
 
     /// <summary>
@@ -592,7 +694,7 @@ public sealed class FlowAffectedRecordTests
     [Fact]
     public void ALaterVisit_NeverNarrowsAnEarlierChoice_ALegItDidNotChooseOnIsOwedAgain_AndRunsWholeAtTheGate()
     {
-        var first = Item("items[0]", "a", [Chose("native", "A.1"), Chose("wsl", "W.1")]) with { Named = [new AffectedNamed("A", AffectedNamers.Check)] };
+        var first = Item("items[0]", "a", [Chose("native", "A.1"), Chose("wsl", "W.1")]) with { Named = [new AffectedNamed("A", AffectedNamers.Review)] };
         var started = first.With(Item("items[0]", null, []), Items);
 
         Assert.Equal([true, true], started.Legs!.Select(leg => leg.Owed));
@@ -611,7 +713,7 @@ public sealed class FlowAffectedRecordTests
             "work item 'a' (items[0]) owes the leg a choice for its newest changes, so what it needs there now is not known",
             FlowAffectedTestsFile.Together([answered]).Of("wsl").WholeBecause);
         Assert.Equal(
-            "work item 'a' (items[0]): named for it: A (by check); leg 'native': its changes chose 2 of its 3 unit(s); "
+            "work item 'a' (items[0]): named for it: A (by review); leg 'native': its changes chose 2 of its 3 unit(s); "
                 + "leg 'wsl': its newest visit owes it a choice, so what it needs there now is not known and it runs whole at the gate; "
                 + "before, its changes chose 1 of its 3 unit(s)",
             answered.Told());
@@ -654,14 +756,14 @@ public sealed class FlowAffectedRecordTests
         {
             Named =
             [
-                new AffectedNamed("cart", AffectedNamers.Check),
-                new AffectedNamed("pay", AffectedNamers.Check),
-                new AffectedNamed("gone", AffectedNamers.Check),
+                new AffectedNamed("cart", AffectedNamers.Review),
+                new AffectedNamed("pay", AffectedNamers.Review),
+                new AffectedNamed("gone", AffectedNamers.Review),
                 new AffectedNamed("plan", AffectedNamers.Plan),
             ],
         };
 
-        Assert.Equal((0, "pay"), (entry.Missed.Count, Assert.Single(entry.Besides)));
+        Assert.Equal((0, Pay), (entry.Missed.Count, Assert.Single(entry.Besides)));
         Assert.Empty((entry with { Legs = [leg, Whole("native", "why")] }).Besides);
         Assert.Empty((entry with { Legs = [leg with { Owed = true }] }).Besides);
 
@@ -669,14 +771,14 @@ public sealed class FlowAffectedRecordTests
         var failed = entry with { Ran = [Came("wsl", "tests/pay.test.js", AgainOutcomes.Red)] };
         var mended = failed.With(entry with { Ran = [Came("wsl", "tests/pay.test.js", AgainOutcomes.Passed)] }, Items);
 
-        Assert.Equal(("pay", 0), (Assert.Single(failed.Missed), failed.Besides.Count));
-        Assert.Equal(("pay", 0), (Assert.Single(mended.Missed), mended.Besides.Count));
-        Assert.Equal("pay", Assert.Single(mended.With(entry with { Ran = [Came("wsl", "tests/pay.test.js", AgainOutcomes.Passed)] }, Items).Missed));
+        Assert.Equal((Pay, 0), (Assert.Single(failed.Missed), failed.Besides.Count));
+        Assert.Equal((Pay, 0), (Assert.Single(mended.Missed), mended.Besides.Count));
+        Assert.Equal(Pay, Assert.Single(mended.With(entry with { Ran = [Came("wsl", "tests/pay.test.js", AgainOutcomes.Passed)] }, Items).Missed));
         Assert.Empty((entry with { Ran = [Came("native", "tests/pay.test.js", AgainOutcomes.Red), Came("wsl", "tests/cart.test.js", AgainOutcomes.Red)] }).Missed);
 
         // One red without the item's change, or now and then, is none; one red of its own beside it, or of no verdict, is.
-        Assert.Equal(("pay", 0), (Assert.Single(Proved(FlowProofVerdicts.Before, FlowProofVerdicts.Changing).Besides), Proved(FlowProofVerdicts.Before, FlowProofVerdicts.Changing).Missed.Count));
-        Assert.Equal("pay", Assert.Single(Proved(FlowProofVerdicts.Before, null).Missed));
+        Assert.Equal((Pay, 0), (Assert.Single(Proved(FlowProofVerdicts.Before, FlowProofVerdicts.Changing).Besides), Proved(FlowProofVerdicts.Before, FlowProofVerdicts.Changing).Missed.Count));
+        Assert.Equal(Pay, Assert.Single(Proved(FlowProofVerdicts.Before, null).Missed));
         Assert.Empty(Proved(FlowProofVerdicts.Before).With(entry with { Ran = [Came("wsl", "tests/pay.test.js", AgainOutcomes.Passed)] }, Items).Missed);
 
         FlowAffectedTests Proved(params string?[] verdicts)
@@ -695,19 +797,19 @@ public sealed class FlowAffectedRecordTests
         var unasked = new FlowAffectedTests("items[0]", [], "items[0].fix#1.route", At)
         {
             Item = "items[0]",
-            Named = [new AffectedNamed("CheckTests", AffectedNamers.Check)],
+            Named = [new AffectedNamed("CheckTests", AffectedNamers.Review)],
             Unasked = true,
         };
 
         Assert.Equal(
-            "work item 'items[0]': named for it: CheckTests (by check); no test step of it has asked what its changes reach, so nothing is said of them",
+            "work item 'items[0]': named for it: CheckTests (by review); no test step of it has asked what its changes reach, so nothing is said of them",
             unasked.Told());
 
         var asked = unasked.With(Item("items[0]", null, null), Items);
 
         Assert.False(asked.Unasked);
         Assert.Equal(
-            "work item 'items[0]': named for it: CheckTests (by check); no leg owes it a choice: its changes reach no test",
+            "work item 'items[0]': named for it: CheckTests (by review); no leg owes it a choice: its changes reach no test",
             asked.Told());
     }
 

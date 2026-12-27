@@ -714,7 +714,7 @@ public sealed class ProcessAdmissionTests
 
         try
         {
-            await all.WaitAsync(TimeSpan.FromMinutes(2), stop.Token);
+            await all.WaitAsync(TestBound.Hang, stop.Token);
         }
         finally
         {

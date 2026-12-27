@@ -57,7 +57,7 @@ public sealed class RunReporterTests
     /// records) under the whole suite's load, and the same role as a deadlocked engine's end - 120 s, the suite's own
     /// "long running" threshold, for a spawn under the suite's storm has been measured taking over 30 s.
     /// </summary>
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(120);
+    private static readonly TestBound Bound = TestBound.Hang;
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -236,6 +236,7 @@ public sealed class RunReporterTests
             harness.PathBudget,
             harness.Output,
             harness.GitClient,
+            harness.WorktreeService,
             harness.AgentService,
             reporterRunner,
             new DssHarness.Core.Secrets.AgentKeyStore(harness.FileSystem, harness.FilePermissions, harness.Platform),
@@ -1641,6 +1642,7 @@ public sealed class RunReporterTests
             harness.PathBudget,
             harness.Output,
             harness.GitClient,
+            harness.WorktreeService,
             harness.AgentService,
             new Agents(),
             new DssHarness.Core.Secrets.AgentKeyStore(harness.FileSystem, harness.FilePermissions, harness.Platform),

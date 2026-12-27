@@ -46,7 +46,7 @@ public sealed class CodebaseGraphQueryServiceTests
 
         try
         {
-            Assert.True(tree.Toy.Holding.Wait(TestBound.Hang, Token), "the sync never reached the file it holds on");
+            Assert.True(tree.Toy.Holding.Wait(TestBound.Hang.Span, Token), "the sync never reached the file it holds on");
 
             var read = await tree.ReadOnlyAsync().WaitAsync(TestBound.Hang, Token);
             var queries = new CodebaseGraphQueries(read!);
@@ -573,7 +573,7 @@ public sealed class CodebaseGraphQueryServiceTests
             if (arguments?.FirstOrDefault() as string == tree.Run.GraphManifestFile && !held.IsSet)
             {
                 held.Set();
-                Assert.True(looked.Wait(TestBound.Hang));
+                Assert.True(looked.Wait(TestBound.Hang.Span));
                 tree.Harness.FileSystem.WriteAtomic(record, InTwo, CancellationToken.None);
             }
         };
@@ -584,7 +584,7 @@ public sealed class CodebaseGraphQueryServiceTests
             stream.Write(bytes, 0, bytes.Length / 2);
             stream.Flush();
             halved.Set();
-            Assert.True(read.Wait(TestBound.Hang));
+            Assert.True(read.Wait(TestBound.Hang.Span));
             stream.Write(bytes, bytes.Length / 2, bytes.Length - (bytes.Length / 2));
         }
 
@@ -594,7 +594,7 @@ public sealed class CodebaseGraphQueryServiceTests
             if (arguments?.FirstOrDefault() as string == tree.Run.GraphManifestFile && !begun.IsSet)
             {
                 begun.Set();
-                Assert.True(held.Wait(TestBound.Hang));
+                Assert.True(held.Wait(TestBound.Hang.Span));
             }
 
             // Whatever it asks next, it has read the view it had open.
@@ -608,7 +608,7 @@ public sealed class CodebaseGraphQueryServiceTests
             if (method == nameof(IFileSystem.OpenRead) && arguments?[0] as string == record)
             {
                 looked.Set();
-                Assert.True(halved.Wait(TestBound.Hang));
+                Assert.True(halved.Wait(TestBound.Hang.Span));
             }
         };
 
@@ -626,7 +626,7 @@ public sealed class CodebaseGraphQueryServiceTests
                 }
             },
             Token);
-        Assert.True(begun.Wait(TestBound.Hang, Token));
+        Assert.True(begun.Wait(TestBound.Hang.Span, Token));
         _ = await Task.Run(() => new OrchestrationStore(writers, tree.Harness.Output).ReadGraphViewOnItsBase(tree.Run, "ann", Token), Token);
         var answered = await answer;
 

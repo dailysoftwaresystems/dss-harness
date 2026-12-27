@@ -46,6 +46,17 @@ public sealed class FlowPlaced
         return placed ?? throw FlowStepRecord.Misplaced(why!);
     }
 
+    /// <summary><paramref name="flow"/> as a model is told it: no wait of a step names who holds a room of the machine (<see cref="FlowWaits.ForAModel"/>). The state itself where none does.</summary>
+    /// <param name="flow">The run's state.</param>
+    internal static FlowFile ForAModel(FlowFile flow)
+    {
+        ArgumentNullException.ThrowIfNull(flow);
+
+        return flow.Steps.Any(step => step.WaitsOn.Any(wait => FlowWaits.ForAModel(wait) != wait))
+            ? flow with { Steps = [.. flow.Steps.Select(step => step with { WaitsOn = [.. step.WaitsOn.Select(FlowWaits.ForAModel)] })] }
+            : flow;
+    }
+
     /// <summary>
     /// The run's state held to its definition, or which record of it names no step of the definition, for a reader that says
     /// so and goes on with the rest.

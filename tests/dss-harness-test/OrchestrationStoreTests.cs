@@ -91,11 +91,11 @@ public sealed class OrchestrationStoreTests
         var holder = TestThread.Start(() => MachineWideFile.Update(TestFiles.Here, path, MachineWideFile.Window, () =>
         {
             holding.Set();
-            release.Wait(TimeSpan.FromMinutes(1));
+            release.Wait(TestBound.Hang.Span);
             return 0;
         }));
 
-        Assert.True(holding.Wait(TimeSpan.FromMinutes(1), Token), "the holder never took the log");
+        Assert.True(holding.Wait(TestBound.Hang.Span, Token), "the holder never took the log");
 
         try
         {
@@ -109,7 +109,7 @@ public sealed class OrchestrationStoreTests
         finally
         {
             release.Set();
-            Assert.True(holder.Join(TimeSpan.FromMinutes(1)), "the holder never ended");
+            Assert.True(holder.Join(TestBound.Hang.Span), "the holder never ended");
         }
     }
 
@@ -141,11 +141,11 @@ public sealed class OrchestrationStoreTests
         var holder = TestThread.Start(() => MachineWideFile.Update(TestFiles.Here, held == "section" ? layout.RecordFile : path, MachineWideFile.Window, () =>
         {
             holding.Set();
-            release.Wait(TimeSpan.FromMinutes(1));
+            release.Wait(TestBound.Hang.Span);
             return 0;
         }));
 
-        Assert.True(holding.Wait(TimeSpan.FromMinutes(1), Token), "the holder never took what it holds");
+        Assert.True(holding.Wait(TestBound.Hang.Span, Token), "the holder never took what it holds");
 
         try
         {
@@ -167,7 +167,7 @@ public sealed class OrchestrationStoreTests
         finally
         {
             release.Set();
-            Assert.True(holder.Join(TimeSpan.FromMinutes(1)), "the holder never ended");
+            Assert.True(holder.Join(TestBound.Hang.Span), "the holder never ended");
         }
     }
 
@@ -198,11 +198,11 @@ public sealed class OrchestrationStoreTests
         var holder = TestThread.Start(() => MachineWideFile.Update(TestFiles.Here, layout.RecordFile, MachineWideFile.Window, () =>
         {
             holding.Set();
-            release.Wait(TimeSpan.FromMinutes(1));
+            release.Wait(TestBound.Hang.Span);
             return 0;
         }));
 
-        Assert.True(holding.Wait(TimeSpan.FromMinutes(1), Token), "the holder never took what it holds");
+        Assert.True(holding.Wait(TestBound.Hang.Span, Token), "the holder never took what it holds");
 
         try
         {
@@ -227,7 +227,7 @@ public sealed class OrchestrationStoreTests
         finally
         {
             release.Set();
-            Assert.True(holder.Join(TimeSpan.FromMinutes(1)), "the holder never ended");
+            Assert.True(holder.Join(TestBound.Hang.Span), "the holder never ended");
         }
     }
 

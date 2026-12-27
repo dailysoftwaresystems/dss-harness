@@ -22,7 +22,8 @@ public sealed record LegPlacement(SelectedLeg Leg, HostReport? Host, string? Rea
     /// Decided with the reason rather than read back out of its wording, because each sends somebody
     /// somewhere different: skipped for a missing tool, to install a program on a host that is right
     /// in every other way; skipped as unavailable, to switch a machine on or reach it; and poisoned,
-    /// to report a defect in this tool - a host never asked about a program the leg starts.
+    /// to report a defect in this tool - a host never asked about a program the leg starts; and unmeasured, to make a file
+    /// readable that says which program builds the leg.
     /// </remarks>
     public LegVerdict Verdict { get; init; } = LegVerdict.SkippedUnavailable;
 

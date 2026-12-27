@@ -28,6 +28,7 @@ public sealed class AgentEventPumpTests
         var recorded = new ConcurrentQueue<AgentEvent>();
         var record = new HeldSink(gate, recorded);
         var pump = new AgentEventPump(record, TimeProvider.System, Token);
+        var posted = 0;
 
         var producing = Enumerable.Range(0, Producers).Select(producer => Task.Run(
             async () =>
@@ -35,20 +36,22 @@ public sealed class AgentEventPumpTests
                 for (var count = 0; count < each; count++)
                 {
                     await pump.EmitAsync(new Notice($"{producer}:{count.ToString(CultureInfo.InvariantCulture)}"));
+                    Interlocked.Increment(ref posted);
                 }
             },
             Token)).ToList();
 
         // The record holds the first event, so the producers fill the pump's room and wait: none can finish.
         var all = Task.WhenAll(producing);
-        var sprint = await Task.WhenAny(all, Task.Delay(TimeSpan.FromMilliseconds(500), Token));
+        await TestWaits.UntilAsync(() => Volatile.Read(ref posted) > AgentEventPump.Capacity, Token, seen: () => $"{Volatile.Read(ref posted)} events were posted");
 
-        Assert.NotSame(all, sprint);
+        Assert.False(all.IsCompleted, "every event was posted while the record was held");
+        Assert.Equal(AgentEventPump.Capacity + 1, Volatile.Read(ref posted));
         Assert.True(recorded.Count <= 1, $"{recorded.Count} events were recorded while the record was held");
 
         gate.Set();
 
-        await all.WaitAsync(TimeSpan.FromSeconds(60), Token);
+        await all.WaitAsync(TestBound.Hang, Token);
         await pump.DisposeAsync();
 
         var events = recorded.ToList();
@@ -82,7 +85,7 @@ public sealed class AgentEventPumpTests
 
         // The record holds the first, so the room is whole for what follows, and the first past it waits.
         await pump.EmitAsync(new Notice("held"));
-        await held.Task.WaitAsync(TimeSpan.FromSeconds(60), Token);
+        await held.Task.WaitAsync(TestBound.Hang, Token);
 
         for (var count = 0; count < AgentEventPump.Capacity; count++)
         {
@@ -101,7 +104,7 @@ public sealed class AgentEventPumpTests
         Assert.False(own.IsCompleted);
 
         gate.Set();
-        await own.WaitAsync(TimeSpan.FromSeconds(60), Token);
+        await own.WaitAsync(TestBound.Hang, Token);
         await pump.DisposeAsync();
 
         Assert.Equal(["held", .. Enumerable.Repeat("filling", AgentEventPump.Capacity), "the runner's"], recorded.Cast<Notice>().Select(notice => notice.Text));
@@ -116,7 +119,7 @@ public sealed class AgentEventPumpTests
         public ValueTask EmitAsync(AgentEvent @event)
         {
             held?.TrySetResult();
-            gate.Wait(TimeSpan.FromSeconds(60));
+            gate.Wait(TestBound.Hang.Span);
             kept.Enqueue(@event);
             return ValueTask.CompletedTask;
         }

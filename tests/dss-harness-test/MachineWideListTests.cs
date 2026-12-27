@@ -28,7 +28,7 @@ public sealed class MachineWideListTests
                 // A thread of its own, never this one: a machine-wide section is the thread's that took it, taken again
                 // freely - so only another thread's take tells a file let go from one still held.
                 var other = TestThread.Start(() => freeWhenSaid = MachineWideFile.Update(TestFiles.Here, path, TimeSpan.FromMilliseconds(100), () => true));
-                Assert.True(other.Join(TimeSpan.FromMinutes(1)), "the other thread's update never ended");
+                Assert.True(other.Join(TestBound.Hang.Span), "the other thread's update never ended");
             });
             Assert.Null(freeWhenSaid);
             return 0;

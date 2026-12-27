@@ -193,6 +193,85 @@ public sealed class ClangResolverTests
     }
 
     /// <summary>
+    /// What GoogleTest's environment calls and what a program's own <c>main</c> does choose the tests of the programs their files are built into, those of a library it links among them, and of a
+    /// file no build compiles, and none of another program's: told by CMake's own answer, read again with no source asked again as it configures anew. A library a program may open, a
+    /// source no program holds, one not read and a build that lists its compiles alone say no program, so every test is chosen.
+    /// </summary>
+    [Fact]
+    public async Task WhatRunsAroundAWholeProgram_ChoosesTheTestsOfItsProgramsAlone()
+    {
+        static string Test(string suite) => $"#include <gtest/gtest.h>\nTEST({suite}, Runs) {{ EXPECT_EQ(1, 1); }}\n";
+
+        using var tree = await TreeAsync(
+            ("open.hpp", "#pragma once\ninline int open() { return 1; }\ninline int begun() { return 1; }\ninline int registered() { return 1; }\n"),
+            ("env.cpp", "#include <gtest/gtest.h>\n#include \"open.hpp\"\nclass Server : public ::testing::Environment { void SetUp() override { open(); } };\n::testing::Environment* server = ::testing::AddGlobalTestEnvironment(new Server);\nstatic int early = registered();\n"),
+            ("main.cpp", "#include <gtest/gtest.h>\n#include \"open.hpp\"\nint main(int argc, char** argv) { begun(); ::testing::InitGoogleTest(&argc, argv); return RUN_ALL_TESTS(); }\n"),
+            ("a.cpp", Test("A")), ("shared.cpp", Test("Shared")), ("b.cpp", Test("B")), ("late.cpp", Test("Late")));
+
+        foreach (var (path, text) in ClangFrameworks.Headers)
+        {
+            tree.Write($"build/frameworks/{path}", text);
+        }
+
+        File.Delete(Path.Combine(tree.Tree, "build", "x", ClangCompiles.FileName));
+        var options = $"-std=c++17 -isystem \"{Path.Combine(tree.Tree, "build", "frameworks").Replace('\\', '/')}\"";
+        (string Name, string Type, string[] Sources, string[] Links) support = ("support", "STATIC_LIBRARY", ["env.cpp", "shared.cpp"], []);
+        (string Name, string Type, string[] Sources, string[] Links) a = ("a", "EXECUTABLE", ["a.cpp"], ["support"]);
+        (string Name, string Type, string[] Sources, string[] Links) b = ("b", "EXECUTABLE", ["main.cpp", "b.cpp"], []);
+
+        await ConfigureAsync(1, support, a, b);
+
+        Assert.Equal(["A.Runs", "Late.Runs", "Shared.Runs"], await ChosenAsync("cpp:open()"));
+        Assert.Equal(["B.Runs", "Late.Runs"], await ChosenAsync("cpp:begun()"));
+
+        // What runs as any program starts may be of one a test starts.
+        Assert.Equal(["A.Runs", "B.Runs", "Late.Runs", "Shared.Runs"], await ChosenAsync("cpp:registered()"));
+
+        // What the other program links now holds the environment too, and nothing was compiled otherwise.
+        _asked.Clear();
+        await ConfigureAsync(2, support, a, b with { Links = ["support"] });
+        Assert.Empty(_asked);
+        Assert.Equal(["A.Runs", "B.Runs", "Late.Runs", "Shared.Runs"], await ChosenAsync("cpp:open()"));
+        Assert.Equal(["B.Runs", "Late.Runs", "Shared.Runs"], await ChosenAsync("cpp:begun()"));
+
+        // A source a program gains is one of its tests' files.
+        await ConfigureAsync(3, support, a, b with { Sources = ["main.cpp", "b.cpp", "late.cpp"] });
+        Assert.Equal(["A.Runs", "Shared.Runs"], await ChosenAsync("cpp:open()"));
+        Assert.Equal(["B.Runs", "Late.Runs"], await ChosenAsync("cpp:begun()"));
+
+        // One that is opened as a program runs may be opened by any.
+        await ConfigureAsync(4, support with { Type = "MODULE_LIBRARY" }, a with { Links = [] }, b with { Sources = ["main.cpp", "b.cpp", "late.cpp"] });
+        Assert.Equal(["A.Runs", "B.Runs", "Late.Runs", "Shared.Runs"], await ChosenAsync("cpp:open()"));
+        Assert.Equal(["B.Runs", "Late.Runs", "Shared.Runs"], await ChosenAsync("cpp:begun()"));
+
+        // One no program links is run by one the build does not say.
+        await ConfigureAsync(5, support, a with { Links = [] }, b with { Sources = ["main.cpp", "b.cpp", "late.cpp"] });
+        Assert.Equal(["A.Runs", "B.Runs", "Late.Runs", "Shared.Runs"], await ChosenAsync("cpp:open()"));
+
+        // One of a program's sources that is not read may take in any test.
+        tree.Write("late.cpp", "#include \"nowhere.hpp\"\n" + Test("Late"));
+        await ConfigureAsync(6, support, a, b with { Sources = ["main.cpp", "b.cpp", "late.cpp"] });
+        Assert.Equal(["A.Runs", "Late.Runs", "Shared.Runs"], await ChosenAsync("cpp:open()"));
+        Assert.Equal(["A.Runs", "B.Runs", "Late.Runs", "Shared.Runs"], await ChosenAsync("cpp:begun()"));
+
+        async Task ConfigureAsync(int configure, params (string Name, string Type, string[] Sources, string[] Links)[] targets)
+        {
+            foreach (var (path, text) in ClangTrees.Answers(tree.Tree, configure, options, targets))
+            {
+                tree.Write($"{ClangTrees.Build}/{path}", text);
+            }
+
+            await tree.SyncAsync();
+        }
+
+        async Task<IReadOnlyList<string>> ChosenAsync(string id)
+        {
+            var queries = await CodebaseGraphToolTests.QueriesAsync(tree);
+            return [.. CodebaseAffected.Of(queries, [new GraphAffecting("open.hpp") { Id = id }], []).Tests.Select(test => queries.PartsOf(test.Id)[0].Node.Name).Order(StringComparer.Ordinal)];
+        }
+    }
+
+    /// <summary>
     /// A macro another joins the name of is marked, for some use of it may be told by nothing: that is said to who asks for the places of a macro, and says nothing of what else its header holds - no
     /// line there says <c>dynamic</c>, its outline tells of no place not bound, and the graph is sure of the file. A header with a place clang does not bind is as unsure as ever.
     /// </summary>
@@ -241,6 +320,52 @@ public sealed class ClangResolverTests
         Assert.Empty(queries.UnreadOf(queries.Card("cpp:Low")));
 
         async Task<string> AskAsync(string ask) => (await CodebaseGraphToolTests.AskAsync(CodebaseGraphToolTests.Tool(tree, queries, sync: false), ask)).Text;
+    }
+
+    /// <summary>
+    /// A unit whose build says its files are written in another character set is read with each of them turned into UTF-8, where a character of two bytes would end a text otherwise, and stands as
+    /// the files do: nothing is asked again of one that did not move.
+    /// </summary>
+    [Fact]
+    public async Task AUnitOfAnotherCharacterSet_IsRead_AndStands()
+    {
+        using var tree = await TreeAsync(
+            ("plain.hpp", "int plain();\n"), ("word.hpp", "\n"), ("a.cpp", "// \u00e9\n#include \"word.hpp\"\n#include \"plain.hpp\"\nint a() { return plain() + sizeof(word()); }\n"));
+
+        // The second byte of the character is a backslash.
+        File.WriteAllBytes(Path.Combine(tree.Tree, "word.hpp"), [.. "inline const char* word() { return \""u8, 0x95, 0x5C, .. "\"; }\n"u8]);
+        Compiles(tree, "x", ("a.cpp", ["-finput-charset=CP932"]));
+
+        var file = await OfAsync(tree, "a.cpp");
+
+        Assert.Empty(Marks(file));
+        Assert.Contains("4 calls plain -> cpp:plain()", Said(file));
+
+        _asked.Clear();
+        await tree.SyncAsync();
+        Assert.Empty(_asked);
+    }
+
+    /// <summary>
+    /// A file no build compiles that writes a macro's name uses what the macro's text names, however many macros on, and is said of an answer that gives some callers, as one that writes the name is; an
+    /// operator is run by code that writes no name of it, so such a file is said of its answer alike.
+    /// </summary>
+    [Fact]
+    public async Task AFileNoBuildCompiles_ThatUsesANodeByAMacro_OrAnOperator_IsSaid()
+    {
+        using var tree = await TreeAsync(
+            ("low.hpp", "struct Coin { int size; };\nint low(int x);\nint other(int x);\nint operator+(Coin a, Coin b);\n#define LOW(x) low(x)\n#define LOWEST(x) LOW(x)\n"),
+            ("a.cpp", "#include \"low.hpp\"\nint a(Coin one) { return low(1) + other(1) + (one + one); }\n"),
+            ("loose.cpp", "#include \"low.hpp\"\nint loose() { return LOWEST(1); }\n"));
+        Compiles(tree, "x", ("a.cpp", []));
+        await tree.SyncAsync();
+
+        Assert.StartsWith("1 file(s) is bound by no build, writing a name this answer reaches: ", Assert.Single(await OfAsync("low")), StringComparison.Ordinal);
+        Assert.Equal(["1 file(s) no build binds write no 'operator+' (loose.cpp)"], await OfAsync("operator+"));
+        Assert.Empty(await OfAsync("other"));
+
+        async Task<IReadOnlyList<string>> OfAsync(string symbol)
+            => (await CodebaseGraphToolTests.AskAsync(CodebaseGraphToolTests.Tool(tree, await CodebaseGraphToolTests.QueriesAsync(tree), sync: false), $$"""{"op":"related","symbol":"{{symbol}}","relation":"callers"}""")).NotBound!;
     }
 
     /// <summary>A file whose compile holds an option that is not let through is never handed to clang, and says which.</summary>

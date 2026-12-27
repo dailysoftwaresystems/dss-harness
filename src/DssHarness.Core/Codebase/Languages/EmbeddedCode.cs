@@ -110,6 +110,7 @@ internal static class EmbeddedCode
         var dynamic = new List<ExtractDynamic>(host.Dynamic);
         var literals = new ExtractLiterals();
         var paths = new List<ExtractPath>(host.Paths ?? []);
+        var leftOut = new List<(int, string)>(host.LeftOutAt);
         var generated = host.Generated;
 
         literals.AddAll(host.Literals);
@@ -141,6 +142,7 @@ internal static class EmbeddedCode
             imports.AddRange(extract.Imports);
             roots.AddRange(extract.AddressRoots);
             dynamic.AddRange(renamed.Dynamic);
+            leftOut.AddRange(extract.LeftOutAt);
             generated ??= extract.Generated;
             literals.AddAll(renamed.Literals);
             paths.AddRange(renamed.Paths ?? []);
@@ -156,7 +158,7 @@ internal static class EmbeddedCode
             Dynamic = dynamic,
             Literals = literals.Kept(),
             Paths = paths.Count > 0 ? paths : null,
-        }.WithInstancesByValue(at => byValue[at]);
+        }.LeavingOut(leftOut).WithInstancesByValue(at => byValue[at]);
     }
 
     /// <summary>

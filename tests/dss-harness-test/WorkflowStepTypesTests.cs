@@ -70,7 +70,7 @@ public sealed class WorkflowStepTypesTests
                 ("create-agent", "write main"),
                 ("fold", "write main, write the agent's tree"),
                 ("delete-agent", "write main, write the agent's tree"),
-                ("refresh", "write main, write its target"),
+                ("refresh", "read main, write its target"),
                 ("rebase", "write its target"),
                 ("validate-plan", "read main"),
                 ("anchor-balance", "read main"),
@@ -172,7 +172,7 @@ public sealed class WorkflowStepTypesTests
 
         Assert.Equal(
             [
-                ("orient", "branch, baseBranch, startCommit, hasRemote, onForge, hasLegs, legCount, anchors, issueTools, ciConfigured, hasMutations, legs, tests, unsharded, dirtyPaths, openAgents, inFlight"),
+                ("orient", "branch, baseBranch, startCommit, hasRemote, onForge, hasLegs, legCount, anchors, issueTools, ciConfigured, hasMutations, legs, tests, unsharded, dirtyPaths, openAgents, inFlight, itemSizes"),
                 ("graphify-codebase", "graph, view, commit, dirty, files, extracted, reused, removed, nodes, edges, edgeKinds, languages, skipped, notes, seconds"),
                 ("reason", null),
                 ("build", "passed, exitCode, verdicts, red, runDirectory, isolation"),
@@ -181,8 +181,8 @@ public sealed class WorkflowStepTypesTests
                 ("check-mutations", "passed, exitCode, verdicts, red, runDirectory, isolation, swept, copy"),
                 ("shard-form", "passed, exitCode, verdicts, red, runDirectory, isolation"),
                 ("create-agent", null),
-                ("fold", "written, deleted, registries, rows"),
-                ("delete-agent", "written, deleted, registries, rows"),
+                ("fold", "written, deleted, registries, rows, lines"),
+                ("delete-agent", "written, deleted, registries, rows, lines"),
                 ("refresh", null),
                 ("rebase", null),
                 ("validate-plan", "ok, problems, items, existingTests"),

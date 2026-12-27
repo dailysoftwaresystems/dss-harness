@@ -19,7 +19,7 @@ namespace DssHarness.Core.Codebase;
 /// <param name="Hash">Its hash - the first <see cref="CodeGraphIds.HashLength"/> characters of its digest (<see cref="CodeGraphIds.HashOf"/>) - where it has one; null for a file node.</param>
 /// <param name="Summary">The first sentence of its documentation, where the code says one.</param>
 /// <param name="Generated">Whether its file is generated code.</param>
-/// <param name="Dynamic">Whether its file holds a place its implementation could not bind.</param>
+/// <param name="Dynamic">Whether it holds a place its implementation could not bind (<see cref="CodebaseGraphQueries.UnboundIn"/>): one in its own lines, or one that is its whole file's.</param>
 /// <param name="Callers">How many distinct members call or make it, itself or through a member it answers (<see cref="GraphRelations.ReachesThroughAnswered"/>) or, of a type, one it declares.</param>
 /// <param name="Callees">How many distinct members it calls.</param>
 public sealed record GraphCard(
@@ -43,6 +43,9 @@ public sealed record GraphCard(
 {
     /// <summary>Whether <see cref="Callers"/> is none, and code that is not bound, or was not read, may yet hold one (<see cref="CodebaseGraphNotBound"/>): the count is then of what is known.</summary>
     public bool MayHaveCallers { get; init; }
+
+    /// <summary>Which place its line names beside that it is <see cref="Dynamic"/>, the first and how many more there are; null where the whole file is bound to nothing, or it is not dynamic.</summary>
+    public string? DynamicAt { get; init; }
 }
 
 /// <summary>What resolving a symbol found: the one node it names, the candidates where a name is not unique, or none.</summary>
@@ -576,7 +579,7 @@ public static partial class GraphLines
     /// <summary>
     /// The one line a node is named by in every answer and in the context pack: its handle, kind and signature (its
     /// qualified name where it has none), <c>path:start-end #hash</c>, its summary, and its callers and callees - no callers said as none known where code not bound may hold one (<see cref="GraphCard.MayHaveCallers"/>) - and
-    /// whether its file is generated or dynamic where they say anything, and no place where it stands in no file - each text of the node's own and its path
+    /// whether its file is generated and which place makes it dynamic (<see cref="GraphCard.DynamicAt"/>) where they say anything, and no place where it stands in no file - each text of the node's own and its path
     /// printable (<see cref="ReportText.Printable"/>), so the line is one line whatever a file's name holds.
     /// </summary>
     /// <param name="card">The node.</param>
@@ -615,7 +618,7 @@ public static partial class GraphLines
 
         if (card.Dynamic)
         {
-            marks.Add("dynamic");
+            marks.Add(card.DynamicAt is { } at ? $"dynamic {at}" : "dynamic");
         }
 
         return marks.Count > 0 ? $"{line} | {string.Join(", ", marks)}" : line;

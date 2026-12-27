@@ -142,7 +142,7 @@ public sealed class FlowResume(OrchestrationStore store, OrchestratorLayout layo
 
     /// <summary>
     /// The digest of what <paramref name="definition"/> says, as this build writes it (<see cref="FlowRunContext.DigestOf(WorkflowDefinition)"/>),
-    /// each use's fingerprint left out. The use it stands for is in the definition whole - the called workflow's steps,
+    /// each use's fingerprint left out, and how long each step took in earlier runs, which no workflow says (<see cref="WorkflowStep.Took"/>). The use it stands for is in the definition whole - the called workflow's steps,
     /// its inputs, params, outputs and recovery, the settings of its own it carries, its texts and the keys it declares
     /// that nothing applies - and is compared there, as every other step is: the one owner of whether what a used
     /// workflow brings the run changed. A local use's fingerprint is a digest the build that began the run made of the
@@ -159,9 +159,9 @@ public sealed class FlowResume(OrchestrationStore store, OrchestratorLayout layo
         return FlowRunContext.DigestOf((frozen with { Steps = [.. frozen.Steps.Select(entry => entry with { Step = Compared(entry.Step) })] }).Whole());
     }
 
-    /// <summary><paramref name="step"/>, on its own, as <see cref="Said"/> compares it: its use's fingerprint left out.</summary>
+    /// <summary><paramref name="step"/>, on its own, as <see cref="Said"/> compares it: its use's fingerprint and how long it took left out.</summary>
     private static WorkflowStep Compared(WorkflowStep step)
-        => step.Use is { } use ? step with { Use = use with { Fingerprint = string.Empty } } : step;
+        => step with { Took = null, Use = step.Use is { } use ? use with { Fingerprint = string.Empty } : null };
 
     /// <summary>
     /// The state the run left, reconciled: every step's own record read beside the index and taken wherever there is

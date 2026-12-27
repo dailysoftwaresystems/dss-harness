@@ -172,7 +172,7 @@ public sealed class AffectedKeptRunnersTests : IDisposable
             Titled("cart adds", "cart adds"),
             Titled("order adds", "order adds"),
             [],
-            @"mocha --recursive --grep=^(?:cart\ adds)$ --reporter json --reporter-option output={report}"),
+            @"mocha --recursive --grep=^(?:cart\ adds)$ --no-posix-exit-codes --reporter json --reporter-option output={report}"),
         "jasmine" => new(
             new JasmineShards(),
             "jasmine|--no-color",

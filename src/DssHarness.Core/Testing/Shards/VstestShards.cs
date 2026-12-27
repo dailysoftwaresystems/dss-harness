@@ -166,13 +166,17 @@ public sealed class VstestShards : ITestShardStrategy
         var chosen = DotnetOptions.Values(DotnetOptions.Parts(tests.Command.Arguments).Own, Filter) is [.., var filter] ? filter : null;
         var (begins, ends) = chosen is null ? (string.Empty, string.Empty) : ($"({chosen})&(", ")");
 
-        var runs = GivenText.Divide(names, name => name.Length + 1, begins.Length + ends.Length, out var tooLong)
+        var runs = GivenText.Divide(names, name => name.Length + 1, begins.Length + ends.Length + 2, out var tooLong)
             ?? throw new HarnessException(
                 HarnessExit.CommandFailed,
                 $"A command line does not hold '{tooLong}' beside the filter the leg's tests are chosen by, so dotnet test cannot be given "
                 + "it. No test was run. Choose them by a shorter filter.");
 
-        return [.. runs.Select(run => Reported(tests, next(), begins + string.Join('|', run) + ends))];
+        return [.. runs.Select(run => Reported(tests, next(), begins + Whole(string.Join('|', run)) + ends))];
+
+        // One that ends in a '\' stands in brackets: at the end of an argument, what writes VSTest's command line puts one
+        // more after it, and the mark that closes the argument is read as a character of it.
+        string Whole(string filter) => ends.Length == 0 && filter.EndsWith('\\') ? $"({filter})" : filter;
     }
 
     /// <inheritdoc/>
@@ -180,7 +184,9 @@ public sealed class VstestShards : ITestShardStrategy
 
     /// <summary>
     /// The class a fully qualified name is of: what stands before its last dot outside brackets and quotation marks, since
-    /// a name may hold a test's arguments and they may hold dots; the whole name where it holds none.
+    /// a name may hold a test's arguments and they may hold dots; the whole name where it holds none. A character among
+    /// the arguments stands in apostrophes, whatever it is - a bracket, a quotation mark -, one written after a <c>\</c> where it is one of
+    /// those C# writes so; an apostrophe of a text no one quoted, as a name given to an argument, is one of its characters.
     /// </summary>
     /// <param name="name">A test's fully qualified name.</param>
     internal static string ClassOf(string name)
@@ -197,6 +203,11 @@ public sealed class VstestShards : ITestShardStrategy
 
                 case '"':
                     quoted = !quoted;
+                    break;
+
+                // '(' or '\'': gone past whole, so what it is opens and closes nothing. One of two characters or more is one a '\' begins.
+                case '\'' when !quoted && depth > 0 && at + 2 < name.Length && (name[at + 1] == '\\' ? name.IndexOf('\'', at + 3) : name[at + 2] == '\'' ? at + 2 : -1) is > 0 and var end:
+                    at = end;
                     break;
 
                 case '(' or '<' or '[' when !quoted:
@@ -344,14 +355,26 @@ public sealed class VstestShards : ITestShardStrategy
 
     /// <summary>
     /// <paramref name="name"/> as a filter's value that is read as itself: what VSTest reads specially after a <c>\</c>, and
-    /// then what MSBuild does as its <c>%XX</c>.
+    /// then what MSBuild does as its <c>%XX</c>. Where a <c>\</c> stands before a quotation mark, one fewer than twice as many:
+    /// what <c>dotnet test</c> writes VSTest's command line by (MSBuild's <c>CommandLineBuilder</c>) puts one <c>\</c> more
+    /// before the first of them and one before the mark, and a program reads each two before a mark as one, and an odd one
+    /// left as the mark's own; two written as they are, the mark is lost and no test is matched. Measured with the .NET SDK
+    /// 11.0.101 and VSTest 18.12.0, on Windows and Linux.
     /// </summary>
     private static string Escaped(string name)
     {
         var escaped = new StringBuilder(name.Length);
+        var before = 0;
 
         foreach (var character in name)
         {
+            if (character == '"' && before > 0)
+            {
+                escaped.Append('\\', (2 * before) - 1);
+            }
+
+            before = character == '\\' ? before + 1 : 0;
+
             if (character is '\\' or '(' or ')' or '&' or '|' or '=' or '!' or '~')
             {
                 escaped.Append('\\').Append(character);

@@ -1,6 +1,7 @@
 DssHarness.Tests.AffectedArmsRecordTests
 DssHarness.Tests.AgentToolRuntimeMemoryTests
 DssHarness.Tests.CSharpBindMemoryTests
+DssHarness.Tests.CSharpBindTakenTests
 DssHarness.Tests.ClassClosureMemoryTests
 DssHarness.Tests.CodeGraphHugeFileTests
 DssHarness.Tests.CodebaseGraphMemoryTests

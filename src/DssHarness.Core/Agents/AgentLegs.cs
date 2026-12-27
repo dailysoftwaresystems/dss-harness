@@ -23,6 +23,12 @@ public sealed record AgentLegs
     /// <summary>Answers one <c>list_tests</c> call: lists the leg's tests on its own build, running none, or says why it lists none; null where the repository declares no leg.</summary>
     public Func<AgentListTestsCall, CancellationToken, Task<AgentTestListing>>? ListTests { get; init; }
 
+    /// <summary>
+    /// Answers one <c>request_test_tree</c> call: makes the tree an advisor's <c>list_tests</c> and <c>measure</c> test in, waiting for the room it takes, or says why
+    /// there is none; null for every agent but an advisor.
+    /// </summary>
+    public Func<CancellationToken, Task<AgentTestTreeAnswer>>? TestTree { get; init; }
+
     /// <summary>Answers one <c>build_leg</c> call: builds the legs it names, as a build step builds them; null where the repository declares no leg.</summary>
     public Func<AgentBuildCall, CancellationToken, Task<AgentLegRun>>? Build { get; init; }
 
@@ -63,6 +69,32 @@ public sealed record AgentLegs
 
     /// <summary>No runner refused.</summary>
     internal static IReadOnlyDictionary<string, string> NoneRefused { get; } = new Dictionary<string, string>();
+}
+
+/// <summary>What one <c>request_test_tree</c> call came to.</summary>
+/// <param name="Ready">Whether there is a tree to test in.</param>
+/// <param name="Code">The code tested in it, by name.</param>
+/// <param name="Why">Why there is none; null where there is.</param>
+/// <param name="WaitedSeconds">How long it waited for room on the disk; nothing where it did not.</param>
+public sealed record AgentTestTreeAnswer(bool Ready, string Code, string? Why, double WaitedSeconds)
+{
+    /// <summary>The answer, as the agent is given it.</summary>
+    internal JsonObject Said()
+    {
+        var said = new JsonObject { ["ready"] = Ready, ["code"] = Code };
+
+        if (Why is not null)
+        {
+            said["reason"] = Why;
+        }
+
+        if (WaitedSeconds > 0)
+        {
+            said["waitedForRoomSeconds"] = Math.Round(WaitedSeconds);
+        }
+
+        return said;
+    }
 }
 
 /// <summary>One call of <c>build_leg</c>: its id, the legs it builds, whether each goes on past its failing units, and where the call keeps its records.</summary>

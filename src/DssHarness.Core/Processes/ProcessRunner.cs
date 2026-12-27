@@ -508,6 +508,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         using var counts = windows ? null : counted?.Counts(process.Id);
 
         var limitFrom = Clock.GetTimestamp();
+        var heldBefore = request.Held?.SoFar ?? TimeSpan.Zero;
 
         if (request.Timeout is { } budget)
         {
@@ -516,9 +517,11 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
 
         // What is left of the child's time limit, at which what it left asked to end and still standing is made to: none
         // where it was given none.
-        TimeSpan? Left() => request.Timeout is { } limit && Clock.GetElapsedTime(limitFrom) is var spent
+        TimeSpan? Left() => request.Timeout is { } limit && Clock.GetElapsedTime(limitFrom) - ((request.Held?.SoFar ?? TimeSpan.Zero) - heldBefore) is var spent
             ? (limit > spent ? limit - spent : TimeSpan.Zero)
             : null;
+
+        using var standsStill = request is { Timeout: not null, Held: { } standing } ? standing.Holds(timeoutSource, () => Left()!.Value) : null;
 
         var stopped = false;
         var placed = false;
@@ -574,6 +577,8 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             ? await RecordedAsync(request, request.SessionRecord ?? (request.Bound ? scoped?.Record() : null), grouped, resolved, started, job, process).ConfigureAwait(false)
             : null;
 
+        // What the program's start raised above, once it was placed, is a file's failure and never a start with no room
+        // (ProgramStartException.NoRoom): so whoever runs again what found none - a push - never runs one that ran.
         if (placed)
         {
             request.OnStarted?.Invoke();

@@ -179,7 +179,7 @@ public sealed class PhaseRunnerTests
     {
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
-        var mute = new QuietProcessRunner(TimeSpan.FromSeconds(30), speaks: false);
+        var mute = new QuietProcessRunner(TestBound.Hang.Span, speaks: false);
 
         var result = await new PhaseRunner(mute, factory.FileSystem, factory.Output).RunAsync(
             Child("stream", temp.Combine("mute.log"), temp.Combine("never")) with { StallSeconds = 1 },
@@ -203,14 +203,17 @@ public sealed class PhaseRunnerTests
 
         // Three times the bound before the child is running: past the bound, though a former grace of
         // four times it would have let it run. Red with such a grace restored.
-        var slow = new SlowToStartRunner(TimeSpan.FromSeconds(3));
+        var clock = new TimerClock();
+        var slow = new SlowToStartRunner(TimeSpan.FromSeconds(3), clock);
 
-        var result = await new PhaseRunner(slow, factory.FileSystem, factory.Output).RunAsync(
+        var run = new PhaseRunner(slow, factory.FileSystem, factory.Output, clock) { Monotonic = clock }.RunAsync(
             Child("echo-args", temp.Combine("slow.log")) with { StallSeconds = 1 },
             TestContext.Current.CancellationToken);
 
-        Assert.Equal(PhaseStop.Silence, result.Stopped);
-        Assert.True(result.Duration < TimeSpan.FromSeconds(3), "the bound waited on the whole launch");
+        // Its own start and the bound's next look are what it waits on at once.
+        var result = await ClockDrive.UntilEndedAsync(clock, run, TimeSpan.FromMilliseconds(250), mostSteps: 20, TestContext.Current.CancellationToken, waits: 2);
+
+        Assert.Equal((PhaseStop.Silence, TimeSpan.FromSeconds(1)), (result.Stopped, result.Duration));
     }
 
     /// <summary>
@@ -226,15 +229,13 @@ public sealed class PhaseRunnerTests
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
 
-        // Far past four times the bound before the child is running.
-        var never = new SlowToStartRunner(TimeSpan.FromSeconds(60));
+        var never = new SlowToStartRunner(Timeout.InfiniteTimeSpan, TimeProvider.System);
 
         var result = await new PhaseRunner(never, factory.FileSystem, factory.Output).RunAsync(
             Child("echo-args", temp.Combine("never-starts.log")) with { StallSeconds = 1 },
-            TestContext.Current.CancellationToken);
+            TestContext.Current.CancellationToken).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
         Assert.Equal(PhaseStop.Silence, result.Stopped);
-        Assert.True(result.Duration < TimeSpan.FromSeconds(30), $"it was bounded, but only after {result.Duration}");
     }
 
     [Fact]
@@ -252,18 +253,23 @@ public sealed class PhaseRunnerTests
         // contended arm64 runner paused a single Task.Delay past the bound often enough to turn
         // this red — measuring that machine's scheduler rather than this rule. Fifteen times over,
         // a pause long enough to fire the bound is a stall by any reading.
+        var clock = new TimerClock();
         var runner = new PhaseRunner(
-            new PacedRunner(TimeSpan.FromMilliseconds(200), lines: 20),
+            new PacedRunner(TimeSpan.FromMilliseconds(200), lines: 20, clock),
             factory.FileSystem,
-            factory.Output);
+            factory.Output,
+            clock) { Monotonic = clock };
+        var began = clock.GetTimestamp();
 
-        var result = await runner.RunAsync(
+        var run = runner.RunAsync(
             Child("echo-args", temp.Combine("paced.log")) with { StallSeconds = 3 },
             TestContext.Current.CancellationToken);
 
-        Assert.Equal(PhaseStop.None, result.Stopped);
-        Assert.Equal(0, result.ExitCode);
-        Assert.True(result.Duration >= TimeSpan.FromSeconds(3), $"the phase ran for only {result.Duration}");
+        // Its next line and the bound's next look are what it waits on at once.
+        var result = await ClockDrive.UntilEndedAsync(clock, run, TimeSpan.FromMilliseconds(50), mostSteps: 100, TestContext.Current.CancellationToken, waits: 2);
+
+        Assert.Equal((PhaseStop.None, 0), (result.Stopped, result.ExitCode));
+        Assert.True(clock.GetElapsedTime(began) >= TimeSpan.FromSeconds(4), $"the phase's lines took {clock.GetElapsedTime(began)} of its clock");
     }
 
     [Fact]
@@ -407,14 +413,19 @@ public sealed class PhaseRunnerTests
     [Fact]
     public void ASlowStartingChild_IsBoundByTheStallAlone()
     {
-        var clock = new StallClock();
+        var time = new ManualClock();
+        var clock = new StallClock(time);
+        var bound = TimeSpan.FromMilliseconds(200);
 
-        Thread.Sleep(TimeSpan.FromMilliseconds(300));
+        time.Advance(bound - TimeSpan.FromTicks(1));
+        Assert.False(clock.Overdue(bound), $"a launch quiet for {clock.Quiet} was past a stall bound of 200 ms");
 
-        Assert.True(clock.Overdue(TimeSpan.FromMilliseconds(200)), $"a launch quiet for {clock.Quiet} was not past a stall bound of 200 ms");
+        time.Advance(TimeSpan.FromTicks(1));
+        Assert.True(clock.Overdue(bound), $"a launch quiet for {clock.Quiet} was not past a stall bound of 200 ms");
 
         clock.Saw();
-        Assert.False(clock.Overdue(TimeSpan.FromMilliseconds(200)), "a child seen just now was past its stall bound");
+        Assert.False(clock.Overdue(bound), "a child seen just now was past its stall bound");
+        Assert.Equal((TimeSpan.Zero, bound), (clock.Quiet, clock.Elapsed));
     }
 
     /// <summary>
@@ -862,7 +873,7 @@ public sealed class PhaseRunnerTests
         var factory = new HarnessFactory();
 
         var result = await Runner(factory).RunAsync(
-            Child("sleep", temp.Combine("bound.log"), "30000") with
+            Child("sleep", temp.Combine("bound.log"), "600000") with
             {
                 Timeout = TimeSpan.FromSeconds(2),
 
@@ -870,14 +881,13 @@ public sealed class PhaseRunnerTests
                 // it is the wall-clock bound that stops the child and not the silence machinery.
                 StallSeconds = stallSeconds,
             },
-            TestContext.Current.CancellationToken);
+            TestContext.Current.CancellationToken).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
         Assert.Equal(PhaseStop.WallClock, result.Stopped);
         Assert.False(result.Passed);
         Assert.Equal(
             (LegVerdict.Failed, "build passed its own wall-clock bound and was stopped"),
             (result.Verdict().Verdict, result.Verdict().Detail));
-        Assert.True(result.Duration < TimeSpan.FromSeconds(20), $"the bound took {result.Duration} to fire");
     }
 
     /// <summary>
@@ -1576,7 +1586,7 @@ public sealed class PhaseRunnerTests
     /// A runner that takes <paramref name="launch"/> to get the child running and then finishes at
     /// once, so what the bound sees is a slow start rather than a silent child.
     /// </summary>
-    private sealed class SlowToStartRunner(TimeSpan launch) : IProcessRunner
+    private sealed class SlowToStartRunner(TimeSpan launch, TimeProvider clock) : IProcessRunner
     {
         public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
@@ -1584,7 +1594,7 @@ public sealed class PhaseRunnerTests
 
             var watch = Stopwatch.StartNew();
 
-            await Task.Delay(launch, cancellationToken);
+            await Task.Delay(launch, clock, cancellationToken);
             request.OnStarted?.Invoke();
 
             const string Line = "done";
@@ -1604,7 +1614,8 @@ public sealed class PhaseRunnerTests
     /// </summary>
     /// <param name="gap">How long between lines.</param>
     /// <param name="lines">How many lines to write.</param>
-    private sealed class PacedRunner(TimeSpan gap, int lines) : IProcessRunner
+    /// <param name="clock">What the time between them is counted by.</param>
+    private sealed class PacedRunner(TimeSpan gap, int lines, TimeProvider clock) : IProcessRunner
     {
         public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
@@ -1621,7 +1632,7 @@ public sealed class PhaseRunnerTests
             {
                 for (var index = 0; index < lines; index++)
                 {
-                    await Task.Delay(gap, cancellationToken);
+                    await Task.Delay(gap, clock, cancellationToken);
 
                     var line = $"line {index}";
                     captured.Append(line).Append('\n');

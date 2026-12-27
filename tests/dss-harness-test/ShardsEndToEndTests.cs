@@ -338,10 +338,15 @@ public sealed partial class ShardsEndToEndTests
     /// A response file the leg's args hand the test applications after <c>--</c> is read from where <c>dotnet test</c> starts
     /// them - each project's RunWorkingDirectory, one directory for both here, as the build said it - never from where
     /// <c>dotnet test</c> starts, where no such file is: what it asks there, one file both applications would write their
-    /// report to, which the leg's results read, is refused before any test runs, naming the option and the file.
+    /// report to, which the leg's results read, is refused before any test runs, naming the option and the file, where they
+    /// run one at a time in one directory. Where nothing says how many run at once, the .NET SDK 11 this test runs on gives
+    /// each a folder of its own: both reports are kept, and the leg passes on every test they name.
     /// </summary>
-    [Fact]
-    public async Task AResponseFileTheApplicationsAreHanded_IsReadFromTheRunWorkingDirectoryTheirProjectsName()
+    /// <param name="oneAtATime">Whether the leg's args ask for one application at a time.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AResponseFileTheApplicationsAreHanded_IsReadFromTheRunWorkingDirectoryTheirProjectsName(bool oneAtATime)
     {
         using var temp = new TempDirectory();
 
@@ -358,7 +363,7 @@ public sealed partial class ShardsEndToEndTests
             (seeded, _) => new TestInvocation
             {
                 Runner = seeded.Runner,
-                Args = [.. seeded.Args!, DotnetOptions.Ends, "@a.rsp"],
+                Args = [.. seeded.Args!, .. oneAtATime ? [DotnetTest.ParallelApplicationsOption, "1"] : Array.Empty<string>(), DotnetOptions.Ends, "@a.rsp"],
                 WorkingDirectory = seeded.WorkingDirectory,
                 FilterArg = seeded.FilterArg,
                 Env = seeded.Env,
@@ -377,6 +382,19 @@ public sealed partial class ShardsEndToEndTests
             using var document = JsonDocument.Parse(tested.StandardOutput);
             var leg = document.RootElement.GetProperty("legs")[0];
             var results = Path.Combine(document.RootElement.GetProperty("runDirectory").GetString()!, "debug", "results", "test");
+
+            if (!oneAtATime)
+            {
+                Assert.True(tested.ExitCode == HarnessExit.Success, tested.StandardError + tested.StandardOutput);
+                Assert.Equal("passed", leg.GetProperty("verdict").GetString());
+                Assert.Equal(
+                    ["First/one.trx", "Second/one.trx"],
+                    Directory.EnumerateFiles(results, "*.trx", SearchOption.AllDirectories)
+                        .Select(report => Path.GetRelativePath(results, report).Replace('\\', '/').Split('/'))
+                        .Select(parts => $"{parts[0]}/{parts[^1]}")
+                        .Order(StringComparer.Ordinal));
+                return;
+            }
 
             Assert.True(tested.ExitCode == HarnessExit.CommandFailed, tested.StandardError + tested.StandardOutput);
             Assert.Equal(

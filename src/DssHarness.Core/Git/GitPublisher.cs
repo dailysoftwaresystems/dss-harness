@@ -76,12 +76,13 @@ public interface IGitPublisher
     /// <param name="limit">How long the push may take: the step's limit; null for its own.</param>
     /// <param name="isolation">The operating system's isolation the push and its hooks run inside; null for none.</param>
     /// <param name="cancellationToken">Stops git.</param>
+    /// <param name="started">Called once the push itself runs - from then on whether it reached the remote is the push's to say; null for none.</param>
     /// <returns>Whether the remote's branch moved; false where it named the commit already.</returns>
     /// <exception cref="HarnessException">
     /// The remote refused it, or git could not reach it (<see cref="HarnessExit.CommandFailed"/>), or it did not finish in
     /// time (<see cref="HarnessExit.Incomplete"/>).
     /// </exception>
-    Task<bool> PushAsync(string tree, string remote, string commit, string branch, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken);
+    Task<bool> PushAsync(string tree, string remote, string commit, string branch, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken, Action? started = null);
 
     /// <summary>
     /// The pull request open from <paramref name="target"/>'s head to its base, of the target's own repository; null where
@@ -108,9 +109,10 @@ public interface IGitPublisher
     /// <param name="draft">Whether it is opened as a draft.</param>
     /// <param name="limit">How long the call may take: the step's limit; null for its own.</param>
     /// <param name="cancellationToken">Stops the call.</param>
+    /// <param name="started">Called once the call that opens it runs; null for none.</param>
     /// <returns>The pull request opened.</returns>
     /// <exception cref="HarnessException">The forge would not open it (<see cref="GhProcess.RunAsync"/>'s codes), or named no address of it (<see cref="HarnessExit.CommandFailed"/>).</exception>
-    Task<GitPullRequest> OpenPullRequestAsync(string directory, GitPullRequestTarget target, string title, string bodyFile, bool draft, TimeSpan? limit, CancellationToken cancellationToken);
+    Task<GitPullRequest> OpenPullRequestAsync(string directory, GitPullRequestTarget target, string title, string bodyFile, bool draft, TimeSpan? limit, CancellationToken cancellationToken, Action? started = null);
 }
 
 /// <summary>Where a pull request is: the repository on the forge, and the branches it goes from and to.</summary>
@@ -234,7 +236,7 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
     }
 
     /// <inheritdoc/>
-    public async Task<bool> PushAsync(string tree, string remote, string commit, string branch, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken)
+    public async Task<bool> PushAsync(string tree, string remote, string commit, string branch, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken, Action? started = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(remote);
         ArgumentException.ThrowIfNullOrWhiteSpace(commit);
@@ -251,7 +253,7 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
                 limit,
                 $"so whether {commit} reached {remote}'s '{branch}' is not known",
                 cancellationToken,
-                new Hooked(isolation, credential))
+                new Hooked(isolation, credential, started))
             .ConfigureAwait(false);
 
         // One line of the porcelain for the branch: its flag, where from and to, and git's summary; '=' is a branch that
@@ -338,7 +340,7 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
     internal const int PullRequestsAsked = 100;
 
     /// <inheritdoc/>
-    public async Task<GitPullRequest> OpenPullRequestAsync(string directory, GitPullRequestTarget target, string title, string bodyFile, bool draft, TimeSpan? limit, CancellationToken cancellationToken)
+    public async Task<GitPullRequest> OpenPullRequestAsync(string directory, GitPullRequestTarget target, string title, string bodyFile, bool draft, TimeSpan? limit, CancellationToken cancellationToken, Action? started = null)
     {
         ArgumentNullException.ThrowIfNull(target);
         ArgumentException.ThrowIfNullOrWhiteSpace(title);
@@ -350,7 +352,8 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
             $"so no pull request was opened from '{target.Head}' to '{target.Base}'",
             limit,
             cancellationToken,
-            late: $"so whether a pull request was opened from '{target.Head}' to '{target.Base}' is not known").ConfigureAwait(false);
+            late: $"so whether a pull request was opened from '{target.Head}' to '{target.Base}' is not known",
+            started: started).ConfigureAwait(false);
 
         // The tool says the address of what it opened, on its last line.
         var address = LineSplitter.LinesOf(said).Select(line => line.Trim()).LastOrDefault(line => line.Length > 0) ?? string.Empty;
@@ -403,7 +406,8 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
                 budget,
                 hooked.Isolation,
                 GitCredentialValues.Values(hooked.Credential),
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                hooked.Started).ConfigureAwait(false);
 
         return result.TimedOut
             ? throw new HarnessException(
@@ -434,7 +438,8 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
     /// <summary>A command of the list that runs the repository's hooks: the isolation it runs inside, and the credential it is handed.</summary>
     /// <param name="Isolation">The operating system's isolation it runs inside; null for none.</param>
     /// <param name="Credential">The credential handed to it as values; null for none.</param>
-    private sealed record Hooked(ProcessIsolation? Isolation, GitCredential? Credential);
+    /// <param name="Started">Called once it runs; null for none.</param>
+    private sealed record Hooked(ProcessIsolation? Isolation, GitCredential? Credential, Action? Started = null);
 }
 
 /// <summary>

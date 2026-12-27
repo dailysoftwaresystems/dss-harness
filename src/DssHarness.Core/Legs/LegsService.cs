@@ -1,10 +1,13 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Runtime.ExceptionServices;
+using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Projects;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Sync;
@@ -76,6 +79,7 @@ public sealed record LegsReport(IReadOnlyList<LegPlacement> Placements, IReadOnl
 /// <param name="trees">Lists the repository's trees each host holds.</param>
 /// <param name="platform">How this machine compares paths.</param>
 /// <param name="output">Says what cannot run, and why.</param>
+/// <param name="fileSystem">Reads which SDK a Dart package of the tree takes, which says the program that builds it.</param>
 /// <param name="origin">
 /// Who the command runs for: in a WSL distribution running legs another machine sent it, that machine, whose settings file
 /// came with them and admits them.
@@ -86,6 +90,7 @@ public sealed class LegsService(
     IRepositoryTrees trees,
     IHostPlatform platform,
     IHarnessOutput output,
+    IFileSystem fileSystem,
     CommandOrigin? origin = null)
 {
     /// <summary>The command's name, which prefixes what it reports.</summary>
@@ -96,6 +101,7 @@ public sealed class LegsService(
     private readonly IRepositoryTrees _trees = trees;
     private readonly IHostPlatform _platform = platform;
     private readonly IHarnessOutput _output = output;
+    private readonly IFileSystem _fileSystem = fileSystem;
     private readonly CommandOrigin _origin = origin ?? CommandOrigin.Typed;
 
     /// <summary>
@@ -132,6 +138,11 @@ public sealed class LegsService(
         var context = await _contextLoader.LoadAtAsync(directory, committed, cancellationToken).ConfigureAwait(false);
         var config = context.Config;
         var selection = LegSelection.Resolve(config, legNames);
+
+        var (takingFlutter, unread) = FlutterTakenBy(context, selection, workload);
+
+        workload = workload with { TakingFlutter = takingFlutter };
+
         var emulators = EmulatorsUsedBy(config, selection);
         var environments = DeveloperEnvironmentsUsedBy(config, selection, workload);
         var programs = LegPrograms.Wanted(config, workload);
@@ -181,7 +192,11 @@ public sealed class LegsService(
         // with it.
         var (placements, roomUnchecked) = LegRoom.Apply(
             context,
-            [.. selection.Legs.Select(leg => LegPlacement.Place(config, leg, workload, reports, here))],
+            [
+                .. selection.Legs.Select(leg => VariantKey.ProjectFor(config, leg.Leg) is { } project && workload.On(leg.Leg.Os).Build && unread.TryGetValue(project.Name, out var why)
+                    ? new LegPlacement(leg, null, why) { Verdict = LegVerdict.Unmeasured }
+                    : LegPlacement.Place(config, leg, workload, reports, here)),
+            ],
             here,
             _platform.PathComparison,
             workload,
@@ -205,6 +220,40 @@ public sealed class LegsService(
         }
 
         return new LegsReport(placements, [.. reports.Values], selection.Named) { Here = here, LocalTrees = local, CopyOnHosts = workload.CopyOnHosts };
+    }
+
+    /// <summary>
+    /// Which projects of the legs <paramref name="selection"/> holds and <paramref name="workload"/> builds are packages whose
+    /// build Flutter resolves (<see cref="DartAdapter.TakesFlutter"/>), read of the tree the legs are of, which each host's copy
+    /// is made from; and, by the project's name, why it is not known of one whose pubspec could not be read, which holds that
+    /// project's legs and no other.
+    /// </summary>
+    private (IReadOnlyList<string> Taking, IReadOnlyDictionary<string, string> Unread) FlutterTakenBy(HarnessContext context, LegSelection selection, LegWorkload workload)
+    {
+        var taking = new List<string>();
+        var unread = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var project in selection.Legs
+            .Where(leg => workload.On(leg.Leg.Os).Build)
+            .Select(leg => VariantKey.ProjectFor(context.Config, leg.Leg))
+            .OfType<ProjectConfig>()
+            .Where(project => BuildAdapters.Find(project.Type) is DartAdapter)
+            .DistinctBy(project => project.Name, StringComparer.OrdinalIgnoreCase))
+        {
+            try
+            {
+                if (DartAdapter.TakesFlutter(_fileSystem, context.Layout.RepositoryRoot, project))
+                {
+                    taking.Add(project.Name);
+                }
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                unread[project.Name] = $"which program builds its project '{project.Name}', dart or flutter, is not known, for its {Pubspec.FileName} could not be read: {ex.Message.TrimEnd('.')}";
+            }
+        }
+
+        return (taking, unread);
     }
 
     /// <summary>

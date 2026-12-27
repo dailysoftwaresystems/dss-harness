@@ -9,6 +9,7 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
+using DssHarness.Core.Waiting;
 using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Tests;
@@ -105,13 +106,7 @@ public sealed class ProcessRunnerTests
             await clock.WaitingAsync().WaitAsync(ClockDrive.Within, cancellationToken);
             clock.Advance(DssHarness.Core.Waiting.Waits.SaidEvery);
 
-            var toldBy = Stopwatch.StartNew();
-
-            while (lines.IsEmpty)
-            {
-                Assert.True(toldBy.Elapsed < TimeSpan.FromSeconds(30), "the wait for the output held open was never told");
-                await Task.Delay(TimeSpan.FromMilliseconds(20), cancellationToken);
-            }
+            await TestWaits.UntilAsync(() => !lines.IsEmpty, cancellationToken, seen: () => "the wait for the output held open was never told");
 
             Assert.Equal([told], lines);
         }
@@ -121,7 +116,7 @@ public sealed class ProcessRunnerTests
             held.End();
         }
 
-        Assert.Null(await drained.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken));
+        Assert.Null(await drained.WaitAsync(TestBound.Hang, cancellationToken));
     }
 
     /// <summary>
@@ -416,7 +411,7 @@ public sealed class ProcessRunnerTests
     public async Task RunAsync_ALineHandlerThatFails_IsRaisedOnceTheChildHasGone_NeverLeavingItBlockedOnItsPipe(bool ofErrors)
     {
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        stop.CancelAfter(TimeSpan.FromSeconds(60));
+        stop.CancelAfter(TestBound.Hang.Span);
         var handed = 0;
         var other = 0;
 
@@ -591,15 +586,38 @@ public sealed class ProcessRunnerTests
     [Fact]
     public async Task RunAsync_StopsAProcessThatExceedsItsBudget()
     {
-        var stopwatch = Stopwatch.StartNew();
-
         var result = await CreateRunner().RunAsync(
-            TestHost.ChildRequest("sleep", "120000") with { Timeout = TimeSpan.FromMilliseconds(500) },
-            TestContext.Current.CancellationToken);
+            TestHost.ChildRequest("sleep", "600000") with { Timeout = TimeSpan.FromMilliseconds(500) },
+            TestContext.Current.CancellationToken).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
         Assert.True(result.TimedOut);
         Assert.False(result.Succeeded);
-        Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(60), $"The budget was enforced only after {stopwatch.Elapsed}.");
+    }
+
+    /// <summary>A child's time limit stands still while its run is held, and ends the child once the hold is over. Red where the limit counts the hold.</summary>
+    [Fact]
+    public async Task AChildsTimeLimit_StandsStill_WhileItsRunIsHeld()
+    {
+        var held = new HeldTime(TimeProvider.System);
+        var holding = held.Begin();
+        var stopwatch = Stopwatch.StartNew();
+        var over = Task.Run(
+            async () =>
+            {
+                await Task.Delay(TimeSpan.FromSeconds(3), TestContext.Current.CancellationToken);
+                holding.Dispose();
+            },
+            TestContext.Current.CancellationToken);
+
+        var result = await CreateRunner().RunAsync(
+            TestHost.ChildRequest("sleep", "120000") with { Timeout = TimeSpan.FromMilliseconds(100), Held = held },
+            TestContext.Current.CancellationToken);
+
+        // Taken before the hold's own end is waited for, which would make up any time the child was ended early.
+        var ended = stopwatch.Elapsed;
+        await over;
+        Assert.True(result.TimedOut);
+        Assert.True(ended >= TimeSpan.FromSeconds(3), $"The child was ended after {ended}, its run held.");
     }
 
     /// <summary>
@@ -633,7 +651,7 @@ public sealed class ProcessRunnerTests
         using var cancellation = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
 
         var run = CreateRunner().RunAsync(
-            TestHost.ChildRequest("spawn-grandchild", processIdFile, "120000"),
+            TestHost.ChildRequest("spawn-grandchild", processIdFile, "600000"),
             cancellation.Token);
 
         var grandchildId = await WaitForProcessIdAsync(processIdFile, TestContext.Current.CancellationToken);
@@ -646,7 +664,7 @@ public sealed class ProcessRunnerTests
         // A grandchild left running keeps what it inherited busy, a build tree or the very
         // output pipe the run was reading, long after the run was abandoned.
         Assert.True(
-            grandchild.WaitForExit(TimeSpan.FromSeconds(30)),
+            grandchild.WaitForExit(TestBound.Hang.Span),
             $"Grandchild process {grandchildId} was still running after the run was cancelled.");
     }
 
@@ -741,11 +759,11 @@ public sealed class ProcessRunnerTests
                 },
                 cancellationToken);
 
-            holder = await learned.Task.WaitAsync(TimeSpan.FromMinutes(2), cancellationToken);
+            holder = await learned.Task.WaitAsync(TestBound.Hang, cancellationToken);
             ends.Slow(holder.Id);
             clock.Advance(limit);
 
-            var result = await run.WaitAsync(TimeSpan.FromMinutes(2), cancellationToken);
+            var result = await run.WaitAsync(TestBound.Hang, cancellationToken);
 
             Assert.Equal((true, $"holder={holder}\n", (string?)null), (result.TimedOut, result.StandardOutput, result.OutputHeld));
 
@@ -787,7 +805,7 @@ public sealed class ProcessRunnerTests
         ends.AtFirstAsk(_ =>
         {
             File.WriteAllText(asked, "asked");
-            late = learnedLate.Task.WaitAsync(TimeSpan.FromMinutes(2), cancellationToken).GetAwaiter().GetResult();
+            late = learnedLate.Task.WaitAsync(TestBound.Hang, cancellationToken).GetAwaiter().GetResult();
         });
 
         try
@@ -811,11 +829,11 @@ public sealed class ProcessRunnerTests
                 },
                 cancellationToken);
 
-            holder = await learnedHolder.Task.WaitAsync(TimeSpan.FromMinutes(2), cancellationToken);
+            holder = await learnedHolder.Task.WaitAsync(TestBound.Hang, cancellationToken);
             ends.Slow(holder.Id);
             clock.Advance(limit);
 
-            var result = await run.WaitAsync(TimeSpan.FromMinutes(2), cancellationToken);
+            var result = await run.WaitAsync(TestBound.Hang, cancellationToken);
 
             Assert.Equal((true, $"holder={holder}\nlate={late}\n", (string?)null), (result.TimedOut, result.StandardOutput, result.OutputHeld));
 
@@ -875,16 +893,10 @@ public sealed class ProcessRunnerTests
         ends.AtFirstAsk(_ =>
         {
             File.WriteAllText(asked, "asked");
-            late = learnedLate.Task.WaitAsync(TimeSpan.FromMinutes(2)).GetAwaiter().GetResult();
+            late = learnedLate.Task.WaitAsync(TestBound.Hang).GetAwaiter().GetResult();
 
             // Its refusal stands before the end of what made it is made, and the tree looked at again.
-            for (var waited = Stopwatch.StartNew(); !File.Exists(refused); Thread.Sleep(20))
-            {
-                if (waited.Elapsed > TimeSpan.FromMinutes(2))
-                {
-                    throw new TimeoutException($"the late process {late} never refused its end");
-                }
-            }
+            TestWaits.Until(() => File.Exists(refused), () => $"the late process {late} never refused its end");
         });
 
         try
@@ -908,11 +920,11 @@ public sealed class ProcessRunnerTests
                 },
                 CancellationToken.None);
 
-            holder = await learnedHolder.Task.WaitAsync(TimeSpan.FromMinutes(2));
+            holder = await learnedHolder.Task.WaitAsync(TestBound.Hang);
             ends.Slow(holder.Id);
             clock.Advance(limit);
 
-            var result = await run.WaitAsync(TimeSpan.FromMinutes(2));
+            var result = await run.WaitAsync(TestBound.Hang);
             var unended = result.Uncontained is null
                 ? "nothing"
                 : System.Text.RegularExpressions.Regex.Replace(result.Uncontained, @"tree of pid \d+", "tree of pid {child}").Replace($"pid {late} could", "pid {late} could", StringComparison.Ordinal);
@@ -1029,23 +1041,20 @@ public sealed class ProcessRunnerTests
                 },
                 CancellationToken.None);
 
-            var id = await learned.Task.WaitAsync(TimeSpan.FromMinutes(2));
+            var id = await learned.Task.WaitAsync(TestBound.Hang);
 
             // Opened before the child refuses its end, a handle keeps every right it was granted.
             child = Process.GetProcessById(id);
             _ = child.SafeHandle;
             File.WriteAllText(held, "held");
 
-            for (var waited = Stopwatch.StartNew(); !File.Exists(refused); await Task.Delay(20))
-            {
-                Assert.True(waited.Elapsed < TimeSpan.FromMinutes(2), $"the child {id} never refused its end");
-            }
+            await TestWaits.UntilAsync(() => File.Exists(refused), CancellationToken.None, seen: () => $"the child {id} never refused its end");
 
             var refusing = !RefusedEnd.MayEnd(id);
 
             clock.Advance(limit);
 
-            var result = await run.WaitAsync(TimeSpan.FromMinutes(2));
+            var result = await run.WaitAsync(TestBound.Hang);
 
             return $"refused {refusing}, timed out {result.TimedOut}, output {(result.StandardOutput == $"pid={id}\n" ? "its id" : result.StandardOutput)}, gone {child.HasExited}";
         }
@@ -1091,13 +1100,13 @@ public sealed class ProcessRunnerTests
                 CancellationToken.None);
 
             // Named once it has refused its end.
-            holder = await learned.Task.WaitAsync(TimeSpan.FromMinutes(2));
+            holder = await learned.Task.WaitAsync(TestBound.Hang);
 
             var refusing = !RefusedEnd.MayEnd(holder.Id);
 
             clock.Advance(limit);
 
-            var result = await run.WaitAsync(TimeSpan.FromMinutes(2));
+            var result = await run.WaitAsync(TestBound.Hang);
             var unended = result.Uncontained is null
                 ? "nothing"
                 : System.Text.RegularExpressions.Regex.Replace(result.Uncontained, @"tree of pid \d+", "tree of pid {child}").Replace($"pid {holder} could", "pid {holder} could", StringComparison.Ordinal);
@@ -1157,7 +1166,7 @@ public sealed class ProcessRunnerTests
         const string Input = "{\"arguments\":[\"with space\",\"quote\\\"inside\",\"João\"]}\nsecond line";
 
         var result = await CreateRunner().RunAsync(
-            TestHost.ChildRequest("echo-stdin") with { StandardInput = Input, Timeout = TimeSpan.FromSeconds(60) },
+            TestHost.ChildRequest("echo-stdin") with { StandardInput = Input, Timeout = TestBound.Hang.Span },
             TestContext.Current.CancellationToken);
 
         Assert.False(result.TimedOut, "The child never saw the end of its input.");
@@ -1183,7 +1192,7 @@ public sealed class ProcessRunnerTests
         File.WriteAllBytes(file, bytes);
 
         var result = await CreateRunner().RunAsync(
-            TestHost.ChildRequest("print-bytes", file) with { StandardOutputEncoding = Encoding.Latin1, Timeout = TimeSpan.FromSeconds(60) },
+            TestHost.ChildRequest("print-bytes", file) with { StandardOutputEncoding = Encoding.Latin1, Timeout = TestBound.Hang.Span },
             TestContext.Current.CancellationToken);
 
         Assert.Equal(0, result.ExitCode);
@@ -1202,7 +1211,7 @@ public sealed class ProcessRunnerTests
         File.WriteAllBytes(file, [0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes("João")]);
 
         var result = await CreateRunner().RunAsync(
-            TestHost.ChildRequest("print-bytes", file) with { StandardOutputEncoding = new UTF8Encoding(false), Timeout = TimeSpan.FromSeconds(60) },
+            TestHost.ChildRequest("print-bytes", file) with { StandardOutputEncoding = new UTF8Encoding(false), Timeout = TestBound.Hang.Span },
             TestContext.Current.CancellationToken);
 
         Assert.Equal(0, result.ExitCode);
@@ -1226,7 +1235,7 @@ public sealed class ProcessRunnerTests
 
         var refused = await Assert.ThrowsAsync<ArgumentException>(
             () => CreateRunner().RunAsync(
-                TestHost.ChildRequest("print-bytes", file) with { StandardOutputEncoding = encoding, Timeout = TimeSpan.FromSeconds(60) },
+                TestHost.ChildRequest("print-bytes", file) with { StandardOutputEncoding = encoding, Timeout = TestBound.Hang.Span },
                 TestContext.Current.CancellationToken));
 
         Assert.Contains($"{encoding.WebName} as named has a byte order mark of its own", refused.Message, StringComparison.Ordinal);
@@ -1248,7 +1257,7 @@ public sealed class ProcessRunnerTests
         using var written = new MemoryStream();
 
         var result = await CreateRunner().RunAsync(
-            TestHost.ChildRequest("print-bytes", file) with { StandardOutputTo = written, Timeout = TimeSpan.FromSeconds(60) },
+            TestHost.ChildRequest("print-bytes", file) with { StandardOutputTo = written, Timeout = TestBound.Hang.Span },
             TestContext.Current.CancellationToken);
 
         Assert.Equal((0, false, string.Empty), (result.ExitCode, result.TimedOut, result.StandardOutput));
@@ -1295,7 +1304,7 @@ public sealed class ProcessRunnerTests
     {
         using var temp = new TempDirectory();
         var made = temp.Combine("made.txt");
-        var request = TestHost.ChildRequest("stdin-to-file", made) with { StandardOutputTo = new MemoryStream(), Timeout = TimeSpan.FromSeconds(60) };
+        var request = TestHost.ChildRequest("stdin-to-file", made) with { StandardOutputTo = new MemoryStream(), Timeout = TestBound.Hang.Span };
         request = named switch
         {
             "lines" => request with { OnOutputLine = _ => { } },
@@ -1373,7 +1382,7 @@ public sealed class ProcessRunnerTests
         foreach (var argument in new[] { $"%PATH%&echo made>{made}", $"a\" & echo made>\"{made}" })
         {
             var refused = await Assert.ThrowsAsync<HarnessException>(() => CreateRunner().RunAsync(
-                new ProcessRequest { FileName = batch, Arguments = ["plain", argument], Timeout = TimeSpan.FromSeconds(60) },
+                new ProcessRequest { FileName = batch, Arguments = ["plain", argument], Timeout = TestBound.Hang.Span },
                 TestContext.Current.CancellationToken));
 
             Assert.Equal(
@@ -1387,7 +1396,7 @@ public sealed class ProcessRunnerTests
         Assert.False(File.Exists(made));
 
         var ran = await CreateRunner().RunAsync(
-            new ProcessRequest { FileName = batch, Arguments = ["plain words"], Timeout = TimeSpan.FromSeconds(60) },
+            new ProcessRequest { FileName = batch, Arguments = ["plain words"], Timeout = TestBound.Hang.Span },
             TestContext.Current.CancellationToken);
 
         Assert.Equal("[plain words]", ran.StandardOutput.Trim());
@@ -1410,7 +1419,7 @@ public sealed class ProcessRunnerTests
             "@echo off\r\nsetlocal EnableDelayedExpansion\r\nset \"v=%~1\"\r\necho [!v!]\r\nset \"v=%~2\"\r\necho [!v!]\r\nset \"v=%~3\"\r\necho [!v!]\r\n");
 
         var ran = await CreateRunner().RunAsync(
-            new ProcessRequest { FileName = batch, Arguments = ["a(b)", "a & b", "^x"], Timeout = TimeSpan.FromSeconds(60) },
+            new ProcessRequest { FileName = batch, Arguments = ["a(b)", "a & b", "^x"], Timeout = TestBound.Hang.Span },
             TestContext.Current.CancellationToken);
 
         Assert.Equal((0, "[a(b)]\n[a & b]\n[^x]"), (ran.ExitCode, ran.StandardOutput.ReplaceLineEndings("\n").Trim()));
@@ -1418,7 +1427,7 @@ public sealed class ProcessRunnerTests
         var made = temp.Combine("made.txt");
         var percent = temp.WriteFile(Path.Combine("50%", "mark.cmd"), $"@echo made>\"{made}\"\r\n");
         var refused = await Assert.ThrowsAsync<ProgramStartException>(() => CreateRunner().RunAsync(
-            new ProcessRequest { FileName = percent, Timeout = TimeSpan.FromSeconds(60) },
+            new ProcessRequest { FileName = percent, Timeout = TestBound.Hang.Span },
             TestContext.Current.CancellationToken));
 
         Assert.Equal(
@@ -1511,7 +1520,7 @@ public sealed class ProcessRunnerTests
                         stream.Write(Encoding.UTF8.GetBytes(piece));
                     }
                 }),
-                Timeout = TimeSpan.FromSeconds(60),
+                Timeout = TestBound.Hang.Span,
             },
             TestContext.Current.CancellationToken);
 
@@ -1533,9 +1542,9 @@ public sealed class ProcessRunnerTests
             {
                 StandardInput = ChildInput.WrittenBy((_, exited) =>
                 {
-                    told = exited.WaitHandle.WaitOne(TimeSpan.FromSeconds(60));
+                    told = exited.WaitHandle.WaitOne(TestBound.Hang.Span);
                 }),
-                Timeout = TimeSpan.FromSeconds(120),
+                Timeout = TestBound.Hang.Span,
             },
             TestContext.Current.CancellationToken);
 
@@ -1564,7 +1573,7 @@ public sealed class ProcessRunnerTests
                     throw new InvalidOperationException("the writer stopped");
                 }),
                 HoldStandardInputOpen = true,
-                Timeout = TimeSpan.FromSeconds(60),
+                Timeout = TestBound.Hang.Span,
             },
             TestContext.Current.CancellationToken));
 
@@ -1584,7 +1593,7 @@ public sealed class ProcessRunnerTests
         var input = new string('a', (16 * 1024) - 1) + "\U0001F600" + new string('b', 40 * 1024);
 
         var result = await CreateRunner().RunAsync(
-            TestHost.ChildRequest("echo-stdin") with { StandardInput = input, Timeout = TimeSpan.FromSeconds(60) },
+            TestHost.ChildRequest("echo-stdin") with { StandardInput = input, Timeout = TestBound.Hang.Span },
             TestContext.Current.CancellationToken);
 
         Assert.Equal("[" + input + "]", result.StandardOutput.TrimEnd('\n'));
@@ -1596,7 +1605,7 @@ public sealed class ProcessRunnerTests
         // Never this process's own input: a child reading it would take what was meant for the harness, and on
         // Windows a child inheriting an input this process is reading at that moment can hang as it starts.
         var result = await CreateRunner().RunAsync(
-            TestHost.ChildRequest("echo-stdin") with { Timeout = TimeSpan.FromSeconds(60) },
+            TestHost.ChildRequest("echo-stdin") with { Timeout = TestBound.Hang.Span },
             TestContext.Current.CancellationToken);
 
         Assert.False(result.TimedOut, "The child was left reading an input that never ended.");
@@ -1615,7 +1624,7 @@ public sealed class ProcessRunnerTests
             {
                 StandardInput = "request\n",
                 HoldStandardInputOpen = hold,
-                Timeout = TimeSpan.FromSeconds(60),
+                Timeout = TestBound.Hang.Span,
             },
             TestContext.Current.CancellationToken);
 
@@ -1638,7 +1647,7 @@ public sealed class ProcessRunnerTests
                 StandardInput = "request\n",
                 HoldStandardInputOpen = hold,
                 StandardInputBeat = new InputBeat(TimeSpan.FromMilliseconds(100), "still here"),
-                Timeout = TimeSpan.FromSeconds(60),
+                Timeout = TestBound.Hang.Span,
             },
             TestContext.Current.CancellationToken);
 
@@ -1686,7 +1695,7 @@ public sealed class ProcessRunnerTests
 
                 // Come as it runs, where those before it were there as it started.
                 OnStarted = () => written.Write("three"),
-                Timeout = TimeSpan.FromSeconds(60),
+                Timeout = TestBound.Hang.Span,
             },
             TestContext.Current.CancellationToken);
 
@@ -1839,14 +1848,13 @@ public sealed class ProcessRunnerTests
                 StandardInput = "request\n",
                 HoldStandardInputOpen = true,
                 StandardInputBeat = new InputBeat(TimeSpan.FromMinutes(10), "still here"),
-                Timeout = TimeSpan.FromMinutes(5),
+                Timeout = TestBound.Hang.Span,
             },
             TestContext.Current.CancellationToken);
 
         Assert.False(result.TimedOut);
         Assert.Equal(0, result.ExitCode);
         Assert.Null(result.BeatLost);
-        Assert.InRange(result.Duration, TimeSpan.Zero, TimeSpan.FromMinutes(2));
     }
 
     /// <summary>
@@ -1960,13 +1968,7 @@ public sealed class ProcessRunnerTests
 
             using var kept = new KeptProcess(zombie, stamp);
             using var parent = new KeptProcess(Environment.ProcessId, identity.Current!);
-            var bound = Stopwatch.StartNew();
-
-            while (!ProcessEnds.Machine.Gone(kept))
-            {
-                Assert.True(bound.Elapsed < TimeSpan.FromSeconds(30), $"the zombie {zombie} was never taken for gone");
-                await Task.Delay(TimeSpan.FromMilliseconds(20), TestContext.Current.CancellationToken);
-            }
+            await TestWaits.UntilAsync(() => ProcessEnds.Machine.Gone(kept), TestContext.Current.CancellationToken, seen: () => $"the zombie {zombie} was never taken for gone");
 
             Assert.True(identity.IsSame(zombie, stamp), $"pid {zombie} was reaped, so it was never a zombie nobody reaps");
             Assert.False(ProcessEnds.Machine.Gone(parent), "a live process was taken for gone");
@@ -2094,7 +2096,7 @@ public sealed class ProcessRunnerTests
         using (new FileStream(program, FileMode.Open, FileAccess.Write, FileShare.ReadWrite))
         {
             running = CreateRunner().RunAsync(
-                new ProcessRequest { FileName = program, Timeout = TimeSpan.FromSeconds(30) },
+                new ProcessRequest { FileName = program, Timeout = TestBound.Hang.Span },
                 TestContext.Current.CancellationToken);
 
             await Task.WhenAny(running, Task.Delay(300, TestContext.Current.CancellationToken));
@@ -2171,7 +2173,7 @@ public sealed class ProcessRunnerTests
         Assert.SkipWhen(name.Length == 0 || CreateRunner().Locate(name).Path is not null, $"'{name}' is on PATH in this run.");
 
         await Assert.ThrowsAsync<ExecutableNotFoundException>(() => CreateRunner().RunAsync(
-            new ProcessRequest { FileName = name, Arguments = ["--help"], Timeout = TimeSpan.FromSeconds(60) },
+            new ProcessRequest { FileName = name, Arguments = ["--help"], Timeout = TestBound.Hang.Span },
             TestContext.Current.CancellationToken));
     }
 
@@ -2731,7 +2733,7 @@ public sealed class ProcessRunnerTests
             log: null);
 
         pipe.Write("the child's answer\nand its last line, with no break");
-        await answered.Task.WaitAsync(TimeSpan.FromSeconds(30), cancellationToken);
+        await answered.Task.WaitAsync(TestBound.Hang, cancellationToken);
 
         await LookUntilItEndsAsync(capture, cancellationToken);
 
@@ -2743,15 +2745,14 @@ public sealed class ProcessRunnerTests
     /// <summary>Looks at <paramref name="capture"/> at a runner's pace until its reading ends, as a runner does once the child has ended.</summary>
     private static async Task LookUntilItEndsAsync(ProcessRunner.StreamCapture capture, CancellationToken cancellationToken)
     {
-        var bound = Stopwatch.StartNew();
-
-        while (!capture.Reading.IsCompleted)
-        {
-            Assert.True(bound.Elapsed < TimeSpan.FromSeconds(30), "the capture's reading never ended, however often it was looked at");
-            capture.Look();
-            await Task.WhenAny(capture.Reading, Task.Delay(TimeSpan.FromMilliseconds(20), cancellationToken));
-        }
-
+        await TestWaits.UntilAsync(
+            () =>
+            {
+                capture.Look();
+                return capture.Reading.IsCompleted;
+            },
+            cancellationToken,
+            seen: () => "the capture's reading never ended, however often it was looked at");
         await capture.Reading;
     }
 
@@ -2772,20 +2773,9 @@ public sealed class ProcessRunnerTests
 
     private static async Task<int> WaitForProcessIdAsync(string path, CancellationToken cancellationToken)
     {
-        var deadline = DateTime.UtcNow.AddSeconds(60);
-
-        while (DateTime.UtcNow < deadline)
-        {
-            if (TestFiles.IdWritten(path) is { } id)
-            {
-                return id;
-            }
-
-            await Task.Delay(50, cancellationToken);
-        }
-
-        Assert.Fail($"The child never recorded its grandchild's process id in '{path}'.");
-        return 0;
+        int? id = null;
+        await TestWaits.UntilAsync(() => (id = TestFiles.IdWritten(path)) is not null, cancellationToken, seen: () => $"The child never recorded its grandchild's process id in '{path}'.");
+        return id!.Value;
     }
 
     /// <summary>

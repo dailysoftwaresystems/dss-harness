@@ -305,7 +305,7 @@ public sealed class ZaiApiClientTests : IDisposable
             new Compacted(AgentCompaction.AnsweredCompact, "the-old-session", ran.Session!, 2, 3, 400, 21),
             Assert.Single(seen.All.OfType<Compacted>()) with { Seq = 0, At = default });
         Assert.Equal(
-            ["RunStarted", "SessionStarted", "MessageSent", "TurnStarted", "Compacted", "UsageReported", "AssistantMessage", "TurnFinished", "RunFinished"],
+            ["RunStarted", "SessionStarted", "MessageSent", "TurnStarted", "Compacted", "UsageReported", "ContextFill", "AssistantMessage", "TurnFinished", "RunFinished"],
             seen.All.Where(one => one is not (TextDelta or ThinkingDelta)).Select(one => one.GetType().Name));
     }
 

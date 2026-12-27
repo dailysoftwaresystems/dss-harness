@@ -1,0 +1,56 @@
+InNoNamespace.One
+Ns.A name of its own.One
+Ns.Both<String,List<Int32>>("eu",2).One
+Ns.Cases.Of(1,"a.b(c)")
+Ns.Cases.Renamed.case
+Ns.Cases.Empty.Of
+Ns.Generic<Int32>.One
+Ns.Generic<List<Int32>>.One
+Ns.Given("a(b",3).One
+Ns.Given("eu",2).One
+Ns.More.Args('"').One
+Ns.More.Args('(').One
+Ns.More.Args('\'').One
+Ns.More.Args(") \"quoted\" \\ <.>").One
+Ns.More.Args("a text of a length that no one would ...").One
+Ns.More.Args("two\nlines").One
+Ns.More.Args([1, 2]).One
+Ns.More.Args(1.5d).One
+Ns.More.Args(Large).One
+Ns.More.Args(Ns.More.Kind).One
+Ns.More.Args(null).One
+Ns.More.Around<Int32>+Both<String>.One
+Ns.More.Around<Int32>+Given.One
+Ns.More.Built.A case
+Ns.More.Built.Renamed.kept
+Ns.More.Built.Cased(3)
+Ns.More.Built.Kept
+Ns.More.Built.One
+Ns.More.BuiltGiven("q r").A case
+Ns.More.BuiltGiven("q r").Renamed.kept
+Ns.More.BuiltGiven("q r").Cased(3)
+Ns.More.BuiltGiven("q r").Kept
+Ns.More.FromSource(1).Generic<Double>(1.5d)
+Ns.More.FromSource(1).Many(1,"a")
+Ns.More.FromSource(1).Many(1,"b.c")
+Ns.More.FromSource(1).Many(2,"a")
+Ns.More.FromSource(1).Many(2,"b.c")
+Ns.More.FromSource(1).One
+Ns.More.FromSource(three).Generic<Double>(1.5d)
+Ns.More.FromSource(three).Many(1,"a")
+Ns.More.FromSource(three).Many(1,"b.c")
+Ns.More.FromSource(three).Many(2,"a")
+Ns.More.FromSource(three).Many(2,"b.c")
+Ns.More.FromSource(three).One
+Ns.More.Later.Held(True)
+Ns.More.Later.Held(False)
+Ns.More.Later.Waits
+Ns.More.Of<Dictionary<Int32,String>>.One
+Ns.More.Of<Int32[,]>.One
+Ns.More.Of<Nullable<Int32>>.One
+Ns.More.Of<Outer+Held>.One
+Ns.More.Outer+Inner<Int32>.One
+Ns.Outer+Inner.One
+Ns.Outer+InnerGiven("x").One
+Ns.OuterOf<Int32>.One
+Ns.Plain.One

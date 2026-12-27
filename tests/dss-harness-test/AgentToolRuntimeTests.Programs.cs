@@ -358,6 +358,107 @@ public sealed partial class AgentToolRuntimeTests
     }
 
     /// <summary>
+    /// Where git cannot say what differs as the step starts again after a kill, the look stands, and what puts back by it later - the step's next program, or its end -
+    /// keeps first what stands at each file, which a person may have changed since, says where, and leaves what the agent shares with the main tree. Red where either puts
+    /// back as over a program's own change.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnEditMadeSinceAKill_IsKept_ThoughGitCouldNotBeAskedAsTheStepStartedAgain(bool program)
+    {
+        var fails = false;
+        var git = new InterceptingGitClient(_harness.GitClient) { ResolveCommitFails = (_, _) => fails };
+        var (run, _) = await NamedAsync(git);
+        var start = await StartAsync();
+        var beyond = new WritesOutside(_harness.FileSystem, git, new JumpingClock(), _step, start, new AgentPolicy(_harness.FileSystem, _harness.Platform, NamedGround() with { StepStart = start }));
+
+        Assert.Null(await beyond.LookAsync(Token));
+        Write("notes.txt", "a person's correction\n");
+        Write("gone.txt", "refreshed\n");
+        var seed = new DssHarness.Core.Orchestration.SeedRecord
+        {
+            SeededAt = DateTimeOffset.UnixEpoch,
+            Empty = false,
+            Paths = new() { ["gone.txt"] = DssHarness.Core.FileSystem.FileContentHash.Of(File.ReadAllBytes(Path.Combine(_worktree, "gone.txt"))) },
+        };
+        fails = true;
+        await Assert.ThrowsAsync<HarnessException>(() => beyond.AgainAsync(seed));
+        fails = false;
+
+        var kept = Path.Combine(_step, DssHarness.Core.Orchestration.OrchestratorLayout.StepReplacedDirectoryName, "1");
+        var said = $"'notes.txt', outside the paths it writes, is put back as before an earlier program, which could not be done as that ended, whoever changed it since: what stood there is kept in '{kept}'";
+
+        if (program)
+        {
+            Assert.Equal((true, "exit 0; it printed nothing"), await run(() => Assert.Equal("kept", Read("notes.txt").TrimEnd())));
+            Assert.EndsWith($": {said}", Assert.Single(_events.All.OfType<Notice>(), notice => notice.Text.Contains("whoever changed it since", StringComparison.Ordinal)).Text, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(said, await beyond.EndAsync());
+        }
+
+        Assert.Equal(("kept", "refreshed"), (Read("notes.txt").TrimEnd(), Read("gone.txt").TrimEnd()));
+        Assert.Equal("a person's correction\n", File.ReadAllText(Path.Combine(kept, "notes.txt")));
+        Assert.Equal("notes.txt", Path.GetFileName(Assert.Single(Directory.GetFiles(kept, "*", SearchOption.AllDirectories))));
+    }
+
+    /// <summary>
+    /// What stands at a file still owed from a program's end, as another program held it then, may be a person's change once the step started again after a kill: it is kept before the file is put back,
+    /// though git could not be asked at that start. Red where only a look no program's end settled is kept so.
+    /// </summary>
+    [Fact]
+    public async Task AnEditMadeSinceAKill_IsKept_OfAFileThatWasHeldAsTheProgramEnded()
+    {
+        var fails = false;
+        var git = new InterceptingGitClient(_harness.GitClient) { ResolveCommitFails = (_, _) => fails };
+        var (run, _) = await NamedAsync(git);
+        var start = await StartAsync();
+        var beyond = new WritesOutside(_harness.FileSystem, git, new JumpingClock(), _step, start, new AgentPolicy(_harness.FileSystem, _harness.Platform, NamedGround() with { StepStart = start }));
+        git.CheckOutStopsAt = "notes.txt";
+        Assert.True((await run(() => Write("notes.txt", "otherwise\n"))).Ok);
+        Assert.Equal("otherwise", Read("notes.txt").TrimEnd());
+
+        git.CheckOutStopsAt = null;
+        Write("notes.txt", "a person's correction\n");
+        fails = true;
+        await Assert.ThrowsAsync<HarnessException>(() => beyond.AgainAsync(null));
+        fails = false;
+
+        var kept = Path.Combine(_step, DssHarness.Core.Orchestration.OrchestratorLayout.StepReplacedDirectoryName, "1");
+        Assert.Equal(
+            $"'notes.txt', outside the paths it writes, is put back as before an earlier program, which could not be done as that ended, whoever changed it since: what stood there is kept in '{kept}'",
+            await beyond.LookAsync(Token));
+        Assert.Equal("kept", Read("notes.txt").TrimEnd());
+        Assert.Equal("a person's correction\n", File.ReadAllText(Path.Combine(kept, "notes.txt")));
+    }
+
+    /// <summary>
+    /// A putting back that kept what stood there, and failed before it said so, is said by the next, which finds nothing left to put back. Red where what was kept is then named to nobody.
+    /// </summary>
+    [Fact]
+    public async Task WhatWasKeptAside_IsSaid_ThoughTheLookThatKeptItFailed()
+    {
+        // Asked once more as the putting back finds all as it was, and then for the look itself, which fails.
+        var (fails, asked) = (false, 0);
+        var git = new InterceptingGitClient(_harness.GitClient) { ResolveCommitFails = (_, _) => fails && Read("notes.txt").TrimEnd() == "kept" && ++asked > 1 };
+        _ = await NamedAsync(git);
+        var start = await StartAsync();
+        var beyond = new WritesOutside(_harness.FileSystem, git, new JumpingClock(), _step, start, new AgentPolicy(_harness.FileSystem, _harness.Platform, NamedGround() with { StepStart = start }));
+        Assert.Null(await beyond.LookAsync(Token));
+        Write("notes.txt", "a person's correction\n");
+
+        fails = true;
+        await Assert.ThrowsAsync<HarnessException>(() => beyond.LookAsync(Token));
+        fails = false;
+
+        var kept = Path.Combine(_step, DssHarness.Core.Orchestration.OrchestratorLayout.StepReplacedDirectoryName, "1");
+        Assert.Equal("a person's correction\n", File.ReadAllText(Path.Combine(kept, "notes.txt")));
+        Assert.Equal($"what stood where a start of it put files back outside the paths it writes is kept in '{kept}'", await beyond.LookAsync(Token));
+    }
+
+    /// <summary>
     /// A scratch the repository keeps files of its own in is the agent's all the same, and those files stay the repository's: git
     /// ignores what the agent writes there though the .gitignore tracked there does not say so, named in the worktree's own
     /// info/exclude once; what git tracks there is refused to the agent's tools, and put back where a program changes it. One
@@ -794,6 +895,9 @@ public sealed partial class AgentToolRuntimeTests
         var mechanism = new PassThroughMechanism();
         var runner = new AsAChild(_harness.ProcessRunner, "echo-args");
         var asked = new List<string>();
+
+        // Whose tree and run are another repository's: no words for an agent of this one.
+        var anothers = new DssHarness.Core.Execution.SlotEntry("m", 7, "R9", DateTimeOffset.UnixEpoch, "test", "linux", "local", "/home/me/another", 4);
         var legs = Programs(isolation: TestIsolation.Under(mechanism, () => "it left a merge half done."));
         var runtime = Open(
             legs: legs with
@@ -803,7 +907,7 @@ public sealed partial class AgentToolRuntimeTests
                     TakeSlot = (start, _, _, _) =>
                     {
                         asked.Add(start);
-                        throw new HarnessException(HarnessExit.Refused, "no slot came free");
+                        throw new HarnessException(HarnessExit.Refused, $"no slot came free, held by {anothers.Describe()}");
                     },
                 },
             },
@@ -814,7 +918,7 @@ public sealed partial class AgentToolRuntimeTests
         Assert.Empty(asked);
 
         var program = AProgram("ctest");
-        Assert.Equal((false, $"'{program}' was not started: no slot came free"), Said(await Call(runtime, AgentProgramCalls.ToolName, ("program", program))));
+        Assert.Equal((false, $"'{program}' was not started: no slot came free, held by another leg or run of this machine"), Said(await Call(runtime, AgentProgramCalls.ToolName, ("program", program))));
         Assert.Equal([_worktree], asked);
         Assert.Single(runner.Started);
     }

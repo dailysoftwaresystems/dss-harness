@@ -21,7 +21,7 @@ namespace DssHarness.Tests;
 public sealed class FlowResumeTests
 {
     /// <summary>Every bound a test of a session waits for: a session that hangs fails the test rather than the run's minutes.</summary>
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TestBound Bound = TestBound.Hang;
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -1859,7 +1859,7 @@ public sealed class FlowResumeTests
         void EndsTheStep(ManualResetEventSlim said)
         {
             runner.Complete("one");
-            Assert.True(said.Wait(Bound, Token));
+            Assert.True(said.Wait(Bound.Span, Token));
         }
     }
 
@@ -1901,12 +1901,12 @@ public sealed class FlowResumeTests
                 {
                     // Taken, the pause is on its way while the step ends and the loop makes its last pass.
                     runner.Complete("one");
-                    Assert.True(past.Wait(Bound, Token));
+                    Assert.True(past.Wait(Bound.Span, Token));
                 },
                 beforeTheDeletionsAreWaitedFor: () =>
                 {
                     past.Set();
-                    Assert.True(asked.Wait(Bound, Token));
+                    Assert.True(asked.Wait(Bound.Span, Token));
                 });
 
             var driving = coordinator.RunAsync(Token);
@@ -2189,7 +2189,7 @@ public sealed class FlowResumeTests
         {
             resumed!.RequestPause("command");
             stopping = runner.Starts.Beside(() => Task.Run(resumed.RequestStop, Token));
-            Assert.True(atTheStanding.Wait(Bound, Token));
+            Assert.True(atTheStanding.Wait(Bound.Span, Token));
         });
 
         using (var again = new FlowRunRecords(harness.FileSystem, store, layout, FlowRunContext.Of("r1", definition), clock))
@@ -2208,7 +2208,7 @@ public sealed class FlowResumeTests
                 beforeTheStopStands: () =>
                 {
                     _ = atTheStanding.Release();
-                    Assert.True(ended.Task.Wait(Bound, Token));
+                    Assert.True(ended.Task.Wait(Bound.Span, Token));
                     clock.Advance(TimeSpan.FromMinutes(1));
                 });
 
@@ -7708,10 +7708,7 @@ public sealed class FlowResumeTests
         var asking = new Runner().On("first", Asks).OnAsync("second", async (run, token) =>
         {
             // Asked once the first has, so there is a question to wait on.
-            while (first!.OpenQuestions.Count == 0)
-            {
-                await Task.Delay(5, token);
-            }
+            await TestWaits.UntilAsync(() => first!.OpenQuestions.Count > 0, token);
 
             return Asks(run);
         });

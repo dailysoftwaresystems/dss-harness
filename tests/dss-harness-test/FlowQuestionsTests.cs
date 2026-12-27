@@ -563,6 +563,7 @@ public sealed class FlowQuestionsTests
         [nameof(FlowQuestion.Means)] = question => question.Means = "the run goes on",
         [nameof(FlowQuestion.Held)] = question => question.Held = [new FlowQuestionOption("go", "go on"), new FlowQuestionOption("end", "end here")],
         [nameof(FlowQuestion.Handler)] = question => question.Handler = "repair",
+        [nameof(FlowQuestion.Loop)] = question => question.Loop = "rounds",
         [nameof(FlowQuestion.RaisedBy)] = question => question.RaisedBy = new FlowQuestionRaisedBy("agent", "one", "a1"),
         [nameof(FlowQuestion.AgentQuestions)] = question => question.AgentQuestions = [new DssHarness.Core.Agents.AgentQuestion("Which?", "two fit", "nothing", "the plan", ["one", "two"], "one", "it is smaller")],
         [nameof(FlowQuestion.Recommendation)] = question => question.Recommendation = new FlowRecommendation("given", "go", Why: "the work is done"),
@@ -783,6 +784,75 @@ public sealed class FlowQuestionsTests
         Assert.Equal(3, asked.Count);
         Assert.All(asked, run => Assert.Equal(1, run.Attempt));
         Assert.Equal(["more", "compact"], asked[2].Answers.Select(answer => answer.Answer));
+    }
+
+    /// <summary>
+    /// A context's limit answered compact while progress goes on as long as each conversation came further, however many they
+    /// are, and is asked of a person at the first that did not, the question saying so. Red where a count ends it, or a
+    /// conversation that came to nothing is compacted again.
+    /// </summary>
+    [Fact]
+    public async Task AContextAnsweredWhileProgress_GoesOnWhileTheWorkMoves_AndAsksOnceItDoesNot()
+    {
+        var definition = Parse("""
+            name: flow
+            answers:
+              contextLimit:
+                answer: compact
+                while: progress
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+            """);
+        static FlowStepResult Full(params string[] came) => FlowStepResult.AtLimit("context", "nearly full") with
+        {
+            Attempt = new FlowStepAttempt(1) { Conversations = [new FlowStepConversation(900, 1000, FlowStepConversation.HandedOff, came)] },
+        };
+        var runner = new FakeRunner().Queue("think", Full("its tree changed"), Full("its tree changed"), Full("it read 1 place(s) of the code no conversation before it had"), Full());
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+        _ = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(4, runner.Runs.Count(run => run.Step.Name == "think"));
+        Assert.All(runner.Runs.Where(run => run.Step.Name == "think"), run => Assert.Equal(1, run.Attempt));
+        var asked = coordinator.OpenQuestions.Single();
+        Assert.Equal($"'think' reached its context (nearly full); {FlowStepConversation.CameNoFurther}", asked.Problem);
+        Assert.Equal([1, 1, 1, 0], coordinator.Instances["think"].Measure!.EntryOf(1)!.Conversations!.Select(one => one.Progress!.Count));
+    }
+
+    /// <summary>
+    /// A step whose agent handed its work off as its conversation came near its context goes on by what the agent left: the
+    /// attempt after it is given the agent's own account, never the engine's line in its place. Red where the coordinator writes
+    /// its own (FlowStepResult.LimitHandoff).
+    /// </summary>
+    [Fact]
+    public async Task AStepHandedOffAtItsContext_GivesTheNextAttemptWhatItsAgentLeft()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+            """);
+        var runner = new FakeRunner().Queue(
+            "think",
+            FlowStepResult.AtLimit("context", "nearly full") with { LimitHandoff = "Done: a. Left: b." },
+            FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "short"}""")));
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+        _ = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+        var asked = coordinator.OpenQuestions.Single();
+
+        Assert.Equal(("contextLimit", "'think' reached its context (nearly full)"), (asked.Kind, asked.Problem));
+        Assert.True(coordinator.TryAnswer(asked.Id, "retry", out _));
+
+        _ = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal("Done: a. Left: b.", runner.Runs.Last(run => run.Step.Name == "think").Handoff);
     }
 
     /// <summary>

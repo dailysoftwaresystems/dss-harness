@@ -755,6 +755,9 @@ public sealed record CodeGraphFileEntry([property: JsonIgnore(Condition = JsonIg
     /// </summary>
     public string? Settings { get; init; }
 
+    /// <summary>The digest of what of the file says how it is built, where it is a project of its own though it is code (<see cref="ICodeGraphExtractor.AppOf"/>); <see langword="null"/> of every other.</summary>
+    public string? App { get; init; }
+
     /// <summary>
     /// Whether <paramref name="other"/> says what this entry says of a file - its blob and all that was found of it - when
     /// either was looked at aside.

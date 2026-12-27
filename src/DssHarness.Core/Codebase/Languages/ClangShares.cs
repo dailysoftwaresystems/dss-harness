@@ -211,7 +211,9 @@ internal sealed record ClangShare(
 /// <param name="Shares">Of each, what it says (<see cref="ClangShare"/>).</param>
 /// <param name="Defines">Each body it holds that others may name.</param>
 /// <param name="Gives">What gives suites their cases in them.</param>
-internal sealed record ClangShared(IReadOnlyList<(string Path, ClangShare Share)> Shares, IReadOnlyList<ClangDefines> Defines, IReadOnlyList<ClangGives> Gives);
+/// <param name="Tests">Those that hold what may be a test.</param>
+/// <param name="Around">Those that hold what runs around every test of a program (<see cref="ClangBinding.IsAround"/>).</param>
+internal sealed record ClangShared(IReadOnlyList<(string Path, ClangShare Share)> Shares, IReadOnlyList<ClangDefines> Defines, IReadOnlyList<ClangGives> Gives, IReadOnlyList<string> Tests, IReadOnlyList<string> Around);
 
 /// <summary>
 /// Makes what a unit says of each graph file it reads (<see cref="ClangShared"/>) of clang's answer: every link of the file to
@@ -234,6 +236,7 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
         var read = new Unit(unit);
         var shares = new List<(string, ClangShare)>();
         var gives = new HashSet<ClangGives>();
+        var (tests, around) = (new List<string>(), new List<string>());
 
         // The source itself, which clang names first, where the graph holds it.
         var holder = unit.Trees.Index().Where(file => file.Item.Length > 0 && held(file.Item) is not null).Select(file => (int?)file.Index).FirstOrDefault();
@@ -245,6 +248,16 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
             if (held(path) is { } extract)
             {
                 shares.Add((path, ShareOf(read, at, path, extract, at == holder)));
+
+                if (extract.Nodes.Any(node => node.Listed is not null || node.Test || node.TestByMacro || node.TestByType))
+                {
+                    tests.Add(path);
+                }
+
+                if (extract.Nodes.Any(ClangBinding.IsAround))
+                {
+                    around.Add(path);
+                }
 
                 foreach (var node in extract.Nodes.Where(node => node.SubKind == CodeSubKinds.Fixture))
                 {
@@ -261,7 +274,7 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
             .Where(defined => defined.Node is not null)
             .Select(defined => new ClangDefines(defined.Symbol, defined.Node!.Id.Whole(), defined.Path)).Distinct().ToList();
 
-        return new(shares, defines, [.. gives.OrderBy(one => one.Suite, StringComparer.Ordinal).ThenBy(one => one.Node, StringComparer.Ordinal)]);
+        return new(shares, defines, [.. gives.OrderBy(one => one.Suite, StringComparer.Ordinal).ThenBy(one => one.Node, StringComparer.Ordinal)], tests, around);
     }
 
     private ClangShare ShareOf(Unit unit, int file, string path, FileExtract extract, bool holdsInstances)
@@ -282,6 +295,12 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
             }
             else if (link.Kind == ClangLinkKind.Macro)
             {
+                // Asked on the line before the one place that defines it, as a guard's macro is: whether another value stands already, of which what the file gives it is no part.
+                if (unit.Of[link.Symbol].ToList() is [var only] && only.File == file && only.Line == link.Line + 1)
+                {
+                    continue;
+                }
+
                 // Used in no declaration - a condition on the file's lines, a line that is a macro's use alone: by the file as it is loaded.
                 edges.UnionWith(Nodes(unit, link.Symbol, link.Line, marks).Where(macro => !CodeGraphOutside.Is(macro)).Select(macro => (CodeGraphIds.FileId(path), macro, link.Line, CodeEdgeKinds.Uses)));
             }
@@ -576,9 +595,9 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
 
         return [.. nodes.Distinct(StringComparer.Ordinal)];
 
-        // The one macro the reader makes no node of is a header's guard, which each such header tests: nothing the graph lacks.
+        // The one macro the reader makes no node of, of a file it reads, is a header's guard that has no text, which each such header tests: nothing the graph lacks.
         void Unplaced(string path, int declaredAt)
-            => _ = symbol.Kind != ClangSymbolKind.Macro && marks.Add((line, $"'{symbol.Name}' is declared in '{path}' at line {declaredAt.ToString(CultureInfo.InvariantCulture)}, where the graph holds no node of it", CodeGraphResolverMarks.Unplaced, string.Empty));
+            => _ = (symbol.Kind != ClangSymbolKind.Macro || held(path) is null) && marks.Add((line, $"'{symbol.Name}' is declared in '{path}' at line {declaredAt.ToString(CultureInfo.InvariantCulture)}, where the graph holds no node of it", CodeGraphResolverMarks.Unplaced, string.Empty));
     }
 
     /// <summary>
@@ -842,7 +861,7 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
     /// The innermost node that holds each line of a file: told of every line in one pass, for nodes stand in one another - of
     /// two that begin on one line, the one that ends first, and of two alike the later.
     /// </summary>
-    private sealed class NodeLines
+    internal sealed class NodeLines
     {
         private readonly List<ExtractNode?> _lines = [null];
         private readonly Dictionary<QualifiedName, ExtractNode> _byId = [];

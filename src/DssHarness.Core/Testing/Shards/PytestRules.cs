@@ -24,8 +24,8 @@ internal static class PytestRules
     /// </summary>
     internal static readonly IReadOnlyList<string> Environments = ["pyvenv.cfg", "conda-meta/history"];
 
-    /// <summary>A final release, as pytest names its version: three numbers, nothing after them.</summary>
-    private static readonly Regex Final = LinearRegex.Compile(@"^[0-9]+\.[0-9]+\.[0-9]+$");
+    /// <summary>The releases whose rules are read (<see cref="Unknown"/>).</summary>
+    private static readonly RunnerReleases Releases = RunnerReleases.Through("pytest", Oldest, Newest);
 
     /// <summary>
     /// Why the rules of the pytest whose version is <paramref name="version"/> - as a run's header names it, or as pytest says
@@ -34,12 +34,7 @@ internal static class PytestRules
     /// </summary>
     /// <param name="version">The version, as pytest names it.</param>
     public static string? Unknown(string version)
-    {
-        ArgumentNullException.ThrowIfNull(version);
-
-        return Final.IsMatch(version) && System.Version.TryParse(version, out var read) && read >= Oldest && read < new System.Version(Newest.Major, Newest.Minor + 1, 0) ? null
-            : $"pytest {version}, a version whose rules are not read here: those of its final releases from {Oldest.ToString(3)} through {Newest.ToString(2)} are";
-    }
+        => Releases.Unknown(version);
 
     /// <summary>
     /// <paramref name="arguments"/> as pytest reads them, started in <paramref name="start"/>: each word that begins with

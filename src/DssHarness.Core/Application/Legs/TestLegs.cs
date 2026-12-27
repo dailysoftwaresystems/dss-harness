@@ -113,6 +113,12 @@ public sealed record TestLegsRequest : LegWorkWithSetUpsRequest
     /// for the leg it runs as the hidden option alone, beside whatever else it is given.
     /// </summary>
     public bool EachTest { get; init; }
+
+    /// <summary>
+    /// Whether what it chose of each leg's tests keeps how a reported test is found in the leg's listing
+    /// (<see cref="TestRequest.Finds"/>): set by the proof of the choice alone, whose legs run here.
+    /// </summary>
+    public bool Finds { get; init; }
 }
 
 /// <summary>

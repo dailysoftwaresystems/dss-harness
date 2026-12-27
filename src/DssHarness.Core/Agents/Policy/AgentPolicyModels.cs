@@ -189,6 +189,12 @@ public sealed record AgentPolicyGround(
     public IReadOnlyList<string>? Writes { get; init => field = Listed(value, nameof(Writes)); } = Listed(Writes, nameof(Writes));
 
     /// <summary>
+    /// Whether the agent, which only reads, may run the repository's tests in a tree aside from every one that is folded: <c>measure</c> and
+    /// <c>list_tests</c> are given to it without <c>run</c>, and nothing else that capability gives. An advisor's alone.
+    /// </summary>
+    public bool TestsAside { get; init; }
+
+    /// <summary>
     /// Every tree the agent touches - its worktree and the main checkout it was made from, or the main checkout alone -
     /// whose git's own files no write of an agent's reaches, whatever any switch says, wherever the agent's own roots stand:
     /// a worktree's own <c>.git</c> is a file, and the hooks every worktree runs are the main checkout's. Null where they

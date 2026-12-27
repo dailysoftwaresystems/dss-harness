@@ -64,6 +64,51 @@ public sealed class AgentSubmoduleTests
     }
 
     /// <summary>
+    /// A C project whose CMake adds a submodule's directory is configured, compiled and linked in the tree of an agent whose
+    /// work is folded as in the main checkout, by the CMake, Ninja and compiler of this machine: the program answers what the
+    /// submodule's code says, and names the commit its CMake asked the submodule's own git for. Red where the submodule is an
+    /// empty directory in the agent's tree, and where git finds the superproject there.
+    /// </summary>
+    [Fact]
+    public async Task ACMakeProjectThatLinksASubmodulesLibrary_BuildsAndRunsInABuildersTree_AsInTheMainCheckout()
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        BuildTools.Need(kit.Harness.ProcessRunner, "a real build of a submodule's C", "cmake", "ninja", CCompiler);
+        var recorded = await AddCProjectAsync(kit, elsewhere);
+
+        foreach (var (whose, tree) in new[] { ("the main checkout", kit.Main), ("a builder", await kit.CreateAgentAsync("builder")) })
+        {
+            await BuildsInCAsync(whose, tree, recorded, async (program, arguments) => await kit.Harness.ProcessRunner.RunAsync(
+                new ProcessRequest { FileName = program, Arguments = arguments, WorkingDirectory = tree },
+                Token));
+        }
+    }
+
+    /// <summary>
+    /// The same build inside this machine's own isolation, for real, as a leg's work over a builder's tree runs: what it writes
+    /// is in the tree, and nothing it does reaches the submodule's repository, which is sealed there.
+    /// </summary>
+    [Fact]
+    public async Task InsideThisMachinesIsolation_ACMakeProjectBuildsWithASubmodulesLibrary()
+    {
+        using var temp = new TempDirectory();
+        using var home = RealIsolation.Home();
+        using var elsewhere = new TempDirectory();
+        var platform = RealIsolation.Platform();
+        BuildTools.Need(RealIsolation.Runner(), "a real build of a submodule's C", "cmake", "ninja", CCompiler);
+        _ = await RealIsolation.ProvedAsync(platform, temp.Path, system: true, "every system has one", "isolation");
+        var recorded = string.Empty;
+        var launch = await RealIsolation.StepLaunchAsync(temp, home, platform, before: async kit => recorded = await AddCProjectAsync(kit, elsewhere));
+
+        await BuildsInCAsync("a builder, isolated", launch.Worktree, recorded, (program, arguments) => RealIsolation.InsideAsync(launch.Work, launch.Worktree, program, arguments));
+
+        Assert.Equal(recorded, await HeadAsync(launch.Kit, Path.Combine(launch.Worktree, "lib")));
+        Assert.Equal(string.Empty, (await launch.Kit.Harness.RunGitAsync(Path.Combine(launch.Worktree, "lib"), ["status", "--porcelain"], Token)).StandardOutput);
+    }
+
+    /// <summary>
     /// Inside this machine's own isolation, for real, an agent's program finds a submodule of its tree whole: its files, its
     /// history by objects the main checkout lends. Its git writes nothing there: a commit in the submodule fails and leaves its
     /// HEAD, and so does a ref written into the main checkout's repository of it, which holds no more objects than before.
@@ -429,6 +474,44 @@ public sealed class AgentSubmoduleTests
         Assert.False(Directory.Exists(Path.Combine(kit.Main, ".git", "worktrees", "copy")));
         Assert.Equal(string.Empty, (await kit.Harness.RunGitAsync(Path.Combine(kit.Main, "lib"), ["for-each-ref", "refs/harness"], Token)).StandardOutput);
         Assert.Equal(string.Empty, (await kit.Harness.RunGitAsync(kit.Main, ["status", "--porcelain"], Token)).StandardOutput);
+    }
+
+    private static string CCompiler => OperatingSystem.IsWindows() ? "gcc" : "cc";
+
+    /// <summary>Gives the main checkout a C program that links the library of its submodule <c>lib</c>; the commit recorded of that.</summary>
+    private static async Task<string> AddCProjectAsync(OrchestrationKit kit, TempDirectory elsewhere)
+    {
+        var library = await RepositoryAsync(kit, elsewhere, "lib");
+        OrchestrationKit.Write(library, "lib.c", "int lib(void) { return 7; }\n");
+        OrchestrationKit.Write(
+            library,
+            "CMakeLists.txt",
+            "execute_process(COMMAND git rev-parse HEAD WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR} OUTPUT_VARIABLE at OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)\n"
+            + "add_library(lib STATIC lib.c)\ntarget_compile_definitions(lib INTERFACE LIB_COMMIT=\"${at}\")\n");
+        await kit.Harness.CommitAllAsync(library, "the library", Token);
+
+        OrchestrationKit.Write(kit.Main, "CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(app C)\nadd_subdirectory(lib)\nadd_executable(app app.c)\ntarget_link_libraries(app PRIVATE lib)\n");
+        OrchestrationKit.Write(kit.Main, "app.c", "#include <stdio.h>\nint lib(void);\nint main(void) { printf(\"%d %s\\n\", lib(), LIB_COMMIT); return 0; }\n");
+        await AddAsync(kit, kit.Main, library);
+
+        return await HeadAsync(kit, library);
+    }
+
+    /// <summary>Configures, builds and runs that program in <paramref name="tree"/>, each step by <paramref name="runAsync"/>.</summary>
+    private static async Task BuildsInCAsync(string whose, string tree, string recorded, Func<string, string[], Task<ProcessResult>> runAsync)
+    {
+        foreach (var (program, arguments) in new (string, string[])[]
+        {
+            ("cmake", ["-S", ".", "-B", "build", "-G", "Ninja", $"-DCMAKE_C_COMPILER={CCompiler}"]),
+            ("cmake", ["--build", "build"]),
+        })
+        {
+            var done = await runAsync(program, arguments);
+            Assert.True(done.Succeeded, $"{whose}: {program} {string.Join(' ', arguments)}: {done.StandardOutput}{done.StandardError}");
+        }
+
+        var ran = await runAsync(Path.Combine(tree, "build", OperatingSystem.IsWindows() ? "app.exe" : "app"), []);
+        Assert.True(ran.StandardOutput.Trim() == $"7 {recorded}", $"{whose}: {ran.ExitCode}: {ran.StandardOutput}{ran.StandardError}");
     }
 
     /// <summary>A repository named <paramref name="name"/> with one file of its name, and <paramref name="within"/> as its submodules.</summary>

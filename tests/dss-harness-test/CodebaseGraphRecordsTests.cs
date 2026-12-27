@@ -269,6 +269,9 @@ public sealed class CodebaseGraphRecordsTests
             (sound with { Changes = [] }, "it lists no change of a variable, no condition or no global"),
             (sound with { Changes = [new ExtractChange("other", "f")] }, "is of no kind there is, or names nothing"),
             (sound with { Changes = [new ExtractChange(CodeChangeKinds.Method, "f") { Next = 0 }] }, "is followed by one that is not after it"),
+            (sound with { Changes = [new ExtractChange(CodeChangeKinds.Assertion, "f") { On = "A", Of = "B" }] }, "is of no kind there is, or names nothing"),
+            (sound with { Changes = [new ExtractChange(CodeChangeKinds.Method, "f") { On = "A" }] }, "is of no kind there is, or names nothing"),
+            (sound with { ByDeclaration = true, References = [new ExtractReference("toy:A", CodeEdgeKinds.Calls, "f", 1) { Qualifier = Proved with { Proven = 0 } }] }, "is said on a condition the extract does not hold"),
             (sound with { Unless = [new ExtractUnless(0, 1)] }, "is of no change it holds, or of a condition not before it"),
             (sound with { Unless = [new ExtractUnless(0, 0) { Before = 0 }] }, "is of no change it holds, or of a condition not before it"),
             (sound with { Globals = ["$x", "$x"] }, "a global its functions name is empty, or named twice"),
@@ -420,6 +423,11 @@ public sealed class CodebaseGraphRecordsTests
             (sound with { Published = ["A", " "] }, "a name it publishes is empty"),
             (sound with { Published = ["A\uD83D"] }, "a surrogate cut from its pair"),
             (sound with { PublishesTaken = true }, "it publishes what its imports take, and publishes nothing of its own"),
+            (sound with { LeftOut = [] }, "a name of the code no build compiles is empty, named twice or out of ordinal order, or it names none"),
+            (sound with { LeftOut = ["A", ""] }, "a name of the code no build compiles is empty, named twice or out of ordinal order, or it names none"),
+            (sound with { LeftOut = ["A", "A"] }, "a name of the code no build compiles is empty, named twice or out of ordinal order, or it names none"),
+            (sound with { LeftOut = ["b", "A"] }, "a name of the code no build compiles is empty, named twice or out of ordinal order, or it names none"),
+            (sound with { LeftOut = ["A\uD83D"] }, "a surrogate cut from its pair"),
             (sound with { ProjectsAt = [] }, "a directory of a project it installs is empty, or it names none"),
             (sound with { ProjectsAt = ["../lib", " "] }, "a directory of a project it installs is empty, or it names none"),
             (sound with { ProjectsAt = ["lib\uD83D"] }, "a surrogate cut from its pair"),
@@ -603,12 +611,13 @@ public sealed class CodebaseGraphRecordsTests
                 new ExtractReference("toy:A.b", CodeEdgeKinds.References, "Shape", 2) { Around = true, At = 17 },
                 new ExtractReference("toy:A", CodeEdgeKinds.References, "GeneratedRegexAttribute", 1) { Generator = true },
                 new ExtractReference("toy:A.b", CodeEdgeKinds.Calls, "log", 2) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Type, "Log") { OfValue = true } },
-                new ExtractReference("toy:A.b", CodeEdgeKinds.Calls, "log", 3) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Type, "Log") { OfValue = true, Unless = 1, Or = new ExtractQualifier(CodeQualifierKinds.Value) { Link = 3, Unless = 0 } } },
+                new ExtractReference("toy:A.b", CodeEdgeKinds.Calls, "log", 3) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Type, "Log") { OfValue = true, Unless = 1, Proven = 2, Or = new ExtractQualifier(CodeQualifierKinds.Value) { Link = 3, Unless = 0 } } },
                 new ExtractReference("toy:A.b", CodeEdgeKinds.Calls, "make", 3) { Qualifier = new ExtractQualifier(CodeQualifierKinds.Type, "Log") { OfThis = true } },
             ],
-            Changes = [new ExtractChange(CodeChangeKinds.Function, "swap") { Argument = 1, Closure = true, Next = 1 }, new ExtractChange(CodeChangeKinds.Global, "$x")],
-            Unless = [new ExtractUnless(0, 1), new ExtractUnless(1, 2) { Before = 0, Also = 0 }],
+            Changes = [new ExtractChange(CodeChangeKinds.Function, "swap") { Argument = 1, Closure = true, Next = 1 }, new ExtractChange(CodeChangeKinds.Global, "$x"), new ExtractChange(CodeChangeKinds.Assertion, "is") { On = "A", Of = "B", Through = "C" }],
+            Unless = [new ExtractUnless(0, 1), new ExtractUnless(1, 2) { Before = 0, Also = 0 }, new ExtractUnless(2, 3)],
             Globals = ["$x", "*"],
+            LeftOut = ["Old", "older"],
             AddressRoots = [Given, Given with { Prefix = "q/", Endings = null, Either = true, Sequences = false }, new ExtractAddressRoot("p", "x.js") { Whole = true, Local = true, AsCode = true }, new ExtractAddressRoot("g", "g.js") { Whole = true, AsCode = true, Either = true, Group = 1 }, new ExtractAddressRoot("p/", ".") { Mappings = Maps, NestedFirst = true }, new ExtractAddressRoot("q/", ".") { Mappings = Maps, Index = "tsconfig" }, new ExtractAddressRoot("r/", ".") { Mappings = Maps, MappedIndex = "tsconfig", DirectoryLookup = CodeDirectoryLookups.Configuration }],
             PathMappings = Maps,
             Published = ["A", "b"],
@@ -736,6 +745,7 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal((true, true, true), (back.KindsApart, back.WrittenWhole, back.ByDeclaration));
         Assert.Equal(["src", "."], back.LayoutRoots!);
         Assert.Equal(["../lib"], back.ProjectsAt!);
+        Assert.Equal(["Old", "older"], back.LeftOut!);
         Assert.Equal(["Retail", "Shared"], back.Sees!);
         Assert.Equal(
             [("computed-exports", false, null), ("reflection", false, "toy:A.b"), ("blocks", true, (string?)null), (CodeGraphResolverMarks.PartlyBound, false, null)],

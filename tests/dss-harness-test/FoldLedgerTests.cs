@@ -851,26 +851,26 @@ public sealed class FoldLedgerTests : AsTheEngineRuns
             File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "part of a side-task's\n");
 
             // Bounded, so a settle that waits where it must not fails here rather than holding the suite.
-            Assert.Empty(await ledger.SettleInterruptedAsync(layout, temp.Path, "none", Token).WaitAsync(TimeSpan.FromMinutes(2), Token));
-            Assert.Single(await ledger.SettleInterruptedAsync(layout, temp.Path, "items[2].fold", Token).WaitAsync(TimeSpan.FromMinutes(2), Token));
+            Assert.Empty(await ledger.SettleInterruptedAsync(layout, temp.Path, "none", Token).WaitAsync(TestBound.Hang, Token));
+            Assert.Single(await ledger.SettleInterruptedAsync(layout, temp.Path, "items[2].fold", Token).WaitAsync(TestBound.Hang, Token));
 
             var waits = MachineWideHold.WaitBegins(tree);
             settling = Task.Run(() => ledger.SettleInterruptedAsync(layout, temp.Path, "fold", Token));
 
-            Assert.Same(waits, await Task.WhenAny(waits, settling).WaitAsync(TimeSpan.FromMinutes(2), Token));
+            Assert.Same(waits, await Task.WhenAny(waits, settling).WaitAsync(TestBound.Hang, Token));
 
             using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
             var stopsWaiting = MachineWideHold.WaitBegins(tree);
             var stopped = Task.Run(() => ledger.SettleInterruptedAsync(layout, temp.Path, "items[1].fold", stop.Token));
 
-            await stopsWaiting.WaitAsync(TimeSpan.FromMinutes(2), Token);
+            await stopsWaiting.WaitAsync(TestBound.Hang, Token);
             await stop.CancelAsync();
-            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stopped.WaitAsync(TimeSpan.FromMinutes(2), Token));
+            await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stopped.WaitAsync(TestBound.Hang, Token));
 
             File.WriteAllText(Path.Combine(temp.Path, "a.txt"), "a side-task's, whole\n");
         }
 
-        var settled = Assert.Single(await settling.WaitAsync(TimeSpan.FromMinutes(2), Token));
+        var settled = Assert.Single(await settling.WaitAsync(TestBound.Hang, Token));
         var file = harness.OrchestrationStore.ReadFolds(layout)!;
 
         Assert.Equal((crashed, FlowFoldEntry.Interrupted, (bool?)true), (settled.Id, file.Of(crashed)!.State, file.Of(crashed)!.ReadFromTree));

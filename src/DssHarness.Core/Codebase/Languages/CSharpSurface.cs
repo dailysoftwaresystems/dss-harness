@@ -288,6 +288,9 @@ internal sealed class CSharpSurface
         }
     }
 
+    /// <summary>The names C# looks a member up by at a place of the syntax <paramref name="kind"/>, which writes none of them (<see cref="Implied"/>).</summary>
+    internal static IReadOnlyList<string> ImpliedBy(SyntaxKind kind) => Implied.GetValueOrDefault(kind) ?? [];
+
     /// <summary>Whether C# looks a member of the name <paramref name="name"/> up where the code writes none (<see cref="Implied"/>).</summary>
     internal static bool IsLookedUp(string name) => LookedUp.Contains(name);
 

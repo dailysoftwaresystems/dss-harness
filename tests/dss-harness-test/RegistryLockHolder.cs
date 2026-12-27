@@ -25,7 +25,7 @@ internal sealed class RegistryLockHolder : IDisposable
                         () =>
                         {
                             _held.Set();
-                            _release.Wait(TimeSpan.FromSeconds(60));
+                            _release.Wait(TestBound.Hang.Span);
                             return 0;
                         },
                         CancellationToken.None)
@@ -47,7 +47,7 @@ internal sealed class RegistryLockHolder : IDisposable
     {
         var holder = new RegistryLockHolder(registryLock, registries);
 
-        if (!holder._held.Wait(TimeSpan.FromSeconds(60), cancellationToken) || Volatile.Read(ref holder._failed) == 1)
+        if (!holder._held.Wait(TestBound.Hang.Span, cancellationToken) || Volatile.Read(ref holder._failed) == 1)
         {
             holder.Dispose();
             Assert.Fail("The holder never took the lock.");

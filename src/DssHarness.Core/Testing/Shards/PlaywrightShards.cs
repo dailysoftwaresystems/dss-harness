@@ -1,5 +1,8 @@
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Json;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
@@ -13,10 +16,11 @@ namespace DssHarness.Core.Testing.Shards;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Read from the source of Playwright 1.65.1 and from its release notes, by which 1.56 is the first that takes
-/// <c>--test-list</c>. Measured with 1.65.1: its listing, a project's file listed with the projects it needs, its report
-/// (<c>fixtures/shards/playwright</c>), and its tests run in shards that ran what its whole run did; 1.56 was not run, nor a
-/// project that tears another down.
+/// Read from the source of Playwright 1.65.1, and refused below 1.59, by the version its listing names: 1.56, the first that
+/// takes <c>--test-list</c>, reads a line of it as a test's whole title, so one that names a file chooses no test (measured
+/// with 1.56.0), and 1.59.1 takes a file (measured too). Measured with 1.65.1: its listing, a project's file listed with the projects it needs, its report
+/// (<c>fixtures/shards/playwright</c>), and its tests run in shards that ran what its whole run did; a project that
+/// tears another down was not run.
 /// A listing loads every file and runs no test, no global setup and no web server. A
 /// line of a test list is a project in brackets and a file, parted by <c>›</c> where the line holds one, each trimmed; a
 /// line and a column at the end of a file's name are taken off it. A file's tests are run where it has a line, and, of
@@ -52,8 +56,8 @@ public sealed class PlaywrightShards : ITestShardStrategy
     private const string Json = "json";
     private const string Parts = ReportedTest.Parts;
 
-    /// <summary>The first Playwright that reads the tests it runs from a file.</summary>
-    private static readonly Version ReadsAFile = new(1, 56);
+    /// <summary>The first Playwright whose list of the tests it runs is known to take a file whole.</summary>
+    private static readonly Version ListsAFile = new(1, 59);
 
     private static readonly Regex VersionStart = LinearRegex.Compile(@"^(?<version>\d+\.\d+)");
 
@@ -88,6 +92,102 @@ public sealed class PlaywrightShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public string Runner => "Playwright";
+
+    /// <summary>The releases of Playwright whose own code was read for what a run of it ends with.</summary>
+    private static readonly RunnerReleases Releases = RunnerReleases.Lines("Playwright", new Version(1, 59), new Version(1, 60), new Version(1, 62), new Version(1, 65));
+
+    /// <summary>What Playwright ends with where its run failed.</summary>
+    private const int Failed = 1;
+
+    /// <summary>The reporters beside the JSON one that write no file and answer nothing: Playwright's own that can fail no run.</summary>
+    private static readonly string[] Printers = ["list", "line", "dot", "null", "github", Json];
+
+    private const string AddsReporter = "--add-reporter";
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Read of Playwright's own code, 1.59.1, 1.60.0, 1.62.1 and 1.65.1 (its <c>program</c>, <c>FailureTracker</c> or
+    /// <c>TestRun.result</c>, <c>TaskRunner</c>, its JSON reporter): it ends 1 where a test did not pass, and where a worker, a
+    /// global setup or teardown or a web server failed or the whole run's time ran out, each of which its JSON report names
+    /// among its own <c>errors</c>, written once all of it is taken down; where a test was flaky and it is asked to fail for
+    /// one, which the report counts; and, from 1.62 on, where a reporter failed. It ends 130 where it was interrupted.
+    /// </remarks>
+    public string? Tells
+        => $"its exit code {Failed}, which it ends with where a test did not pass, where its JSON report was written by a final release {Releases.Said}, holds an outcome of each test it was dealt, "
+            + "names no error outside a test - a worker's, a global setup's or teardown's, the whole run's time run out - and counts no flaky test, which it may be asked to fail for, and its command "
+            + $"names no reporter but {string.Join(", ", Printers)}, for another may fail its run too";
+
+    /// <inheritdoc/>
+    public Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken) => Task.FromResult(Beyond(ended));
+
+    /// <summary>Why a run that failed, as <paramref name="ended"/> says, may have failed beyond its red tests; <see langword="null"/> where it did not (<see cref="Tells"/>).</summary>
+    private static string? Beyond(RedRunEnded ended)
+    {
+        ArgumentNullException.ThrowIfNull(ended);
+
+        if (ended.ExitCode != Failed)
+        {
+            return $"Playwright ended {ended.Code}, and it ends {Failed} where a test did not pass";
+        }
+
+        var why = new List<string>();
+
+        if (ended.Unreported is { } unreported)
+        {
+            why.Add(unreported);
+        }
+
+        var words = Options.Read(StartOf(ended.Tests, ended.Command)!.Own);
+
+        foreach (var other in words.Values(Reporter).Concat(words.Values(AddsReporter)).SelectMany(Named).Where(reporter => !Printers.Contains(reporter, StringComparer.Ordinal)).Distinct(StringComparer.Ordinal))
+        {
+            why.Add($"its command names the reporter '{other}', which may fail its run too");
+        }
+
+        if (ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Report, stream => why.AddRange(Said(JsonDepth.ParseDocument(stream).RootElement))) is { } unread)
+        {
+            why.Add(unread);
+        }
+
+        return why.Count == 0 ? null : $"Playwright ends {Failed} where a test did not pass, and {ReportText.Apart(why)}";
+
+        // What the report says of its run that leaves it untold.
+        static IEnumerable<string> Said(JsonPart report)
+        {
+            if (Member(Member(report, "config"), "version") is not { ValueKind: JsonValueKind.String } version)
+            {
+                yield return "its report names no version of Playwright";
+            }
+            else if (Releases.Unknown(version.GetString()!) is { } unknown)
+            {
+                yield return $"its report was written by {unknown}";
+            }
+
+            if (Member(report, "errors") is not { ValueKind: JsonValueKind.Array } errors)
+            {
+                yield return "its report does not say which errors came outside its tests";
+            }
+            else if (errors.GetArrayLength() is > 0 and var many)
+            {
+                yield return $"its report names {ReportText.Counted(many, "error")} outside its tests";
+            }
+
+            if (Member(Member(report, "stats"), "flaky") is not { ValueKind: JsonValueKind.Number } flaky || !flaky.TryGetInt32(out var count))
+            {
+                yield return "its report does not count its flaky tests";
+            }
+            else if (count > 0)
+            {
+                yield return $"its report counts {ReportText.Counted(count, "flaky test")}, which Playwright may be asked to fail for";
+            }
+        }
+
+        static JsonPart? Member(JsonPart? part, string name)
+            => part is { ValueKind: JsonValueKind.Object } held && held.TryGetProperty(name, out var value) ? value : null;
+    }
+
+    /// <summary>The reporters one value of an option names, parted by commas.</summary>
+    private static string[] Named(string reporters) => reporters.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 
     /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Playwright];
@@ -187,9 +287,9 @@ public sealed class PlaywrightShards : ITestShardStrategy
                 throw Unlisted($"wrote a listing that could not be read: {problem}");
             }
 
-            return VersionStart.Match(version ?? string.Empty) is { Success: true } found && Version.Parse(found.Groups["version"].Value) >= ReadsAFile
+            return VersionStart.Match(version ?? string.Empty) is { Success: true } found && Version.Parse(found.Groups["version"].Value) >= ListsAFile
                 ? [.. files.Values]
-                : throw Unlisted($"{version ?? "of no version it says"} reads no list of the tests it runs from a file, as {ReadsAFile} and later do");
+                : throw Unlisted($"{version ?? "of no version it says"} is not known to take a file whole in its list of the tests it runs, as {ListsAFile} and later do");
         }
 
         static HarnessException Unlisted(string why) => new(HarnessExit.CommandFailed, $"Playwright {why}. No test was run.");
@@ -206,7 +306,7 @@ public sealed class PlaywrightShards : ITestShardStrategy
         var run = next();
         var start = StartOf(tests, run.Command)!;
         var words = Options.Read(start.Own);
-        var reporters = words.Values(Reporter).SelectMany(reporter => reporter.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)).ToList();
+        var reporters = words.Values(Reporter).SelectMany(Named).ToList();
         IReadOnlyList<string> output = words.Gives(Output) ? [] : [$"{Output}={Path.Combine(run.Results, OutputName)}"];
         var report = Path.Combine(run.Results, ReportName);
 

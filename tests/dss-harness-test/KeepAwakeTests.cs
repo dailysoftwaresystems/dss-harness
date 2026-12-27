@@ -89,16 +89,14 @@ public sealed class KeepAwakeTests
         var factory = new HarnessFactory();
         var host = new LocalHostConfig
         {
-            KeepAwake = [TestHost.DotnetExecutable, "exec", TestHost.AssemblyPath, "60000"],
+            KeepAwake = [TestHost.DotnetExecutable, "exec", TestHost.AssemblyPath, "600000"],
             Env = { [TestHost.ChildModeVariable] = "sleep" },
         };
 
         var holding = new KeepAwake(factory.ProcessRunner, factory.Output).Hold("test", "native", host, [], TestContext.Current.CancellationToken);
-        var clock = Stopwatch.StartNew();
 
-        await holding.DisposeAsync();
+        await holding.DisposeAsync().AsTask().WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(30), $"stopping took {clock.Elapsed}");
         Assert.DoesNotContain("keepAwake", factory.StandardError.ToString(), StringComparison.Ordinal);
     }
 

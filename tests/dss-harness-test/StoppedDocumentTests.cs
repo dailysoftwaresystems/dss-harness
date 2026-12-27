@@ -28,7 +28,7 @@ public sealed class StoppedDocumentTests
     private static readonly string[] AskDocument = ["exitCode", "summary", "facts", "blocking", "critical", "plans", "worded", "answer", "whyNot", "cost", "record"];
 
     /// <summary>The side-task document's members, in its order: the one document of a one-shot side-task, stopped before its turn.</summary>
-    private static readonly string[] SideTaskDocument = ["exitCode", "summary", "task", "records", "status", "client", "provider", "model", "served", "usage", "cost", "turns", "toolCalls", "filesWritten", "webRequests", "denials", "left", "finalText"];
+    private static readonly string[] SideTaskDocument = ["exitCode", "summary", "task", "records", "status", "client", "provider", "model", "served", "usage", "cost", "turns", "toolCalls", "filesWritten", "webRequests", "denials", "left", "finalText", "handoff"];
 
     /// <summary>The set-up document's members, in its order: the one document of up and down, on every exit.</summary>
     private static readonly string[] SetUpDocument = ["exitCode", "summary", "direction", "name", "inputs", "platform", "directory", "ran", "notRun"];

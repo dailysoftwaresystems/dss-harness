@@ -26,8 +26,11 @@ internal sealed class CSharpBuildTool(IProcessRunner runner, IReadOnlyDictionary
     /// <summary>The program's assembly, beside this one.</summary>
     public static string Program { get; } = Path.Combine(AppContext.BaseDirectory, "dssharness-buildtool.dll");
 
-    /// <summary>Each program running, by the folder of the SDK whose MSBuild it answers with.</summary>
-    private readonly Dictionary<string, ToolServer> _running = new(StringComparer.Ordinal);
+    /// <summary>Each program running, by the folder of the SDK whose MSBuild it answers with, and the folder whose file-based apps alone it is asked of; none of the one all projects share.</summary>
+    private readonly Dictionary<(string Sdk, string? From), ToolServer> _running = [];
+
+    /// <summary>Each folder a file-based app of which the shared program did not answer of: its apps are asked of a program of its own from then on.</summary>
+    private readonly HashSet<(string Sdk, string From)> _own = [];
 
     /// <summary>Why each question left to a start of its own was, by its project, not known yet to be the program's lack.</summary>
     private readonly Dictionary<string, string> _left = new(StringComparer.Ordinal);
@@ -38,14 +41,14 @@ internal sealed class CSharpBuildTool(IProcessRunner runner, IReadOnlyDictionary
     /// <summary>Each project already said to be left to starts of its own.</summary>
     private readonly HashSet<string> _told = new(StringComparer.Ordinal);
 
-    /// <summary>The SDK whose program has gone, none started for it again until the tree is bound.</summary>
-    private readonly HashSet<string> _gone = new(StringComparer.Ordinal);
+    /// <summary>Each program that has gone, none started in its place again until the tree is bound.</summary>
+    private readonly HashSet<(string Sdk, string? From)> _gone = [];
 
     /// <summary>Whether a file the programs read may have moved since the last question.</summary>
     private bool _moved;
 
-    /// <summary>The SDK of each program that is to read anew before its next question.</summary>
-    private readonly HashSet<string> _stale = new(StringComparer.Ordinal);
+    /// <summary>Each program that is to read anew before its next question.</summary>
+    private readonly HashSet<(string Sdk, string? From)> _stale = [];
 
     /// <summary>The member of a build's answer that says how many evaluations it cost beside MSBuild's own.</summary>
     internal const string ComparedMember = "Compared";
@@ -73,15 +76,11 @@ internal sealed class CSharpBuildTool(IProcessRunner runner, IReadOnlyDictionary
     /// <param name="arguments">What the run asks.</param>
     /// <param name="listed">What it asks by a response file, an argument each.</param>
     /// <param name="from">The folder the run is started from.</param>
+    /// <param name="unfiled">The app the project is of, where it is no file: its text is asked of, and that of each it refers to.</param>
     /// <param name="cancellationToken">Stops it.</param>
-    public async Task<JsonPart?> AskAsync(string project, IReadOnlyList<string> carried, IReadOnlyList<string> arguments, IReadOnlyList<string> listed, string from, CancellationToken cancellationToken)
+    public async Task<JsonPart?> AskAsync(string project, IReadOnlyList<string> carried, IReadOnlyList<string> arguments, IReadOnlyList<string> listed, string from, CSharpApp? unfiled, CancellationToken cancellationToken)
     {
-        if (Question(project, carried, arguments, listed, from) is not var (method, asked))
-        {
-            return null;
-        }
-
-        if (await SdkAsync(from, cancellationToken).ConfigureAwait(false) is not { } sdk || _gone.Contains(sdk))
+        if (Question(project, carried, arguments, listed, from) is null || await SdkAsync(from, cancellationToken).ConfigureAwait(false) is not { } sdk)
         {
             return null;
         }
@@ -92,38 +91,78 @@ internal sealed class CSharpBuildTool(IProcessRunner runner, IReadOnlyDictionary
             _stale.UnionWith(_running.Keys);
         }
 
-        try
+        // No start is given a project that is no file: what the program all share leaves to one - an evaluation by the folder it stands in, above all - is asked of a program started in the app's own folder.
+        if (unfiled is null || !_own.Contains((sdk, from)))
         {
-            if (_running.TryGetValue(sdk, out var stale) && _stale.Remove(sdk))
+            var answered = await AskedAsync((sdk, null)).ConfigureAwait(false);
+
+            if (answered is not null || unfiled is null)
             {
-                await stale.AskAsync("renew", new JsonObject { ["project"] = project, ["from"] = from }, cancellationToken).ConfigureAwait(false);
+                return answered;
             }
 
-            if (!_running.TryGetValue(sdk, out var running))
+            _own.Add((sdk, from));
+        }
+
+        return await AskedAsync((sdk, from)).ConfigureAwait(false);
+
+        async Task<JsonPart?> AskedAsync((string Sdk, string? From) of)
+        {
+            if (_gone.Contains(of) || Question(project, carried, arguments, listed, from) is not var (method, asked))
             {
-                _running[sdk] = running = ToolServer.Start(
-                    runner,
-                    new ProcessRequest { FileName = CSharpProjects.Dotnet, Arguments = ["exec", program, sdk], WorkingDirectory = from, Environment = environment },
-                    new LanguageServerProtocol(),
-                    cancellationToken: cancellationToken);
+                return null;
             }
 
-            var answer = await running.AskAsync(method, asked, cancellationToken).ConfigureAwait(false);
-            Compared += answer is { } told && told.TryGetProperty(ComparedMember, out var compared) ? compared.GetInt32() : 0;
-            return answer;
-        }
-        catch (ToolServerException ex) when (ex.Refused is { } refused)
-        {
-            _left[project] = refused;
-            return null;
-        }
-        catch (ToolServerException ex)
-        {
-            _gone.Add(sdk);
-            _said.Add($"the program C#'s projects are asked of MSBuild through, of the SDK at '{sdk}', answers no more, so each question of them is a start of the build tool's own: {CodeGraphBind.OnOneLine(ex.Message)}");
-            return null;
+            if (unfiled is not null)
+            {
+                asked["unfiled"] = new JsonObject(unfiled.Projects.Select(one => KeyValuePair.Create(one.Path, (JsonNode?)one.Text)));
+            }
+
+            try
+            {
+                if (_running.TryGetValue(of, out var stale) && _stale.Remove(of))
+                {
+                    await stale.AskAsync("renew", new JsonObject { ["project"] = project, ["from"] = from }, cancellationToken).ConfigureAwait(false);
+                }
+
+                if (!_running.TryGetValue(of, out var running))
+                {
+                    // One of a folder's own stands at a time: the projects are asked in the order of their paths, a folder's apps together, so another folder's is done with, and started again only where a later turn asks there.
+                    if (of.From is not null && _running.Keys.FirstOrDefault(one => one.From is not null) is { From: not null } done && _running.Remove(done, out var ending))
+                    {
+                        _stale.Remove(done);
+                        _said.AddRange(await EndedAsync(ending, NamedOf(done)).ConfigureAwait(false) is { } unwell ? [unwell] : []);
+                    }
+
+                    _running[of] = running = ToolServer.Start(
+                        runner,
+                        new ProcessRequest { FileName = CSharpProjects.Dotnet, Arguments = ["exec", program, .. of.From is null ? (string[])[] : ["own"], sdk], WorkingDirectory = from, Environment = environment },
+                        new LanguageServerProtocol(),
+                        cancellationToken: cancellationToken);
+                }
+
+                var answer = await running.AskAsync(method, asked, cancellationToken).ConfigureAwait(false);
+                Compared += answer is { } told && told.TryGetProperty(ComparedMember, out var compared) ? compared.GetInt32() : 0;
+                _left.Remove(project);
+                return answer;
+            }
+            catch (ToolServerException ex) when (ex.Refused is { } refused)
+            {
+                _left[project] = refused;
+                return null;
+            }
+            catch (ToolServerException ex)
+            {
+                _gone.Add(of);
+                _said.Add($"{NamedOf(of)}, answers no more, so {(of.From is null ? "each question of them is a start of the build tool's own" : "no file-based app there is asked of any more")}: {CodeGraphBind.OnOneLine(ex.Message)}");
+                return null;
+            }
         }
     }
+
+    /// <summary>What a program is called: the one all projects of an SDK share, or one of a folder's own.</summary>
+    private static string NamedOf((string Sdk, string? From) of)
+        => $"the program C#'s projects are asked of MSBuild through, of the SDK at '{of.Sdk}'{(of.From is null ? string.Empty : $", for the file-based apps in '{of.From}'")}";
 
     /// <summary>Takes how the start of its own ended that the last question of <paramref name="project"/> was left to: one that failed too is the project's failure, nothing of the program's.</summary>
     /// <param name="project">The project file's full path.</param>
@@ -137,6 +176,11 @@ internal sealed class CSharpBuildTool(IProcessRunner runner, IReadOnlyDictionary
         }
     }
 
+    /// <summary>Why the last question of <paramref name="project"/> was not answered, where no start of its own can answer it: what MSBuild said, or that the program is gone.</summary>
+    /// <param name="project">The project's path.</param>
+    public string Unanswered(string project)
+        => _left.Remove(project, out var why) ? why : "the program C#'s projects are asked of MSBuild through answers no more, and the project of a file-based app is no file another run could be given";
+
     /// <inheritdoc/>
     /// <remarks>Each program ended whatever the end of another met; one that could not be, or that another failure ended, is said, for what it answered stands. What of a question they did not answer is said with it.</remarks>
     public async Task<IReadOnlyList<string>> LetGoAsync()
@@ -145,20 +189,17 @@ internal sealed class CSharpBuildTool(IProcessRunner runner, IReadOnlyDictionary
         _running.Clear();
 
         // All of them are waited for, whatever the end of one raises.
-        var ended = await Task.WhenAll(running.Select(one => EndedAsync(one.Key, one.Value))).ConfigureAwait(false);
+        var ended = await Task.WhenAll(running.Select(one => EndedAsync(one.Value, NamedOf(one.Key)))).ConfigureAwait(false);
         var said = _said.Concat(ended.OfType<string>()).ToList();
         _said.Clear();
         _told.Clear();
         _gone.Clear();
+        _own.Clear();
         _left.Clear();
         _stale.Clear();
         _moved = false;
         return said;
     }
-
-    /// <summary>Ends the program <paramref name="one"/> of the SDK at <paramref name="sdk"/>: null, or what is to be said of an end that was not well - every question it did not answer was a start's.</summary>
-    private static Task<string?> EndedAsync(string sdk, ToolServer one)
-        => EndedAsync(one, $"the program C#'s projects are asked of MSBuild through, of the SDK at '{sdk}'");
 
     /// <summary>Ends <paramref name="one"/>, called <paramref name="named"/>: null, or what is to be said of an end that was not well.</summary>
     internal static async Task<string?> EndedAsync(ToolServer one, string named)

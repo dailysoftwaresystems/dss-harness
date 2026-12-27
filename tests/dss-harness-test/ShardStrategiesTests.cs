@@ -13,15 +13,14 @@ public sealed class ShardStrategiesTests : IDisposable
     public void Dispose() => _temp.Dispose();
 
     /// <summary>
-    /// A strategy says a failed run's failure is its red tests' alone only by what its runner itself defines - pytest's exit
-    /// code 1 and Microsoft.Testing.Platform's 2, alone of this build's, each where what its run read says nothing else; every
-    /// other leaves it untold whatever its run ended with, naming why: its own reason, or that its runner defines nothing that
+    /// A strategy says a failed run's failure is its red tests' alone only by what its runner itself defines, those named here
+    /// alone of this build's, each where what its run read says nothing else; every other leaves it untold whatever its run ended with, naming why: its own reason, or that its runner defines nothing that
     /// tells it.
     /// </summary>
     [Fact]
     public async Task AFailureIsItsRedTestsAlone_OnlyWhereItsRunnersOwnStrategySaysSo()
     {
-        Assert.Equal(["dotnet test on Microsoft.Testing.Platform", "pytest"], TestShardStrategies.All.Where(strategy => strategy.Tells is not null).Select(strategy => strategy.Runner));
+        Assert.Equal(["Boost.Test", "Catch2", "PHPUnit", "Playwright", "dart test", "dotnet test on Microsoft.Testing.Platform", "flutter test", "jasmine", "mocha", "pytest", "unittest"], TestShardStrategies.All.Where(strategy => strategy.Tells is not null).Select(strategy => strategy.Runner));
 
         foreach (var strategy in TestShardStrategies.All.Where(strategy => strategy.Tells is null))
         {
@@ -33,9 +32,6 @@ public sealed class ShardStrategiesTests : IDisposable
             }
         }
 
-        Assert.Equal(
-            "Catch2 defines nothing that tells a run that failed by its red tests alone from one that failed beside them too",
-            await TestShardStrategies.All.Single(strategy => strategy.Runner == "Catch2").BeyondAsync(Shards.Ended(2), TestContext.Current.CancellationToken));
         Assert.Equal(
             "its runner is known only by the invocation's own shard form, which says nothing of what that runner ends with or reports beside its tests",
             await ((ITestShardStrategy)new ConfiguredShardStrategy()).BeyondAsync(Shards.Ended(1), TestContext.Current.CancellationToken));

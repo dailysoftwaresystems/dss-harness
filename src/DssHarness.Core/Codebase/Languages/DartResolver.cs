@@ -284,10 +284,10 @@ internal sealed class DartResolver(IProcessRunner runner, IFileSystem fileSystem
             }
 
             var package = packages.Of(path);
-            var pubspec = CodeGraphIds.In(package.Folder, DartPackages.Pubspec);
+            var pubspec = CodeGraphIds.In(package.Folder, Pubspec.FileName);
             var below = package.Folder.Length == 0 ? path : path[(package.Folder.Length + 1)..];
 
-            return package.Config?.Packages.Values.FirstOrDefault(listed => packages.IsOwn(listed) && _root.PathOf(Path.Combine(listed.Folder, DartPackages.Pubspec)) == pubspec) is { } own
+            return package.Config?.Packages.Values.FirstOrDefault(listed => packages.IsOwn(listed) && _root.PathOf(Path.Combine(listed.Folder, Pubspec.FileName)) == pubspec) is { } own
                 && CodeGraphIds.In(package.Folder, $".dart_tool/build/generated/{own.Name}/{below}") is var built && FactsOf(built) is not null ? built : path;
         }
 
@@ -446,7 +446,7 @@ internal sealed class DartResolver(IProcessRunner runner, IFileSystem fileSystem
 
             if (files.Count != index.Files.Count || !files.All(file => index.Files.TryGetValue(file.Key, out var was) && ReferenceEquals(was, file.Value)) || !_unlisted.OrderBy(each => each.Key, StringComparer.Ordinal).SequenceEqual(index.Unlisted.OrderBy(each => each.Key, StringComparer.Ordinal)))
             {
-                resolver.Store.WriteGraphResolved(IndexFile(tree.Place), DartTreeIndex.What, new DartTreeIndex(DartTreeIndex.CurrentSchema, files, _unlisted));
+                CodeGraphBind.Unkept("Dart", resolver.Store.WriteGraphResolvedOrForget(IndexFile(tree.Place), DartTreeIndex.What, new DartTreeIndex(DartTreeIndex.CurrentSchema, files, _unlisted)));
             }
         }
 
@@ -574,7 +574,7 @@ internal sealed class DartResolver(IProcessRunner runner, IFileSystem fileSystem
             // The folder and each above it in its package.
             IEnumerable<string> Above(string folder)
             {
-                for (var (at, top) = (folder, packages.Of(CodeGraphIds.In(folder, DartPackages.Pubspec)).Folder); at != top && at.Length > 0; at = CodeGraphIds.DirectoryOf(at))
+                for (var (at, top) = (folder, packages.Of(CodeGraphIds.In(folder, Pubspec.FileName)).Folder); at != top && at.Length > 0; at = CodeGraphIds.DirectoryOf(at))
                 {
                     yield return at;
                 }

@@ -477,7 +477,7 @@ public sealed class ShardedTestsTests
                 "The leg's dotnet test gives --max-parallel-test-modules '4' while its test applications write xUnit v3's own report "
                     + "('--report-xunit-trx'), which xUnit v3 names by the microsecond each application started in, in the one results "
                     + "directory they share: two started together write one file, and the report of one of them is lost. No test was "
-                    + "run; give it 1, or leave it out, and they run one at a time."),
+                    + "run; give it 1, or leave it out, and each report is kept."),
             (thrown.ExitCode, thrown.Message));
         Assert.Empty(kit.Ran);
     }
@@ -1656,7 +1656,7 @@ public sealed class ShardedTestsTests
         }
 
         // The waits end as the shard that runs does alone, so one that never did fails here rather than hang the suite.
-        var result = await kit.RunAsync(new ShardSplit(3)).WaitAsync(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken);
+        var result = await kit.RunAsync(new ShardSplit(3)).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
         Assert.Equal((LegVerdict.Passed, 3, 1), (result.Entry.Verdict, kit.Ran.Count, kit.Peak));
         Assert.Equal([1, 1, 1], kit.SlotsBeside);
@@ -1757,7 +1757,7 @@ public sealed class ShardedTestsTests
 
         // They wait for their own end alone, so a stop that never reached them fails here rather than hang the suite.
         var failed = await Assert.ThrowsAnyAsync<Exception>(
-            () => kit.RunAsync(new ShardSplit(2), stopping.Token).WaitAsync(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken));
+            () => kit.RunAsync(new ShardSplit(2), stopping.Token).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken));
 
         Assert.Equal(stopped, failed is OperationCanceledException);
         Assert.Equal([2], ended);
@@ -1881,7 +1881,7 @@ public sealed class ShardedTestsTests
 
         // The others wait for their own end alone, so a stop that never reached them fails here rather than hang the suite.
         var failed = await Assert.ThrowsAsync<ProgramStartException>(
-            () => kit.RunAsync(new ShardSplit(3)).WaitAsync(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken));
+            () => kit.RunAsync(new ShardSplit(3)).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken));
 
         Assert.Contains("it would not start", failed.Message, StringComparison.Ordinal);
         Assert.Equal((0, 3), (kit.Slots, kit.SlotsBeside.Max()));
@@ -2087,6 +2087,9 @@ public sealed class ShardedTestsTests
         Assert.Equal(2, result.Entry.TestCount);
         Assert.Equal(["B"], result.Entry.Affected!.Names);
         Assert.Equal("its changes chose 1 of its 3 unit(s), holding 2 of its 5 test(s)", result.Entry.Affected.Describe());
+
+        // Kept by a run till it ends, once an item and a leg: it holds nothing of the leg's listing.
+        Assert.Null(result.Entry.Affected.Found);
         Assert.Equal("1 shard(s) of 1 unit(s) chosen of 3", result.Entry.Shards!.Describe());
         Assert.Equal(
             ["list", "s1of1"],
@@ -2240,7 +2243,7 @@ public sealed class ShardedTestsTests
     {
         using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1)))
         {
-            Affected = Ask(Reached("A")) with { Named = [new AffectedNamed("C", AffectedNamers.Plan), new AffectedNamed("Q", AffectedNamers.Check)] },
+            Affected = Ask(Reached("A")) with { Named = [new AffectedNamed("C", AffectedNamers.Plan), new AffectedNamed("Q", AffectedNamers.Review)] },
         };
 
         var result = await kit.RunAsync(split: null);
@@ -2268,7 +2271,7 @@ public sealed class ShardedTestsTests
     {
         using var kit = new Kit(Units(("A", 1), ("B", 1)))
         {
-            Affected = AffectedAsk.NoGraph("item-1", "cart", [new AffectedNamed("B", AffectedNamers.Plan), new AffectedNamed("R", AffectedNamers.Check)], "the run graphs no codebase"),
+            Affected = AffectedAsk.NoGraph("item-1", "cart", [new AffectedNamed("B", AffectedNamers.Plan), new AffectedNamed("R", AffectedNamers.Review)], "the run graphs no codebase"),
         };
 
         var result = await kit.RunAsync(split: null);
@@ -2320,7 +2323,7 @@ public sealed class ShardedTestsTests
     [Fact]
     public async Task ALegWhoseRunnerTakesNoFilter_IsChosenForTheUnitsNamedForItsItem_AllTheSame()
     {
-        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1))) { FilterArg = null, Affected = Ask(Reached("A")) with { Named = [new AffectedNamed("B", AffectedNamers.Check)] } };
+        using var kit = new Kit(Units(("A", 1), ("B", 1), ("C", 1))) { FilterArg = null, Affected = Ask(Reached("A")) with { Named = [new AffectedNamed("B", AffectedNamers.Review)] } };
 
         var result = await kit.RunAsync(split: null);
 

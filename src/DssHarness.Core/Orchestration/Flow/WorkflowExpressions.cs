@@ -138,7 +138,13 @@ public static class WorkflowExpressions
     /// expression. What each says of the classes is gathered by one owner (<see cref="FlowClosureRecords"/>), and what an
     /// entry of affected tests says by another (<see cref="FlowAffectedTests.Told"/>).
     /// </summary>
-    public static IReadOnlyList<string> RunTexts { get; } = ["ran", "notRun", "red", RunLeftover, "assumptions", "preExisting", RunCommits, RunClosure, RunClaims, RunHotspots, RunReopened, RunCounts, RunEarlierItems, RunAffected, RunItemAffected, RunItemUntold, RunToReview];
+    public static IReadOnlyList<string> RunTexts { get; } = ["ran", "notRun", "red", RunRedLogs, RunTried, RunLeftover, "assumptions", "preExisting", RunCommits, RunClosure, RunClaims, RunHotspots, RunReopened, RunCounts, RunEarlierItems, RunAffected, RunItemAffected, RunItemUntold, RunToReview];
+
+    /// <summary>The run's text of the log of each red result <c>run.red</c> says, each by its path as the step's records name it - for a person, who opens it.</summary>
+    public const string RunRedLogs = "redLogs";
+
+    /// <summary>The run's text of each work item every round so far was given, the one the read is made in among them: its round, its name and its title.</summary>
+    public const string RunTried = "tried";
 
     /// <summary>The run's text of what each of its loops that ended with its until still false left.</summary>
     public const string RunLeftover = "leftover";

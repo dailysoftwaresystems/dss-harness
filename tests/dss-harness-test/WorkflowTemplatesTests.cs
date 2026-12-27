@@ -107,9 +107,9 @@ public sealed class WorkflowTemplatesTests
         var definition = WorkflowTemplates.ShippedDefinition();
 
         Assert.Equal(WorkflowTemplates.ShippedWorkflowName, definition.Name);
-        Assert.Equal(200, Count(definition.Steps));
+        Assert.Equal(202, Count(definition.Steps));
         Assert.Equal(80, Count(definition.Recover!.Steps));
-        Assert.Equal(105, Count([.. definition.Steps, .. definition.Recover.Steps], "reason"));
+        Assert.Equal(106, Count([.. definition.Steps, .. definition.Recover.Steps], "reason"));
         Assert.Equal(7, definition.Inputs.Count);
         Assert.Contains(definition.Inputs, input => input.Name == "finalTests" && input.Default == "affected");
         Assert.Equal(["affected", "all"], definition.Inputs.Single(input => input.Name == "finalTests").Options);
@@ -359,6 +359,7 @@ public sealed class WorkflowTemplatesTests
             ("resettle", null, "changes"),
             ("recite", null, "changes"),
             ("self-audit", null, "changes"),
+            ("way-on", null, "changes"),
             ("deferrals", "off", null),
             ("handoff", "off", null),
             ("fix-plan", "off", null),
@@ -781,7 +782,7 @@ public sealed class WorkflowTemplatesTests
             .Order(StringComparer.Ordinal)
             .ToList();
 
-        Assert.Equal(31, reporting.Count);
+        Assert.Equal(32, reporting.Count);
         Assert.Equal<IEnumerable<string>>(
             reporting,
             [.. WorkflowTemplates.Files.Where(file => WorkflowTemplates.TextOf(file)!.Contains("{text.issuesBefore}", StringComparison.Ordinal)).Order(StringComparer.Ordinal)]);
@@ -2241,6 +2242,9 @@ public sealed class WorkflowTemplatesTests
             Assert.Null(definition.Answers[limit].Then);
         }
 
+        // A full context is compacted as long as the work moves, and asked once it does not: by no count.
+        Assert.Equal(new FlowAnswer("compact", null, null) { While = "progress" }, definition.Answers["contextLimit"]);
+
         // Every agent the flow runs says on itself how it is tried again before it asks: each reasoning step, the
         // advisor and the reporter, three times on each model, waiting 30 seconds and twice as long each time.
         Assert.Empty(untried);
@@ -2249,7 +2253,7 @@ public sealed class WorkflowTemplatesTests
         Assert.Equal((3, 30), (definition.MaxRetries, definition.BackoffSeconds));
 
         Assert.Equal(
-            ["shard-ways.ways.no-way", "shard-ways.ways.items.item-blocked", "blocked", "planning.approval", "rounds.items.item-blocked", "recover.direction", "recover.remedies.item-blocked"],
+            ["shard-ways.ways.no-way", "shard-ways.ways.items.item-blocked", "blocked", "planning.approval", "rounds.items.item-blocked", "rounds.unsettled", "recover.direction", "recover.remedies.item-blocked"],
             asking);
 
         // Every reasoning step - the recovery's among them - sends what it met that was there before the run to the one
@@ -2326,6 +2330,12 @@ public sealed class WorkflowTemplatesTests
         Assert.Equal(
             "empty(self-audit.items) && (gate.passed ?? true) && (mutations.passed ?? true) && empty(round-checks.findings)",
             StepAt(definition.Steps, "rounds").Repeat!.Until);
+
+        // A later round builds what the audit's conversation said last: its own items, or those a person's answer led to.
+        Assert.Equal("previous.self-audit.latest.items ?? planning.plan.latest.items", StepAt(definition.Steps, "rounds", "item-check").Items);
+        Assert.Equal("self-audit", StepAt(definition.Steps, "rounds", "way-on").Resume);
+        Assert.Equal((true, "continue, again"), (StepAt(definition.Steps, "rounds", "unsettled").Person, string.Join(", ", StepAt(definition.Steps, "rounds", "unsettled").AnotherRound)));
+        Assert.Equal(["accept"], StepAt(definition.Steps, "rounds", "unsettled").EndsTheLoop);
 
         Assert.Equal(["direction"], StepAt(recover, "redirect").DependsOn);
         Assert.Equal("(direction.answer ?? '') == 'continue'", StepAt(recover, "redirect").When);
@@ -2737,7 +2747,7 @@ public sealed class WorkflowTemplatesTests
         // The plan audit judges the plan's definitions of done by the rule, and writes none.
         string[] readers = [.. writers.Append("prompts/plan-audit.md").Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 
-        Assert.Equal(9, writers.Count);
+        Assert.Equal(10, writers.Count);
         Assert.Equal("done.md", definition.Texts!["done"]);
         Assert.Contains(Refused, Prose.Words(Read("done.md")), StringComparison.Ordinal);
         Assert.Contains(NoBranch, Prose.Words(Read("done.md")), StringComparison.Ordinal);

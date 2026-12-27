@@ -220,6 +220,7 @@ public sealed record LedgerDocumentLeg(
     KeptOnFailure? KeptOnFailure = null,
     AdmissionFact? Admission = null,
     IReadOnlyList<LedgerDocumentArm>? Arms = null,
+    IReadOnlyList<LedgerDocumentProof>? Proofs = null,
     string? Records = null,
     IReadOnlyList<PhaseLogFile>? Logs = null,
     PendingSweep? PendingSweep = null,
@@ -395,6 +396,7 @@ public sealed record LedgerDocumentLeg(
                 Held = arm.Held,
                 Pending = arm.Pending is { } pending ? pending with { Said = said(pending.Said) } : null,
             })],
+            Proofs = [.. (Proofs ?? []).Select(proof => proof.Entry(said))],
             PendingSweep = PendingSweep,
             Controls = [.. (Controls ?? []).Select(control => new ControlEntry(
                 control.Runner ?? string.Empty,
@@ -440,6 +442,49 @@ public sealed record LedgerDocumentCtest(
     string? Matched = null,
     string? Unread = null,
     IReadOnlyList<CtestTestLine>? Tests = null);
+
+/// <summary>One arm's proof of the affected tests, beneath its leg's line (<see cref="Mutations.ProofEntry"/>).</summary>
+/// <remarks>A member every writer of a proof wrote must be there; one left out where it is null is read so.</remarks>
+public sealed record LedgerDocumentProof(
+    [property: JsonRequired] string Arm,
+    [property: JsonRequired] string Verdict,
+    [property: JsonRequired] string Detail,
+    [property: JsonRequired] IReadOnlyList<string> Selected,
+    [property: JsonRequired] IReadOnlyList<string> Red,
+    [property: JsonRequired] IReadOnlyList<Mutations.ProofMiss> Missed,
+    [property: JsonRequired] IReadOnlyList<Mutations.ProofReach> Reached,
+    int? Listed = null,
+    string? WholeBecause = null,
+    double? SelectedSeconds = null,
+    double? WholeSeconds = null,
+    string? Records = null)
+{
+    /// <summary>
+    /// The proof as the entry it was written from. A verdict this build does not know is read as
+    /// <see cref="Mutations.ProofVerdicts.Unjudged"/>, saying the word: the arm is held by nothing this build can stand on.
+    /// </summary>
+    /// <param name="said">What each text read becomes on this machine.</param>
+    internal Mutations.ProofEntry Entry(Func<string, string> said)
+    {
+        var known = Mutations.ProofVerdicts.All.Contains(Verdict, StringComparer.Ordinal);
+
+        return new Mutations.ProofEntry
+        {
+            Arm = Arm,
+            Verdict = known ? Verdict : Mutations.ProofVerdicts.Unjudged,
+            Detail = known ? said(Detail) : $"its line says '{Verdict}' of it, which is no verdict of a proof",
+            Listed = Listed,
+            Selected = [.. Selected],
+            WholeBecause = WholeBecause is { } why ? said(why) : null,
+            Red = [.. Red],
+            Missed = [.. Missed.Select(miss => miss with { Known = miss.Known is { } where ? said(where) : null })],
+            Reached = [.. Reached.Select(reach => reach with { Path = [.. reach.Path.Select(said)] })],
+            SelectedSeconds = SelectedSeconds,
+            WholeSeconds = WholeSeconds,
+            Records = Records,
+        };
+    }
+}
 
 /// <summary>One arm's line of a sweep, beneath its leg's.</summary>
 public sealed record LedgerDocumentArm(

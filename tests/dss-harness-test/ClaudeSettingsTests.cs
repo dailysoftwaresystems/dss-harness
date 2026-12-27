@@ -70,6 +70,7 @@ public sealed class ClaudeSettingsTests
                 "CLAUDE_CODE_SUBPROCESS_ENV_SCRUB": "1",
                 "CLAUDE_CODE_RETRY_WATCHDOG": "0",
                 "MAX_MCP_OUTPUT_TOKENS": "98304",
+                "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": "0",
                 "CLAUDE_CODE_PROMPT_CACHE_TTL": "5m",
                 "CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL": "5m",
                 "FORCE_PROMPT_CACHING_5M": "0",

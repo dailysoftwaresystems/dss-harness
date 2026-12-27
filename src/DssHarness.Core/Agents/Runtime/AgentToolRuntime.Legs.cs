@@ -16,6 +16,16 @@ namespace DssHarness.Core.Agents.Runtime;
 /// </summary>
 public sealed partial class AgentToolRuntime
 {
+    /// <summary><c>request_test_tree</c>: the tree an advisor's tests run in, made by what the run was given (<see cref="AgentLegs.TestTree"/>), or why there is none.</summary>
+    /// <param name="cancellationToken">The hard stop, which ends its wait for room.</param>
+    private async Task<Answer> RequestTestTreeAsync(CancellationToken cancellationToken)
+    {
+        var tree = await _run.Legs!.TestTree!(cancellationToken).ConfigureAwait(false);
+        var said = _run.Mask.Redact(tree.Said().ToText(AgentEnvelope.Written));
+
+        return tree.Ready ? Answer.Done(said) : Answer.Failed(said);
+    }
+
     /// <summary>
     /// <c>list_tests</c>: the leg the call names listed on its own build by what the run was given
     /// (<see cref="AgentLegs.ListTests"/>), none of its tests run; answered with each unit listed and the names its tests are

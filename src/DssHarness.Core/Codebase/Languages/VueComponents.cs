@@ -29,15 +29,21 @@ internal sealed class VueComponents(IProcessRunner runner, OrchestrationStore st
     /// <summary>The names of a configuration the compiler looks for by itself, in the order it does.</summary>
     private static readonly string[] Found = ["tsconfig.json", "jsconfig.json"];
 
+    private readonly List<string> _made = [];
+
+    /// <summary>The components the tools made in this bind, none taken as it was.</summary>
+    public IReadOnlyList<string> Made => _made;
+
     /// <summary>Has each of <paramref name="paths"/> made and held by the tree's files (<see cref="TypeScriptFiles.Hold"/>); answers why the tools make nothing of one, by its path, and each file of the repository's they loaded to make those they did: a plugin's.</summary>
     /// <param name="tools">The tools.</param>
     /// <param name="paths">The components, by their paths from the root.</param>
     /// <param name="kept">Where what was made is kept, and by what.</param>
     /// <param name="cancellationToken">Stops the tools.</param>
-    /// <exception cref="ToolServerException">The tools answer nothing more, with why.</exception>
+    /// <exception cref="ToolServerException">The tools answer nothing more, with why. What they made is held, and none of it kept: which files of the project's it was made by is not known.</exception>
     public async Task<(IReadOnlyDictionary<string, string> Refused, IReadOnlyList<string> Loaded)> MakeAsync(VueTools tools, IReadOnlyCollection<string> paths, VueKeeping kept, CancellationToken cancellationToken)
     {
         var refused = new Dictionary<string, string>(StringComparer.Ordinal);
+        var loaded = new HashSet<string>(StringComparer.Ordinal);
         var making = new List<(string Path, string Text, string Digest, VueKept? Was)>();
 
         foreach (var path in paths.Order(StringComparer.Ordinal))
@@ -55,6 +61,7 @@ internal sealed class VueComponents(IProcessRunner runner, OrchestrationStore st
 
             if (was?.Digest == digest)
             {
+                loaded.UnionWith(was.Loaded);
                 Hold(path, was);
             }
             else
@@ -65,7 +72,7 @@ internal sealed class VueComponents(IProcessRunner runner, OrchestrationStore st
 
         if (making.Count == 0)
         {
-            return (refused, []);
+            return (refused, [.. loaded.Order(StringComparer.Ordinal)]);
         }
 
         await using var compiler = VueCompiler.Start(runner, tools, files.StandingOf(string.Empty), ResolverChildren.NodeEnvironment(null), cancellationToken);
@@ -80,17 +87,16 @@ internal sealed class VueComponents(IProcessRunner runner, OrchestrationStore st
             made.Add((path, digest, configuration, why, scripts, compiler.MakeAsync(by is null ? null : files.StandingOf(by), files.StandingOf(path), text, cancellationToken)));
         }
 
+        var fresh = new List<VueKept>();
+
         foreach (var (path, digest, configuration, why, scripts, one) in made)
         {
             try
             {
                 var component = VueKept.Of(path, kept.By ?? string.Empty, digest, configuration, why, scripts, await one.ConfigureAwait(false));
                 Hold(path, component);
-
-                if (kept is { Writes: true, By: not null, Places: [var place, ..] })
-                {
-                    store.WriteGraphResolved(FileOf(place, path), VueKept.What, component);
-                }
+                fresh.Add(component);
+                _made.Add(path);
             }
             catch (ToolServerException ex) when (ex.Refused is { } said)
             {
@@ -98,7 +104,16 @@ internal sealed class VueComponents(IProcessRunner runner, OrchestrationStore st
             }
         }
 
-        return (refused, [.. (await compiler.LoadedAsync(cancellationToken).ConfigureAwait(false)).Select(files.PathOf).OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)]);
+        // Each is kept with the files of the project's it was made by, so one taken as it was is watched by them too.
+        IReadOnlyList<string> madeBy = [.. (await compiler.LoadedAsync(cancellationToken).ConfigureAwait(false)).Select(files.PathOf).OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+        loaded.UnionWith(madeBy);
+
+        foreach (var component in kept is { Writes: true, By: not null } ? fresh : [])
+        {
+            store.WriteGraphResolved(FileOf(kept.Places[0], component.Path), VueKept.What, component with { Loaded = madeBy });
+        }
+
+        return (refused, [.. loaded.Order(StringComparer.Ordinal)]);
 
         void Hold(string path, VueKept one)
         {
@@ -244,14 +259,17 @@ internal sealed record VueKeeping(IReadOnlyList<string> Places, string? By, bool
 internal sealed record VueKept(int Schema, string Path, string Settings, string Digest, string? Configuration, string? Why, bool Scripts, string Extension, string Text, IReadOnlyList<int> Places) : ICodeGraphResolvedRecord
 {
     /// <summary>The shape written now; one of another is made again.</summary>
-    public const int CurrentSchema = 2;
+    public const int CurrentSchema = 3;
+
+    /// <summary>Each file of the repository's the tools had loaded as they made it, a plugin a configuration names, by its path from the root.</summary>
+    public required IReadOnlyList<string> Loaded { get; init; }
 
     /// <summary>What it is called where it is said.</summary>
     public const string What = "what Vue's tools made of a component";
 
     /// <summary>It of what was <paramref name="made"/>.</summary>
     public static VueKept Of(string path, string settings, string digest, string? configuration, string? why, bool scripts, VueMade made)
-        => new(CurrentSchema, path, settings, digest, configuration, why, scripts, made.Extension, made.Text, [.. made.Places.SelectMany(place => (int[])[place.At, place.Length, place.MadeAt, place.MadeLength])]);
+        => new(CurrentSchema, path, settings, digest, configuration, why, scripts, made.Extension, made.Text, [.. made.Places.SelectMany(place => (int[])[place.At, place.Length, place.MadeAt, place.MadeLength])]) { Loaded = [] };
 
     /// <summary>The component it is of.</summary>
     public VueComponent Component()
@@ -265,6 +283,7 @@ internal sealed record VueKept(int Schema, string Path, string Settings, string 
         => new SchemaAlone(Schema).Problem(CurrentSchema)
             ?? (string.IsNullOrEmpty(Path) || !FileContentHash.Spells(Settings) || !FileContentHash.Spells(Digest) ? "it names no component, or what it was made of by no digest"
             : Extension is not (".ts" or ".tsx" or ".js" or ".jsx") || Text is null ? "it holds nothing made"
+            : Loaded is null || Loaded.Any(string.IsNullOrEmpty) ? "it names no file it was made by"
             : Places is null || Places.Count % 4 != 0 || Places.Any(number => number < 0) || Places.Chunk(4).Any(place => place[2] + place[3] > Text.Length) ? "it says of a part of what was made no place in it"
             : null);
 }

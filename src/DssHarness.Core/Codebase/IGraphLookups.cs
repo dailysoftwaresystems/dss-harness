@@ -129,6 +129,9 @@ internal interface IGraphLookups
     /// <summary>The files, by path, that hold such a reference (<see cref="References"/>): what is asked of a name with no file of it read.</summary>
     IReadOnlyList<string> FilesNaming(string name);
 
+    /// <summary>The files, by path, whose code no build compiles writes <paramref name="name"/> (<see cref="FileExtract.LeftOut"/>): they may name what it names, and no build runs what does.</summary>
+    IReadOnlyList<string> FilesLeavingOut(string name);
+
     /// <summary>
     /// Whether the file at <paramref name="path"/> declares a test - its implementation marks one, or the link finds a declaration a
     /// test by a type another file declares (<see cref="CodeGraphLinker.TestsByType"/>) -, and so is test code whole: its classes, fixtures

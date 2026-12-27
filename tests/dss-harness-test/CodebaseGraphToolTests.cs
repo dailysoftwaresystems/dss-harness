@@ -1587,7 +1587,7 @@ public sealed partial class CodebaseGraphToolTests
 
             Assert.Equal((GraphToolOutcome.Answered, "edit is not run here: it needs the step's view, which this tool cannot check again"), (unchecked_.Outcome, unchecked_.Text));
             // Twice still calls Total, which the new lines no longer declare: the file holds a call its compiler binds to nothing.
-            Assert.Matches("^edited 'Demo\\.Geometry\\.Total' in 'src/Geometry\\.cs'; the file's later declarations moved 9 line\\(s\\) up\nthe new lines no longer declare 'Demo\\.Geometry\\.Total'; they hold:\n  [0-9a-f]{6} member public static double Sum\\(IShape\\[\\] shapes\\) \\| src/Geometry\\.cs:5-5 #[0-9a-f]{8} \\| dynamic$", renamed.Text);
+            Assert.Matches("^edited 'Demo\\.Geometry\\.Total' in 'src/Geometry\\.cs'; the file's later declarations moved 9 line\\(s\\) up\nthe new lines no longer declare 'Demo\\.Geometry\\.Total'; they hold:\n  [0-9a-f]{6} member public static double Sum\\(IShape\\[\\] shapes\\) \\| src/Geometry\\.cs:5-5 #[0-9a-f]{8}$", renamed.Text);
             Assert.EndsWith("\nthe new lines are none: 'Demo.Geometry.Twice' is gone from 'src/Geometry.cs'", emptied.Text, StringComparison.Ordinal);
             Assert.DoesNotContain("Twice", File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")), StringComparison.Ordinal);
         }
@@ -1763,6 +1763,60 @@ public sealed partial class CodebaseGraphToolTests
         }
 
         /// <summary>
+        /// A node's line says it is dynamic where its own lines hold a place that is not bound, naming the first, and each is told with why of the node asked about; one beside it in the file says nothing of it.
+        /// The type and the file, which hold both, say it. Red where every node of the file says it, and none which place it is.
+        /// </summary>
+        [Fact]
+        public async Task ANodeSaysItIsDynamic_WhereItsOwnLinesHoldThePlace_AndNamesIt()
+        {
+            using var tree = await TreeAsync(("src/Loose.cs", "namespace Demo;\n\npublic static class Loose\n{\n    public static void Rest()\n    {\n    }\n\n    public static void Fly(dynamic bird)\n    {\n        bird.Flap();\n        bird.Land();\n    }\n\n    public static void After()\n    {\n    }\n}\n"));
+            var tool = Tool(tree, await QueriesAsync(tree));
+            const string Place = "dynamic at line 11 and 1 more";
+
+            async Task<string[]> LinesAsync(string symbol) => (await AskAsync(tool, $$"""{"op":"node","symbol":"{{symbol}}"}""")).Text.Split('\n');
+
+            Assert.DoesNotContain("dynamic", (await LinesAsync("Rest"))[0], StringComparison.Ordinal);
+            Assert.DoesNotContain("dynamic", (await LinesAsync("After"))[0], StringComparison.Ordinal);
+
+            var fly = await LinesAsync("Fly");
+            Assert.EndsWith($" {Place}", fly[0], StringComparison.Ordinal);
+            Assert.Contains(fly, line => line.StartsWith("line 11: ", StringComparison.Ordinal));
+            Assert.Contains(fly, line => line.StartsWith("line 12: ", StringComparison.Ordinal));
+
+            Assert.Contains(Place, (await LinesAsync("Loose"))[0], StringComparison.Ordinal);
+            Assert.Contains(Place, (await LinesAsync("src/Loose.cs"))[0], StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// A place after which a file may be read wrong is said by each node that ends past it, from its line on; a macro in the place of a declaration, a branch no parse takes, a declaration passed over, and a component's
+        /// template or style in a language not read, by the node that holds it alone. Red where every mark of what is not read reaches to the file's end.
+        /// </summary>
+        [Fact]
+        public void APlaceAfterWhichAFileMayBeReadWrong_IsSaidByEachNodePastIt()
+        {
+            var queries = AffectedTree.Of(("open.c", "int before(void) { return 1; }\n#if 0\nthis is not ( code\n#endif\nint after(void) { return 2; }\n")).Queries;
+
+            (string Name, bool Dynamic, string? At) Said(string name) => queries.Resolve(name) is GraphResolve.Found found ? (name, found.Card.Dynamic, found.Card.DynamicAt) : (name, false, "not found");
+
+            Assert.Equal(("before", false, null), Said("before"));
+            Assert.Equal(("after", true, "from line 3 on"), Said("after"));
+
+            var dart = AffectedTree.Of(("lib/over.dart", "augment int over() => 1;\nint after() => 2;\n")).Queries;
+            Assert.Contains(dart.MarksIn("lib/over.dart"), mark => mark is { Line: 1, Unread: true });
+            Assert.Equal((false, null), dart.UnboundIn("member", "lib/over.dart", 2, 2));
+            Assert.Equal((true, "at line 1"), dart.UnboundIn("file", "lib/over.dart", 1, 2));
+
+            var vue = AffectedTree.Of(("src/App.vue", "<template lang=\"pug\">\np hi\n</template>\n<style lang=\"stylus\">\np\n  color red\n</style>\n<script>\nexport function after() { return 2; }\n</script>\n")).Queries;
+            Assert.Equal([1, 4], vue.MarksIn("src/App.vue").Where(mark => mark.Unread).Select(mark => mark.Line).Order());
+            Assert.Equal((false, null), vue.UnboundIn("member", "src/App.vue", 9, 9));
+            Assert.Equal((true, "at line 1 and 1 more"), vue.UnboundIn("file", "src/App.vue", 1, 10));
+
+            Assert.False(new ExtractDynamic(1, "a macro", "macro") { Unread = true }.ReachesOn);
+            Assert.False(new ExtractDynamic(1, "a branch", "preprocessor-branch") { Unread = true }.ReachesOn);
+            Assert.False(new ExtractDynamic(1, "a call", "function-value").ReachesOn);
+        }
+
+        /// <summary>
         /// Where the graph bound nothing for what was asked and is not sure - a node in a <c>dynamic</c> or generated file, one that names what
         /// nothing declares, a name the view does not hold - the answer adds the lines that hold the name, 20 a page, and none where it gives an edge
         /// or a body, saying how many more there were and what it
@@ -1804,7 +1858,7 @@ public sealed partial class CodebaseGraphToolTests
             // Nothing is bound for what was asked, and its file holds a place its compiler could not bind.
             Assert.Contains("\ntext: lines that hold 'Rest' (whole word, same case)\n  src/Loose.cs:11 public static void Rest()", restDynamic, StringComparison.Ordinal);
             Assert.StartsWith("no node is callers of 'Demo.Loose.Fly'\ntext: lines that hold 'Fly' (whole word, same case)\n  src/Loose.cs:5 public static void Fly(dynamic bird)", toDynamic, StringComparison.Ordinal);
-            Assert.EndsWith(" | 0 caller(s), 1 callee(s), dynamic", dynamic.Split('\n')[0], StringComparison.Ordinal);
+            Assert.EndsWith(" | 0 caller(s), 1 callee(s), dynamic at line 7 and 1 more", dynamic.Split('\n')[0], StringComparison.Ordinal);
             Assert.Contains("\ntext: lines that hold 'Wander' (whole word, same case)\n  src/Lost.cs:5 public static void Wander()", external, StringComparison.Ordinal);
             Assert.Contains("\ntext: lines that hold 'Ask' (whole word, same case)\n  src/Many.cs:", unresolved, StringComparison.Ordinal);
             Assert.Contains("\ntext: lines that hold 'Square' (whole word, same case)\n  src/Shapes.g.cs:4 public sealed class Square", generated, StringComparison.Ordinal);

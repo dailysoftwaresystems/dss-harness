@@ -15,7 +15,7 @@ public sealed class FlowIdeasTests
 {
     private const string Holds = "the step's log shows the turns ran out on the last file";
 
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TestBound Bound = TestBound.Hang;
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 

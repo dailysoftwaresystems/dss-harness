@@ -49,7 +49,13 @@ internal static class CSharpTrees
         {
             var full = temp.Combine([.. path.Split('/')]);
             Directory.CreateDirectory(Path.GetDirectoryName(full)!);
-            File.WriteAllText(full, text);
+
+            // One that stands so already keeps its time.
+            if (!File.Exists(full) || File.ReadAllText(full) != text)
+            {
+                File.WriteAllText(full, text);
+            }
+
             var blob = Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(text)))[..40];
 
             entries[path] = path.EndsWith(".cs", StringComparison.Ordinal)

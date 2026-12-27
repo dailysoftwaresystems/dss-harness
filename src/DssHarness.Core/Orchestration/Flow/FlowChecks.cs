@@ -137,6 +137,27 @@ public static class FlowChecks
         ArgumentNullException.ThrowIfNull(ids);
         ArgumentNullException.ThrowIfNull(checks);
 
+        return Lines(StillRed(ids, checks).SelectMany(check => RedLines(ids, check, reads)));
+    }
+
+    /// <summary>
+    /// The log of each red result <see cref="Red"/> says, a line each - a leg's own, and those of its shards - as the step's
+    /// records name it; none where no red result names one.
+    /// </summary>
+    /// <param name="ids">As <see cref="Red"/> takes them.</param>
+    /// <param name="checks">The checks the text is of.</param>
+    public static string RedLogs(FlowInstanceTree ids, IEnumerable<FlowCheck> checks)
+    {
+        ArgumentNullException.ThrowIfNull(ids);
+        ArgumentNullException.ThrowIfNull(checks);
+
+        return Lines(StillRed(ids, checks).SelectMany(check => LegRedEntry.ReadsIn(check.Output, check.Instance, check.WorksIn)
+            .SelectMany(red => red.Beside.Prepend(red.Log).OfType<string>().Distinct(StringComparer.Ordinal).Select(log => $"{Named(ids, check)}{(red.Leg is { } leg ? $": {leg}" : string.Empty)}: {log}"))));
+    }
+
+    /// <summary>The red checks of <paramref name="checks"/> not seen green since (<see cref="Red"/>), in the order they ended.</summary>
+    private static IEnumerable<FlowCheck> StillRed(FlowInstanceTree ids, IEnumerable<FlowCheck> checks)
+    {
         var ended = checks.Where(Ended).OrderBy(check => check.EndedAt).ToList();
         var green = new HashSet<(object Step, string? Work)>();
         var red = new Stack<FlowCheck>();
@@ -159,7 +180,7 @@ public static class FlowChecks
             }
         }
 
-        return Lines(red.SelectMany(check => RedLines(ids, check, reads)));
+        return red;
     }
 
     /// <summary>Whether <paramref name="check"/> ended: done, or failed.</summary>

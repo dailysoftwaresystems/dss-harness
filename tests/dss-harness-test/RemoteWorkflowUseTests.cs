@@ -2556,7 +2556,7 @@ public sealed class RemoteWorkflowUseTests
                 return true;
             });
 
-        Assert.True(other!.Join(TimeSpan.FromMinutes(1)), "the other thread's hold never ended once the lock was released");
+        Assert.True(other!.Join(TestBound.Hang.Span), "the other thread's hold never ended once the lock was released");
     }
 
     /// <summary>

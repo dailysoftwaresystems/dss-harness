@@ -433,6 +433,40 @@ public sealed class BoostTestShardsTests : IDisposable, IListsItsFixture<BoostTe
             return new ShardAnswer(0, string.Empty, string.Empty);
         });
 
+    /// <summary>
+    /// A failed run's failure is its red tests' alone where Boost.Test ended 201, each test it was dealt was reported, and no
+    /// suite of its XML report counts a failed check that no test of it does; anything else leaves it untold, naming what.
+    /// </summary>
+    /// <param name="exitCode">What it ended with.</param>
+    /// <param name="reported">Whether each test it was dealt reported an outcome.</param>
+    /// <param name="was">What of the captured report is changed; empty where nothing is.</param>
+    /// <param name="now">What stands in its place.</param>
+    /// <param name="beyond">Why it may have failed beyond its red tests; none where it did not.</param>
+    [Theory]
+    [InlineData(201, true, "", "", null)]
+    [InlineData(201, true, "assertions_failed=\"2\"", "assertions_failed=\"3\"", "Boost.Test ends 201 where a check of a test failed, and a check failed in the suite 'Master Test Suite' and in no test of it, as in what it set up or took down")]
+    [InlineData(201, true, "name=\"cart\" result=\"passed\" assertions_passed=\"2\" assertions_failed=\"0\"", "name=\"cart\" result=\"failed\" assertions_passed=\"2\" assertions_failed=\"1\"", "Boost.Test ends 201 where a check of a test failed, and a check failed in the suite 'cart' and in no test of it, as in what it set up or took down")]
+    [InlineData(201, true, "test_suites_timed_out=\"0\"><TestSuite name=\"shop\"", "test_suites_timed_out=\"1\"><TestSuite name=\"shop\"", "Boost.Test ends 201 where a check of a test failed, and a suite in 'Master Test Suite' ran out of its time")]
+    [InlineData(201, false, "", "", "Boost.Test ends 201 where a check of a test failed, and its reports do not hold an outcome of each test it was dealt, as those of a run that stopped before its last do not")]
+    [InlineData(200, true, "", "", "Boost.Test ended 200, and it ends 201 where a check of a test failed")]
+    public async Task ARunsFailure_IsItsRedTestsAlone_WhereNoSuiteFailedOfItself(int exitCode, bool reported, string was, string now, string? beyond)
+    {
+        var whole = ShardFixtures.Text("boost", "whole-report.xml");
+        var report = _temp.WriteFile("red.xml", was.Length == 0 ? whole : whole.Replace(was, now, StringComparison.Ordinal));
+
+        Assert.Contains(was, whole, StringComparison.Ordinal);
+        Assert.Equal(beyond, await new BoostTestShards().BeyondAsync(Shards.Ended(exitCode) with { Reported = reported, Report = report }, TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>How help says Boost.Test tells it, whole.</summary>
+    [Fact]
+    public void Boost_says_what_tells_that_its_red_tests_alone_failed_it()
+        => Assert.Equal(
+            "its exit code 201, which it ends with where a check failed or a test ran out of its time - and with neither of its other codes: 200 at any other failure, an error of its own among them, "
+                + "0 where none was - where its XML report holds an outcome of each test it was dealt, counts no failed check on a suite beyond those of what stands in it, as one of what a suite or "
+                + "the whole program set up or took down is, and says no suite ran out of its time",
+            new BoostTestShards().Tells);
+
     private SplitTests Tests(string command, Answers? answers = null)
     {
         var words = command.Split('|');

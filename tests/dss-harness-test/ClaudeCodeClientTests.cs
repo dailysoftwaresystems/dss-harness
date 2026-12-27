@@ -30,7 +30,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
     /// How long a test's run may take: a client that never ends - or one that leaves a launch running that it should have
     /// ended - fails its test, and never holds the suite.
     /// </summary>
-    private static readonly TimeSpan RunBound = TimeSpan.FromSeconds(120);
+    private static readonly TestBound RunBound = TestBound.Hang;
 
     /// <summary>The stall bound of a row that holds the clock: as long as no machine takes, so nothing but the test passes it.</summary>
     private static readonly TimeSpan Stall = TimeSpan.FromHours(1);
@@ -39,7 +39,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
     private static readonly TimeSpan JustShort = TimeSpan.FromTicks(1);
 
     /// <summary>The stall bound, in seconds, of a row no launch stalls in: only work gone wrong meets it, however busy the machine, for it counts from before the launch says what it runs as.</summary>
-    private static readonly int StallHang = (int)TestBound.Hang.TotalSeconds;
+    private static readonly int StallHang = (int)TestBound.Hang.Span.TotalSeconds;
 
     private readonly CancellationTokenSource _bound = Bounded();
 
@@ -53,14 +53,14 @@ public sealed class ClaudeCodeClientTests : IDisposable
 
         if (reached)
         {
-            throw new TimeoutException($"the test's run reached its {RunBound.TotalSeconds:0} s bound: a launch was left running");
+            throw new TimeoutException($"the test's run reached its {RunBound.Span.TotalSeconds:0} s bound: a launch was left running");
         }
     }
 
     private static CancellationTokenSource Bounded()
     {
         var bound = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        bound.CancelAfter(RunBound);
+        bound.CancelAfter(RunBound.Span);
 
         return bound;
     }
@@ -135,7 +135,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!;
         Assert.Equal(Given, settings["permissions"]!["ask"]!.AsArray().Select(rule => rule!.GetValue<string>()));
         Assert.Empty(settings["fallbackModel"]!.AsArray());
-        Assert.Equal("""{"mcpServers":{"dssharness":{"type":"sdk","name":"dssharness"}}}""", File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.McpFileName)));
+        Assert.Equal("""{"mcpServers":{"dssharness":{"type":"sdk","name":"dssharness","timeout":2147483647}}}""", File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.McpFileName)));
 
         var read = launches[0].Read;
         Assert.Equal("initialize", read[0]["request"]?["subtype"]?.GetValue<string>());
@@ -1192,7 +1192,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             }
         });
 
-        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal(AgentRunStatus.HandedOff, result.Status);
         Assert.Null(result.Handoff?.Answer);
@@ -1222,7 +1222,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             }
         });
 
-        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal(AgentRunStatus.HandedOff, result.Status);
         Assert.Equal("Done: nothing yet.", result.Handoff?.Answer);
@@ -1258,7 +1258,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         using var kit = new Kit();
         kit.Script([new JsonObject { ["exit"] = 3 }]);
 
-        var result = await kit.Client().RunAsync(kit.Run(), new Sink(), Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(kit.Run(), new Sink(), Token).WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal(AgentRunStatus.Failed, result.Status);
         Assert.StartsWith("Claude Code ended before its turn's result, exit 3", result.Error, StringComparison.Ordinal);
@@ -1272,7 +1272,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         kit.Script([new JsonObject { ["hang"] = true }]);
         var run = kit.Run() with { Limits = new AgentLimits(30, 2.5m, TimeSpan.FromSeconds(3), null) };
 
-        var result = await kit.Client().RunAsync(run, new Sink(), Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(run, new Sink(), Token).WaitAsync(TestBound.Hang, Token);
 
         // The words every client ends a step past its time in (AgentEndings.PastItsTime), as an answer past the time ends it.
         Assert.Equal(AgentRunStatus.TimedOut, result.Status);
@@ -1930,7 +1930,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         kit.Script([new JsonObject { ["noInitialize"] = true, ["ignoreEof"] = true }]);
         var run = kit.Run() with { Limits = new AgentLimits(30, 2.5m, TimeSpan.FromSeconds(3), null) };
 
-        var result = await kit.Client().RunAsync(run, new Sink(), Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(run, new Sink(), Token).WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal(AgentRunStatus.TimedOut, result.Status);
         Assert.Equal("the step ran past its 00:00:03", result.Error);
@@ -2247,7 +2247,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
 
         // A launch is waited on to end by itself for as long as it takes, and this one never ends by itself: one that came
         // back in a minute was ended at once.
-        var result = await kit.Client().RunAsync(kit.Run(), new Sink(), Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(kit.Run(), new Sink(), Token).WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal(AgentRunStatus.Failed, result.Status);
         Assert.Equal($"Claude Code called '{Served}' of the engine's tool server without asking the engine (claude fake)", result.Error);
@@ -2296,7 +2296,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         kit.Endpoint = hanging;
         kit.Script([new JsonObject { ["calls"] = new JsonArray(new JsonObject { ["tool"] = Served, ["input"] = new JsonObject { ["url"] = "https://example.test/page" }, ["calledTwice"] = true }), ["ignoreEof"] = true }]);
 
-        var result = await kit.Client().RunAsync(kit.Run(), new Sink(), Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(kit.Run(), new Sink(), Token).WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal(AgentRunStatus.Failed, result.Status);
         Assert.Equal($"Claude Code called '{Served}' of the engine's tool server a second time, though the engine allowed it once (claude fake)", result.Error);
@@ -2365,7 +2365,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
         _ = slow.Asked.Task.ContinueWith(_ => stop.CancelAsync(), TaskScheduler.Default);
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => kit.Client().RunAsync(kit.Run(), new Sink(), stop.Token).WaitAsync(TimeSpan.FromSeconds(60), Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => kit.Client().RunAsync(kit.Run(), new Sink(), stop.Token).WaitAsync(TestBound.Hang, Token));
 
         Assert.True(slow.Ended.Task.IsCompleted, "the step ended while its call of the server still ran");
     }
@@ -2391,7 +2391,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         _ = leaving.Asked.Task.ContinueWith(_ => stop.CancelAsync(), TaskScheduler.Default);
         var sink = new Sink();
 
-        var raised = await Assert.ThrowsAsync<StoppedLeavingException>(() => kit.Client().RunAsync(kit.Run(), sink, stop.Token).WaitAsync(TimeSpan.FromSeconds(60), Token));
+        var raised = await Assert.ThrowsAsync<StoppedLeavingException>(() => kit.Client().RunAsync(kit.Run(), sink, stop.Token).WaitAsync(TestBound.Hang, Token));
 
         Assert.Equal((CallLeft, $"Interrupted before completion. Then, met beside it: {CallLeft}."), (raised.Left, KnownCauses.Meaning(raised).Message));
         Assert.DoesNotContain(sink.Of<Notice>(), notice => notice.Text.Contains(CallLeft, StringComparison.Ordinal));
@@ -3120,6 +3120,106 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
+    /// An agent whose conversation is nearly full is asked for its handoff in the turn under way, by a line Claude Code takes
+    /// with its calls' answers, and nothing is interrupted: the answer after it may still call, each after that is denied by the
+    /// handoff turn's rule, and that turn's result is the handoff. A turn that ends before it took the question gave the step's
+    /// answer, and one its context ends before the handoff ends exhausted. Red where the question interrupts, where a turn is
+    /// waited for it, and where the calls after are allowed. Three answers that call on after the one that may end the run there,
+    /// with none, as on every client.
+    /// </summary>
+    /// <param name="how">Whether the question is <c>answered</c>, <c>untaken</c>, <c>filled</c> past, or its agent <c>calls</c> on.</param>
+    [Theory]
+    [InlineData("answered")]
+    [InlineData("untaken")]
+    [InlineData("filled")]
+    [InlineData("calls")]
+    public async Task AConversationNearlyFull_IsAskedForItsHandoff_InTheTurnUnderWay(string how)
+    {
+        using var kit = new Kit();
+        JsonObject Reading(bool takes = false) => new() { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" }, ["thenTakes"] = takes };
+        var turn = new JsonObject { ["saysUsage"] = true, ["calls"] = how == "untaken" ? new JsonArray(Reading()) : new JsonArray(Reading(takes: true), Reading(), Reading()), ["text"] = "done: a; left: b" };
+
+        if (how == "calls")
+        {
+            turn["calls"] = new JsonArray([Reading(takes: true), .. Enumerable.Range(0, 6).Select(_ => Reading())]);
+        }
+
+        if (how == "filled")
+        {
+            turn["terminal"] = "prompt_too_long";
+        }
+
+        kit.Script([turn, new JsonObject { ["text"] = "never waited for" }]);
+
+        // The call's answer leaves the conversation at 60 tokens, 50 of them its own: a context of 160 has room for two such, one of 159 has not.
+        var fill = new AgentContextFill();
+        _ = fill.Read(new UsageReported(new AgentUsage(10, 0, 0, 0, 0, 0), AgentUsage.None) { OfAnswer = true }, 159);
+        var sink = new Sink(@event => _ = fill.Read(@event is SessionStarted ? new LaunchLeft() : @event, 159));
+
+        var result = await kit.Client().RunAsync(kit.Run() with { Fill = fill }, sink, Token).WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal(
+            how switch
+            {
+                "answered" => (AgentRunStatus.ContextHandedOff, "done: a; left: b", null),
+                "untaken" => (AgentRunStatus.Completed, null, "done: a; left: b"),
+                "calls" => (AgentRunStatus.ContextHandedOff, null, null),
+                _ => (AgentRunStatus.ContextExhausted, null, null),
+            },
+            (result.Status, result.Handoff?.Answer, result.FinalText));
+        Assert.Equal([AgentHandoffSignal.FullPrompt], sink.Of<MessageSent>().Where(sent => sent.Which == AgentMessageKind.HandoffQuestion).Select(sent => sent.Text));
+        Assert.Null(Assert.Single(sink.Of<HandoffAsked>()).Bound);
+        Assert.Equal(how == "answered", Assert.Single(sink.Of<HandoffAnswered>()).Answered);
+
+        if (how == "calls")
+        {
+            Assert.Equal("the agent gave no handoff in 3 answers", result.Handoff!.WhyNone);
+            Assert.Equal(5, result.Turns);
+            Assert.DoesNotContain("\"interrupt\"", File.ReadAllText(kit.RecordFile), StringComparison.Ordinal);
+            return;
+        }
+
+        Assert.Equal(how == "untaken" ? [] : [AgentHandoffSignal.TurnRule], sink.Of<PermissionDenied>().Select(denied => denied.Rule));
+        Assert.Single(sink.Of<TurnFinished>());
+        Assert.DoesNotContain("\"interrupt\"", File.ReadAllText(kit.RecordFile), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The turn that takes the question of a nearly full conversation after the step's answer was sent back takes the repair
+    /// too: an answer of it that reads is the step's, put right, and one that does not is the handoff. Red where the question
+    /// alone says which it is, and the work done is done again.
+    /// </summary>
+    /// <param name="mended">Whether the answer after the repair reads.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AnAnswerPutRight_InTheTurnThatTakesTheQuestionOfItsHandoff_IsTheSteps(bool mended)
+    {
+        using var kit = new Kit();
+        kit.Script(
+        [
+            new JsonObject
+            {
+                ["saysUsage"] = true,
+                ["calls"] = new JsonArray(new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" } }),
+                ["answer"] = Envelopes.Of(new JsonObject { ["answers"] = "a" }),
+            },
+            new JsonObject { ["waitForMessage"] = true, ["answer"] = Envelopes.Of(new JsonObject { [mended ? "answer" : "left"] = "b" }) },
+        ]);
+        var fill = new AgentContextFill();
+        _ = fill.Read(new UsageReported(new AgentUsage(10, 0, 0, 0, 0, 0), AgentUsage.None) { OfAnswer = true }, 159);
+        var sink = new Sink(@event => _ = fill.Read(@event is SessionStarted ? new LaunchLeft() : @event, 159));
+
+        var result = await kit.Client().RunAsync(kit.Run(new AgentOutput("o", Schema)) with { Fill = fill }, sink, Token).WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal([AgentMessageKind.FirstPrompt, AgentMessageKind.HandoffQuestion, AgentMessageKind.Repair], sink.Of<MessageSent>().Select(sent => sent.Which));
+        Assert.Equal(
+            mended ? (AgentRunStatus.Completed, """{"answer":"b"}""") : (AgentRunStatus.ContextHandedOff, null),
+            (result.Status, result.StructuredOutput));
+        Assert.Equal(!mended, Assert.Single(sink.Of<HandoffAnswered>()).Answered);
+    }
+
+    /// <summary>
     /// A message written before the launch took its prompt is a turn of its own: the prompt's result is not the step's
     /// answer, the message's is.
     /// </summary>
@@ -3273,11 +3373,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
 
                 // The launch takes what is posted as it is posted: once nothing waits, it took this message, and its loop -
                 // which is here, telling this turn's end - has not read it.
-                while (run.Messages.WaitToReadAsync(Token) is { IsCompleted: true })
-                {
-                    Token.ThrowIfCancellationRequested();
-                    Thread.Sleep(1);
-                }
+                TestWaits.Until(() => run.Messages.WaitToReadAsync(Token) is { IsCompleted: false });
             }
         });
 
@@ -3610,6 +3706,52 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
+    /// A chat's message Claude Code had taken for its turn as the interrupt came - named in neither of the receipt's lists - begins a turn that is cut: the
+    /// error it ends on is the cut's, and the launch stays open for the next message, whether no turn ran as the interrupt came or one did.
+    /// </summary>
+    /// <param name="ran">Whether a turn ran as the interrupt came, which it cut before the late one began.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AMessageTakenAsAChatsInterruptCame_BeginsATurnThatIsCut_AndTheLaunchStaysOpen(bool ran)
+    {
+        using var kit = new Kit();
+        var late = new JsonObject { ["takenLate"] = true, ["initAhead"] = !ran };
+        kit.Script(ran ? [new JsonObject { ["hang"] = true }, late, new JsonObject { ["text"] = "after the cut" }] : [late, new JsonObject { ["text"] = "after the cut" }]);
+        var run = kit.Run() with { Chat = true, Interrupt = new AgentTurnInterrupt() };
+        var cut = ran ? 2 : 1;
+        var sink = new Sink(@event =>
+        {
+            if (ran && @event is TurnStarted { Turn: 1 })
+            {
+                run.Messages.Post("typed ahead");
+            }
+            else if (ran ? @event is MessageSent { Text: "typed ahead" } : @event is SessionStarted)
+            {
+                run.Interrupt!.Interrupt();
+            }
+            else if (@event is TurnFinished finished && finished.Turn == cut)
+            {
+                run.Messages.Post("go on");
+            }
+            else if (@event is TurnFinished { Turn: var turn } && turn == cut + 1)
+            {
+                run.Messages.Complete();
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TestBound.Hang, Token);
+
+        Assert.True(result.Status == AgentRunStatus.Completed, $"{result.Status}: {result.Error}");
+        Assert.Equal("after the cut", result.FinalText);
+        Assert.Single(kit.Launches());
+        Assert.Empty(sink.Of<MessagesDropped>());
+
+        // Each message a cut turn took is settled by the cut, and the one after by its answer.
+        Assert.Equal(cut + 1, result.MessagesAnswered);
+    }
+
+    /// <summary>
     /// A chat's run counts the messages its turns answered from what each turn took, never from what was written: a
     /// message taken by a turn that ends without answering it - its context outgrown - is not among them, for the chat to
     /// send again; a run that is no chat's counts none.
@@ -3789,7 +3931,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         });
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => kit.Client().RunAsync(run, sink, stop.Token).WaitAsync(TimeSpan.FromSeconds(60), Token));
+            () => kit.Client().RunAsync(run, sink, stop.Token).WaitAsync(TestBound.Hang, Token));
 
         Assert.Equal([new AgentMessage("Also say second.", "u1")], atTheStop);
         Assert.Equal([new AgentMessage("Also say second.", "u1")], run.Messages.Untaken);
@@ -4313,7 +4455,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         // A launch is waited on to end by itself for as long as it takes, and this one never ends by itself: one that came
         // back in a minute was ended whole.
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => kit.Client().RunAsync(kit.Run(), sink, stop.Token).WaitAsync(TimeSpan.FromSeconds(60), Token));
+            () => kit.Client().RunAsync(kit.Run(), sink, stop.Token).WaitAsync(TestBound.Hang, Token));
 
         Assert.Single(sink.Of<TurnStarted>());
         Assert.Empty(sink.Of<TurnFinished>());
@@ -4339,7 +4481,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         });
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => kit.StepRunner().RunAsync(kit.Step(), sink, stop.Token).WaitAsync(TimeSpan.FromSeconds(60), Token));
+            () => kit.StepRunner().RunAsync(kit.Step(), sink, stop.Token).WaitAsync(TestBound.Hang, Token));
 
         var result = JsonSerializer.Deserialize<AgentRunResult>(File.ReadAllText(Path.Combine(kit.StepDirectory, AgentRunner.ResultFileName)), JsonStateFile.Options)!;
         Assert.Equal((AgentRunStatus.Cancelled, AgentRunner.StoppedError), (result.Status, result.Error));
@@ -4780,7 +4922,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             }
         });
 
-        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TestBound.Hang, Token);
 
         const string Why = "Claude Code refused the interrupt: no interrupt is taken here";
         Assert.Equal((AgentRunStatus.HandedOff, new AgentHandoff(WhyNone: Why)), (result.Status, result.Handoff));
@@ -4806,7 +4948,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             }
         });
 
-        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TestBound.Hang, Token);
 
         const string Why = "the agent gave no handoff in 2 answers";
 
@@ -4834,7 +4976,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             }
         });
 
-        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TestBound.Hang, Token);
 
         const string Why = "the client had already ended";
         Assert.Equal((AgentRunStatus.HandedOff, new AgentHandoff(WhyNone: Why)), (result.Status, result.Handoff));
@@ -4985,7 +5127,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var run = kit.Run();
         run.Messages.Post("a hint", "n1", AgentMessageKind.Note);
 
-        var result = await kit.Client().RunAsync(run with { ProcessStarted = () => Interlocked.Increment(ref started) }, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(run with { ProcessStarted = () => Interlocked.Increment(ref started) }, sink, Token).WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal((AgentRunStatus.NotStarted, AgentNotStartedBecause.ProgramMissing), (result.Status, result.NotStartedBecause));
         Assert.Equal(
@@ -5087,7 +5229,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         });
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => kit.Client().RunAsync(kit.Run(credential: new AgentCredential(AgentAuth.Login, [], ConfigDirectory: config)), sink, stop.Token).WaitAsync(TimeSpan.FromSeconds(60), Token));
+            () => kit.Client().RunAsync(kit.Run(credential: new AgentCredential(AgentAuth.Login, [], ConfigDirectory: config)), sink, stop.Token).WaitAsync(TestBound.Hang, Token));
 
         var session = Value(Assert.Single(kit.Launches()).Arguments, "--session-id");
         var file = Path.Combine(config, "projects", "proj", session + ".jsonl");
@@ -5231,7 +5373,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         });
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => kit.Client(new StoppedUnreaching(kit.Runner, Unreached)).RunAsync(kit.Run(), sink, stop.Token).WaitAsync(TimeSpan.FromSeconds(60), Token));
+            () => kit.Client(new StoppedUnreaching(kit.Runner, Unreached)).RunAsync(kit.Run(), sink, stop.Token).WaitAsync(TestBound.Hang, Token));
 
         Assert.Equal($"Claude Code's launch ended, and {Unreached}", Assert.Single(sink.Of<Notice>()).Text);
     }
@@ -5334,7 +5476,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             }
         });
 
-        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TestBound.Hang, Token);
 
         // Two exchanges, the second cut before the model answered anything: one answer of the model's in all.
         Assert.Equal(
@@ -5377,7 +5519,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             }
         });
 
-        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal((AgentRunStatus.Completed, true), (result.Status, result.EndedWithItsLastTurn));
         Assert.Single(sink.Of<MessagesDropped>());
@@ -5421,7 +5563,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             }
         });
 
-        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TestBound.Hang, Token);
 
         // Settled, in order: the prompt, the line the cut turn took, and the one the interrupt dropped - never the line
         // the turn begun once the person left took.
@@ -5453,7 +5595,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             }
         });
 
-        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal((AgentRunStatus.Failed, false), (result.Status, result.EndedWithItsLastTurn));
         Assert.Equal([1], sink.Of<TurnFinished>().Select(finished => finished.Turn));
@@ -5477,13 +5619,37 @@ public sealed class ClaudeCodeClientTests : IDisposable
             }
         });
 
-        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TestBound.Hang, Token);
 
         // The exchange was cut before the model answered anything: no turn of the model's, and the exchange's end says so.
         Assert.Equal(
             (AgentRunStatus.Cancelled, ClaudeCodeClient.TurnCut, 0, true, (decimal?)0.01m),
             (result.Status, result.Error, result.Turns, result.EndedWithItsLastTurn, result.Usage?.Cost?.Usd));
         Assert.Equal((int?)0, Assert.Single(sink.Of<TurnFinished>()).Answers);
+    }
+
+    /// <summary>
+    /// A one shot whose prompt Claude Code had taken for its turn as the interrupt came, that turn not told yet, ends as any the person cut does, never as one
+    /// that failed.
+    /// </summary>
+    [Fact]
+    public async Task AOneShotsInterruptWrittenBeforeItsTurnIsTold_EndsItCancelled()
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject { ["takenLate"] = true, ["initAhead"] = true }]);
+        var run = kit.Run() with { Interrupt = new AgentTurnInterrupt() };
+        var sink = new Sink(@event =>
+        {
+            if (@event is SessionStarted)
+            {
+                run.Interrupt!.Interrupt();
+            }
+        });
+
+        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal((AgentRunStatus.Cancelled, ClaudeCodeClient.TurnCut), (result.Status, result.Error));
+        Assert.Single(sink.Of<TurnFinished>());
     }
 
     /// <summary>
@@ -5509,7 +5675,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             }
         });
 
-        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await kit.Client().RunAsync(kit.Run(), sink, stop.Token).WaitAsync(TimeSpan.FromSeconds(60), Token));
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await kit.Client().RunAsync(kit.Run(), sink, stop.Token).WaitAsync(TestBound.Hang, Token));
 
         var call = new AgentUsage(2, 15, 40, 0, 3, 0);
         var begun = new AgentUsage(2, 1, 40, 0, 3, 0);
@@ -5539,13 +5705,16 @@ public sealed class ClaudeCodeClientTests : IDisposable
         kit.Script([turn]);
         var sink = new Sink();
 
-        var result = await kit.Client().RunAsync(kit.Run(), sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(kit.Run(), sink, Token).WaitAsync(TestBound.Hang, Token);
 
         var call = new AgentUsage(2, 15, 40, 0, 3, 0);
         var whole = budget ? call : new AgentUsage(6, 40, 100, 0, 3, 0);
         List<UsageReported> told = [new(call, call), .. budget ? Array.Empty<UsageReported>() : [new UsageReported(new AgentUsage(4, 25, 60, 0, 0, 0), whole)]];
         Assert.Equal(budget ? AgentRunStatus.BudgetSpent : AgentRunStatus.Completed, result.Status);
         Assert.Equal(told, sink.Of<UsageReported>().Select(one => new UsageReported(one.Turn, one.Cumulative, one.Unsaid)));
+
+        // What an answer of the conversation told is marked as that; what the result says past the answers is a sum, and is not.
+        Assert.Equal(budget ? [true] : [true, false], sink.Of<UsageReported>().Select(one => one.OfAnswer));
         Assert.Equal((whole, whole), (result.Usage!.Total, Assert.Single(sink.Of<TurnFinished>()).Usage));
     }
 
@@ -5585,7 +5754,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             }
         });
 
-        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TestBound.Hang, Token);
 
         const string Unsaid = "an answer of 'claude-sonnet-5-5' was cut before Claude Code said all it used";
         var call = new AgentUsage(2, 15, 40, 0, 3, 0);
@@ -5627,7 +5796,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             }
         });
 
-        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TimeSpan.FromSeconds(60), Token);
+        var result = await kit.Client().RunAsync(run, sink, Token).WaitAsync(TestBound.Hang, Token);
 
         var turn = new AgentUsage(6, 40, 100, 0, 0, 0);
         var beside = new AgentUsage(1234, 25, 0, 0, 0, 0);

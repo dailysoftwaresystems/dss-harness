@@ -452,7 +452,7 @@ public sealed class WorkflowFileParserTests
                 "line 7, column 9: 'inputs' is not a sequence.",
                 "line 9, column 5: an entry of 'params' is not a mapping of 'name', 'description', 'default', 'required'",
                 "line 10, column 10: 'outputs' is not a sequence.",
-                "line 15, column 18: orient.answers.loopBound is neither the answer alone nor a mapping of 'answer', 'times', 'then'",
+                "line 15, column 18: orient.answers.loopBound is neither the answer alone nor a mapping of 'answer', 'times', 'while', 'then'",
                 "line 16, column 10: 'recover' is not a mapping of keys.",
             ],
             problems);
@@ -1113,12 +1113,17 @@ public sealed class WorkflowFileParserTests
               turnLimit:
                 answer: retry
                 times: 2
+              contextLimit:
+                answer: compact
+                while: progress
+                then: fail
             steps:
               - name: orient
                 type: orient
             """);
 
         Assert.NotNull(parsed);
+        Assert.Equal(new FlowAnswer("compact", null, "fail") { While = "progress" }, parsed!.Answers["contextLimit"]);
         Assert.Equal(new FlowAnswer("accept", null, null), parsed!.Answers["loopBound"]);
         Assert.Equal(new FlowAnswer("retry", 2, null), parsed.Answers["turnLimit"]);
     }

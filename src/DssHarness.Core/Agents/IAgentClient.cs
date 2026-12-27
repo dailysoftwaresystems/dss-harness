@@ -125,7 +125,14 @@ public sealed record AgentClientCapabilities(
     IReadOnlyList<string> EffortLevels,
     string ProviderType,
     string ToldModelBy,
-    bool PacesRequests = false);
+    bool PacesRequests = false)
+{
+    /// <summary>
+    /// How many tokens of its model's context the client never sends: a conversation that would leave less is refused by the
+    /// client itself, before its provider is asked. None for a client that sends what the context holds.
+    /// </summary>
+    public long ContextKeptBack { get; init; }
+}
 
 /// <summary>How a client goes on with the conversation the engine stored.</summary>
 public enum AgentConversationHandling
@@ -187,6 +194,14 @@ public sealed record AgentWorkspace(
     public bool OnlyReads { get; init; }
 }
 
+/// <summary>An answer's output as the steps that judge it are handed it (<see cref="AgentOutput.Corrections"/>).</summary>
+/// <param name="Output">The output, without the members that do not read.</param>
+public sealed record AgentOutputJudged(System.Text.Json.Nodes.JsonNode Output)
+{
+    /// <summary>The members the agent gave that do not read, by name: what reads one of them, or the output whole, is not judged by it. None of an output that reads.</summary>
+    public IReadOnlySet<string> Unread { get; init; } = new HashSet<string>(StringComparer.Ordinal);
+}
+
 /// <summary>
 /// The output a run is to produce, where its step names one: what its answer's envelope holds as its output
 /// (<see cref="AgentEnvelope"/>), and whether the envelope offers the agent questions for the person.
@@ -223,9 +238,10 @@ public sealed record AgentOutput(string Name, string Schema, int MaxRepairs = 2,
     /// the same conversation, as a schema's problem is, and counts none among its repairs: the agent answers again until its
     /// output passes, or gives an output it gave already in this run, which says it cannot put right what is left - and the
     /// run then completes with that output as given, for the step that judges it records what is still wrong and gates on
-    /// it (<see cref="StructuredOutputGate"/>).
+    /// it (<see cref="StructuredOutputGate"/>). An output some members of which do not read is judged by the rest alone
+    /// (<see cref="AgentOutputJudged.Unread"/>), so what is found there is told with what does not read, in the one message.
     /// </summary>
-    public Func<System.Text.Json.Nodes.JsonNode, Task<IReadOnlyList<string>>>? Corrections { get; init; }
+    public Func<AgentOutputJudged, Task<IReadOnlyList<string>>>? Corrections { get; init; }
 
     /// <summary>
     /// The calls the output may cite by the numbers their answers gave them, which the gate fills each citation in from
@@ -271,6 +287,12 @@ public sealed record AgentLimits(int? MaxTurns, decimal? MaxBudgetUsd, TimeSpan?
 {
     /// <summary>How long the agent has to answer a handoff, where nothing names it: three minutes.</summary>
     public static readonly TimeSpan DefaultHandoffBound = TimeSpan.FromSeconds(180);
+
+    /// <summary>
+    /// The time the run was held by a wait <see cref="MaxDuration"/> does not count, each launch leaving out what was held since it began - an
+    /// advisor's for room on the disk; null where nothing holds it so. A handoff's bound counts it: a pause waits for no disk.
+    /// </summary>
+    public Waiting.HeldTime? Held { get; init; }
 }
 
 /// <summary>One skill the step's prompt named, as the run was given it - what the step's stream names where its session begins.</summary>
@@ -290,13 +312,28 @@ public sealed record AgentSkill(string Name, string Place, string File, string D
 /// <param name="MaxAnswers">The most answers one asking may take; three unless given.</param>
 public sealed class AgentHandoffSignal(TimeSpan Bound, int MaxAnswers = 3)
 {
-    /// <summary>The prompt every handoff turn is asked with, on every client: one text for every kind of agent.</summary>
+    /// <summary>What a handoff holds, whatever it is asked for.</summary>
+    private const string Parts =
+        "- Done: what you finished and what you established, naming the files you changed or relied on.\n"
+        + "- Left: what the task still needs, in the order you would do it.\n"
+        + "- In the middle of: anything started and not finished - a command that was cut off, a file part edited, a check you were about to run - and what to check before going on.\n";
+
+    /// <summary>The prompt the handoff turn of a pause is asked with, on every client: one text for every kind of agent.</summary>
     public const string Prompt =
         "The run is being paused. Stop the task where it stands: run nothing more and change nothing more.\n"
         + "Answer with a handoff for whoever goes on with this work - you, later, or a session that has only this text and the tree.\n"
-        + "- Done: what you finished and what you established, naming the files you changed or relied on.\n"
-        + "- Left: what the task still needs, in the order you would do it.\n"
-        + "- In the middle of: anything started and not finished - a command that was cut off, a file part edited, a check you were about to run - and what to check before going on.\n"
+        + Parts
+        + "Say only what you know. This answer is the whole handoff.";
+
+    /// <summary>
+    /// The prompt an agent whose conversation is nearly full is asked with (<see cref="AgentContextFill.NearlyFull"/>), on every
+    /// client: the same handoff, given by one that goes on itself in a new conversation, and may finish what it is in first.
+    /// </summary>
+    public const string FullPrompt =
+        "This conversation is close to what your model's context holds: you go on with the task in a new one, which is given this answer, the task, and what you wrote and called here, but no result of a call.\n"
+        + "Finish the action you are in - a file half edited, a check whose result you need - with one more round of calls at most, and start nothing new. Then answer with a handoff for yourself, not with the task's own answer.\n"
+        + Parts
+        + "- Decided: what you decided that the files do not say, with why.\n"
         + "Say only what you know. This answer is the whole handoff.";
 
     /// <summary>The rule every call asked in a handoff turn is refused by, on every client.</summary>
@@ -1141,6 +1178,12 @@ public sealed record AgentStepRequest(
     public IAgentNotes? Notes { get; init; }
 
     /// <summary>
+    /// Whether the agent keeps where its work stands (<c>keep_standing</c>, <see cref="AgentStanding"/>): a run whose
+    /// conversation is gone on with from its compaction where it fills its model's context - a reason step's, a side-task's.
+    /// </summary>
+    public bool KeepsStanding { get; init; }
+
+    /// <summary>
     /// The notes this agent's work was given before, the <c>&lt;notes&gt;</c> part of the first message of each launch that
     /// begins a conversation of its own: one that goes on holds them already. Null where it was given none.
     /// </summary>
@@ -1242,6 +1285,16 @@ public sealed record AgentStepRequest(
 
     /// <summary>The signal the engine raises when the run is pausing; one of the runner's own where the engine gives none.</summary>
     public AgentHandoffSignal? Handoff { get; init; }
+
+    /// <summary>One mark of what the step's tree holds as the run begins a conversation, kept with the run's start (<see cref="RunStarted.Tree"/>); null where it begins none, or writes in no tree.</summary>
+    public string? TreeMark { get; init; }
+
+    /// <summary>
+    /// Whether the agent is asked for a handoff before its conversation fills its model's context, and the run then ends
+    /// <see cref="AgentRunStatus.ContextHandedOff"/>: a run whose caller goes on with its work in a new conversation - a reason
+    /// step's, a side-task's one shot. False where nothing would, and the conversation is let run to its end.
+    /// </summary>
+    public bool HandsOffFull { get; init; }
 
     /// <summary>What the engine tells the agent while it works; one of the runner's own where the engine gives none.</summary>
     public AgentMessages? Messages { get; init; }
@@ -1396,6 +1449,14 @@ public sealed record AgentRun(
     public int? OwnFrom { get; init; }
 
     /// <summary>
+    /// How full the run's conversation is, as the runner measures it of what the client tells
+    /// (<see cref="UsageReported.OfAnswer"/>), where the agent is to be asked for a handoff before it is full: the client
+    /// reads it between two answers (<see cref="AgentContextFill.NearlyFull"/>), once it told what the one before used. Null
+    /// where the agent is never asked.
+    /// </summary>
+    public AgentContextFill? Fill { get; init; }
+
+    /// <summary>
     /// What the agent's policy is decided against - its capabilities among it, which name the tools a launch offers; null
     /// where the step was given none, and a client that asks it runs nothing.
     /// </summary>
@@ -1487,10 +1548,23 @@ public sealed record AgentRun(
     public IAgentNotes? Notes { get; init; }
 
     /// <summary>
+    /// Whether the agent keeps where its work stands (<c>keep_standing</c>, <see cref="AgentStanding"/>): a run whose
+    /// conversation is gone on with from its compaction where it fills its model's context - a reason step's, a side-task's.
+    /// </summary>
+    public bool KeepsStanding { get; init; }
+
+    /// <summary>
     /// The notes this agent's work was given before, the <c>&lt;notes&gt;</c> part of the first message of each launch that
     /// begins a conversation of its own: one that goes on holds them already. Null where it was given none.
     /// </summary>
     public string? NotesBefore { get; init; }
+
+    /// <summary>
+    /// Where the work stood as the agents of the run's launches before this one kept it (<c>keep_standing</c>), the
+    /// <c>&lt;standing&gt;</c> part of the first message of a launch that begins a conversation of its own - a retry, a move to
+    /// another entry: null for the run's first launch, and where none kept any.
+    /// </summary>
+    public string? StandingBefore { get; init; }
 
     /// <summary>
     /// Numbers the answers of the agent's calls and keeps what each asked and found (<see cref="AgentCallLog"/>), so what the
@@ -1790,6 +1864,11 @@ public static class AgentMeasureSupport
             ["result"] = answer.Result,
         };
 
+        if (answer.Code is { } code)
+        {
+            said["code"] = code;
+        }
+
         if (answer.Built is { } built)
         {
             said["built"] = built.Copy();
@@ -1983,6 +2062,9 @@ public sealed record AgentMeasureAnswer(bool Measured, bool Passed, string Verdi
     /// leg ran.
     /// </summary>
     public System.Text.Json.Nodes.JsonObject? Unpassed { get; init; }
+
+    /// <summary>The code tested, by name, where the call is an advisor's; null for every other, whose tests are of the tree it works in.</summary>
+    public string? Code { get; init; }
 
     /// <summary>Where the leg builds, as the agent is told it (<see cref="AgentLegCalls.BuiltIn"/>); null where no leg ran, or it builds nothing.</summary>
     public System.Text.Json.Nodes.JsonArray? Built { get; init; }

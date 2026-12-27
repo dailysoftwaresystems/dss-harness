@@ -26,7 +26,7 @@ public static class CodebaseGraphQueryReports
     /// counted on one graph.
     /// </param>
     /// <param name="directory">The directory the graph is kept in, as it is shown, where the command found which it is; null otherwise.</param>
-    /// <param name="notBound">What the answer may miss, a line each (<see cref="Agents.Runtime.GraphToolAnswer.NotBound"/>), empty where it is whole; null where the command read none.</param>
+    /// <param name="notBound">What the answer may miss, a line each (<see cref="Agents.Runtime.GraphToolAnswer.NotBound"/>), empty where it is whole; null where the command read none, or the graph held none: a symbol that is no one node, a page past the last.</param>
     public static CommandOutcome Render(CommandOutcome outcome, string? run, string? view, string? head, string? op, bool json, string? answer = null, GraphPageAnswer? pages = null, string? graph = null, string? directory = null, IReadOnlyList<string>? notBound = null)
     {
         ArgumentNullException.ThrowIfNull(outcome);

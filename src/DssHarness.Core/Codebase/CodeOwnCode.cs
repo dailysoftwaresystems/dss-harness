@@ -86,7 +86,8 @@ internal static class CodeOwnCode
     /// <summary>
     /// <paramref name="extract"/> with each declaration's own code (<see cref="FileExtract.Codes"/>), and that of the file no
     /// declaration holds (<see cref="FileExtract.CodeOutside"/>), read of <paramref name="tokens"/>: each declaration's are
-    /// those that begin on a line of its own (<see cref="CodeHeldLines"/>). Linear in the tokens and the declarations.
+    /// those that begin on a line of its own (<see cref="CodeHeldLines"/>), or, where its reader says where it is written (<see cref="ExtractNode.Written"/>), those that stand there and in
+    /// nothing inside it - but the comma or the semicolon that ends it, which says nothing of it. Linear in the tokens and the declarations.
     /// </summary>
     /// <param name="extract">A file's extract.</param>
     /// <param name="tokens">The file's tokens (<see cref="ICodeGraphExtractor.TokensOf"/>), in order.</param>
@@ -113,21 +114,30 @@ internal static class CodeOwnCode
         }
 
         var declared = CodebaseGraphChanges.Declared(extract);
-        var holding = new CodeHeldLines(declared);
+
+        // Each run of a declaration's code by the first and the last of the tokens it holds, in place of its lines.
+        var runs = Work.Each(declared).SelectMany(node => node.Written is { } written ? written.Select(run => Run(node, token => token.Place >= run.Start, token => token.Place >= run.End))
+            : [Run(node, token => token.Line >= node.Start, token => token.Line > node.End)]).ToList();
+        var holding = new CodeHeldLines([.. runs.Where(node => node.Start <= node.End)]);
         var held = new bool[said.Count];
         var codes = new Dictionary<QualifiedName, List<string>>();
 
-        foreach (var node in declared)
+        foreach (var node in runs)
         {
             var own = new List<string>();
 
-            foreach (var (first, last) in holding.Of(node).Runs(node.Start, node.End))
+            foreach (var (first, last) in node.Start <= node.End ? holding.Of(node).Runs(node.Start, node.End) : [])
             {
-                for (var at = Walks.Bisect.First(said.Count, place => said[place].Line >= first); at < said.Count && said[at].Line <= last; at++)
+                for (var at = first; at <= last; at++)
                 {
                     held[at] = true;
                     own.Add(said[at].Text);
                 }
+            }
+
+            if (node.Written is not null && own is [.., "," or ";"])
+            {
+                own.RemoveAt(own.Count - 1);
             }
 
             if (!codes.TryGetValue(node.Id, out var pieces))
@@ -154,6 +164,9 @@ internal static class CodeOwnCode
             CodeWritten = Piece(Says, written),
             BesideCode = Piece(Says, beside.OrderBy(token => token.Line).Select(token => token.Text)),
         };
+
+        ExtractNode Run(ExtractNode node, Func<CodeToken, bool> begun, Func<CodeToken, bool> past)
+            => node with { Start = Walks.Bisect.First(said.Count, at => begun(said[at])), End = Walks.Bisect.First(said.Count, at => past(said[at])) - 1 };
     }
 }
 

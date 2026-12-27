@@ -1,3 +1,4 @@
+using DssHarness.Core.Build;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Projects;
@@ -177,8 +178,8 @@ public static class DefaultConfigFactory
             // extension is referenced, xUnit v3's --report-xunit-trx - and every test application of the solution is
             // given the same arguments, so one that does not know the option fails the whole run: none is seeded, the
             // digest of a red run is read from the platform's own summary, and a repository whose test projects share
-            // one adds it with the results it writes - xUnit v3's then has them run one at a time, since it names each
-            // application's report by the moment alone (DotnetTest.OneApplicationAtATime). Its results directory is the
+            // one adds it with the results it writes - xUnit v3's then has each write in a folder of its own, or run one at a
+            // time, since it names a report by the moment alone (DotnetTest.KeepingEachReport). Its results directory is the
             // run's still, where what the platform writes - a crash's or a hang's dump among it - stays inside the run.
             "dotnet" => new TestInvocation
             {
@@ -211,9 +212,13 @@ public static class DefaultConfigFactory
             },
             "dart" => new TestInvocation
             {
-                Runner = "dart",
-                // Its reporter named, whose words the witness and the count read: given none, dart test chooses one by where it
-                // runs, which on a CI machine or under a coding agent ends in others (DartTest).
+                // Flutter's own, where the package takes its SDK: it runs the same package:test, by the same options. On
+                // Windows it is a batch file, named by that system's section below: the file is shared, whichever system
+                // wrote it, by legs of all three.
+                Runner = project.Flutter ? DartAdapter.FlutterProgram(PlatformNames.Linux) : "dart",
+
+                // Its reporter named, whose words the witness and the count read: given none, it chooses one by where it runs,
+                // which on a CI machine or under a coding agent ends in others (DartTest).
                 Args = ["test", DartTest.ReporterArg, "--file-reporter", "json:{resultsDir}/dart-test-results.jsonl"],
 
                 // The JSON stream beside the reporter the console keeps, in the run's own results directory: the digest
@@ -227,6 +232,7 @@ public static class DefaultConfigFactory
             },
             _ => null,
         },
+        Windows = project.Flutter ? new TestInvocation { Runner = DartAdapter.FlutterProgram(PlatformNames.Windows) } : null,
     };
 
     private static void AddLegs(HarnessConfig config, string os, string processor)

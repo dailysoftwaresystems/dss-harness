@@ -125,7 +125,7 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
 
         return ready.Outcome.Succeeded
             ? null
-            : Ended(ready.Outcome, $"the tree of agent '{agent}' of '{place.Run}', which only reads, was not brought to {target}: {ready.Outcome.Message}");
+            : FlowStepRunners.Ended(ready.Outcome, $"the tree of agent '{agent}' of '{place.Run}', which only reads, was not brought to {target}: {ready.Outcome.Message}");
     }
 
     /// <summary>
@@ -199,7 +199,7 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
 
             return seeded.Outcome.Succeeded
                 ? Made(made.Name)
-                : Ended(seeded.Outcome, $"agent '{made.Name}' of '{place.Run}' was made part way, and finishing its seeding did not succeed: {seeded.Outcome.Message}");
+                : FlowStepRunners.Ended(seeded.Outcome, $"agent '{made.Name}' of '{place.Run}' was made part way, and finishing its seeding did not succeed: {seeded.Outcome.Message}");
         }
 
         if (record is { State: AgentStates.Deleted })
@@ -220,7 +220,7 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
 
             return deleted.Outcome.Succeeded
                 ? Spent($"agent '{made.Name}' of '{place.Run}' {why}, so it was deleted{(unfinished ? ", its work abandoned" : string.Empty)}; its name is spent, and the step's next attempt makes a new agent")
-                : Ended(deleted.Outcome, $"agent '{made.Name}' of '{place.Run}' {why}, and deleting it did not finish: {deleted.Outcome.Message}");
+                : FlowStepRunners.Ended(deleted.Outcome, $"agent '{made.Name}' of '{place.Run}' {why}, and deleting it did not finish: {deleted.Outcome.Message}");
         }
 
         // None, and it is made; one there, whole, is answered as already made where it is what the step asked for, and
@@ -238,18 +238,8 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
 
         return created.Outcome.Succeeded
             ? Made(made.Name)
-            : Ended(created.Outcome, created.Outcome.Message);
+            : FlowStepRunners.Ended(created.Outcome, created.Outcome.Message);
     }
-
-    /// <summary>
-    /// The step's ending where a call of the agents' service did not succeed: unmeasured, to be tried again, where git did
-    /// not answer it (<see cref="Unanswered.Ending"/>) - each such call finishes what one before it left - else as the call
-    /// ended (<see cref="FlowStepResult.Failed"/>).
-    /// </summary>
-    private static FlowStepResult Ended(CommandOutcome outcome, string error)
-        => outcome.GitFailed && Unanswered.Ending(KnownCauses.RefusalOf(outcome, error)) is { } ending
-            ? FlowStepResult.Refused(ending)
-            : FlowStepResult.Failed(outcome, error);
 
     /// <summary>The step's ending where the agent it was named can never be its agent: it fails, and the name is spent.</summary>
     private static FlowStepResult Spent(string why)

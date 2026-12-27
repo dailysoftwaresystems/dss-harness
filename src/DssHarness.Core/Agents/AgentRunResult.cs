@@ -42,6 +42,9 @@ public enum AgentRunStatus
     /// <summary>The model's context could hold no more.</summary>
     ContextExhausted,
 
+    /// <summary>The model's context was nearly full, and the agent was asked for a handoff before it was: it goes on in a new conversation.</summary>
+    ContextHandedOff,
+
     /// <summary>The answer was cut off by the provider.</summary>
     Truncated,
 
@@ -449,7 +452,7 @@ public sealed record AgentRunResult(
     /// carries is held to it - why it never began to <see cref="AgentRunStatus.NotStarted"/>, an account's limit to
     /// <see cref="AgentRunStatus.RateLimited"/>, what a declined request was of to <see cref="AgentRunStatus.Refused"/>, an
     /// answer read against its schema to <see cref="AgentRunStatus.Completed"/>, a handoff to
-    /// <see cref="AgentRunStatus.HandedOff"/>, questions to <see cref="AgentRunStatus.Asked"/> - and each ending that
+    /// <see cref="AgentRunStatus.HandedOff"/> and <see cref="AgentRunStatus.ContextHandedOff"/>, questions to <see cref="AgentRunStatus.Asked"/> - and each ending that
     /// carries one says it, and notes and assumptions to an answer that read - <see cref="AgentRunStatus.Completed"/> or
     /// <see cref="AgentRunStatus.Asked"/>; a run that completed says no error, no count is below naught, every list is
     /// written, none holds a null, and each assumption and question holds together by its record's own rule
@@ -483,8 +486,8 @@ public sealed record AgentRunResult(
             : Status != AgentRunStatus.Refused && DeclinedFor is not null ? $"it ended {Status}, and names what a declined request was of, which only a run that ended Refused does"
             : Status != AgentRunStatus.Refused && Credit is not null ? $"it ended {Status}, and holds a declined request's credit, which only a run that ended Refused does"
             : Status != AgentRunStatus.Completed && StructuredOutput is not null ? $"it ended {Status}, and holds an answer read against its schema, which only a run that completed does"
-            : Status == AgentRunStatus.HandedOff && Handoff is null ? "it ended HandedOff, and says not whether its agent answered the handoff"
-            : Status != AgentRunStatus.HandedOff && Handoff is not null ? $"it ended {Status}, and holds a handoff, which only a run that handed off does"
+            : Status is AgentRunStatus.HandedOff or AgentRunStatus.ContextHandedOff && Handoff is null ? $"it ended {Status}, and says not whether its agent answered the handoff"
+            : Status is not (AgentRunStatus.HandedOff or AgentRunStatus.ContextHandedOff) && Handoff is not null ? $"it ended {Status}, and holds a handoff, which only a run that handed off does"
             : Handoff is { Answer: not null, WhyNone: not null } ? "its handoff holds both an answer and why there is none, and it holds one of them"
             : Handoff is { Answer: null, WhyNone: null } ? "its handoff holds neither an answer nor why there is none, and it holds one of them"
             : Status == AgentRunStatus.Asked && Questions.Count == 0 ? "it ended Asked, and asks nothing"

@@ -36,6 +36,64 @@ public sealed class AgentTreeRooms(MachineDispatchQueue queue, IFileSystem fileS
     public async Task<IAgentTreeRoom> OfAsync(HarnessContext context, string run, string command, Action<string> warn, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(context);
+
+        return await ReadAsync(context, run, command, "HEAD", context.Layout.WorktreesDirectoryUnder(context.Config.Worktrees.Root), $"a worktree of '{run}'", "an agent's worktree", warn, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Claims the room for one copy of a commit that is to stand in the temp of <paramref name="run"/>, as an agent's worktree's is claimed and beside it:
+    /// asked as the copy is about to be made, given back as the claim is disposed of, made or not.
+    /// </summary>
+    /// <param name="context">The repository and its configuration.</param>
+    /// <param name="run">The run.</param>
+    /// <param name="command">What makes the copy, as a line names who claims the room.</param>
+    /// <param name="place">Where it is to stand.</param>
+    /// <param name="commit">The commit.</param>
+    /// <param name="what">The copy, as the words of what it needs name it.</param>
+    /// <param name="warn">Says why the room is not checked, or is for a part of the files alone.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    /// <returns>What it is short of, nothing claimed then; else the claim.</returns>
+    /// <exception cref="HarnessException">A section that declares admission could not be read.</exception>
+    public async Task<(TreeRoomShort? Short, IDisposable Claim)> ForACopyAsync(HarnessContext context, string run, string command, string place, string commit, string what, Action<string> warn, CancellationToken cancellationToken)
+        => (await OfACopyAsync(context, run, command, place, commit, what, warn, cancellationToken).ConfigureAwait(false)).Take();
+
+    /// <summary>As <see cref="ForACopyAsync"/>, what the copy takes read once, for one that asks for its room again until it has it.</summary>
+    /// <param name="context">The repository and its configuration.</param>
+    /// <param name="run">The run.</param>
+    /// <param name="command">What makes the copy, as a line names who claims the room.</param>
+    /// <param name="place">Where it is to stand.</param>
+    /// <param name="commit">The commit.</param>
+    /// <param name="what">The copy, as the words of what it needs name it.</param>
+    /// <param name="warn">Says why the room is not checked, or is for a part of the files alone.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    /// <exception cref="HarnessException">A section that declares admission could not be read.</exception>
+    public async Task<CopyRoom> OfACopyAsync(HarnessContext context, string run, string command, string place, string commit, string what, Action<string> warn, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(place);
+        var room = await ReadAsync(context, run, command, commit, place, what, what, warn, cancellationToken).ConfigureAwait(false);
+
+        return new(() => (room.Asked(place), new ClaimOfACopy(this, run, place)));
+    }
+
+    /// <summary>The room for one copy, asked for as often as its maker looks.</summary>
+    /// <param name="take">Claims it, or says what it is short of.</param>
+    public sealed class CopyRoom(Func<(TreeRoomShort? Short, IDisposable Claim)> take)
+    {
+        /// <summary>What it is short of now, nothing claimed then; else the claim.</summary>
+        public (TreeRoomShort? Short, IDisposable Claim) Take() => take();
+    }
+
+    /// <summary>The claim a copy's room is held by; it gives back nothing where none was claimed.</summary>
+    private sealed class ClaimOfACopy(AgentTreeRooms rooms, string run, string place) : IDisposable
+    {
+        /// <inheritdoc/>
+        public void Dispose() => rooms.GiveBack(run, place);
+    }
+
+    /// <summary>The room for trees of <paramref name="revision"/> below <paramref name="trees"/>, its size read now.</summary>
+    private async Task<OfRun> ReadAsync(HarnessContext context, string run, string command, string revision, string trees, string made, string what, Action<string> warn, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
         ArgumentException.ThrowIfNullOrWhiteSpace(run);
 
         var main = context.Layout.MainCheckoutRoot;
@@ -44,7 +102,7 @@ public sealed class AgentTreeRooms(MachineDispatchQueue queue, IFileSystem fileS
 
         try
         {
-            if (await gitClient.ResolveCommitAsync(main, "HEAD", cancellationToken).ConfigureAwait(false) is { } head)
+            if (await gitClient.ResolveCommitAsync(main, revision, cancellationToken).ConfigureAwait(false) is { } head)
             {
                 size = await WorktreeRoom.OnDiskAsync(gitClient, fileSystem, main, head, cancellationToken).ConfigureAwait(false);
             }
@@ -55,7 +113,7 @@ public sealed class AgentTreeRooms(MachineDispatchQueue queue, IFileSystem fileS
         }
 
         var leaves = (await admission.RuleAsync(main, cancellationToken).ConfigureAwait(false))?.Rule.MinFreeBytes ?? 0;
-        var room = new OfRun(this, context.Layout.WorktreesDirectoryUnder(context.Config.Worktrees.Root), run, command, size.Bytes, leaves, warn);
+        var room = new OfRun(this, trees, run, command, size.Bytes, leaves, made, what, warn);
 
         if (unasked is not null)
         {
@@ -63,7 +121,7 @@ public sealed class AgentTreeRooms(MachineDispatchQueue queue, IFileSystem fileS
         }
         else if (size.Untold > 0)
         {
-            warn($"The room on the disk is checked before a worktree of '{run}' is made for what is known of it: {ReportText.Counted(size.Untold, "file")} it would hold {(size.Untold == 1 ? "is" : "are")} not in this repository, a partial clone, which does not say how large.");
+            warn($"The room on the disk is checked before {made} is made for what is known of it: {ReportText.Counted(size.Untold, "file")} it would hold {(size.Untold == 1 ? "is" : "are")} not in this repository, a partial clone, which does not say how large.");
         }
 
         return room;
@@ -81,7 +139,7 @@ public sealed class AgentTreeRooms(MachineDispatchQueue queue, IFileSystem fileS
     }
 
     /// <summary>The room as one session of a run asks for it.</summary>
-    private sealed class OfRun(AgentTreeRooms rooms, string trees, string run, string command, long bytes, long leaves, Action<string> warn) : IAgentTreeRoom
+    private sealed class OfRun(AgentTreeRooms rooms, string trees, string run, string command, long bytes, long leaves, string made, string what, Action<string> warn) : IAgentTreeRoom
     {
         private bool _unchecked;
 
@@ -139,7 +197,8 @@ public sealed class AgentTreeRooms(MachineDispatchQueue queue, IFileSystem fileS
             }
         }
 
-        private TreeRoomShort? Asked(string? step)
+        /// <summary>What the room is short of for one tree; null where it fits, claimed then for <paramref name="step"/>, or for no step claimed by none.</summary>
+        internal TreeRoomShort? Asked(string? step)
         {
             if (bytes == 0)
             {
@@ -166,9 +225,13 @@ public sealed class AgentTreeRooms(MachineDispatchQueue queue, IFileSystem fileS
                 return standing.Fits
                     ? null
                     : new TreeRoomShort(
-                        standing.Describe(room, "an agent's worktree")
+                        standing.Describe(room, what)
                             + (standing.HoldingTrees.Count == 0 ? string.Empty : $", where {string.Join("; ", standing.HoldingTrees.Select(holder => holder.Describe()))} hold{(standing.HoldingTrees.Count == 1 ? "s" : string.Empty)} worktrees of its own"),
-                        [.. standing.Claimants.Concat(standing.HoldingTrees).Select(holder => holder.Describe())]);
+                        [.. standing.Claimants.Concat(standing.HoldingTrees).Select(holder => holder.Describe())])
+                    {
+                        Unnamed = standing.Describe(room, what, names: false)
+                            + (standing.HoldingTrees.Count == 0 ? string.Empty : $", where {ReportText.Counted(standing.HoldingTrees.Count, "other")} on this machine hold worktrees"),
+                    };
             }
             catch (HarnessException ex) when (KnownCauses.Answerable(ex))
             {
@@ -183,7 +246,7 @@ public sealed class AgentTreeRooms(MachineDispatchQueue queue, IFileSystem fileS
             if (!_unchecked)
             {
                 _unchecked = true;
-                warn($"The room on the disk is not checked before a worktree of '{run}' is made: {ReportText.Sentence(why)}");
+                warn($"The room on the disk is not checked before {made} is made: {ReportText.Sentence(why)}");
             }
         }
     }

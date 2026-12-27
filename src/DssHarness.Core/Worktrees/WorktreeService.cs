@@ -191,6 +191,20 @@ public interface IWorktreeService : IUseCase
     Task<CopiesLeft> RemoveCopiesUnderAsync(string mainCheckoutRoot, string directory);
 
     /// <summary>
+    /// Asks each host holding a copy of a tree that was at <paramref name="directory"/>, or inside it, to remove it, once
+    /// that tree is taken away here (<see cref="RemoveCopyAsync"/>, <see cref="RemoveCopiesUnderAsync"/>): what the legs run
+    /// in a run's own copies left where they ran (<see cref="IHostCopyRemover.RemoveUnderAsync"/>). Never under the main
+    /// tree's lock, for a host may be long in answering. Each copy is said on a line - removed, or why it stays, still
+    /// recorded, for <c>clean --gone-copies</c> to remove, those an interruption left not asked about counted on one - and
+    /// none where no host holds one.
+    /// </summary>
+    /// <param name="context">The repository, whose hosts are asked.</param>
+    /// <param name="directory">The directory the trees were at, or in.</param>
+    /// <param name="records">What the deletion this is part of has read already, for it and every tree it deletes.</param>
+    /// <param name="cancellationToken">Stops the asking; a copy not yet asked about stays recorded.</param>
+    Task<IReadOnlyList<string>> RemoveCopiesOnHostsAsync(HarnessContext context, string directory, RemovalRecords records, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// git's record of a worktree at <paramref name="path"/> - a copy a <see cref="CreateCopyAsync"/> made, the commit it
     /// stands on among it - whether or not its directory is there still; null where git records none there, and where a link
     /// stands there, which is no copy whatever worktree it leads to. Nothing is
@@ -3046,6 +3060,30 @@ public sealed class WorktreeService(
         }
 
         return new CopiesLeft(left, untoldPlace);
+    }
+
+    public async Task<IReadOnlyList<string>> RemoveCopiesOnHostsAsync(HarnessContext context, string directory, RemovalRecords records, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+
+        try
+        {
+            var removal = await _hostCopies.RemoveUnderAsync(context, directory, records, cancellationToken).ConfigureAwait(false);
+
+            return
+            [
+                .. removal.Lines,
+                .. removal.NotAsked > 0
+                    ? new[] { $"the interruption came before {ReportText.Counted(removal.NotAsked, "copy")} on hosts could be asked about, still recorded: '{ToolPackage.Command} {Runs.CleanService.CommandName} {Runs.CleanService.GoneCopiesOption}' removes what is left" }
+                    : [],
+                .. removal.ClaimLeft is { } claim ? new[] { claim.Message } : [],
+            ];
+        }
+        catch (Exception ex) when (KnownCauses.Answerable(ex) || KnownCauses.FileFailure(ex))
+        {
+            return [$"whether a host holds a copy of a tree that was in '{ReportText.Printable(directory)}' could not be told, and any is left: {ReportText.Sentence(HarnessException.CauseOf(ex))}"];
+        }
     }
 
     /// <summary>

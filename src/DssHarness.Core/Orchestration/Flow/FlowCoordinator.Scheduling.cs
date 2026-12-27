@@ -455,10 +455,10 @@ public sealed partial class FlowCoordinator
         /// <summary>
         /// The askings of the run's advisor under way - neither taken nor let go of, for one let go of holds nothing
         /// (<see cref="_letGo"/>): the step each was asked for, and whether the loop has read its end
-        /// (<see cref="Advising.Ended"/>) - as the engine weighs it, which changes only as the loop reads a message, as a
+        /// (<see cref="Advising.Ended"/>), and whether it waits for room holding nothing of the main tree (<see cref="Advising.LetsFoldsGoOn"/>) - as the engine weighs it, which changes only as the loop reads a message, as a
         /// pass takes an asking or lets it go, and as one begins.
         /// </summary>
-        public IReadOnlyList<(FlowInstance? Instance, bool Ended)> Advising => [.. run._advising.Select(asked => (asked.Instance, asked.Ended))];
+        public IReadOnlyList<(FlowInstance? Instance, bool Ended, bool LetsFoldsGoOn)> Advising => [.. run._advising.Select(asked => (asked.Instance, asked.Ended, asked.LetsFoldsGoOn))];
 
         /// <summary>Whether <paramref name="step"/> takes a seat of the open agents before it starts, of an agent that is paused or for a fix a stopped step waits for, as the engine reads it now.</summary>
         public bool NeedsASeat(FlowInstance step) => run.SeatFor(step, run.IsForAWaitedFixAnew) is not null;

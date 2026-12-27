@@ -63,7 +63,7 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
     protected OrchestrationStore Store => store;
 
     /// <summary>Says what the step cannot say in its own output.</summary>
-    private IHarnessOutput Says => output;
+    protected IHarnessOutput Says => output;
 
     /// <summary>Reads and writes the files of the tree a step works in.</summary>
     protected IFileSystem Files => fileSystem;
@@ -1116,6 +1116,15 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
             return result with { Affected = Given(run, key, lines, result.Proof) };
         }
 
+        // The gate: how what a check named, and no item's change chose, came out.
+        if (run.Together is { Entries: [_, ..] entries })
+        {
+            return result with { NamedRan = FlowNamedRan.Of(
+                [.. lines.Select(line => line.Affected).OfType<AffectedLeg>()],
+                lines.SelectMany(line => FlowAffectedRan.Of(line, result.Proof, run.Instance).Ran),
+                entries.SelectMany(entry => entry.ByChecks)) };
+        }
+
         if (run.Step.FiltersByChanges && result.Output is JsonObject said)
         {
             said[NotAskedKey] = NotAsked;
@@ -1475,6 +1484,8 @@ public sealed class SweepStepRunner(IHarnessContextLoader contextLoader, IHostPl
             path,
             async stop =>
             {
+                string? left;
+
                 // Taken away whatever ended the legs - a stop or a pause among them: the step's stop ends only a wait for
                 // the lock, nothing taken away, and once held the removal is never interrupted.
                 using (await MainTreeWriteLock.TakeAsync(main, stop).ConfigureAwait(false))
@@ -1485,8 +1496,19 @@ public sealed class SweepStepRunner(IHarnessContextLoader contextLoader, IHostPl
                     // place carried on - never said as a copy left.
                     removed.Outcome.RaiseUntold();
 
-                    return removed.Succeeded ? null : removed.Outcome.Message;
+                    left = removed.Succeeded ? null : removed.Outcome.Message;
                 }
+
+                // What the sweep left of the copy on hosts goes with it, the lock let go: every attempt makes its own.
+                if (left is null)
+                {
+                    foreach (var line in await worktrees.RemoveCopiesOnHostsAsync(context, path, new RemovalRecords(), stop).ConfigureAwait(false))
+                    {
+                        Says.Info(Type, line);
+                    }
+                }
+
+                return left;
             });
     }
 

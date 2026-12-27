@@ -544,6 +544,26 @@ public sealed record RedRunEnded(int? ExitCode, Execution.PhaseOutput Output, Te
     public bool? Reported { get; init; }
 
     /// <summary>
+    /// The one file its report is in, whole (<see cref="ShardRun.Report"/>), for what a report says of its run beside its tests;
+    /// <see langword="null"/> of a leg's whole command run as one process, and of a run that says no one file.
+    /// </summary>
+    public string? Report { get; init; }
+
+    /// <summary>
+    /// Why its reports may not hold an outcome of each test it was dealt (<see cref="Reported"/>), as a clause;
+    /// <see langword="null"/> where they do.
+    /// </summary>
+    public string? Unreported => Reported switch
+    {
+        true => null,
+        false => "its reports do not hold an outcome of each test it was dealt, as those of a run that stopped before its last do not",
+        null => "which tests it was dealt is not listed, so whether each reported an outcome is not read",
+    };
+
+    /// <summary>What it ended with, to follow <c>ended</c>: its code, or that it ended with none of its own.</summary>
+    public string Code => ExitCode is { } code ? code.ToString(System.Globalization.CultureInfo.InvariantCulture) : "otherwise than with a code of its own";
+
+    /// <summary>
     /// The variables its test applications start with, all of them, as they are told what they are asked
     /// (<see cref="DotnetTest.Asked"/>); one that is removed holds <see langword="null"/>.
     /// </summary>

@@ -235,6 +235,16 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
         return come;
     }
 
+    /// <summary>Each configuration whose files the compiler did not list as it was asked which git ignores, with a file it compiles and why.</summary>
+    public Dictionary<string, (string Path, string Why)> Unlisted { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>What the compiler told beside the files of each configuration it listed as it was asked so: an error of the code or of the configuration.</summary>
+    public Dictionary<string, string> SaidOfListed { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>Each configuration a file asked is compiled by, with the first of those files: what asks of the configuration's program.</summary>
+    public IEnumerable<(string Configuration, string Path)> Programs
+        => _configurationOf.GroupBy(file => file.Value, file => file.Key, StringComparer.Ordinal).Select(group => (group.Key, group.Order(StringComparer.Ordinal).First()));
+
     /// <summary>
     /// The files git ignores that are compiled with those asked, by their paths from the root, but the packages': the compiler's own word, wherever they lie. A step each file of each program.
     /// </summary>
@@ -243,9 +253,26 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
     {
         var ignored = new HashSet<string>(StringComparer.Ordinal);
 
-        foreach (var (configuration, path) in _configurationOf.GroupBy(file => file.Value, file => file.Key, StringComparer.Ordinal).Select(group => (group.Key, group.Order(StringComparer.Ordinal).First())))
+        foreach (var (configuration, path) in Programs.Where(program => !Unlisted.ContainsKey(program.Configuration)).ToList())
         {
-            foreach (var file in await server.ProgramOfAsync(configuration, files.ShownOf(path), cancellationToken).ConfigureAwait(false))
+            TypeScriptListing compiled;
+
+            try
+            {
+                compiled = await server.ProgramOfAsync(configuration, files.ShownOf(path), cancellationToken).ConfigureAwait(false);
+            }
+            catch (ToolServerException ex) when (ex.Refused is { } why)
+            {
+                Unlisted[configuration] = (path, why);
+                continue;
+            }
+
+            if (compiled.Said is { } said)
+            {
+                SaidOfListed[configuration] = said;
+            }
+
+            foreach (var file in compiled.Files)
             {
                 Work.Step();
 
@@ -643,7 +670,12 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             {
                 try
                 {
-                    return ((await server.FilesOfAsync(files.FullOf(configuration), token).ConfigureAwait(false)).Select(files.PathOf).OfType<string>().ToHashSet(StringComparer.Ordinal), null);
+                    var listing = await server.FilesOfAsync(files.FullOf(configuration), token).ConfigureAwait(false);
+
+                    // One with an error to tell lists files all the same, but what it extends may be gone and its options with it: no file is led to such a one.
+                    return listing.Said is { } said
+                        ? (null, TypeScriptServer.Unread(files.FullOf(configuration), said).Message.TrimEnd('.'))
+                        : (listing.Files.Select(files.PathOf).OfType<string>().ToHashSet(StringComparer.Ordinal), null);
                 }
                 catch (ToolServerException ex)
                 {

@@ -61,6 +61,29 @@ public static class BesideRecord
         => string.Equals(Path.GetFileName(Path.GetDirectoryName(record)), Repository.HarnessLayout.DirectoryName, StringComparison.Ordinal);
 
     /// <summary>
+    /// The temporary a whole write of <paramref name="path"/> is made in: beside it (<see cref="TemporaryBeside.For(string)"/>)
+    /// - or, for a file in a tree's harness directory itself (<see cref="InSyncPieces"/>), in its sync pieces directory, where
+    /// one stands, as every file beside such a record is kept there: git ignores the run lock and a copy's marker by their
+    /// names alone, and tracks the configuration, so a temporary beside one was listed by any status asked as it was
+    /// written, an agent made then given the lock's temporary as work of the main tree's.
+    /// </summary>
+    /// <param name="path">The file written.</param>
+    internal static string TemporaryOf(string path)
+    {
+        var temporary = TemporaryBeside.For(path);
+
+        if (!InSyncPieces(path))
+        {
+            return temporary;
+        }
+
+        var pieces = Path.Combine(Path.GetDirectoryName(path)!, Repository.HarnessLayout.SyncPiecesDirectoryName);
+
+        // A link may lead to another volume, which no rename crosses: such a directory takes none.
+        return Directory.Exists(pieces) && !LinkPaths.IsLinkAt(pieces) ? Path.Combine(pieces, Path.GetFileName(temporary)) : temporary;
+    }
+
+    /// <summary>
     /// The ignore file of the sync pieces directory the files beside <paramref name="record"/> lie in (<see cref="InSyncPieces"/>),
     /// whose one rule (<see cref="Repository.HarnessLayout.SelfIgnoreRule"/>) keeps that directory, itself included, out of
     /// git: made with the directory by this build (<see cref="MakeDirectoryOf"/>), so a tree whose managed block a release

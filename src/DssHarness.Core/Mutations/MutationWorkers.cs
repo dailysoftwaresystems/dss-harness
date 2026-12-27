@@ -279,8 +279,9 @@ public static class MutationWorkers
     /// <summary>
     /// The lock a sweep of <paramref name="leg"/> takes: its workers' key, whole, on the leg's host - which a build of the
     /// leg, keyed by its tree, never meets. Where the leg is swept in a copy of its own on another machine
-    /// (<see cref="PlacedLeg.KeptIn"/>), that copy, whole: the variant's own, which nothing else builds in, so a second
-    /// sweep of the variant there is refused before its sync rewrites it, and a run of the host's copy it is kept in never
+    /// (<see cref="PlacedLeg.KeptIn"/>), that copy, whole: the variant's own, which nothing but a
+    /// proof of affected tests builds in (<see cref="AffectedProof.Workload"/>), so a second sweep of the variant there, or
+    /// such a proof, is refused before its sync rewrites it, and a run of the host's copy it is kept in never
     /// meets it.
     /// </summary>
     /// <param name="leg">The leg swept.</param>

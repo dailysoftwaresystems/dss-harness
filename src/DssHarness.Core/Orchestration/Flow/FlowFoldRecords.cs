@@ -805,6 +805,9 @@ public sealed record FlowFoldGrant(string Kind, IReadOnlyList<string> Named, str
 /// <param name="Waited">How long the apply waited for the main tree's lock, held by a side-task's write or leg; zero where it did not wait.</param>
  public sealed record FlowFoldApplied(int ExitCode, string Summary, string? Standing = null, AgentFolded? Folded = null, AgentPlanned? Planned = null, string? Ledger = null, TimeSpan Waited = default)
 {
+    /// <summary>The lines a fold's own change added and took out (<see cref="FlowOwnChanges.Lines"/>); null where they could not be counted, and for a refresh and a rebase.</summary>
+    public FlowChangedLines? Lines { get; init; }
+
     /// <summary>What is wrong with this entry; null when nothing is.</summary>
     public string? Problem()
         => Standing is not null && !FlowRecordNames.Is<RequestStanding>(Standing) ? $"'{Standing}' is not a standing"

@@ -249,7 +249,7 @@ public sealed partial class LegRunServiceTests
                 else
                 {
                     host.Ended("build");
-                    await loader.Met.WaitAsync(TimeSpan.FromMinutes(1), token);
+                    await loader.Met.WaitAsync(TestBound.Hang, token);
                 }
 
                 loader.Meets = false;
@@ -314,14 +314,14 @@ public sealed partial class LegRunServiceTests
 
                 if (stops)
                 {
-                    await working.Task.WaitAsync(TimeSpan.FromMinutes(1), token);
+                    await working.Task.WaitAsync(TestBound.Hang, token);
                 }
 
                 // The first ask meets the place only as the process says it asks no more: its answer reaches nobody.
                 loader.Meets = true;
                 host.Say(new ShardsNote("build", 1, AskingHost.Agent, "build").Write());
                 host.Ended("build");
-                await loader.Met.WaitAsync(TimeSpan.FromMinutes(1), token);
+                await loader.Met.WaitAsync(TestBound.Hang, token);
                 loader.Meets = false;
 
                 if (other == "stop")

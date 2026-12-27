@@ -2898,6 +2898,61 @@ public sealed class AgentFallbackTests : IDisposable
     }
 
     /// <summary>
+    /// A launch the walk begins anew after another - a move to another provider - is told where the work stood as the launch
+    /// before it kept it last, masked, in a part of its first message, or after the compaction's record it begins from; the
+    /// run's first launch is told none, nor is one after a launch whose keeping was refused.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task ALaunchAfterAnother_IsToldWhereTheWorkStoodAsThatOneKeptIt(bool kept, bool compacted)
+    {
+        var runs = new List<AgentRun>();
+        var api = new Scripted("api")
+        {
+            Script = async (run, events, _) =>
+            {
+                runs.Add(run);
+
+                if (run.Provider != "anthropic")
+                {
+                    return await Completed(run, events, run.Model!, turns: 1);
+                }
+
+                await events.EmitAsync(new TurnStarted(1));
+                await events.EmitAsync(new AssistantMessage(string.Empty, [new AgentToolCall("k-1", "keep_standing")]));
+                await events.EmitAsync(new ToolCallFinished("k-1", kept, TimeSpan.Zero, """{"done":"the parser","left":"the printer","next":"print one line"}""", kept ? "kept" : "refused"));
+                return await Refused(run, events, null, turns: 1);
+            },
+        };
+        var runner = new AgentRunner([api], _harness.FileSystem, Elevation.User, TimeProvider.System);
+        var step = Step([Entry("claude-fable-5-1", "anthropic", "api"), Entry("glm-5.3", "zai", "api", key: null)]) with
+        {
+            RunContext = "the run",
+            KeepsStanding = true,
+            Compaction = compacted ? new AgentCompacted("the record", 1, 1, 10, 10) : null,
+        };
+
+        Assert.Equal(AgentRunStatus.Completed, (await runner.RunAsync(step, events: null, Token)).Status);
+
+        const string Stood = "An earlier conversation began this work and ended before it was done. Where the work stood, as its agent kept it at iteration 1:";
+        var told = string.Join(Environment.NewLine, Stood, "- Done: the parser", "- Left: the printer", "- Next: print one line");
+
+        Assert.Equal([true, true], runs.Select(run => run.KeepsStanding));
+        Assert.Equal([null, kept && !compacted ? told : null], runs.Select(run => run.StandingBefore));
+        Assert.Equal(compacted ? ["the record", $"the record{Environment.NewLine}{Environment.NewLine}{told}"] : [null, null], runs.Select(run => run.Compaction));
+
+        if (kept && !compacted)
+        {
+            var first = AgentPromptParts.FirstMessage(runs[1], newConversation: true);
+            Assert.Equal(told, AgentPromptParts.PartOf(first, AgentPromptParts.StandingTag));
+            Assert.Equal(runs[1].UserPrompt, AgentPromptParts.TaskOf(first));
+            Assert.Null(AgentPromptParts.PartOf(AgentPromptParts.FirstMessage(runs[1], newConversation: false), AgentPromptParts.StandingTag));
+        }
+    }
+
+    /// <summary>
     /// The order the slot gives - one model, two keys of its provider, each an entry of its own - is walked inside the
     /// client: a key the provider refuses moves the run to the same model's next key in the one conversation, the request
     /// sent again - never the refused key asked again, and never a move past the model.

@@ -76,6 +76,7 @@ public static class TestResults
     /// write in place of what it prints (<see cref="Shards.ITestShardStrategy.PrintsItsSummary"/>), whose failures its log
     /// does not say. One the run did not write is passed by: its shard's verdict says so.
     /// </param>
+    /// <param name="folder">What a file is named by in the folder of the test application that wrote it (<see cref="DeclaredFiles.Find"/>); none where each writes to the directory itself.</param>
     /// <param name="cancellationToken">Ends the reading.</param>
     public static bool Read(
         IFileSystem fileSystem,
@@ -86,6 +87,7 @@ public static class TestResults
         ResultDigest.Gathering into,
         ILineMask? mask,
         IReadOnlyList<string>? own = null,
+        Func<string, string?>? folder = null,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
@@ -100,7 +102,7 @@ public static class TestResults
         }
 
         var found = declared is { Count: > 0 }
-            ? DeclaredFiles.Find(fileSystem, declared, paths, resultsDirectory, resultsDirectory, "test.results")
+            ? DeclaredFiles.Find(fileSystem, declared, paths, resultsDirectory, resultsDirectory, "test.results", folder)
             : new DeclaredFiles([], [], [], [], []);
         var gathering = into.Through(mask);
         var said = 0;

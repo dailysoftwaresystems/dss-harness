@@ -1054,6 +1054,53 @@ public sealed record FlowStepSpan(
     public double Seconds => FinishedAt is { } ended && ended > StartedAt ? (ended - StartedAt).TotalSeconds : 0;
 }
 
+/// <summary>One conversation a reasoning step's attempt held with its model.</summary>
+/// <param name="Tokens">What it held at its last answer, by the provider's own count; null where none was measured.</param>
+/// <param name="Context">What its model's context holds; null where none was measured.</param>
+/// <param name="Ended"><see cref="HandedOff"/> or <see cref="Filled"/>, where its context ended it; null where it ended as its attempt did, or goes on.</param>
+/// <param name="Progress">What it came to that none before it had (<see cref="StepProgress"/>), where its context ended it: none where it came to nothing. Null where it was not measured.</param>
+public sealed record FlowStepConversation(long? Tokens = null, long? Context = null, string? Ended = null, IReadOnlyList<string>? Progress = null)
+{
+    /// <summary>What <see cref="Ended"/> says of one whose agent handed its work off before the context was full.</summary>
+    public const string HandedOff = "handedOff";
+
+    /// <summary>What <see cref="Ended"/> says of one whose context filled.</summary>
+    public const string Filled = "filled";
+
+    /// <summary>What is said of one that came to nothing none before it had.</summary>
+    public const string CameNoFurther = "its last conversation came no further than those before it: it left no tree none of them began on, and read nothing none before it had";
+
+    /// <summary>Whether it came further than those before it; null where that was not measured.</summary>
+    [JsonIgnore]
+    public bool? CameFurther => Progress is null ? null : Progress.Count > 0;
+
+    /// <summary>What it held of its model's context, and how that ended it, as a line says it.</summary>
+    public string Said()
+        => (Tokens is { } tokens
+                ? string.Create(CultureInfo.InvariantCulture, $"{tokens:N0}{(Context is { } context ? $" of {context:N0}" : string.Empty)} tokens")
+                : "not measured")
+            + (Ended switch { HandedOff => ", handed off", Filled => ", its context filled", _ => string.Empty });
+
+    /// <summary>
+    /// The conversations of an attempt's runs so far with those of one more: a run goes on in the last one held, unless its
+    /// context ended it. An account of the whole attempt stands in their place, each keeping the progress it was measured by.
+    /// </summary>
+    /// <param name="held">Those held; null for none.</param>
+    /// <param name="more">Those of the run; null for none.</param>
+    /// <param name="whole">Whether <paramref name="more"/> is of every run of the attempt.</param>
+    public static IReadOnlyList<FlowStepConversation>? Merged(IReadOnlyList<FlowStepConversation>? held, IReadOnlyList<FlowStepConversation>? more, bool whole)
+    {
+        if (held is not [.., var last] || more is not [var first, ..])
+        {
+            return whole ? more : held is [_, ..] ? held : more;
+        }
+
+        return whole ? [.. more.Select((one, at) => at < held.Count ? one with { Progress = one.Progress ?? held[at].Progress } : one)]
+            : last.Ended is not null ? [.. held, .. more]
+            : [.. held.Take(held.Count - 1), first with { Tokens = first.Tokens ?? last.Tokens, Context = first.Context ?? last.Context }, .. more.Skip(1)];
+    }
+}
+
 /// <summary>
 /// What one attempt of a step instance used: when it began and ended and the runs it took between, how it ended, what
 /// served it and what that cost - model by model - and what it called: the record the report's per-step rows and the
@@ -1149,6 +1196,10 @@ public sealed record FlowStepSpan(
 /// How many times in a row the machine did not answer this attempt before a launch of it began: what its next wait is read
 /// by. Null once it answered, and where it always did.
 /// </param>
+/// <param name="Conversations">
+/// The conversations a reasoning step's attempt held, in order, each begun from the compaction of the one before; null where
+/// no launch of it began.
+/// </param>
 public sealed record FlowStepAttempt(
     int N,
     [property: JsonConverter(typeof(FlowTimeConverter)), JsonIgnore(Condition = JsonIgnoreCondition.Never)] DateTimeOffset? StartedAt = null,
@@ -1182,7 +1233,8 @@ public sealed record FlowStepAttempt(
     bool? SpendOwed = null,
     double? Ran = null,
     string? Again = null,
-    int? Unanswered = null)
+    int? Unanswered = null,
+    IReadOnlyList<FlowStepConversation>? Conversations = null)
 {
     /// <summary>What <see cref="Again"/> says where the next attempt works as any does.</summary>
     internal const string RunsAgain = "runs";
@@ -1315,6 +1367,7 @@ public sealed record FlowStepAttempt(
             FallbackReason = FallbackFrom is null ? account.FallbackReason : FallbackReason,
             Turns = whole ? account.Turns : Sum(Turns, account.Turns),
             Compactions = whole ? account.Compactions : Sum(Compactions, account.Compactions),
+            Conversations = FlowStepConversation.Merged(Conversations, account.Conversations, whole),
             Tools = whole ? account.Tools : FlowStepToolUse.Merged(Tools, account.Tools),
             Legs = account.Legs ?? Legs,
             GraphPages = whole ? account.GraphPages : FlowStepGraphPages.Merged(GraphPages, account.GraphPages),

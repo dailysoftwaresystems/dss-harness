@@ -89,7 +89,9 @@ public sealed partial class HelpTests
                 + "entry is of the work item it was kept for as the run's steps read it now: where a later visit's work item "
                 + "could not be told from earlier ones, they are one item, the first the run made standing for them, and an entry "
                 + "any of them kept is that item's. The units a check named for a work item never join a "
-                + "filter: its steps under changes or both and the gate find them by name. run.affectedTests reads every unit "
+                + "filter: its steps under changes or both and the gate find them by name. A check is a review's finding, or an "
+                + "audit that says namesTests: the plan's, whose names join an item as its first test step starts, or run at the next gate where the item is built already, or the "
+                + "self-audit, whose names run at the next gate. run.affectedTests reads every unit "
                 + "kept, each once, with who gave it: a name as its text, a filter a person wrote as {\"filter\": text}, and a step "
                 + "under a key that ran every test of its legs as {\"unknown\": text}, saying why, for which a step's filter that "
                 + "reads it runs every leg whole too, though the entry is removed since: the record keeps every why it said for "
@@ -176,8 +178,10 @@ public sealed partial class HelpTests
         Assert.Contains(
             "A test step of a work item proves each red leg before it answers, with no model and no key to turn it off: each "
                 + "test its run reported red - or the leg itself, where its run named none, run again as that run ran it, its build "
-                + "where it failed at its build - runs again in the same tree on the build its run made, then twice in a copy of that "
-                + "tree with the item's own changes taken out ('help space'), built there, then on that build; a build is built "
+                + "where it failed at its build - runs again in the same tree on the build its run made, then once in a copy of that "
+                + "tree with every change still in it, which holds no file git ignores: a test not red there as it was in its tree is "
+                + "told nothing by the copy, nobody is blamed for it, and its why says so. It then runs twice in "
+                + "that copy with the item's own changes taken out ('help space'), built there, then on that build; a build is built "
                 + "there once. Each red test gets one verdict - own, passed without them twice, or built without them; before, red "
                 + "without them too, twice, or its build failed there with the same first error, its code in its file; changing, a "
                 + "result that changes from run to run; untold, saying why it could not be told, as where nothing of the item's "
@@ -192,7 +196,7 @@ public sealed partial class HelpTests
                 + "and run.red says each after its leg. A leg whose every red test is before fails nothing, as failOn never holds "
                 + "one: the step ends done, its output's passed false, its red said - unless its run may have failed beyond them, "
                 + "as its entry's beyond says why ('help legs'), and then it fails as any red leg does. It costs one more run of what is red in the "
-                + "tree, a build of the copy - incremental after the first - and two runs there, for each other item tried a view, a "
+                + "tree, one in the copy with every change still in it, a build of the copy - incremental after the first - and two runs there, for each other item tried a view, a "
                 + "build and two runs, and where items are needed one more of each for their changes alone, and for each other item "
                 + "tried for a test they alone do not make red; the step holds its tree until it is done.",
             prose,
@@ -558,7 +562,8 @@ public sealed partial class HelpTests
         Assert.Contains(
             "{run.leftover}, {run.assumptions} and {run.preExisting} - what the run's loops left, what its agents assumed (each "
                 + "'<step>' assumed about <what>: <assumption> (<why>), joined by '; ') and the issues it found there before - say 'none' alike where they name nothing, "
-                + "as do {run.closure}, {run.claims}, {run.hotspots}, {run.reopened} and {run.counts}: of each item, the class record "
+                + "as do {run.redLogs}, the log of each red result {run.red} says, by its path, for a person to open, and {run.tried}, "
+                + "each work item every round so far was given, its round, its name and its title, and as do {run.closure}, {run.claims}, {run.hotspots}, {run.reopened} and {run.counts}: of each item, the class record "
                 + "its newest class-closure check that ended done judged, whole, and each class's claim alone, as its text (a claim that "
                 + "is no text said empty, alike in the report) - an entry naming no class left out, as the counts leave it - the "
                 + "hotspots that check "
@@ -584,7 +589,7 @@ public sealed partial class HelpTests
                 + "whole number written with a point or an exponent (7.0) is the count it writes.",
             workflows,
             StringComparison.Ordinal);
-        Assert.Equal(WorkflowExpressions.RunTexts.Order(StringComparer.Ordinal), ["affected", "assumptions", "claims", "closure", "commits", "counts", "earlierItems", "hotspots", "itemAffected", "itemUntold", "leftover", "notRun", "preExisting", "ran", "red", "reopened", "toReview"]);
+        Assert.Equal(WorkflowExpressions.RunTexts.Order(StringComparer.Ordinal), ["affected", "assumptions", "claims", "closure", "commits", "counts", "earlierItems", "hotspots", "itemAffected", "itemUntold", "leftover", "notRun", "preExisting", "ran", "red", "redLogs", "reopened", "toReview", "tried"]);
         Assert.Contains(
             "push pushes the newest commit the run made, by its own records - a commit step's, or one of config.json alone - else the one the run started on - never what the branch "
                 + "names by then, which a hook or a build working in the main checkout could have moved - to the branch of the name "
@@ -1091,7 +1096,7 @@ public sealed partial class HelpTests
                 + "launch after a try ended, whether that try began one or not, the step handed off with no handoff, saying so; what its agents "
                 + "assumed without asking is kept, read as the step's own assumptions fact and named in the run's. Where the step may ask (ask) its agent's questions pause it - askRounds times in one attempt, the answer or decide going on in the same "
                 + "attempt as the agent's next message; a limit of its own (turns, budget, a truncated answer, a full context) asks, more offered only where a stored conversation of the attempt can be handed, and compact for a full context goes on "
-                + "from the engine's reduction of it, the attempt's bounds counting still; every account at a limit, and a provider's service failing past the client's own tries, pause the run safely, and the resume runs that very step. What a "
+                + "from the engine's reduction of it, the attempt's bounds counting still - answered beforehand with while: progress, in the place of times, as long as the last conversation came further than those before it: its tree is one none of them began on, or it read lines of a file or a symbol none before it had, as the engine measures it, never by the agent's own word; the first that did not is asked, saying so -; every account at a limit, and a provider's service failing past the client's own tries, pause the run safely, and the resume runs that very step. What a "
                 + "step spends is charged to the run's budget turn by turn as its agent works - every token of every kind, and its cost at the configuration's prices for the model serving it - and each launch is held to what is left of the "
                 + "run's dollars before its reserve where that is less than its agent's own maxBudgetUsd, or where it names none: a launch that bound ended has reached the run's reserve, not the step's own budget, so the workflow's answers may "
                 + "allow more and the step runs again given its handoff, or else the run pauses for its budget - and a launch whose share was reckoned before more was granted runs again given its handoff, its share reckoned anew. "
@@ -1100,7 +1105,7 @@ public sealed partial class HelpTests
                 + "In a run budgeted in dollars a turn no price counts reaches the run's reserve for the grant that stands, so the run asks, and a grant of more lets it go on, each launch held to what is left as far as the dollars were counted. "
                 + "A safe pause asks each reason step still at work for its handoff in its own conversation, all at once - one whose runner has answered already is left to that answer - and waits for the agent's answer within the "
                 + "workflow's handoffSeconds; an agent that has not answered by then is ended, and its step is recorded stopped, saying so, where its runner does not end within 90 s of that. Where an "
-                + "agent gave no handoff of its own - a limit ended its run, a crash cut the attempt off, its handoff turn passed its bound or failed - the engine writes one from the stored stream of the step, its first line saying why: the files the "
+                + "agent gave no handoff of its own - a limit ended its run, a crash cut the attempt off, its handoff turn passed its bound or failed - the engine writes one from the stored stream of the step, its first line saying why: where the work stood as the agent last kept it (keep_standing), the files the "
                 + "attempt wrote, every command and leg tool call it ran and how each ended, its last messages word for word, and the steps before it that left notes, named by step.",
             prose,
             StringComparison.Ordinal);
@@ -1476,7 +1481,8 @@ public sealed partial class HelpTests
                 + "A leg that works in a copy - its own under .legs, or a "
                 + "host's - lets the step's hold on its tree go once its copy is made, or once it ends without one, and a leg in the tree "
                 + "itself once it ends: the step's record then says copied - but a test step's, which holds its tree until its attempt "
-                + "ends, for it proves who broke each red test on that tree. A run whose runner, or a runner its run checks name, writes "
+                + "ends, for it proves who broke each red test on that tree. A leg another machine runs is proved there, "
+                + "in a copy of the run's own on its host; one whose host is lost under the proof leaves its red tests untold, saying so. A run whose runner, or a runner its run checks name, writes "
                 + "the tree holds write on it, and its legs work in the tree itself. A leg run refused part way, cut off, or ended with a "
                 + "leg it placed left with no line ends the step with the run's own code; one its legs ended - none could run, another "
                 + "run owns its records - is read by their verdicts. The step keeps the ledger in its directory "

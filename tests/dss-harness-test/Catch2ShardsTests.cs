@@ -454,6 +454,37 @@ public sealed class Catch2ShardsTests : IDisposable
             return new ShardAnswer(0, Listed(names), string.Empty);
         });
 
+    /// <summary>
+    /// A failed run's failure is its red tests' alone where Catch2 ended 42, each test it was dealt was reported, and its own
+    /// XML report says a release whose code was read wrote it; anything else leaves it untold, naming what.
+    /// </summary>
+    /// <param name="exitCode">What it ended with.</param>
+    /// <param name="reported">Whether each test it was dealt reported an outcome.</param>
+    /// <param name="version">What its report says of the version that wrote it, as an attribute.</param>
+    /// <param name="beyond">Why it may have failed beyond its red tests; none where it did not.</param>
+    [Theory]
+    [InlineData(42, true, "catch2-version=\"3.16.1\"", null)]
+    [InlineData(42, true, "catch2-version=\"3.15.0\"", "Catch2 ends 42 where a test failed, and its report was written by Catch2 3.15.0, a version whose rules are not read here: those of its final releases of 3.16 are")]
+    [InlineData(42, true, "catch2-version=\"3.17.0\"", "Catch2 ends 42 where a test failed, and its report was written by Catch2 3.17.0, a version whose rules are not read here: those of its final releases of 3.16 are")]
+    [InlineData(42, true, "", "Catch2 ends 42 where a test failed, and its report names no version of Catch2")]
+    [InlineData(42, false, "", "Catch2 ends 42 where a test failed, and its reports do not hold an outcome of each test it was dealt, as those of a run that stopped before its last do not")]
+    [InlineData(1, true, "", "Catch2 ended 1, and it ends 42 where a test failed")]
+    [InlineData(23, true, "", "Catch2 ended 23, and it ends 42 where a test failed")]
+    public async Task ARunsFailure_IsItsRedTestsAlone_WhereItEndedByThem(int exitCode, bool reported, string version, string? beyond)
+    {
+        var report = _temp.WriteFile("red.xml", ShardFixtures.Text("catch2", "report.xml").Replace("catch2-version=\"3.16.1\"", version, StringComparison.Ordinal));
+
+        Assert.Equal(beyond, await new Catch2Shards().BeyondAsync(Shards.Ended(exitCode) with { Reported = reported, Report = report }, TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>How help says Catch2 tells it, whole.</summary>
+    [Fact]
+    public void Catch2_says_what_tells_that_its_red_tests_alone_failed_it()
+        => Assert.Equal(
+            "its exit code 42, which it ends with where a test failed - and with none of its other codes: 1 at an error, 2 where it ran no test, 3 where a spec matched none, 4 where each test was "
+                + "skipped, 5 and 6 for a spec or a reporter it cannot read - where its own XML report was written by a final release of 3.16 and holds an outcome of each test it was dealt",
+            new Catch2Shards().Tells);
+
     private SplitTests Tests(string command, Answers? answers = null, string? filter = null)
     {
         var words = command.Split('|');

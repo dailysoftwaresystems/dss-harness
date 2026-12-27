@@ -554,15 +554,22 @@ public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPl
     }
 
     /// <summary>
+    /// What names the last configure of <paramref name="buildDirectory"/> that answered, or the one <paramref name="asked"/> asked alone where it is given: each writes an index of a name
+    /// of its own; <see langword="null"/> where none did.
+    /// </summary>
+    internal string? Answered(string buildDirectory, CompilerQuestion? asked = null)
+        => Answers(buildDirectory)
+            .Where(name => name.StartsWith(IndexPrefix, StringComparison.Ordinal) && asked?.AnsweredBefore.Contains(name) != true)
+            .Max(StringComparer.Ordinal);
+
+    /// <summary>
     /// What <paramref name="question"/>'s answer holds, of the last configure that answered, or of the one
     /// <paramref name="asked"/> asked alone where it is given; <see langword="null"/> where there is none.
     /// </summary>
     private JsonText? Answer(string buildDirectory, string question, CompilerQuestion? asked = null)
     {
         var replies = Relative(buildDirectory, ReplyRelativeDirectory);
-        var index = Answers(buildDirectory)
-            .Where(name => name.StartsWith(IndexPrefix, StringComparison.Ordinal) && asked?.AnsweredBefore.Contains(name) != true)
-            .Max(StringComparer.Ordinal);
+        var index = Answered(buildDirectory, asked);
 
         if (index is null)
         {

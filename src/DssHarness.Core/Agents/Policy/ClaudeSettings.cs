@@ -57,7 +57,8 @@ public static class ClaudeSettings
     /// The names the engine sets in every launch, with their values, in the order they are written: compaction off,
     /// for the engine compacts; the auto-updater off, for only this tool moves the installation; the key a launch signs
     /// in with kept from the commands Claude Code runs itself; the retry watchdog off, which would retry a limit without
-    /// end; and the tokens one answer of the engine's tool server may take, a page whole (<see cref="McpOutputTokens"/>).
+    /// end; the tokens one answer of the engine's tool server may take, a page whole (<see cref="McpOutputTokens"/>); and no call of it
+    /// moved to the background however long it takes, which a session the person has so set would do after two minutes, the model then going on without its answer.
     /// Set in the settings' <c>env</c>, which outranks the user's own, and in the child's environment, which a host
     /// session's would otherwise outrank.
     /// </summary>
@@ -68,6 +69,7 @@ public static class ClaudeSettings
         new("CLAUDE_CODE_SUBPROCESS_ENV_SCRUB", "1"),
         new("CLAUDE_CODE_RETRY_WATCHDOG", "0"),
         new(McpOutputVariable, McpOutputTokens.ToString(CultureInfo.InvariantCulture)),
+        new("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0"),
     ];
 
     /// <summary>

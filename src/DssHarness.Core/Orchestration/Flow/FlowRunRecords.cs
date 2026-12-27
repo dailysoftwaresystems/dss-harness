@@ -2270,6 +2270,7 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
             step.MayCarryOnAlone)
         {
             Place = step.Place.Index,
+            Turn = step.Place.Turn == step.Place.Index ? null : step.Place.Turn,
             Failing = step.Failing,
             PlansFor = step.PlansFor,
             PastTheCap = step.PastTheCap,

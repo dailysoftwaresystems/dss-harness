@@ -8,6 +8,7 @@ using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
 using DssHarness.Core.Mutations;
 using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runners;
@@ -41,6 +42,97 @@ public sealed class LegsServiceTests
 
         Assert.True(report.Passed);
         Assert.Equal([HostId.Local], fixture.Inspector.Inspected);
+    }
+
+    /// <summary>
+    /// A machine that has the Flutter SDK and no Dart of its own - whose <c>dart</c> and <c>flutter</c> are batch files on
+    /// Windows - builds a package that takes Flutter and names no targets, whose build starts <c>flutter</c> alone; it is
+    /// asked for <c>dart</c> where a target is to be compiled, and where the package takes no Flutter.
+    /// </summary>
+    /// <param name="os">The machine's system.</param>
+    /// <param name="flutter">Whether the package takes the Flutter SDK.</param>
+    /// <param name="target">The target it names; none where it names none.</param>
+    /// <param name="wanted">The program its build starts.</param>
+    [Theory]
+    [InlineData("windows", true, null, "flutter.bat")]
+    [InlineData("linux", true, null, "flutter")]
+    [InlineData("macos", true, null, "flutter")]
+    [InlineData("windows", true, "bin/app.dart", "dart")]
+    [InlineData("windows", false, null, "dart")]
+    public async Task ADartLeg_IsAskedForTheProgramItsBuildStarts(string os, bool flutter, string? target, string wanted)
+    {
+        using var temp = new TempDirectory();
+
+        temp.WriteFile("pubspec.yaml", $"name: units\n{(flutter ? "dependencies:\n  flutter:\n    sdk: flutter\n" : string.Empty)}");
+
+        var fixture = Create(
+            new() { ["a"] = HostDoubles.Leg(os, "x86_64") },
+            config => config.Projects.Add(new ProjectConfig { Name = "app", Type = "dart", Path = ".", Targets = target is null ? null : [target] }),
+            host => new HostReport
+            {
+                Host = host,
+                Os = os,
+                Processor = "x86_64",
+                Programs = new Dictionary<string, ProgramLocation>(StringComparer.Ordinal)
+                {
+                    [wanted] = new(wanted, ProgramFound.OnPath, $"/sdk/{wanted}"),
+                    [wanted == "dart" ? "flutter" : "dart"] = new(wanted == "dart" ? "flutter" : "dart", ProgramFound.Nowhere),
+                },
+            },
+            root: temp.Path);
+
+        var report = await fixture.Service.CheckAsync(temp.Path, null, LegWorkload.BuildOnly, here: null, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.Null(Assert.Single(report.Placements).Reason);
+        Assert.Contains(wanted, Assert.Single(fixture.Inspector.ProgramsAsked));
+    }
+
+    /// <summary>
+    /// A pubspec that cannot be read holds the legs of its own project alone, by name and saying why, where its build would be
+    /// chosen by it: every other leg is placed. It is not read where no leg asked for builds that project, nor where the
+    /// project names a target.
+    /// </summary>
+    /// <param name="legs">The legs asked for.</param>
+    /// <param name="target">The target the project names; none where it names none.</param>
+    /// <param name="build">Whether the command builds its legs.</param>
+    /// <param name="held">Whether the leg of that project is held.</param>
+    [Theory]
+    [InlineData("other,dart", null, true, true)]
+    [InlineData("other", null, true, false)]
+    [InlineData("other,dart", "bin/app.dart", true, false)]
+    [InlineData("other,dart", null, false, false)]
+    public async Task APubspecThatCannotBeRead_HoldsItsOwnLegsAlone(string legs, string? target, bool build, bool held)
+    {
+        using var temp = new TempDirectory();
+        var pubspec = temp.WriteFile("app/pubspec.yaml", "name: units\n");
+
+        var fixture = Create(
+            new() { ["dart"] = OfProject("app"), ["other"] = OfProject("lib") },
+            config =>
+            {
+                config.Projects.Add(new ProjectConfig { Name = "app", Type = "dart", Path = "app", Targets = target is null ? null : [target] });
+                config.Projects.Add(new ProjectConfig { Name = "lib", Type = "dotnet", Path = "Lib.csproj" });
+            },
+            root: temp.Path,
+            files: new UnreadableFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create()), pubspec));
+
+        var report = await fixture.Service.CheckAsync(
+            temp.Path, legs.Split(','), build ? LegWorkload.BuildOnly : LegWorkload.Copy, here: null, cancellationToken: TestContext.Current.CancellationToken);
+
+        Assert.True(report.Placements.Single(placement => placement.Leg.Name == "other").Runnable);
+
+        if (report.Placements.SingleOrDefault(placement => placement.Leg.Name == "dart") is { } dart)
+        {
+            Assert.Equal(!held, dart.Runnable);
+
+            if (held)
+            {
+                Assert.Equal(LegVerdict.Unmeasured, dart.Verdict);
+                Assert.StartsWith("which program builds its project 'app', dart or flutter, is not known, for its pubspec.yaml could not be read: ", dart.Reason, StringComparison.Ordinal);
+            }
+        }
+
+        static LegConfig OfProject(string project) => new() { Os = "linux", Processor = "x86_64", Config = "debug", Project = project };
     }
 
     [Fact]
@@ -1069,7 +1161,8 @@ public sealed class LegsServiceTests
         AdmissionSettings? localAdmission = null,
         string? root = null,
         HostItems? items = null,
-        CommandOrigin? origin = null)
+        CommandOrigin? origin = null,
+        IFileSystem? files = null)
     {
         var config = new HarnessConfig
         {
@@ -1100,6 +1193,7 @@ public sealed class LegsServiceTests
             trees ?? new KnownTrees(),
             HostDoubles.Platform(),
             new ConsoleHarnessOutput(output, error, verbose: false),
+            files ?? new PhysicalFileSystem(FilePermissionsFactory.Create()),
             origin);
 
         return new Fixture(service, inspector, output, error);

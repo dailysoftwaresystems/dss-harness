@@ -29,7 +29,7 @@ work now, not a log.
 
 {run.leftover}
 
-- What the last round's audit found, which no later step settled: {rounds.self-audit.findings}
+- What the last round's audit found, which no later step settled: {rounds.self-audit.latest.findings}
 
 - What was assumed without asking a person:
 

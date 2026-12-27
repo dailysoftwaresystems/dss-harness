@@ -214,6 +214,160 @@ public sealed partial class FlowCoordinatorTests
     }
 
     /// <summary>
+    /// What the audit of a plan names for an item runs with the item's own test step, of the newest audit alone; what the self-audit names is kept with the item it names and run at the next
+    /// gate, which tells how each came out; and each is told by who named it. A step that is no such audit names nothing by its answer.
+    /// </summary>
+    [Fact]
+    public async Task WhatAnAuditNames_IsTheItemsItNames_AndToldByWhoNamedIt()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: plan
+                type: orient
+              - name: check
+                type: validate-plan
+                items: plan.items
+                dependsOn: [plan]
+              - name: plan-audit
+                type: reason
+                agent: thinker
+                namesTests: plan-audit
+                prompt: prompts/think.md
+                outputs: schemas/think.json
+                dependsOn: [check]
+              - name: items
+                forEach: check.items
+                dependsOn: [plan-audit]
+                steps:
+                  - name: agent
+                    type: create-agent
+                    agent: thinker
+                  - name: verify
+                    type: test
+                    dependsOn: [agent]
+                    filterFrom: changes
+              - name: other
+                type: reason
+                agent: thinker
+                prompt: prompts/think.md
+                outputs: schemas/think.json
+                dependsOn: [items]
+              - name: self-audit
+                type: reason
+                agent: thinker
+                namesTests: self-audit
+                prompt: prompts/think.md
+                outputs: schemas/think.json
+                dependsOn: [other]
+              - name: gate
+                type: test
+                dependsOn: [self-audit]
+                filterFrom: items
+            """);
+        static FlowStepResult Names(string item, string unit) => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output($$"""{"tests": [{"item": "{{item}}", "tests": ["{{unit}}"], "why": "it starts it"}]}"""));
+        var runner = new FakeRunner()
+            .On("plan", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"items": [{"name": "a"}, {"name": "b"}]}""")))
+            .On("check", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"ok": true, "problems": [], "items": [{"name": "a"}, {"name": "b"}]}""")))
+            .On("plan-audit", Names("b", "Starts.1"))
+            .On("verify", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Affected = ChosenFor(run.Spelling[..8], run.Spelling[6] == '0' ? "a" : "b", [ChoseOn("wsl", "A.1")]) with { Named = run.Named } })
+            .On("other", Names("a", "None.1"))
+            .On("self-audit", Names("a", "Late.1"))
+            .On("gate", FlowStepResult.Ended(passed: true, HarnessExit.Success) with { NamedRan = new Dictionary<string, bool?> { ["Late.1"] = true, ["Starts.1"] = false } });
+        var records = new Snapshots(runner.Starts);
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+
+        AssertDone(coordinator, end);
+        Assert.Empty(runner.Runs.Single(run => run.Spelling == "items[0].verify").Named);
+        Assert.Equal([new AffectedNamed("Starts.1", AffectedNamers.PlanAudit)], runner.Runs.Single(run => run.Spelling == "items[1].verify").Named);
+        Assert.Equal(["Late.1", "Starts.1"], runner.Runs.Single(run => run.Spelling == "gate").Together!.Of("wsl").Named.Order(StringComparer.Ordinal));
+
+        var entries = records.Affected[^1].ToDictionary(entry => entry.Key);
+
+        Assert.Equal([new AffectedNamed("Late.1", AffectedNamers.SelfAudit)], entries["items[0]"].Missed);
+        Assert.Equal([new AffectedNamed("Starts.1", AffectedNamers.PlanAudit)], entries["items[1]"].Besides);
+        Assert.Equal((0, 0), (entries["items[0]"].Besides.Count, entries["items[1]"].Missed.Count));
+
+        // Each is held at its own answer to the items it may name.
+        var held = runner.Runs.Single(run => run.Spelling == "plan-audit").AnswerHolds!;
+
+        Assert.Empty(held(Output("""{"tests": [{"item": "b", "tests": ["X"]}]}""")!));
+        Assert.Equal(
+            ["tests[0].item: 'c' is no work item of the run: name one exactly, of 'a', 'b'", "tests[0].tests: holds what is no test unit: each is one unit's or one test's name, exactly as a leg's runner lists it"],
+            held(Output("""{"tests": [{"item": "c", "tests": [" "]}]}""")!));
+        Assert.Equal(["tests: is no list of the tests named for a work item"], held(Output("{}")!));
+        Assert.Null(runner.Runs.Single(run => run.Spelling == "other").AnswerHolds);
+    }
+
+    /// <summary>The run ended done; where it did not, each step that failed is said with its error.</summary>
+    private static void AssertDone(FlowCoordinator coordinator, FlowSessionEnd end)
+        => Assert.True(
+            end.Status == FlowRunStatus.Done,
+            $"{end.Status}: {end.Summary}{string.Concat(coordinator.Instances.Values.Where(step => step.State == FlowInstanceState.Failed).Select(step => $"\n{step.Id} ({step.Exit}): {step.Error}"))}");
+
+    /// <summary>
+    /// The audit of a plan that comes again, over a plan that keeps its other items, takes nothing away of what an earlier one named: an item not begun runs that too, and one built already
+    /// has what is named now kept with it for the gate, for no test step of it starts again.
+    /// </summary>
+    [Fact]
+    public async Task WhatAnEarlierAuditOfThePlanNamed_StandsBesideALaterOnes_AndABuiltItemsRunsAtTheGate()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: plan
+                type: orient
+              - name: check
+                type: validate-plan
+                items: plan.items
+                dependsOn: [plan]
+              - name: rounds
+                dependsOn: [check]
+                repeat:
+                  until: audit.last
+                  maxIterations: 2
+                steps:
+                  - name: audit
+                    type: reason
+                    agent: thinker
+                    namesTests: plan-audit
+                    prompt: prompts/think.md
+                    outputs: schemas/think.json
+                  - name: items
+                    forEach: check.items
+                    dependsOn: [audit]
+                    steps:
+                      - name: verify
+                        type: test
+                        when: audit.builds == item.name
+                        filterFrom: changes
+              - name: gate
+                type: test
+                dependsOn: [rounds]
+                filterFrom: items
+            """);
+        var audits = 0;
+        var runner = new FakeRunner()
+            .On("plan", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"items": [{"name": "a"}, {"name": "b"}]}""")))
+            .On("check", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"ok": true, "problems": [], "items": [{"name": "a"}, {"name": "b"}]}""")))
+            .On("audit", run => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output(audits++ == 0
+                ? """{"last": false, "builds": "a", "tests": [{"item": "b", "tests": ["First.1"], "why": "it starts it"}]}"""
+                : """{"last": true, "builds": "b", "tests": [{"item": "a", "tests": ["Second.1"], "why": "it starts it"}]}""")))
+            .On("verify", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Affected = ChosenFor(run.Spelling[..run.Spelling.LastIndexOf('.')], "x", [ChoseOn("wsl", "A.1")]) with { Named = run.Named } });
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+
+        AssertDone(coordinator, end);
+
+        var verified = runner.Runs.Where(run => run.Step.Name == "verify").ToList();
+
+        Assert.Equal(2, verified.Count);
+        Assert.Contains(new AffectedNamed("First.1", AffectedNamers.PlanAudit), verified[1].Named);
+        Assert.Equal(["First.1", "Second.1"], runner.Runs.Single(run => run.Spelling == "gate").Together!.Of("wsl").Named.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
     /// Units a check of a work item names are kept under the item, all else of its entry as it was: the item's next test
     /// step that chooses by its changes is handed them as named by a check, its answer joined to the first visit's, and
     /// the gate gives them every leg beside each leg's choice. A template filled in the item reads its entry as text (run.itemAffected); one filled in no work item
@@ -257,7 +411,7 @@ public sealed partial class FlowCoordinatorTests
         var runner = new FakeRunner()
             .On("plan", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"list": ["a"]}""")))
             .On("verify", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Affected = ChosenFor("items[0]", "a", [ChoseOn("wsl", "A.1")]) })
-            .On("route", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Named = [new AffectedNamed("Check.1", AffectedNamers.Check)] })
+            .On("route", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Named = [new AffectedNamed("Check.1", AffectedNamers.Review)] })
             .On("again", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Affected = ChosenFor("items[0]", "a", [ChoseOn("wsl", "A.2")]) });
         var records = new Snapshots(runner.Starts);
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
@@ -269,15 +423,15 @@ public sealed partial class FlowCoordinatorTests
         // The check's unit joined the item's entry, the leg's choice as it was; the second visit's choice joined the first's.
         var entry = Assert.Single(records.Affected[^1]);
         Assert.Equal("items[0]: wsl A.2, A.1 (by items[0].again)", Kept(entry));
-        Assert.Equal([new AffectedNamed("Check.1", AffectedNamers.Check)], entry.Named);
-        Assert.Equal([new AffectedNamed("Check.1", AffectedNamers.Check)], runner.Runs.Single(run => run.Spelling == "items[0].again").Named);
+        Assert.Equal([new AffectedNamed("Check.1", AffectedNamers.Review)], entry.Named);
+        Assert.Equal([new AffectedNamed("Check.1", AffectedNamers.Review)], runner.Runs.Single(run => run.Spelling == "items[0].again").Named);
         Assert.Empty(runner.Runs.Single(run => run.Spelling == "items[0].verify").Named);
 
         Assert.Equal(
-            ["work item 'a' (items[0]): named for it: Check.1 (by check); leg 'wsl': its changes chose 2 of its 3 unit(s)"],
+            ["work item 'a' (items[0]): named for it: Check.1 (by review); leg 'wsl': its changes chose 2 of its 3 unit(s)"],
             runner.Runs.Single(run => run.Spelling == "items[0].look").Step.Exclude);
         Assert.Equal(
-            ["this is read in no work item, so no work item's tests are said", "work item 'a' (items[0]): named for it: Check.1 (by check); leg 'wsl': its changes chose 2 of its 3 unit(s)"],
+            ["this is read in no work item, so no work item's tests are said", "work item 'a' (items[0]): named for it: Check.1 (by review); leg 'wsl': its changes chose 2 of its 3 unit(s)"],
             runner.Runs.Single(run => run.Spelling == "outside").Step.Exclude);
 
         var gate = runner.Runs.Single(run => run.Spelling == "gate").Together!;
@@ -305,7 +459,7 @@ public sealed partial class FlowCoordinatorTests
                 filterFrom: items
             """);
         var runner = new FakeRunner()
-            .On("route", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Named = [new AffectedNamed("Check.1", AffectedNamers.Check), new AffectedNamed("Check.1", AffectedNamers.Check)] });
+            .On("route", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Named = [new AffectedNamed("Check.1", AffectedNamers.Review), new AffectedNamed("Check.1", AffectedNamers.Review)] });
         var records = new Snapshots(runner.Starts);
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
 
@@ -314,7 +468,7 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal(FlowRunStatus.Done, end.Status);
         var entry = Assert.Single(records.Affected[^1]);
         Assert.Equal(("route", null, "route"), (entry.Key, entry.Item, entry.By));
-        Assert.Equal([new AffectedNamed("Check.1", AffectedNamers.Check)], entry.Named);
+        Assert.Equal([new AffectedNamed("Check.1", AffectedNamers.Review)], entry.Named);
         Assert.Equal(["Check.1"], runner.Runs.Single(run => run.Spelling == "gate").Together!.Of("native").Named);
         Assert.Empty(runner.Runs.Single(run => run.Spelling == "gate").Together!.Of("native").Units);
     }
@@ -397,7 +551,7 @@ public sealed partial class FlowCoordinatorTests
             """);
         var runner = new FakeRunner()
             .On("plan", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"list": ["a"]}""")))
-            .On("route", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Named = [new AffectedNamed("Check.1", AffectedNamers.Check)] });
+            .On("route", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Named = [new AffectedNamed("Check.1", AffectedNamers.Review)] });
         var records = new Snapshots(runner.Starts);
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
 
@@ -406,7 +560,7 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal(["a", "items[0]"], records.Affected[^1].Select(entry => entry.Key));
         Assert.Equal(["items[0]", "items[0]"], records.Affected[^1].Select(entry => entry.Item));
-        Assert.Equal([new AffectedNamed("Check.1", AffectedNamers.Check)], runner.Runs.Single(run => run.Spelling == "items[0].verify").Named);
+        Assert.Equal([new AffectedNamed("Check.1", AffectedNamers.Review)], runner.Runs.Single(run => run.Spelling == "items[0].verify").Named);
     }
 
     /// <summary>
@@ -447,7 +601,7 @@ public sealed partial class FlowCoordinatorTests
             """);
         var runner = new FakeRunner()
             .On("plan", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"list": ["a"]}""")))
-            .On("route", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Named = [new AffectedNamed("Check.1", AffectedNamers.Check)] });
+            .On("route", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Named = [new AffectedNamed("Check.1", AffectedNamers.Review)] });
         var records = new Snapshots(runner.Starts);
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
 
@@ -458,7 +612,7 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal(["Plan.2"], runner.Runs.Single(run => run.Spelling == "items[0].again").Step.Filter!.Written);
         Assert.Equal(["a: Plan.1, Plan.2 (by items[0].again)", "items[0]: nothing (by items[0].route)"], records.Affected[^1].Select(Kept));
         Assert.Equal(
-            "work item 'items[0]': named for it: Check.1 (by check); no test step of it has asked what its changes reach, so nothing is said of them",
+            "work item 'items[0]': named for it: Check.1 (by review); no test step of it has asked what its changes reach, so nothing is said of them",
             records.Affected[^1].Single(entry => entry.Key == "items[0]").Told());
 
         var gate = runner.Runs.Single(run => run.Spelling == "gate").Together!.Of("native");
@@ -1063,7 +1217,7 @@ public sealed partial class FlowCoordinatorTests
             {steps.TrimEnd()}
             """);
         var runner = new FakeRunner()
-            .On("review", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Named = [new AffectedNamed("Check.1", AffectedNamers.Check)] });
+            .On("review", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Named = [new AffectedNamed("Check.1", AffectedNamers.Review)] });
         var records = new Snapshots(runner.Starts);
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records, resume: PlannedByAnEarlierRelease(definition));
 
@@ -1139,7 +1293,7 @@ public sealed partial class FlowCoordinatorTests
             """);
         var runner = new FakeRunner()
             .On("plan", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"list": ["a"]}""")))
-            .On("review", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Named = [new AffectedNamed("Check.1", AffectedNamers.Check)] });
+            .On("review", run => FlowStepResult.Ended(passed: true, HarnessExit.Success) with { Named = [new AffectedNamed("Check.1", AffectedNamers.Review)] });
         var records = new Snapshots(runner.Starts);
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
 
@@ -1254,7 +1408,7 @@ public sealed partial class FlowCoordinatorTests
 
             if (await runner.Starts.EitherAsync("other", keptOut.Task, "'other' was never started, nor kept waiting") is null)
             {
-                Assert.Fail($"'other' never starts beside 'items[0].verify': the run keeps it waiting on {string.Join(", ", await keptOut.Task.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken))}");
+                Assert.Fail($"'other' never starts beside 'items[0].verify': the run keeps it waiting on {string.Join(", ", await keptOut.Task.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken))}");
             }
         }
 
@@ -1465,7 +1619,7 @@ public sealed partial class FlowCoordinatorTests
                 : FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"legs": 1}"""))) with
             {
                 Affected = ChosenFor("items[0]", "a", [ChoseOn("native", "A.1")]),
-                Named = [new AffectedNamed("Check.1", AffectedNamers.Check)],
+                Named = [new AffectedNamed("Check.1", AffectedNamers.Review)],
             };
         });
         var clock = new TimerClock();
@@ -1484,7 +1638,7 @@ public sealed partial class FlowCoordinatorTests
         }
         else
         {
-            await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+            await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
             clock.Advance(TimeSpan.FromMinutes(1));
         }
 
@@ -1550,12 +1704,12 @@ public sealed partial class FlowCoordinatorTests
         }
         else
         {
-            await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+            await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
             clock.Advance(TimeSpan.FromMinutes(1));
         }
 
         // Its runner was told to stop, and runs on: the drain's bound is armed, and passes.
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         Assert.True(TokenOf(runner, "items[0].verify").IsCancellationRequested);
         clock.Advance(TimeSpan.FromSeconds(90));
 
@@ -1624,7 +1778,7 @@ public sealed partial class FlowCoordinatorTests
                 return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"legs": 1}""")) with
                 {
                     Affected = ChosenFor("items[0]", "a", [ChoseOn("native", "A.1")]),
-                    Named = [new AffectedNamed("Check.1", AffectedNamers.Check)],
+                    Named = [new AffectedNamed("Check.1", AffectedNamers.Review)],
                 };
             });
         var records = new Snapshots(runner.Starts);

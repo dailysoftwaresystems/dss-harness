@@ -1333,6 +1333,9 @@ public sealed class ReadingAgentTests
 
         public Task<HostCopyRemoval> RemoveGoneAsync(HarnessContext context, string host, bool measureOnly, CancellationToken cancellationToken = default)
             => inner.RemoveGoneAsync(context, host, measureOnly, cancellationToken);
+
+        public Task<HostCopyRemoval> RemoveUnderAsync(HarnessContext context, string directory, RemovalRecords records, CancellationToken cancellationToken = default)
+            => inner.RemoveUnderAsync(context, directory, records, cancellationToken);
     }
 
     /// <summary>
@@ -2181,6 +2184,9 @@ public sealed class ReadingAgentTests
 
         public Task<HostCopyRemoval> RemoveGoneAsync(HarnessContext context, string host, bool measureOnly, CancellationToken cancellationToken = default)
             => inner.RemoveGoneAsync(context, host, measureOnly, cancellationToken);
+
+        public Task<HostCopyRemoval> RemoveUnderAsync(HarnessContext context, string directory, RemovalRecords records, CancellationToken cancellationToken = default)
+            => inner.RemoveUnderAsync(context, directory, records, cancellationToken);
     }
 
     /// <summary>

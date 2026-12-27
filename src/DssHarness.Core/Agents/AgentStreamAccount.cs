@@ -6,7 +6,8 @@ namespace DssHarness.Core.Agents;
 
 /// <summary>
 /// The engine's account of a stored stream, written where an agent could not answer for itself: the handoff a safe
-/// pause, a limit or a cut-off leaves holds what the stream shows and no more - the files every attempt wrote
+/// pause, a limit or a cut-off leaves holds what the stream shows and no more - where the agent kept that its work stands
+/// (<see cref="AgentStanding"/>), the files every attempt wrote
 /// the next one is told of (<see cref="AgentAttempt.SinceTold"/>), what their calls came to (<see cref="AgentWorkCalls"/>), and the last messages word for word, as many as
 /// its caller keeps - beside the steps before it that left notes, named by step and never by path.
 /// Nothing in it is written or shortened by a model, and nothing the engine wrote is given out as the model's own account:
@@ -15,8 +16,8 @@ namespace DssHarness.Core.Agents;
 public static class AgentStreamAccount
 {
     /// <summary>
-    /// The account of <paramref name="work"/> for the engine's own handoff: the handoff its agent wrote before, the files
-    /// written, each once, what the calls came to, what was cut off before it answered, the last messages word for word, the
+    /// The account of <paramref name="work"/> for the engine's own handoff: the handoff its agent wrote before, where the
+    /// agent kept that the work stands since, the files written, each once, what the calls came to, what was cut off before it answered, the last messages word for word, the
     /// steps named in <paramref name="before"/> that left notes, and where each attempt's conversation is. Null where the
     /// stream holds nothing to say, for the handoff then stands on its first line alone.
     /// </summary>
@@ -50,6 +51,11 @@ public static class AgentStreamAccount
         if (work.Handoff is { } handoff)
         {
             told.AppendLine($"The handoff the agent wrote as attempt {AgentCallLog.Number(work.Attempts[work.Covered - 1].Attempt)} ended:{Environment.NewLine}{handoff}");
+        }
+
+        if (AgentStanding.Of(work) is { } stood)
+        {
+            told.AppendLine(stood);
         }
 
         told.AppendLine(calls.Written.Count == 0

@@ -431,6 +431,9 @@ public sealed record FlowStepRecord(
     /// </summary>
     public int? Place { get; init; }
 
+    /// <summary>The turn of that declared step (<see cref="FlowScope.Placed.Turn"/>), for a reader of the records alone, where it is not its place (<see cref="Place"/>); null where it is.</summary>
+    public int? Turn { get; init; }
+
     /// <summary>
     /// In a run this build began, whose instances are keys, the key of the instance this one stands in
     /// (<see cref="FlowInstanceTree.LinkOf"/>): a member's scope's, an iteration's or an item's loop's visit's; null at the
@@ -2815,6 +2818,27 @@ public sealed record FlowAffectedTests(
     public IReadOnlyList<Testing.Affected.AffectedNamed> Named { get; init; } = [];
 
     /// <summary>
+    /// The units a check named for the work item that the run's gates ran, and of those the name alone chose, no change of any item, whether one came out red there:
+    /// how what a check named after the item's last test step, as the self-audit does, came out. Null where no gate ran one.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<FlowNamedRan>? NamedRan { get; init; }
+
+    /// <summary>It with what a gate found of the units a check named for its item, and how those a name alone chose came out; itself where it holds none of them.</summary>
+    /// <param name="ran">The units, by their names, and whether each came out red (<see cref="FlowNamedRan.Of"/>).</param>
+    public FlowAffectedTests RanByName(IReadOnlyDictionary<string, bool?> ran)
+    {
+        ArgumentNullException.ThrowIfNull(ran);
+
+        var own = ByChecks.Where(ran.ContainsKey).ToHashSet(StringComparer.Ordinal);
+
+        return own.Count == 0 ? this : this with
+        {
+            NamedRan = [.. (NamedRan ?? []).Select(before => own.Remove(before.Unit) ? before with { Red = before.Red == true ? true : ran[before.Unit] ?? before.Red } : before), .. own.Select(unit => new FlowNamedRan(unit, ran[unit]))],
+        };
+    }
+
+    /// <summary>
     /// The filter a person wrote out as a list in the flow configuration for the step that kept it - under
     /// <c>filterFrom: named</c>, or <c>both</c> for a work item's choice - each once, in the order written: given to every leg
     /// as written where the run's work items run together, its runner listing what it selects, and never found in a listing
@@ -2942,6 +2966,12 @@ public sealed record FlowAffectedTests(
     public IReadOnlyList<Testing.Affected.AffectedLeg>? Legs { get; init; }
 
     /// <summary>
+    /// The instance whose choice <see cref="Legs"/> are, where another kept the entry since (<see cref="By"/>): a check that named units for its item, or a visit whose changes owed no leg a choice.
+    /// <see langword="null"/> where the two are one, and where it holds no leg's choice.
+    /// </summary>
+    public string? ChosenBy { get; init; }
+
+    /// <summary>
     /// Whether it is a work item's entry no test step of the item has asked of its changes yet: made to keep the units a check
     /// named for it (<c>KeepNamed</c>) - under <c>filterFrom: named</c>, or before the item's step asks - so it says nothing
     /// of what its changes reach. The item's first ask makes it false.
@@ -3008,7 +3038,7 @@ public sealed record FlowAffectedTests(
 
     /// <summary>
     /// The units a check named for the work item of which some leg's runner listed a unit that only the name chose - no
-    /// change did - each once in the order named, and whether such a unit came out red in any run of the item's: what failed is a
+    /// change did - or the run's gate ran for the name alone (<see cref="NamedRan"/>) - each once for each check in the order named, and whether such a unit came out red in any run of the item's or there: what failed is a
     /// test the codebase graph missed (<see cref="Missed"/>), and any other ran besides what it chose (<see cref="Besides"/>), for that a
     /// check named a test says nothing of whether it comes to the change. Held like with like: the name to the unit of the leg's listing it was found in
     /// (<see cref="Testing.Affected.AffectedLeg.NamedUnits"/>), and that to what chose it. A name no listing holds ran
@@ -3017,44 +3047,52 @@ public sealed record FlowAffectedTests(
     /// leg a choice, for what the graph chose there is not known. Linear: each leg's units and names read once.
     /// </summary>
     [JsonIgnore]
-    private IReadOnlyList<(string Unit, bool Red)> NamedAlone
+    private IReadOnlyList<(Testing.Affected.AffectedNamed Named, bool Red)> NamedAlone
     {
         get
         {
-            if (Legs is not [_, ..] legs || legs.Any(leg => leg.Whole || leg.Owed))
+            var alone = (NamedRan ?? []).Where(ran => ran.Red is not null).ToDictionary(ran => ran.Unit, ran => ran.Red!.Value, StringComparer.Ordinal);
+
+            if (Legs is [_, ..] legs && !legs.Any(leg => leg.Whole || leg.Owed))
             {
-                return [];
-            }
-
-            var alone = new Dictionary<string, bool>(StringComparer.Ordinal);
-            var red = Ran.Where(ran => ran.Unit is not null && ran.WasRed).Select(ran => (ran.Leg, Unit: ran.Unit!)).ToHashSet();
-
-            foreach (var leg in legs)
-            {
-                var byNameAlone = leg.Units.Where(unit => unit.Source == Testing.Affected.AffectedSources.Named).Select(unit => unit.Name).ToHashSet(StringComparer.Ordinal);
-
-                foreach (var named in leg.NamedUnits)
+                foreach (var (unit, red) in FlowNamedRan.Of(legs, Ran, []))
                 {
-                    var chose = named.Chose.Where(byNameAlone.Contains).ToList();
-
-                    if (chose.Count > 0)
-                    {
-                        alone[named.Unit] = alone.GetValueOrDefault(named.Unit) || chose.Any(unit => red.Contains((leg.Leg, unit)));
-                    }
+                    alone[unit] = red == true || alone.GetValueOrDefault(unit);
                 }
             }
 
-            return [.. Named.Where(named => named.By == Testing.Affected.AffectedNamers.Check).Select(named => named.Unit).Distinct(StringComparer.Ordinal).Where(alone.ContainsKey).Select(unit => (unit, alone[unit]))];
+            return [.. Named.Where(named => Testing.Affected.AffectedNamers.IsCheck(named.By) && alone.ContainsKey(named.Unit)).Select(named => (named, alone[named.Unit]))];
         }
     }
 
-    /// <summary>The units a check named, no change chose, and a run of the item's named red: what the codebase graph missed (<see cref="NamedAlone"/>).</summary>
+    /// <summary>
+    /// The units a check named, no change chose, and a run of the item's or the run's gate named red: what the codebase graph missed (<see cref="NamedAlone"/>), each
+    /// with who named it - what the plan's audit named, before anything was built, is no fault of the change that was.
+    /// </summary>
     [JsonIgnore]
-    public IReadOnlyList<string> Missed => [.. NamedAlone.Where(named => named.Red).Select(named => named.Unit)];
+    public IReadOnlyList<Testing.Affected.AffectedNamed> Missed => [.. NamedAlone.Where(named => named.Red).Select(named => named.Named)];
 
-    /// <summary>The units a check named, no change chose, and no run of the item's named red: run besides what the codebase graph chose (<see cref="NamedAlone"/>).</summary>
+    /// <summary>The names the checks gave for its item, each once.</summary>
     [JsonIgnore]
-    public IReadOnlyList<string> Besides => [.. NamedAlone.Where(named => !named.Red).Select(named => named.Unit)];
+    public IReadOnlyList<string> ByChecks => [.. Named.Where(named => Testing.Affected.AffectedNamers.IsCheck(named.By)).Select(named => named.Unit).Distinct(StringComparer.Ordinal)];
+
+    /// <summary>
+    /// The units a check named that no leg of the item's and no gate has run since, though none was found to list nothing for them (<see cref="Nowhere"/>): named after the item's last test
+    /// step, as the self-audit does, with no gate past it. Each with who named it.
+    /// </summary>
+    [JsonIgnore]
+    public IReadOnlyList<Testing.Affected.AffectedNamed> Unrun
+    {
+        get
+        {
+            var ran = FlowNamedRan.Of(Legs ?? [], [], ByChecks).Keys.Concat((NamedRan ?? []).Select(at => at.Unit)).Concat(Nowhere).ToHashSet(StringComparer.Ordinal);
+            return [.. Named.Where(named => Testing.Affected.AffectedNamers.IsCheck(named.By) && !ran.Contains(named.Unit))];
+        }
+    }
+
+    /// <summary>The units a check named, no change chose, and no run named red: run besides what the codebase graph chose (<see cref="NamedAlone"/>), each with who named it.</summary>
+    [JsonIgnore]
+    public IReadOnlyList<Testing.Affected.AffectedNamed> Besides => [.. NamedAlone.Where(named => !named.Red).Select(named => named.Named)];
 
     /// <summary>
     /// What it says, whole, for a reader of the run - a review of its work item, the self-audit: the units it gives every
@@ -3137,7 +3175,7 @@ public sealed record FlowAffectedTests(
     /// known, so the run's gate runs it whole until a later answer chooses on it. Where the later visit owes no leg a
     /// choice - its item's changes reach nothing, asked of every change the item made - no leg is owed, and an entry that
     /// holds no leg's choice yet owes none either, for nothing chosen is lost. Whether it was ever asked is the asked one's;
-    /// what is untested, and what ran nowhere, are the newest's; who kept it and when, the newest's; whose units it holds,
+    /// what is untested, and what ran nowhere, are the newest's; who kept it and when, the newest's, and whose choice its legs are, that of the visit that last chose or owed one (<see cref="ChosenBy"/>); whose units it holds,
     /// its own, as <paramref name="items"/> read the run's steps now, for a later visit of another owner's is refused
     /// (<see cref="IsOf"/>), and the item said as the later visit said it. Linear in its legs.
     /// </summary>
@@ -3193,7 +3231,9 @@ public sealed record FlowAffectedTests(
             Unfiltered = later.Unfiltered ?? Unfiltered,
             Name = later.Name ?? Name,
             Named = NamedWith(later.Named),
+            NamedRan = NamedRan,
             Legs = legs,
+            ChosenBy = later.Legs is not null ? later.ChosenBy : legs is null ? null : ChooserKeptBy(later.By),
             Ran = [.. ranEarlier, .. later.Ran.Select(ran => wasRed.Contains((ran.Leg, ran.Unit, ran.Filtered)) ? ran with { RedBefore = true } : ran)],
             Reported = [.. Reported.Where(earlier => runsKept.Contains((earlier.Leg, earlier.Order))), .. later.Reported],
             Unplaced = [.. Unplaced.Where(earlier => runsKept.Contains((earlier.Leg, earlier.Order))), .. later.Unplaced],
@@ -3220,7 +3260,7 @@ public sealed record FlowAffectedTests(
     /// It with <paramref name="named"/> - units a check named for its work item - joined to the units named for it, each once
     /// in the order first named, and nothing else of it changed: a check chooses no leg's units and says nothing of what the
     /// item's changes reach, so what each leg chose, what is owed, what is untested and what ran nowhere stay as they are.
-    /// Who kept it and when, the check's. Only units a check of its own owner named join it, as <paramref name="items"/>
+    /// Who kept it and when, the check's; whose choice its legs are is kept beside (<see cref="ChosenBy"/>). Only units a check of its own owner named join it, as <paramref name="items"/>
     /// read the run's steps now (<see cref="IsOf"/>).
     /// </summary>
     /// <param name="named">The units the check named.</param>
@@ -3240,19 +3280,23 @@ public sealed record FlowAffectedTests(
             throw Another(item, items, nameof(item));
         }
 
-        return this with { Named = NamedWith(named), By = by, At = at };
+        return this with { Named = NamedWith(named), By = by, At = at, ChosenBy = ChooserKeptBy(by) };
     }
+
+    /// <summary>Whose choice its legs are once <paramref name="by"/>, which chose on none of them, keeps it (<see cref="ChosenBy"/>).</summary>
+    private string? ChooserKeptBy(string by) => Legs is null || (ChosenBy ?? By) == by ? null : ChosenBy ?? By;
 
     /// <summary>The units named for its item with <paramref name="later"/> joined in: each once, in the order first named.</summary>
     private IReadOnlyList<Testing.Affected.AffectedNamed> NamedWith(IReadOnlyList<Testing.Affected.AffectedNamed> later)
-        => [.. Named.Concat(later).DistinctBy(named => named.Unit, StringComparer.Ordinal)];
+        => Testing.Affected.AffectedNamed.Each(Named.Concat(later));
 
     /// <summary>
     /// One leg's choice of an earlier visit joined to a later one's, never smaller: whole where either ran it whole - why
     /// the newest whole one ran it so, the union of a whole leg with anything being the whole leg - and otherwise every unit
     /// either chose, each once, the newest's own account of each it chose; its doubts each once; what each name named for
     /// the item chose, each name the newest's; the filters as a person wrote them either listed under, each once; owed no
-    /// more, for the later one chose; what was listed, and the rest, the newest's.
+    /// more, for the later one chose; what was listed, and the rest, the newest's - and how many units that one was given,
+    /// where the joined choice says another count (<see cref="Testing.Affected.AffectedLeg.Newest"/>).
     /// </summary>
     /// <param name="earlier">The earlier visit's choice.</param>
     /// <param name="later">The later visit's choice of the same leg.</param>
@@ -3263,7 +3307,7 @@ public sealed record FlowAffectedTests(
 
         var whole = later.Whole || earlier.Whole;
 
-        return later with
+        var joined = later with
         {
             Units = [.. later.Units.Concat(earlier.Units).DistinctBy(unit => unit.Name, StringComparer.Ordinal)],
             Doubts = [.. later.Doubts.Concat(earlier.Doubts).DistinctBy(doubt => (doubt.Kind, doubt.Path, doubt.Id, doubt.Why))],
@@ -3272,7 +3316,10 @@ public sealed record FlowAffectedTests(
             NamedUnits = [.. later.NamedUnits.Concat(earlier.NamedUnits).DistinctBy(named => named.Unit, StringComparer.Ordinal)],
             Filters = [.. later.Filters.Concat(earlier.Filters).Distinct(StringComparer.Ordinal)],
             Owed = false,
+            Newest = null,
         };
+
+        return joined.Run == later.Run ? joined : joined with { Newest = later.Run };
     }
 
     /// <summary>What is wrong with this entry; null when nothing is.</summary>
@@ -3287,10 +3334,13 @@ public sealed record FlowAffectedTests(
             : Unknown.Distinct(StringComparer.Ordinal).Count() != Unknown.Count ? $"the entry '{Key}' says twice why what its filter read is not known"
             : Unfiltered is { } unfiltered && string.IsNullOrWhiteSpace(unfiltered) ? $"the entry '{Key}' says its step was given no filter, and why is empty, or spaces alone"
             : !FlowInstanceId.IsId(By) ? $"the entry '{Key}' names '{By}', which is not an instance id"
+            : ChosenBy is not null && (Legs is null || !FlowInstanceId.IsId(ChosenBy)) ? $"the entry '{Key}' says its legs' choice is of '{ChosenBy}', {(Legs is null ? "and holds none" : "which is not an instance id")}"
             : KeptIn < 0 ? $"the entry '{Key}' says it was kept {KeptIn.ToString(CultureInfo.InvariantCulture)} in the run's order, which counts from 1"
             : Item is not null && !FlowInstanceId.IsId(Item) ? $"the entry '{Key}' is of the work item '{Item}', which is not an instance id"
             : Named.Select(named => named is null ? $"the entry '{Key}' names a unit it says nothing of" : named.Problem()).FirstOrDefault(problem => problem is not null) is { } named ? named
-            : Named.GroupBy(one => one.Unit, StringComparer.Ordinal).FirstOrDefault(twice => twice.Count() > 1) is { } same ? $"the entry '{Key}' names the unit '{same.Key}' twice"
+            : Testing.Affected.AffectedNamed.Each(Named).Count != Named.Count ? $"the entry '{Key}' names the unit '{Named.GroupBy(one => one.Unit, StringComparer.Ordinal).First(twice => Testing.Affected.AffectedNamed.Each(twice).Count != twice.Count()).Key}' twice"
+            : NamedRan?.Select(ran => ran is null || string.IsNullOrWhiteSpace(ran.Unit) ? $"the entry '{Key}' says how a unit named alone came out, and names none" : null).FirstOrDefault(problem => problem is not null) is { } unnamed ? unnamed
+            : NamedRan is not null && (NamedRan.Count == 0 || NamedRan.DistinctBy(ran => ran.Unit, StringComparer.Ordinal).Count() != NamedRan.Count) ? $"the entry '{Key}' says of no unit, or twice of one, how it came out where its name alone chose it"
             : Legs?.Select(leg => leg is null ? $"the entry '{Key}' holds a leg's choice it says nothing of" : leg.Problem()).FirstOrDefault(problem => problem is not null) is { } leg ? $"the entry '{Key}': {leg}"
             : Legs?.GroupBy(one => one.Leg, StringComparer.Ordinal).FirstOrDefault(twice => twice.Count() > 1) is { } legTwice ? $"the entry '{Key}' holds leg '{legTwice.Key}''s choice twice"
             : Nowhere.Any(string.IsNullOrWhiteSpace) ? $"the entry '{Key}' says a unit that is empty ran nowhere"
@@ -3315,6 +3365,60 @@ public sealed record FlowAffectedTests(
         ArgumentNullException.ThrowIfNull(ids);
 
         return Item is not null && (!ids.Reads(Item) || ids.ItemOrNone(Item) != Item) ? $"the entry '{Key}' is of the work item '{Item}', which is not an item's own instance" : null;
+    }
+}
+
+/// <summary>How a unit a check named came out in a run that was given it.</summary>
+/// <param name="Unit">The unit as it was named.</param>
+/// <param name="Red">Whether a unit the name alone chose came out red, as <see cref="FlowAffectedRan.WasRed"/> counts it; null where it ran and more than its name chose it, or its leg ran whole.</param>
+public sealed record FlowNamedRan(string Unit, bool? Red)
+{
+    /// <summary>
+    /// The units of <paramref name="asked"/> that <paramref name="legs"/> ran - those their listings hold, and of a leg run whole each it is not said to lack - and, beside them, each unit a
+    /// name alone chose, by the name, with whether any came out red in <paramref name="ran"/>, of which a leg run whole, or that owes a choice, tells nothing. Each leg's units and names
+    /// are read once.
+    /// </summary>
+    /// <param name="legs">What each leg chose.</param>
+    /// <param name="ran">How each leg's units came out.</param>
+    /// <param name="asked">The units looked for.</param>
+    public static IReadOnlyDictionary<string, bool?> Of(IReadOnlyList<Testing.Affected.AffectedLeg> legs, IEnumerable<FlowAffectedRan> ran, IEnumerable<string> asked)
+    {
+        ArgumentNullException.ThrowIfNull(legs);
+        ArgumentNullException.ThrowIfNull(ran);
+        ArgumentNullException.ThrowIfNull(asked);
+
+        var alone = new Dictionary<string, bool?>(StringComparer.Ordinal);
+        var units = asked.Distinct(StringComparer.Ordinal).ToList();
+
+        foreach (var leg in legs)
+        {
+            var lacks = leg.Unlisted.ToHashSet(StringComparer.Ordinal);
+            var holds = leg.Whole ? null : leg.NamedFor.ToHashSet(StringComparer.Ordinal);
+
+            foreach (var unit in Work.Each(units).Where(unit => !lacks.Contains(unit) && holds?.Contains(unit) != false))
+            {
+                alone[unit] = null;
+            }
+        }
+
+        var red = Work.Each(ran).Where(one => one.Unit is not null && one.WasRed).Select(one => (one.Leg, Unit: one.Unit!)).ToHashSet();
+
+        foreach (var leg in legs.Where(leg => !leg.Whole && !leg.Owed))
+        {
+            var byNameAlone = Work.Each(leg.Units).Where(unit => unit.Source == Testing.Affected.AffectedSources.Named).Select(unit => unit.Name).ToHashSet(StringComparer.Ordinal);
+
+            foreach (var named in Work.Each(leg.NamedUnits))
+            {
+                var chose = named.Chose.Where(byNameAlone.Contains).ToList();
+
+                if (chose.Count > 0)
+                {
+                    alone[named.Unit] = alone.GetValueOrDefault(named.Unit) == true || chose.Any(unit => red.Contains((leg.Leg, unit)));
+                }
+            }
+        }
+
+        return alone;
     }
 }
 

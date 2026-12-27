@@ -29,7 +29,7 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
     /// How long a session may go on with no pass of it ending, the last resort of a stall the kit cannot tell as it comes
     /// (<see cref="SessionAsync"/>): never what a session as a whole may take.
     /// </summary>
-    private static readonly TimeSpan Bound = TimeSpan.FromMinutes(1);
+    private static readonly TestBound Bound = TestBound.Hang;
 
     /// <summary>How many passes of the run's engines have ended.</summary>
     private int _passes;
@@ -45,6 +45,9 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
 
     private readonly int _seed;
     private readonly RandomFlow _flow;
+
+    /// <summary>The definition the run begins with: the workflow's, and of every other seed with how long each step took in earlier runs, by which its steps start.</summary>
+    private readonly WorkflowDefinition _definition;
     private readonly Met _met;
     private readonly Random _chance;
     private readonly TimerClock _clock = new();
@@ -131,6 +134,7 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
     {
         (_seed, _met) = (seed, met);
         _flow = RandomFlow.Of(seed);
+        _definition = seed % 2 == 0 ? _flow.Definition : FlowStepWorksTests.Timed(_flow.Definition, step => Mixed($"{Number(seed)} {step.Name}") & 0xFF);
         _chance = new Random(Mixed($"{Number(seed)} driven"));
         _launching = new Random(Mixed($"{Number(seed)} launching"));
         _limited.Wanted = seed % 9 == 4 || _launching.Next(2) == 0;
@@ -303,7 +307,7 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
         FlowUpdatesFile? Written() => harness?.OrchestrationStore.ReadFlowUpdates(layout!);
 
         FlowRunRecords? Kept()
-            => harness is null ? null : new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout!, FlowRunContext.Of("r1", _flow.Definition));
+            => harness is null ? null : new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout!, FlowRunContext.Of("r1", _definition));
     }
 
     /// <summary>
@@ -324,7 +328,7 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
         while (true)
         {
             var passes = Volatile.Read(ref _passes);
-            _ = await Task.WhenAny(session, Task.Delay(Bound, Token)).ConfigureAwait(false);
+            _ = await Task.WhenAny(session, Task.Delay(Bound.Span, Token)).ConfigureAwait(false);
             Token.ThrowIfCancellationRequested();
 
             if (session.IsCompleted)
@@ -347,7 +351,7 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
 
             await cut.CancelAsync().ConfigureAwait(false);
             throw new InvalidOperationException(
-                $"session {Number(number)} stalled: no pass of it ended in {Bound.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s after {Number(passes - began)} of it had; "
+                $"session {Number(number)} stalled: no pass of it ended in {Bound.Span.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s after {Number(passes - began)} of it had; "
                 + $"as the last ended, {_heldAtTheLastPass}; {WaitsNow()}");
         }
     }
@@ -395,7 +399,7 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
         FlowSnapshot? before = null;
 
         return TestAdvice.Coordinator(
-            _flow.Definition,
+            _definition,
             this,
             this,
             _clock,
@@ -837,7 +841,7 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
 
         var goesOn = run.Step.Type == "reason" && run.Answers.Any(given => given.Attempt == run.Attempt);
 
-        if (goesOn && FlowUse.RetriesOf(_flow.Definition, run.DeclaredIn(_flow.Definition), run.Step) > 0 && _launching.Next(3) == 0 && _silenced.Add((run.Instance, run.Attempt, run.Answers.Count)))
+        if (goesOn && FlowUse.RetriesOf(_definition, run.DeclaredIn(_definition), run.Step) > 0 && _launching.Next(3) == 0 && _silenced.Add((run.Instance, run.Attempt, run.Answers.Count)))
         {
             answer = Silent;
         }

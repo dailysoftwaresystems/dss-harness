@@ -537,6 +537,59 @@ public sealed class CodebaseAffectedDoubtTests
     }
 
     /// <summary>
+    /// A submodule that moves, which no project stands above, runs the tests of each project whose build compiled a file of it, whatever its files say, and of each that imports a file that takes one in - and none of a project that builds
+    /// by a folder whose name only begins alike. Red where only the project files' own items are looked at.
+    /// </summary>
+    [Theory]
+    [InlineData("vendor/Lib/Rate.cs", "<Project />\n", true)]
+    [InlineData("vendors/Rate.cs", "<Project />\n", false)]
+    [InlineData(null, "<Project><ItemGroup><Compile Include=\"$(MSBuildThisFileDirectory)../../vendor/Lib/*.cs\" /></ItemGroup></Project>\n", true)]
+    [InlineData(null, "<Project><ItemGroup><Compile Include=\"$(MSBuildThisFileDirectory)../../vendors/*.cs\" /></ItemGroup></Project>\n", false)]
+    public void ASubmoduleThatMoves_RunsTheTestsOfWhatIsBuiltOfItsFiles(string? compiled, string imported, bool runs)
+    {
+        const string Test = "tests/Shop/Shop.Tests.csproj", Submodule = "vendor";
+        var tree = AffectedTree.Of([.. Projects.Where(file => file.Path != Test), (Test, Sdk), ("tests/Shop/Directory.Build.props", imported)])
+            .Building(Test, new ExtractBuilt("csharp", [], compiled is null ? [] : [compiled]) { References = [] });
+
+        var affected = CodebaseAffected.Of(tree.Queries, [new GraphAffecting(Submodule)], [], [new GraphAffectedDoubt(GraphAffectedDoubts.Untold, Submodule, "it is a repository of its own") { Below = true }]);
+
+        Assert.Equal(runs ? ["ShopTests.Shops"] : [], Tests(affected));
+    }
+
+    /// <summary>
+    /// What builds by a file below each submodule that moved is found by where the submodule's paths begin, so ten more
+    /// that nothing builds by do not have every project looked at ten times more. Red where each submodule is held against each project.
+    /// </summary>
+    [Fact]
+    public void TenSubmodulesMoreThatMove_DoNotHaveEachProjectLookedAtAgain()
+    {
+        const int Projects = 80;
+        var tree = AffectedTree.Of([.. Enumerable.Range(0, Projects).Select(at => ($"apps/a{at}/a{at}.csproj", Sdk))]);
+
+        for (var at = 0; at < Projects; at++)
+        {
+            tree = tree.Building($"apps/a{at}/a{at}.csproj", new ExtractBuilt("csharp", [], [$"vendor{at}/Rate.cs"]) { References = [] });
+        }
+
+        long Steps(int moved)
+        {
+            string[] submodules = [.. Enumerable.Range(0, moved).Select(at => $"elsewhere{at}")];
+            var queries = tree.Queries;
+
+            return DssHarness.Core.Work.Counted(() => _ = CodebaseAffected.Of(
+                queries,
+                [.. submodules.Select(path => new GraphAffecting(path))],
+                [],
+                [.. submodules.Select(path => new GraphAffectedDoubt(GraphAffectedDoubts.Untold, path, "it is a repository of its own") { Below = true })]));
+        }
+
+        Steps(1);
+        var (ten, twenty) = (Steps(10), Steps(20));
+
+        Assert.InRange(twenty - ten, 1L, 10L * Projects / 2);
+    }
+
+    /// <summary>
     /// A Python project is built on another whose name it writes among its dependencies, in any spelling Python takes for it, and on one a
     /// module of which its code imports, though it writes no dependency; one that does neither is not. So a change of the
     /// other, bound to nothing, takes those whole. Red where a Python project's dependents are none.

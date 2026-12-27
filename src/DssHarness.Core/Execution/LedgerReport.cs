@@ -150,6 +150,15 @@ public sealed record LedgerLine(
     /// <summary>How the leg's machine took it, as <see cref="LegEntry.Admission"/> says.</summary>
     public AdmissionFact? Admission { get; init; }
 
+    /// <summary>The line as a model is told it: neither its detail nor one of an arm or a shard names another leg or run that holds the machine (<see cref="SlotEntry.Unnamed"/>).</summary>
+    internal LedgerLine ForAModel()
+        => this with
+        {
+            Detail = SlotEntry.Unnamed(Detail),
+            Arms = [.. Arms.Select(arm => arm with { Detail = SlotEntry.Unnamed(arm.Detail) })],
+            Shards = Shards is null ? null : Shards with { Ran = [.. Shards.Ran.Select(shard => shard with { Detail = shard.Detail is { } detail ? SlotEntry.Unnamed(detail) : null })] },
+        };
+
     /// <summary>What the leg's build directory held and the room on its filesystem, as <see cref="LegEntry.Space"/> says.</summary>
     public BuildSpace? Space { get; init; }
 

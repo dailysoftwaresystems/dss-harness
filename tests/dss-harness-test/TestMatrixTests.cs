@@ -98,7 +98,6 @@ public sealed class TestMatrixTests
         Assert.Equal([Taken, "with:", "os: ubuntu-latest"], deal.SkipWhile(line => line != Taken).Take(3));
         Assert.Equal([Taken, "with:", "os: ${{ matrix.os }}"], test.SkipWhile(line => line != Taken).Take(3));
         Assert.Contains("name: test-build-${{ matrix.os }}", WorkflowFiles.StepNamed("test.yml", "Hand on the build"));
-        Assert.Contains("overwrite: true", WorkflowFiles.StepNamed("test.yml", "Hand on the build"));
         Assert.Contains("name: test-build-${{ inputs.os }}", WorkflowFiles.StepNamed("take-test-build.yml", "Download the build"));
     }
 
@@ -138,6 +137,47 @@ public sealed class TestMatrixTests
         Assert.All(new[] { "Wait before the second", "Second try" }, name => Assert.Contains($"if: steps.first.{Failed}", WorkflowFiles.StepNamed(Action, name)));
         Assert.All(new[] { "Wait before the third", "Third try" }, name => Assert.Contains($"if: steps.second.{Failed}", WorkflowFiles.StepNamed(Action, name)));
         Assert.Contains("if: inputs.name != ''", WorkflowFiles.StepNamed(Action, "Say what is missing"));
+    }
+
+    /// <summary>
+    /// Each artifact a job of the suite's hands on is handed on by the one action that tries again where GitHub did not take it, and by nothing
+    /// else: a moment without a connection fails GitHub's own, and with it a job whose work is done. The two tries ask alike, over what an earlier
+    /// attempt of the run handed on, and run whatever became of the job, as the caller asked; the second runs only where the first failed, and its
+    /// failure is the job's, for the times job reads every shard's report.
+    /// </summary>
+    [Fact]
+    public void EachArtifact_IsHandedOnByTheOneActionThatTriesAgain()
+    {
+        const string Action = "hand-on-artifact.yml";
+        const string Failed = "if: always() && steps.first.outcome == 'failure'";
+
+        Assert.DoesNotContain(WorkflowFiles.Lines("test.yml"), line => line.Contains("actions/upload-artifact", StringComparison.Ordinal));
+
+        foreach (var (step, given) in new (string Step, string[] Given)[]
+        {
+            ("Hand on the build", ["name: test-build-${{ matrix.os }}", "path: ${{ runner.temp }}/test-build", "compression-level: 0"]),
+            ("Hand on the deal", ["name: test-deal", "path: ${{ runner.temp }}/test-deal"]),
+            ("Hand on the report", ["name: test-report-${{ matrix.os }}-${{ matrix.shard }}", "path: ${{ runner.temp }}/test-report/${{ matrix.os }}-${{ matrix.shard }}.xml", "if-no-files-found: ignore"]),
+            ("Hand on the times", ["name: test-times", "path: ${{ runner.temp }}/test-times"]),
+        })
+        {
+            Assert.Equal(["uses: ./.github/actions/hand-on-artifact", "with:", .. given], Lines("test.yml", step).SkipWhile(line => !line.StartsWith("uses:", StringComparison.Ordinal)));
+        }
+
+        Assert.Contains("if: always()", WorkflowFiles.StepNamed("test.yml", "Hand on the report"));
+
+        var (first, second) = (Lines(Action, "First try"), Lines(Action, "Second try"));
+        var asked = first.SkipWhile(line => !line.StartsWith("uses: actions/upload-artifact@", StringComparison.Ordinal)).ToList();
+
+        Assert.Equal(
+            ["with:", "name: ${{ inputs.name }}", "path: ${{ inputs.path }}", "if-no-files-found: ${{ inputs.if-no-files-found }}", "compression-level: ${{ inputs.compression-level }}", "overwrite: true"],
+            asked.Skip(1));
+        Assert.Equal(["- name: First try", "id: first", "if: always()", "continue-on-error: true", .. asked], first);
+        Assert.Equal(["- name: Second try", Failed, .. asked], second);
+        Assert.Contains(Failed, WorkflowFiles.StepNamed(Action, "Wait before the second"));
+        Assert.Equal(["default: error", "default: \"6\""], WorkflowFiles.Lines(Action).Select(line => line.Trim()).Where(line => line.StartsWith("default:", StringComparison.Ordinal)));
+
+        static IReadOnlyList<string> Lines(string workflow, string step) => [.. WorkflowFiles.StepNamed(workflow, step).Where(line => line.Length > 0)];
     }
 
     /// <summary>An artifact asked for by its name that the run does not hold fails the job at once, by that name, and one that is there does not.</summary>

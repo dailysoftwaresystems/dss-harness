@@ -28,6 +28,18 @@ internal sealed record ClangCompile(string Directory, string File, IReadOnlyList
     /// </summary>
     public IReadOnlyList<string> Installation { get; init; } = [];
 
+    /// <summary>
+    /// The folder of the headers of the C library's small build beside the embedded gcc that compiles it - <c>&lt;prefix&gt;/&lt;target&gt;/include/newlib-nano</c>, as the gcc's own
+    /// <c>nano.specs</c> says it: of the installation the build names, else of the program's, <c>&lt;prefix&gt;/bin/&lt;target&gt;-g++</c>. Null where neither says it.
+    /// </summary>
+    public string? SmallHeaders { get => field ?? OfProgram(); init; }
+
+    private string? OfProgram()
+        => SpeltPath.WindowsForward(Command[0]).Split('/') is [.. { Length: > 0 } prefix, "bin", var name] && Path.GetFileNameWithoutExtension(name) is var program && program.LastIndexOf('-') is > 0 and var end
+            ? Small(string.Join('/', prefix), program[..end]) : null;
+
+    private static string Small(string prefix, string target) => $"{prefix}/{target}/include/newlib-nano";
+
     /// <summary>The options clang reads the file by (<see cref="ClangOptions.Of"/>).</summary>
     public ClangOptions Options() => ClangOptions.Of(Command, Cl, word => ClangCompiles.Whole(word, Directory) == File);
 
@@ -42,7 +54,8 @@ internal sealed record ClangCompile(string Directory, string File, IReadOnlyList
         // A C++ compiler reads a file a C name is given as C++, where no option after this says otherwise.
         IReadOnlyList<string> language = !Cl && Path.GetFileNameWithoutExtension(SpeltPath.WindowsForward(Command[0])).EndsWith("++", StringComparison.Ordinal) ? ["-x", "c++"] : [];
 
-        return options.Refused is { } refused ? (null, refused) : (new(File, Directory, Cl, [.. Installation, .. language, .. options.Given]), null);
+        return (options.Refused ?? (SmallHeaders is null ? options.Small : null)) is { } refused ? (null, refused)
+            : (new(File, Directory, Cl, [.. Installation, .. language, .. options.Given, .. options.Small is null ? [] : (string[])["-isystem", SmallHeaders!]]) { Charset = options.Charset }, null);
     }
 
     /// <summary>The compile <paramref name="compile"/> of a CMake build in <paramref name="buildDirectory"/>, its language said, since a project may give a file another than its name says.</summary>
@@ -63,6 +76,7 @@ internal sealed record ClangCompile(string Directory, string File, IReadOnlyList
                 "GNU" => OfGcc(compiler.LinkDirectories),
                 _ => [],
             },
+            SmallHeaders = compiler.Id == "GNU" && GccOf(compiler.LinkDirectories) is { } gcc ? Small(string.Join('/', gcc[..^4]), gcc[^2]) : null,
         };
     }
 
@@ -98,19 +112,16 @@ internal sealed record ClangCompile(string Directory, string File, IReadOnlyList
     /// folder that holds it whole, any other by that directory.
     /// </summary>
     private static IReadOnlyList<string> OfGcc(IReadOnlyList<string> directories)
-    {
-        foreach (var directory in directories)
-        {
-            var parts = SpeltPath.WindowsForward(directory).TrimEnd('/').Split('/');
+        => GccOf(directories) is not { } gcc ? []
+            : gcc[^2].Contains("mingw", StringComparison.Ordinal) ? [$"--target={gcc[^2]}", $"--sysroot={string.Join('/', gcc[..^4])}"]
 
-            if (parts.Length > 4 && parts[^3] == "gcc" && parts[^1].Length > 0 && char.IsAsciiDigit(parts[^1][0]))
-            {
-                return [$"--target={parts[^2]}", parts[^2].Contains("mingw", StringComparison.Ordinal) ? $"--sysroot={string.Join('/', parts[..^4])}" : $"--gcc-install-dir={string.Join('/', parts)}"];
-            }
-        }
+            // For a machine with no system clang takes its own library of C++ where none is named.
+            : [$"--target={gcc[^2]}", $"--gcc-install-dir={string.Join('/', gcc)}", "-stdlib=libstdc++"];
 
-        return [];
-    }
+    /// <summary>The parts of the path of the first of <paramref name="directories"/> that is one of a gcc's own, <c>lib/gcc/&lt;target&gt;/&lt;version&gt;</c>; null where none is.</summary>
+    private static string[]? GccOf(IReadOnlyList<string> directories)
+        => directories.Select(directory => SpeltPath.WindowsForward(directory).TrimEnd('/').Split('/'))
+            .FirstOrDefault(parts => parts.Length > 4 && parts[^3] == "gcc" && parts[^1].Length > 0 && char.IsAsciiDigit(parts[^1][0]));
 }
 
 /// <summary>

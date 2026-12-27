@@ -176,6 +176,7 @@ public sealed record FlowTimings(TimeSpan PollEvery, TimeSpan WatchEvery, TimeSp
 /// <param name="pathBudget">Reckons the run's deepest paths against this machine's limit at its start.</param>
 /// <param name="output">Says what the engine's poller met and what it did about it.</param>
 /// <param name="gitClient">Reads the checkout a run starts from, by the probe its orient step reads.</param>
+/// <param name="worktrees">Makes the copy of the main tree's HEAD the run's advisor reads.</param>
 /// <param name="agents">Makes and deletes agents: the engine's own read-only agents among them.</param>
 /// <param name="agentRunner">Works the run's advisor, whatever the client is.</param>
 /// <param name="keyStore">The slot the advisor's model reads its key from.</param>
@@ -187,6 +188,7 @@ public sealed record FlowTimings(TimeSpan PollEvery, TimeSpan WatchEvery, TimeSp
 /// <param name="engineLooks">What looks at each engine the service makes, where the registrations give it (<see cref="Looks"/>); null for nothing.</param>
 /// <param name="states">What each step running is doing, for the facts of a run's status; null where they say the run's own records alone.</param>
 /// <param name="treeRooms">Reads and claims the room on the disk the worktrees of the run's agents need; null where none is asked for.</param>
+/// <param name="legTools">Runs the tests the run's advisor asks for; null where it is given none to run.</param>
 public sealed partial class FlowService(
     IHarnessContextLoader contextLoader,
     IHostPlatform platform,
@@ -201,6 +203,7 @@ public sealed partial class FlowService(
     IPathBudget pathBudget,
     IHarnessOutput output,
     Git.IGitClient gitClient,
+    Worktrees.IWorktreeService worktrees,
     IAgentService agents,
     Agents.IAgentRunner agentRunner,
     Secrets.AgentKeyStore keyStore,
@@ -211,7 +214,8 @@ public sealed partial class FlowService(
     FlowRunReached? reached = null,
     FlowServiceLooks? engineLooks = null,
     FlowStepStates? states = null,
-    AgentTreeRooms? treeRooms = null) : IFlowService
+    AgentTreeRooms? treeRooms = null,
+    FlowLegTools? legTools = null) : IFlowService
 {
     /// <summary>
     /// Makes what looks at each engine this service makes - at its snapshots, at what its schedule does, at each write of
@@ -576,7 +580,16 @@ public sealed partial class FlowService(
             () =>
             {
                 KeepRemotes(layout, workflow.Name, check.Remotes);
-                return (workflow, runContext, null);
+
+                // How long its steps took in earlier runs is read here alone, and frozen with the definition: every later session, and every reader of the run, orders by what this one read.
+                var files = WorkflowNamedFiles.OfRun(_fileSystem, _platform.PathComparison, layout);
+                var told = StepWorks(RunCommand).Given(
+                    context.Layout,
+                    workflow,
+                    Agents.AgentProviders.Resolve(context.Config).Providers,
+                    (owner, agent) => ReasonStepRunner.DefinitionOf(files, context.Layout, owner, agent));
+
+                return (told, runContext with { Definition = told, DefinitionDigest = FlowRunContext.DigestOf(told) }, null);
             },
             answered: null,
             interrupts,
@@ -2530,6 +2543,8 @@ public sealed partial class FlowService(
         // them with the directory each step is kept in after them, with its name (FlowReporterCall.Given), for a step's own
         // record in the run's directory keeps its link alone (FlowStatus.Keys).
         var text = string.Join("\n", facts);
+        var told = FlowPlaced.ForAModel(flow) is var state && ReferenceEquals(state, flow) ? text
+            : string.Join("\n", FlowStatus.Facts(FlowPlaced.Of(state, definition, layout), questionsHeld, updatesHeld, engine, asOf, running, notesHeld));
         var given = new FlowAskedFacts(text, FlowBlocker.Holding(flow, FlowInstanceTree.Of(flow)), FlowBlocker.Critical(flow), FlowReports.PlansOf(questionsHeld, layout));
 
         // The call's own record, in a directory the engine never reads: the facts as the person reads them, and what asking
@@ -2590,7 +2605,7 @@ public sealed partial class FlowService(
                         run,
                         definition.Name,
                         reporter,
-                        text,
+                        told,
                         question,
                         layout.Directory,
                         stamp,
@@ -3126,6 +3141,9 @@ public sealed partial class FlowService(
         return (definition, FlowRunContext.Resumed(definition, resume.File), resume);
     }
 
+    /// <summary>How long the steps of the repository's runs work, said by <paramref name="command"/> where the record of it could not be read or written.</summary>
+    private FlowStepWorks StepWorks(string command) => new(_fileSystem, _store, line => _output.Warn(command, line));
+
     /// <summary>
     /// Keeps the remote workflows a run began with in the run's own copy (<see cref="WorkflowCache.OfRun"/>) where it does not
     /// hold them whole, as a session begins - a start's and every later one's alike, each once it has claimed the run, so
@@ -3469,7 +3487,7 @@ public sealed partial class FlowService(
                     : null,
                 (owner, named) => WorkflowNamedFiles.OfRun(_fileSystem, _platform.PathComparison, layout).ReadText(context.Layout, owner ?? definition.Name, named, "a workflow file"),
                 (run, agent, token) => DeleteReadingAgentAsync(_store, _agents, _log, warn, context.Layout.MainCheckoutRoot, layout, agent, token),
-                new AdvisorRunner(_contextLoader, _platform, _store, agentRunner, _fileSystem, keyStore, _output, isolation, _owner, updates, _clock),
+                new AdvisorRunner(_contextLoader, _platform, _store, agentRunner, _fileSystem, keyStore, _output, isolation, _owner, worktrees, _gitClient, updates, _clock, treeRooms, legTools),
                 updates: () => _store.ReadFlowUpdates(layout),
                 workflowFileIfThere: named => WorkflowNamedFiles.OfRun(_fileSystem, _platform.PathComparison, layout).ReadTextIfThere(context.Layout, definition.Name, named, "a workflow file"),
                 runFacts: (instance, fact) => RunFactOf(context, layout, instance, fact),
@@ -3624,6 +3642,12 @@ public sealed partial class FlowService(
 
             CommandOutcome Closing() => met is null ? ending : KnownCauses.AfterTheEnd(ending, met.Met, byThePlace);
             var (left, unwritten) = WriteReport(source, Closing());
+
+            // How long the steps of a run that ended worked is kept for the runs after it: said where it could not be, and nothing else of the end comes of it.
+            if (flow.Status is nameof(FlowRunStatus.Done) or nameof(FlowRunStatus.Failed) or nameof(FlowRunStatus.Stopped) && FlowPlaced.OrWhy(flow, definition, layout).Placed is { } placedSteps)
+            {
+                StepWorks(command).Record(context.Layout, placedSteps, _clock.GetUtcNow());
+            }
 
             // The report is of the run's records, which hold nothing of a tree its end could not delete: said with the rest.
             left = [.. left, .. kept];

@@ -2050,8 +2050,8 @@ public sealed record AgentCodebaseGiven(bool Map, bool Codebase, bool Changes)
 /// for one whose records do not read) -
 /// both only where the conversation is a new one - or, where it goes on with a stored one, the changes of the codebase in
 /// their place; then the run context, the plan updates, the continuation record - only where the conversation is a new
-/// one, which is every conversation on Claude Code and a fallback's or a compaction's on the API clients - and the step's
-/// filled prompt as the task. A run given no part sends its prompt as it always did, shaped by nothing.
+/// one, which is every conversation on Claude Code and a fallback's or a compaction's on the API clients - where the work
+/// stood as the launches of the run before this one kept it, and the step's filled prompt as the task. A run given no part sends its prompt as it always did, shaped by nothing.
 /// </summary>
 /// <remarks>
 /// A provider's cache reads a request as far as its start is one it answered before: the tools, the system prompt, then the
@@ -2079,6 +2079,9 @@ public static class AgentPromptParts
     /// <summary>The part that holds the notes the agent's work was given before (<see cref="AgentRun.NotesBefore"/>).</summary>
     public const string NotesTag = "notes";
 
+    /// <summary>The part that holds where the work stood as the launches of the run before this one kept it (<see cref="AgentRun.StandingBefore"/>).</summary>
+    public const string StandingTag = "standing";
+
     /// <summary>The continuation record's tag.</summary>
     public const string ContinuationTag = "continuation";
 
@@ -2104,7 +2107,7 @@ public static class AgentPromptParts
     private static string NL => Environment.NewLine;
 
     /// <summary>The tags of the parts a first message may hold before its task, in their order.</summary>
-    private static readonly string[] PartTags = [MapTag, CodebaseTag, CodebaseChangesTag, RunContextTag, PlanUpdatesTag, NotesTag, ContinuationTag, YourPartTag];
+    private static readonly string[] PartTags = [MapTag, CodebaseTag, CodebaseChangesTag, RunContextTag, PlanUpdatesTag, NotesTag, ContinuationTag, StandingTag, YourPartTag];
 
     /// <summary>
     /// Whether a launch of <paramref name="run"/> sends the task it shares as its system prompt: it begins a conversation of
@@ -2218,7 +2221,8 @@ public static class AgentPromptParts
     /// The first user message of <paramref name="run"/>: its parts in their order - the repository map and the codebase
     /// section where <paramref name="newConversation"/> says the conversation is a new one, the changes of the codebase in
     /// their place where it goes on with a stored one (<see cref="CodebaseOf(string?, string?, string?, bool)"/>), then the
-    /// run context, the plan updates, the notes its work was given before and the continuation record, the last two only where the conversation is a new one - and
+    /// run context, the plan updates, the notes its work was given before, the continuation record and where the launches before this one kept that the
+    /// work stands, the last three only where the conversation is a new one - and
     /// the run's prompt as the task - the prompt alone, shaped by nothing, where the run was given no part.
     /// </summary>
     /// <remarks>
@@ -2314,6 +2318,11 @@ public static class AgentPromptParts
             parts.Add((ContinuationTag, carried));
         }
 
+        if (newConversation && run.StandingBefore is { Length: > 0 } standing)
+        {
+            parts.Add((StandingTag, standing));
+        }
+
         if (shares)
         {
             parts.Add((YourPartTag, run.SystemPrompt));
@@ -2404,7 +2413,7 @@ public static class AgentPromptParts
     /// <summary>
     /// The task a first message holds, the inverse of <see cref="FirstMessage"/>: the text of its task part where it was
     /// given parts - every part before it left out (the map, the codebase section or its changes, the run context, the
-    /// plan updates, the notes given before and the continuation record), for each is the engine's own record of what the conversation already
+    /// plan updates, the notes given before, the continuation record and where the work stood), for each is the engine's own record of what the conversation already
     /// holds - and the whole text where it was given none. The parts are read in their order, each ending where the next
     /// part or the task opens, so a task whose own text holds the tags is read whole.
     /// </summary>

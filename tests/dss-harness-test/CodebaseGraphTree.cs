@@ -505,12 +505,12 @@ internal sealed class CodebaseGraphTree : IDisposable
     private IProcessRunner? _dart;
 
     /// <summary>
-    /// The tree with this machine's own .NET SDK, whose build tool and compiler bind its C#, in place of the double. Skips the row where the machine has none.
+    /// The tree with this machine's own .NET SDK, whose build tool and compiler bind its C#, in place of the double - its programs started through what <paramref name="through"/> makes of the machine's own, where a row gives it. Skips the row where the machine has none.
     /// </summary>
-    public CodebaseGraphTree WithBuildTool()
+    public CodebaseGraphTree WithBuildTool(Func<IProcessRunner, IProcessRunner>? through = null)
     {
         Assert.SkipUnless(Harness.ProcessRunner.Locate(CSharpProjects.Dotnet).Present, "The build tool is not on this machine.");
-        _buildTool = Harness.ProcessRunner;
+        _buildTool = through is null ? Harness.ProcessRunner : through(Harness.ProcessRunner);
         _service = Made();
         return this;
     }
@@ -1033,7 +1033,7 @@ internal sealed class ToyExtractor(string language = "toy") : ICodeGraphExtracto
         if (input.Text.Contains("hold") && Gate is { } gate)
         {
             Holding.Set();
-            gate.Wait(TimeSpan.FromSeconds(30));
+            gate.Wait(TestBound.Hang.Span);
         }
 
         var lines = input.Lines;

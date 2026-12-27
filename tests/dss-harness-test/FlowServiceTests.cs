@@ -33,7 +33,7 @@ public sealed class FlowServiceTests
     /// How long a test here waits for the engine - a step started, an answer taken, a session ended: the start path spawns git
     /// a dozen times and writes some fifty records, so it is the one bound of every such wait (<see cref="TestBound.Hang"/>).
     /// </summary>
-    internal static readonly TimeSpan Bound = TestBound.Hang;
+    internal static readonly TestBound Bound = TestBound.Hang;
 
     /// <summary>The engine's own looks, made quick: a poll and a look every 10 ms; the stop waited for as the tool waits.</summary>
     private static readonly FlowTimings Quick = new(TimeSpan.FromMilliseconds(10), TimeSpan.FromMilliseconds(10), TimeSpan.FromSeconds(30));
@@ -116,6 +116,7 @@ public sealed class FlowServiceTests
             harness.PathBudget,
             output ?? harness.Output,
             harness.GitClient,
+            harness.WorktreeService,
             agents ?? harness.AgentService,
             agentRunner ?? new OfNoStep(),
             keyStore ?? new DssHarness.Core.Secrets.AgentKeyStore(harness.FileSystem, harness.FilePermissions, harness.Platform),
@@ -132,27 +133,22 @@ public sealed class FlowServiceTests
     /// Waits, within the test's bound, until <paramref name="read"/> answers something - a record another process writes
     /// read as it stands, one being replaced read again at the next look.
     /// </summary>
-    private static async Task<T> UntilAsync<T>(Func<T?> read)
+    private static Task<T> UntilAsync<T>(Func<T?> read, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(read))] string what = "")
         where T : class
     {
-        using var bound = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        bound.CancelAfter(Bound);
+        return TestWaits.FoundAsync(Read, Token, what: what);
 
-        while (true)
+        T? Read()
         {
             try
             {
-                if (read() is { } found)
-                {
-                    return found;
-                }
+                return read();
             }
             catch (IOException)
             {
                 // Being replaced: read again at the next look.
+                return null;
             }
-
-            await Task.Delay(10, bound.Token);
         }
     }
 
@@ -1059,7 +1055,7 @@ public sealed class FlowServiceTests
             }
         });
 
-        Assert.True(asked.Join(Bound), "the look at the section ended");
+        Assert.True(asked.Join(Bound.Span), "the look at the section ended");
         return held;
     }
 
@@ -1128,7 +1124,7 @@ public sealed class FlowServiceTests
     private static string Next(BlockingCollection<string> lines, Func<string, bool> matches, Func<string> child)
     {
         using var bound = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        bound.CancelAfter(Bound);
+        bound.CancelAfter(Bound.Span);
 
         try
         {
@@ -1145,7 +1141,7 @@ public sealed class FlowServiceTests
             // The bound passed: said below, with what the child is.
         }
 
-        Assert.Fail($"the child did not say the line looked for within {Bound.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s; {child()}");
+        Assert.Fail($"the child did not say the line looked for within {Bound.Span.TotalSeconds.ToString(CultureInfo.InvariantCulture)} s; {child()}");
         return string.Empty;
     }
 
@@ -1160,7 +1156,7 @@ public sealed class FlowServiceTests
             if (!process.HasExited)
             {
                 process.Kill(entireProcessTree: true);
-                _ = process.WaitForExit(Bound);
+                _ = process.WaitForExit(Bound.Span);
             }
         }
         catch (InvalidOperationException)
@@ -1856,7 +1852,7 @@ public sealed class FlowServiceTests
     private sealed class Crashed() : Exception("the process ended here");
 
     /// <summary>An output that keeps every warning it is given, says when the first comes, and passes everything on.</summary>
-    private sealed class Warned(IHarnessOutput inner, Action<string>? also = null) : IHarnessOutput
+    internal sealed class Warned(IHarnessOutput inner, Action<string>? also = null) : IHarnessOutput
     {
         private readonly ConcurrentQueue<string> _warnings = new();
         private readonly TaskCompletionSource _first = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -7473,10 +7469,7 @@ public sealed class FlowServiceTests
                 // The engine dies once the answer is handed to it, while the answer waits on it.
                 var dying = Task.Run(async () =>
                 {
-                    while (store.ReadInbox(run) is not { Answers.Count: > 0 })
-                    {
-                        await Task.Delay(TimeSpan.FromMilliseconds(50), Token);
-                    }
+                    await TestWaits.UntilAsync(() => store.ReadInbox(run) is { Answers.Count: > 0 }, Token);
 
                     engine.Kill();
                     await engine.WaitForExitAsync(Token);
@@ -16460,7 +16453,7 @@ public sealed class FlowServiceTests
 
                 Assert.Equal(HarnessExit.Success, outcome.ExitCode);
                 Assert.Equal($"ended the engine of run 'r1' (process {engine.Id.ToString(CultureInfo.InvariantCulture)}) where it stood", outcome.Message);
-                Assert.True(engine.WaitForExit(Bound), "the engine's process ended");
+                Assert.True(engine.WaitForExit(Bound.Span), "the engine's process ended");
                 Assert.Null(repository.Harness.OrchestrationStore.ReadOwner(run));
             }
             finally
@@ -16507,7 +16500,7 @@ public sealed class FlowServiceTests
             var engineRun = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create(), CliRunner.CliProgram).RunAsync(
                 TestHost.ChildRequest("scoped-recorded-and-wait", CliRunner.CliProgram, step, "spawn-orphan-and-sleep", "300000", "300000", "ignore-hup-and-sleep", ready) with
                 {
-                    Timeout = Bound,
+                    Timeout = Bound.Span,
                     OnOutputLine = line =>
                     {
                         var words = line.Split(' ').Select(word => word.Split('=')).ToDictionary(pair => pair[0], pair => int.Parse(pair[1], CultureInfo.InvariantCulture));
@@ -16518,14 +16511,14 @@ public sealed class FlowServiceTests
 
             try
             {
-                ids = await TestHost.SaidAsync(said.Task, engineRun, Bound, Token);
-                Assert.True(SpinWait.SpinUntil(() => File.Exists(ready), Bound), $"what the phase handed on, {ids.HandedOn}, never came to refuse a hangup");
+                ids = await TestHost.SaidAsync(said.Task, engineRun, Bound.Span, Token);
+                TestWaits.Until(() => File.Exists(ready), () => $"what the phase handed on, {ids.HandedOn}, never came to refuse a hangup");
 
                 var groupRecord = Assert.Single(Directory.GetFiles(OrchestratorLayout.ChildrenDirectory(step), $"*{OrchestratorLayout.ChildExtension}"));
                 var phase = LearnedProcess.Of(JsonNode.Parse(File.ReadAllText(groupRecord))!["session"]!.GetValue<int>());
                 var session = OrchestratorLayout.ChildFile(step, contained.Id);
 
-                Assert.True(SpinWait.SpinUntil(() => TestChild.SessionOf(contained.Id) == contained.Id, Bound), $"the child {contained.Id} never led a session of its own");
+                TestWaits.Until(() => TestChild.SessionOf(contained.Id) == contained.Id, () => $"the child {contained.Id} never led a session of its own");
 
                 File.WriteAllText(session, new JsonObject
                 {
@@ -16565,7 +16558,7 @@ public sealed class FlowServiceTests
 
                 Assert.True(ids.HandedOn.AwaitGone(), $"what the phase handed on, {ids.HandedOn}, outlived {command}");
                 Assert.True(phase.AwaitGone(), $"the phase {phase} outlived {command}");
-                Assert.True(contained.WaitForExit(Bound), $"the contained child {contained.Id} outlived {command}");
+                Assert.True(contained.WaitForExit(Bound.Span), $"the contained child {contained.Id} outlived {command}");
                 Assert.False(File.Exists(groupRecord), $"the record of the ended group is still at '{groupRecord}'");
                 Assert.False(File.Exists(session), $"the record of the ended session is still at '{session}'");
 
@@ -16621,7 +16614,7 @@ public sealed class FlowServiceTests
 
             try
             {
-                Assert.True(SpinWait.SpinUntil(() => TestChild.GroupOf(phase.Id) == phase.Id, Bound), $"the phase {phase.Id} never led a group of its own");
+                TestWaits.Until(() => TestChild.GroupOf(phase.Id) == phase.Id, () => $"the phase {phase.Id} never led a group of its own");
 
                 var record = OrchestratorLayout.ChildFile(step, phase.Id);
 
@@ -16643,7 +16636,7 @@ public sealed class FlowServiceTests
                 Assert.Equal(
                     ["what its steps left running was ended with it: 1 process group(s)", $"{FlowService.ResumeCommand} goes on from the records"],
                     outcome.Details!.Take(2));
-                Assert.True(phase.WaitForExit(Bound), $"the phase {phase.Id} outlived the stop of the engine that left it");
+                Assert.True(phase.WaitForExit(Bound.Span), $"the phase {phase.Id} outlived the stop of the engine that left it");
                 Assert.False(File.Exists(record), $"the record of the ended group is still at '{record}'");
                 Assert.Null(repository.Harness.OrchestrationStore.ReadOwner(run));
             }
@@ -20777,7 +20770,7 @@ public sealed class FlowServiceTests
                 Assert.Equal("started two", Next(lines, line => line.StartsWith("started two", StringComparison.Ordinal), Child));
                 Assert.Equal(0, kill(child.Id, Interrupt));
                 Assert.StartsWith("interrupted: a safe pause was asked", Next(lines, line => line.StartsWith("interrupted", StringComparison.Ordinal), Child), StringComparison.Ordinal);
-                Assert.True(child.WaitForExit(Bound), $"the child ended once the run was paused; {Child()}");
+                Assert.True(child.WaitForExit(Bound.Span), $"the child ended once the run was paused; {Child()}");
 
                 var run = RunOf(repository);
                 var flow = repository.Harness.OrchestrationStore.ReadSpeltFlow(run)!;

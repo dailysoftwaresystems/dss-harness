@@ -37,8 +37,8 @@ public sealed class XunitFilterTests : IDisposable
     /// A ctest entry's own filters are taken off its program with their values, as its runner pairs an option and its value -
     /// the next argument, unless it begins with a dash - the names read ignoring case, the hidden <c>-no</c> spellings among
     /// them, and a seed and a file of configuration before them kept; its report is taken off too, with its file, which no
-    /// listing writes. None is taken off where the entry gives its tests by their ids, in its file of arguments or by a VSTest
-    /// filter, or reads the testing platform's command line: those are not read here.
+    /// listing writes; the ids of tests are taken off as filters are. None is taken off where the entry gives its tests as xUnit serialized them or by a VSTest
+    /// filter, or its file of arguments cannot be read or stands beside others, or reads the testing platform's command line: those are not read here.
     /// </summary>
     [Theory]
     [InlineData("suite|-class|A.B|-noLogo", "suite -noLogo")]
@@ -47,10 +47,11 @@ public sealed class XunitFilterTests : IDisposable
     [InlineData("dotnet|bin/T.dll|-method|A.B.C|-explicit|on", "dotnet bin/T.dll -explicit on")]
     [InlineData("suite|-class|-noLogo", "suite -noLogo")]
     [InlineData("suite|-filter|/*/A|-displayName-|x|-notrait|a=b|-nomethod|M|-noclass|C|-nonamespace|N", "suite")]
-    [InlineData("suite|-id|x", null)]
+    [InlineData("suite|-id|x|-noLogo|-ID|-y", "suite -noLogo")]
     [InlineData("suite|-RUN|x", null)]
     [InlineData("suite|-filterVSTest|FullyQualifiedName=A", null)]
-    [InlineData("suite|@@|args.txt", null)]
+    [InlineData("suite|@@|gone.txt", null)]
+    [InlineData("suite|-noLogo|@@|gone.txt", null)]
     [InlineData("suite|--filter-class|A", null)]
     public void An_entrys_filters_are_taken_off_its_program(string command, string? unfiltered)
     {
@@ -132,6 +133,11 @@ public sealed class XunitFilterTests : IDisposable
     [InlineData("-CLASS~Shop.Cart", "Shop.Cart")]
     [InlineData(":5~config.json~-class~Global", "Global")]
     [InlineData("-noLogo~-class~Global", "Global")]
+    [InlineData("-id~1", "Shop.Cart")]
+    [InlineData("-id~3~-ID~6~-id~none", "Other.Ledger Shop.Cart+Line")]
+    [InlineData("-id~1~-id~5~-class~Shop*", "Shop.Cart")]
+    [InlineData("-id~1~-filter~/*/*/*/Runs", "")]
+    [InlineData("-id~none", "")]
     [InlineData("", Every)]
     public async Task Each_filter_xunits_help_shows_chooses_what_its_runner_runs(string args, string chosen)
         => Assert.Equal(chosen.Split(' ', StringSplitOptions.RemoveEmptyEntries), (await ChooserAsync())(Entry(args))!.Order(StringComparer.Ordinal));
@@ -141,8 +147,8 @@ public sealed class XunitFilterTests : IDisposable
     /// wildcard, a missing value, a query that does not begin with <c>/</c>, has too many segments, mixes <c>|</c> and
     /// <c>&amp;</c>, negates every test, leaves a bracket open or joins what is not in parentheses - is not read here, and
     /// neither is a segment that holds a <c>[</c> after its start, which 4.0.2's parser reads as part of a name and its help
-    /// as a trait's after a method's name, a pattern beyond ASCII, a choice by ids, by a VSTest filter or in a file of
-    /// arguments, nor the testing platform's filter options: the entry lists itself by its own command, and fails where its
+    /// as a trait's after a method's name, a pattern beyond ASCII, a choice by tests xUnit serialized or by a VSTest filter, a file of
+    /// arguments that is not there or stands beside others, nor the testing platform's filter options: the entry lists itself by its own command, and fails where its
     /// runner refuses it.
     /// </summary>
     [Theory]
@@ -164,12 +170,41 @@ public sealed class XunitFilterTests : IDisposable
     [InlineData("-filter~/*/*/*/(Adds)|(Runs[Category=Fast])")]
     [InlineData("-class~Café")]
     [InlineData("-class~Caf&#xE9;")]
-    [InlineData("-id~1")]
+    [InlineData("-id")]
+    [InlineData("-run~1")]
     [InlineData("-filterVSTest~FullyQualifiedName=Shop.Cart.Adds")]
-    [InlineData("@@~args.txt")]
+    [InlineData("@@~gone.txt")]
+    [InlineData("-class~Shop.Cart~@@~gone.txt")]
     [InlineData("--filter-class~Shop.Cart")]
     public async Task A_filter_its_runner_refuses_or_not_read_here_is_not_read(string args)
         => Assert.Null((await ChooserAsync())(Entry(args)));
+
+    /// <summary>
+    /// An entry that gives its program a file of arguments is known by what the file holds, as its runner reads it - a line each, its blanks cut, an empty one passed over, from where the entry starts - and its filters are
+    /// read of it; so is one that gives its tests by their ids alone, which are SHA-256 digests: another program's <c>-id</c> is not taken for xUnit's.
+    /// </summary>
+    [Fact]
+    public async Task An_entrys_file_of_arguments_and_its_ids_are_read_as_its_runner_reads_them()
+    {
+        var strategy = new XunitShards();
+        var id = new string('a', 64);
+        var file = Entry("@@~sub/args.txt");
+
+        _temp.WriteFile("sub/args.txt", "  -noLogo\r\n\r\n-class \n Shop.Cart\n");
+
+        Assert.True(strategy.Matches(file));
+        Assert.Equal(["-noLogo"], ((IReadsItsFilter)strategy).Unfiltered(file)!.Arguments);
+        Assert.Equal(["Shop.Cart"], (await ChooserAsync())(file)!);
+        Assert.False(strategy.Matches(Entry("@@~gone.txt")));
+
+        _temp.WriteFile("sub/args.txt", "--port\n80\n");
+
+        Assert.False(strategy.Matches(file));
+        Assert.True(strategy.Matches(Entry($"-id~{id}")));
+        Assert.False(strategy.Matches(Entry("-id~7")));
+        Assert.False(strategy.Matches(Entry($"--name~{id}")));
+        Assert.Equal(["Shop.Cart"], (await ChooserAsync(Listed.Replace("\"ID\":\"1\"", $"\"ID\":\"{id}\"", StringComparison.Ordinal)))(Entry($"-id~{id}"))!);
+    }
 
     /// <summary>A program on an xUnit older than the least is asked no listing: it is refused, naming the least, so its entry is known to none.</summary>
     [Theory]
@@ -246,8 +281,8 @@ public sealed class XunitFilterTests : IDisposable
     {
         XunitCase[] tests =
         [
-            new("Tests", "Shop.Cart", "Adds", "Shop.Cart.Adds", []),
-            new("Tests", "Shop.Cart", "Removes", "Shop.Cart.Removes", []),
+            new("Tests", "Shop.Cart", "Adds", "Shop.Cart.Adds", [], "1"),
+            new("Tests", "Shop.Cart", "Removes", "Shop.Cart.Removes", [], "2"),
         ];
 
         LinearWork.Holds(

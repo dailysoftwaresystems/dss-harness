@@ -219,7 +219,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                     pump.Attach(events);
                 }
 
-                await pump.PostOwnAsync(new RunStarted(step.Attempt)).ConfigureAwait(false);
+                await pump.PostOwnAsync(new RunStarted(step.Attempt) { Tree = step.TreeMark }).ConfigureAwait(false);
 
                 (var worked, thrown) = await WorkAsync(step, directory, mask, pump, isolated, first, cancellationToken).ConfigureAwait(false);
 
@@ -680,7 +680,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
 
         try
         {
-            var resolved = Resolved(step, directory, mask, messages) with { Raised = ended => did = ended };
+            var resolved = Resolved(step, directory, mask, messages) with { Raised = ended => did = ended, Fill = watching.FillFor(step, client) };
             await WroteUserMdAsync(step, resolved, AgentPromptParts.NewConversation(client.Capabilities.GoesOnWith, resolved), cancellationToken).ConfigureAwait(false);
             var result = await InLaneAsync(client, resolved, watching, pump, start).ConfigureAwait(false);
 
@@ -863,7 +863,17 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                             LaterFor(step, order, at, refused, limits, now),
                             step.Conversation,
                             client.Capabilities.GoesOnWith == AgentConversationHandling.Handed,
-                            launchSession) with { Raised = ended => did = ended, KeyRefused = key => TellRefused(step, key, unrecorded) };
+                            launchSession) with { Raised = ended => did = ended, Fill = watching.FillFor(step, client), KeyRefused = key => TellRefused(step, key, unrecorded) };
+
+                        // A launch after another of the run begins with where that one's agent kept that the work stands: as a
+                        // part of its first message, or after the compaction's record, which is one whole.
+                        if (watching.StandingSoFar is { } kept)
+                        {
+                            var stood = mask.Redact(kept);
+                            resolved = resolved.Compaction is { Length: > 0 } record
+                                ? resolved with { Compaction = $"{record}{Environment.NewLine}{Environment.NewLine}{stood}" }
+                                : resolved with { StandingBefore = stood };
+                        }
 
                         var newConversation = AgentPromptParts.NewConversation(client.Capabilities.GoesOnWith, resolved);
 
@@ -1411,7 +1421,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
             var launch = start.Compaction.Launching(given, events);
 
             // The one place a launch begins: the client is handed the run.
-            events.Handed();
+            events.Handed(given);
             var ended = await client.RunAsync(given, launch, pump.Stopping).ConfigureAwait(false);
 
             await launch.EndedAsync(ended).ConfigureAwait(false);
@@ -1637,8 +1647,69 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
             _handed = false;
         }
 
+        /// <summary>The run the client of the entry the walk stands on was handed; null before it was handed one.</summary>
+        private AgentRun? _run;
+
+        /// <summary>How full the conversation of the run is.</summary>
+        private readonly AgentContextFill _fill = new();
+
+        /// <summary>
+        /// What a launch of the step's on <paramref name="client"/> is measured by, where its agent is asked for a handoff before
+        /// its conversation is full; null where it never is. One for the whole run, so a conversation another launch goes on
+        /// with keeps its measure.
+        /// </summary>
+        /// <param name="step">The step.</param>
+        /// <param name="client">The launch's client.</param>
+        public AgentContextFill? FillFor(AgentStepRequest step, IAgentClient client)
+        {
+            _fill.KeptBack = client.Capabilities.ContextKeptBack;
+            return step.HandsOffFull ? _fill : null;
+        }
+
+        /// <summary>Numbers the iterations of the run's launches, on from one to the next.</summary>
+        private readonly AgentAttemptReader _reader = new(AgentAttemptReading.None, anew: false);
+
+        /// <summary>The messages of the run's launches that kept where the work stands, and the answers to those calls: all <see cref="StandingSoFar"/> is read of.</summary>
+        private readonly List<AgentAttemptItem> _keeping = [];
+        private readonly Dictionary<string, ToolCallFinished?> _kept = new(StringComparer.Ordinal);
+
+        /// <summary>Where the work stands, as the agents of the run's launches so far kept it last; null where none did.</summary>
+        public string? StandingSoFar
+            => AgentStanding.BeforeALaunch(new AgentAttemptItems(
+                string.Empty,
+                _keeping,
+                _kept.Values.OfType<ToolCallFinished>().ToDictionary(answer => answer.Id, StringComparer.Ordinal)));
+
+        /// <summary>Keeps what the event says of where the work stands.</summary>
+        /// <param name="event">The run's next event.</param>
+        private void Stands(AgentEvent @event)
+        {
+            var read = _reader.Read(@event);
+
+            if (read.Item is { Agent: { } said } item && said.Calls.Where(AgentStanding.Keeps).ToList() is [_, ..] calls)
+            {
+                _keeping.Add(item);
+                calls.ForEach(call => _kept[call.Id] = null);
+            }
+            else if (read.Answer is { } answer && _kept.ContainsKey(answer.Id))
+            {
+                _kept[answer.Id] = answer;
+            }
+        }
+
         /// <summary>The client is handed the run: a launch begins.</summary>
-        public void Handed() => _handed = true;
+        /// <param name="run">The run.</param>
+        public void Handed(AgentRun run)
+        {
+            _handed = true;
+            _run = run;
+        }
+
+        /// <summary>What the context of the model that serves now holds, as the configuration says: the entry the client said it moved to last, else the one it was handed; null where neither says.</summary>
+        private long? ContextNow()
+            => (_last is { } moved
+                ? _run?.Fallback.FirstOrDefault(entry => (entry.Model, entry.Provider, entry.Client) == (moved.Model, moved.Provider, moved.Client))?.Entries
+                : _run?.Entries)?.Model.ContextTokens;
 
         /// <summary>
         /// The entry the step last stood on: the last the client said it moved to, but one its provider does not serve, else
@@ -1710,7 +1781,13 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                 _passed.Add((passed.Model, passed.Provider, passed.Client, passed.Key ?? string.Empty));
             }
 
+            Stands(@event);
             await _pump.EmitAsync(@event).ConfigureAwait(false);
+
+            if (_fill.Read(@event, ContextNow()) is { } fill)
+            {
+                await _pump.EmitAsync(fill).ConfigureAwait(false);
+            }
         }
     }
 
@@ -1838,6 +1915,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
             Slices = step.Slices,
             KeptIssues = step.KeptIssues,
             Notes = step.Notes,
+            KeepsStanding = step.KeepsStanding,
             NotesBefore = step.NotesBefore,
             Calls = step.Calls,
             Codebase = step.Codebase,
@@ -1911,6 +1989,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
             Slices = step.Slices,
             KeptIssues = step.KeptIssues,
             Notes = step.Notes,
+            KeepsStanding = step.KeepsStanding,
             NotesBefore = step.NotesBefore,
             Calls = step.Calls,
             Codebase = step.Codebase,

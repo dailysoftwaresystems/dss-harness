@@ -69,7 +69,7 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
-            "What a changed CMakeLists.txt, .cmake file, preset file or .in template changes, or any other file CMake says it configured the leg's build from, is never read of its text. On a leg of ctest's that ninja builds, the tree as it was before "
+            "What a changed CMakeLists.txt, .cmake file, preset file or .in template changes, or any other file CMake says it configured the leg's build from, is never read of its text. On a leg of ctest's that ninja or make builds, the tree as it was before "
             + "the change is configured beside the leg's build, in its own build directory, and not built, and the two are held against each other: a test that is new, or whose command or properties are "
             + "others, runs; so does each whose program is compiled or linked otherwise, or made of what is. A source that a static library gains, or compiles otherwise, counts for a program that "
             + "refers to a name it defines, as every program does to its main, and for each that links the library where it is linked whole, where the objects' symbols or a library the link names cannot be read, or where a source went; one of a shared library "
@@ -78,7 +78,7 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
-            "A changed file that a custom command of CMake's takes in, a schema or a grammar, runs on a leg that ninja builds the tests of what the command makes of it, as the leg's build says it: by its DEPENDS, "
+            "A changed file that a custom command of CMake's takes in, a schema or a grammar, runs on a leg that ninja or make builds the tests of what the command makes of it, as the leg's build says it: by its DEPENDS, "
             + "by its name in the command, or by what its DEPFILE said it read. So does a change a program of the project's own runs, where a command runs that program to make files. Said by name, choosing none: one whose command names no file it makes, and one in a directory a command names, where nothing says what it reads there.");
         builder.AppendLine();
         AppendWrapped(

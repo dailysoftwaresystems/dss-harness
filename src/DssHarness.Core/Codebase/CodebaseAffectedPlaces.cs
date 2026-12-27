@@ -278,6 +278,12 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>What includes each file asked of within a declaration (<see cref="TakenIn"/>).</summary>
     private readonly Dictionary<string, (IReadOnlyList<(GraphStep Step, bool IsMember)> Within, bool Elsewhere, bool IsList)> _takenIn = new(StringComparer.Ordinal);
 
+    /// <summary>Whether each file asked of links every making of a value (<see cref="SaysEachMaking"/>).</summary>
+    private readonly Dictionary<string, bool> _saysMakings = new(StringComparer.Ordinal);
+
+    /// <summary>The files with tests no compiler reads, by the language asked of (<see cref="Unread"/>).</summary>
+    private readonly Dictionary<string, IReadOnlyList<string>> _unreadTests = new(StringComparer.Ordinal);
+
     /// <summary>What each include of a file asked of stands within (<see cref="HoldersIn"/>).</summary>
     private readonly Dictionary<string, (Dictionary<int, ExtractNode> Held, HashSet<int> Unheld)> _holders = new(StringComparer.Ordinal);
 
@@ -1011,7 +1017,15 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
             yield return step;
         }
 
-        if (node.WithProject)
+        if (node.WithProject && queries.ExtractOf(path)?.Programs is { } programs && programs.Around.Contains(id, StringComparer.Ordinal))
+        {
+            // Around the tests of the programs its file is built into, and of each file no build tells the programs of.
+            foreach (var held in programs.Files.Concat(Unread(queries.Files.GetValueOrDefault(path)?.Language)).Where(_index.HasTests).Distinct(StringComparer.Ordinal))
+            {
+                yield return Step(Key(Runs, CodeGraphIds.FileId(held)), RunsIt);
+            }
+        }
+        else if (node.WithProject)
         {
             foreach (var project in ProjectsOf(path))
             {
@@ -1071,6 +1085,23 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         }
     }
 
+    /// <summary>The files with tests of <paramref name="language"/>, and of each that shares its names, that no compiler reads: told once a language, in one look at each file.</summary>
+    private IReadOnlyList<string> Unread(string? language)
+    {
+        if (language is null)
+        {
+            return [];
+        }
+
+        if (!_unreadTests.TryGetValue(language, out var known))
+        {
+            var naming = CodeGraphExtractors.OfThisBuild.Naming(language);
+            _unreadTests[language] = known = [.. Work.Each(queries.Files).Where(file => file.Value.Language is { } its && naming.Contains(its) && _index.HasTests(file.Key) && queries.ExtractOf(file.Key) is not { Bound: true, Unbound: null }).Select(file => file.Key)];
+        }
+
+        return known;
+    }
+
     /// <summary>
     /// What <paramref name="node"/>, a member of <paramref name="type"/>, leads to by what runs it: each type that runs the
     /// test it is; and, where its own marks say nothing of it, by those of what it overrides - what is a test there, or run
@@ -1112,12 +1143,34 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <c>new</c> of it says which (<see cref="CodebaseAffectedIndex.SaysConstructor"/>), and a type built on it whose file a
     /// compiler binds, or that only generated code declares, each of whose constructors is bound to the one it chains to. A
     /// type argument or a <c>typeof</c> given to what makes one - a container's registration -, a framework that makes it to run its tests and code no
-    /// compiler binds say none, so each may run any.
+    /// compiler binds say none, so each may run any; but a type named in a language whose resolver links every making of a value,
+    /// whatever asks for it, runs none (<see cref="SaysEachMaking"/>).
     /// </summary>
     private IEnumerable<GraphStep> OfConstructed(string id)
-        => Makers(id, step => step.Kind == CodeEdgeKinds.Instantiates && _index.SaysConstructor(step.To, id))
+        => Makers(id, step => step.Kind == CodeEdgeKinds.Instantiates ? _index.SaysConstructor(step.To, id) : SaysEachMaking(step.To))
             .Concat(BuiltOn(id, Constructed, built => CodeGraphGeneratedMember.Is(built) || _index.IsBound(built)))
             .Concat(OfRunning(id));
+
+    /// <summary>
+    /// Whether the code of <paramref name="id"/>, wherever it stands, is linked to the constructor of each value it makes (<see cref="ICodeGraphExtractor.SaysEachMaking"/>): never that of a file no compiler
+    /// read, or that one build's did not, nor what gives a framework's tests their types, which the framework makes.
+    /// </summary>
+    private bool SaysEachMaking(string id)
+        => queries.PartsOf(id) is { Count: > 0 } parts && parts.All(part =>
+        {
+            if (part.Node.SubKind == CodeSubKinds.Fixture)
+            {
+                return false;
+            }
+
+            if (!_saysMakings.TryGetValue(part.Path, out var says))
+            {
+                _saysMakings[part.Path] = says = queries.Files.GetValueOrDefault(part.Path)?.Language is { } language && CodeGraphExtractors.OfThisBuild.Find(language) is { SaysEachMaking: true }
+                    && queries.ExtractOf(part.Path) is { Bound: true } extract && !Work.Each(extract.Dynamic).Any(mark => mark.Kind is CodeGraphResolverMarks.Unbound or CodeGraphResolverMarks.PartlyBound);
+            }
+
+            return says;
+        });
 
     /// <summary>What makes a value of the type <paramref name="id"/>, or of one built on it (<see cref="Making"/>): the code that does, each type built on it as that is made, and what runs its tests.</summary>
     private IEnumerable<GraphStep> OfMaking(string id) => Makers(id, _ => false).Concat(BuiltOn(id, Making, _ => false)).Concat(OfRunning(id));

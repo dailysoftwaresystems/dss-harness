@@ -166,7 +166,7 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             "init seeds the arguments the shipped runners take for these files - ctest --output-junit, dotnet test --logger "
-                + "trx with --results-directory, dart test --file-reporter - each writing into {resultsDir}, and names the "
+                + "trx with --results-directory, dart test --file-reporter, or flutter test for a package whose pubspec.yaml takes the Flutter SDK - each writing into {resultsDir}, and names the "
                 + "files under results to match; where the global.json dotnet reads - the nearest at the root or above it, which init names - puts dotnet test on Microsoft.Testing.Platform "
                 + "(test.runner), which refuses VSTest's --logger before a test runs, dotnet test is seeded "
                 + "--results-directory alone and no file, for a report there is each test framework's own option and every "
@@ -178,11 +178,11 @@ public sealed partial class HelpTests
 
     /// <summary>
     /// The config and shards topics, the README and the architecture each say that a dotnet test on Microsoft.Testing.Platform
-    /// whose applications write xUnit v3's own report runs them one at a time, and why - in a run as in each shard - and
-    /// that another value of the option is refused: the rule is DotnetTest's, and each says the option it owns.
+    /// whose applications write xUnit v3's own report keeps each - in a folder of its own on the .NET SDK 11, one at a time on
+    /// SDK 10 - and why, in a run as in each shard, and that another value of the option is refused: the rule is DotnetTest's, and each says the option it owns.
     /// </summary>
     [Fact]
-    public void EveryDocument_SaysThePlatformsApplicationsRunOneAtATime_WhereXunitWritesItsReport()
+    public void EveryDocument_SaysHowThePlatformsApplicationsKeepEachReport_WhereXunitWritesItsReport()
     {
         var option = DotnetTest.ParallelApplicationsOption;
 
@@ -197,15 +197,18 @@ public sealed partial class HelpTests
                 + $"an application's configuration file, the one {TestingPlatformConfiguration.Option} names or else the one beside each "
                 + "application the leg's build made - which "
                 + "xUnit v3 names by the user, the machine and the microsecond each application started in - never by the "
-                + "application - in the one results directory they all write to, dotnet test there is started to run them one "
-                + $"at a time - {option} 1, last of its own arguments, before the -- or the response file that ends them, in a run "
-                + "as in each of its shards - so two never write one file and lose a report; another value of that option, or none, "
-                + "is refused, naming it.",
+                + "application - in the one results directory they all write to, dotnet test there keeps each report, in a run as in "
+                + "each of its shards: on the .NET SDK 11 and later, by the version dotnet names, it gives each application a folder "
+                + "of its own (--results-directory-layout per-module) and runs as many beside each other as the leg, or the shard, has "
+                + "cores, and a report the leg's results name by its file's name, or by a pattern of such names, is read in each folder; on SDK 10, which has no such "
+                + $"folders, it runs them one at a time ({option} 1), so an SDK 11 is what makes them run beside each other. Each is given "
+                + "last of its own arguments, before the -- or the response file that ends them. Another number than 1 the args give for "
+                + "that option, or none, is refused, naming it.",
             Prose.Words(HelpText.Of("config").StandardOutput),
             StringComparison.Ordinal);
         Assert.Contains(
-            "xUnit v3 names its report by the microsecond an application started in, so dotnet test is given "
-                + $"{option} 1 and runs them one at a time, and another value of that option is refused ('help config').",
+            "xUnit v3 names its report by the microsecond an application started in: the .NET SDK 11 gives each "
+                + "a folder of its own and runs them beside each other on the shard's cores, and SDK 10 runs them one at a time ('help config').",
             Prose.Words(HelpText.Of("shards").StandardOutput),
             StringComparison.Ordinal);
         Assert.Contains(
@@ -217,17 +220,20 @@ public sealed partial class HelpTests
                 + "configuration file (the one "
                 + $"`{TestingPlatformConfiguration.Option}` names, or else its `<application>.testconfig.json`) - which xUnit v3 names "
                 + "by the user, the machine and the microsecond each application started in, in the one results directory they all "
-                + $"write to, `dotnet test` is started to run them one at a time - `{option} 1`, in a run as in each of its shards - so "
-                + "two never write one file and lose a report; another value of that option is refused.",
+                + "write to, `dotnet test` keeps each report, in a run as in each of its shards: on the .NET SDK 11 and later, by the version "
+                + "`dotnet` names, it gives each application a folder of its own (`--results-directory-layout per-module`) and runs as many "
+                + "beside each other as the leg, or the shard, has cores, and a report the leg's results name by its file's name, or by a pattern of such "
+                + $"names, is read in each folder; on SDK 10, which has no such folders, it runs them one at a time (`{option} 1`), so an SDK 11 is what makes them "
+                + "run beside each other. Another number than 1 the args give for that option is refused.",
             Prose.Document("README.md"),
             StringComparison.Ordinal);
         Assert.Contains(
-            $"is started to run them one at a time, `{option} 1` last of its own arguments, in a run as in each shard - before the "
+            $"they run one at a time, `{option} 1`. Either is given last of its own arguments - before the "
                 + "`--` that ends them, or the response file whose lines hold it, as `dotnet` reads them "
                 + $"(`{nameof(DotnetTest)}.{nameof(DotnetTest.Added)}`, the one placement of all the harness adds to `dotnet test`'s own "
                 + "- a listing's `--list-tests`, a shard's results directory, VSTest's filter and logger); another "
                 + "value of that option, or none, is refused naming it, before the build where the leg's args ask for the report "
-                + $"and after the listing where a shard's does (`{nameof(DotnetTest)}.{nameof(DotnetTest.OneApplicationAtATime)}`, "
+                + $"and after the listing where a shard's does (`{nameof(DotnetTest)}.{nameof(DotnetTest.KeepingEachReport)}`, "
                 + $"the one owner, which `{nameof(TestService)}` asks of every command of a leg's tests and "
                 + $"`{nameof(ShardedTests)}` of each shard's, and of the whole command they are held to, whatever strategy gave it - "
                 + "a shard form's among them).",
@@ -909,7 +915,7 @@ public sealed partial class HelpTests
                 + "file or a variable asks, which MSBuild does not read, leaves the tests unwitnessed, unless MSBuild refused that "
                 + "project - and it is said on the leg's line where they are not. "
                 + "What the args give before the build - one of those properties after -p:, or a variable after -e - is read with them, "
-                + "and has the applications run one at a time first.",
+                + "and has each report kept first.",
             Prose.Words(HelpText.Of("config").StandardOutput),
             StringComparison.Ordinal);
         Assert.Contains(

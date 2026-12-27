@@ -6,7 +6,7 @@ using DssHarness.Core.Results;
 namespace DssHarness.Core.Build;
 
 /// <summary>
-/// The steps of a ninja build of CMake's that run commands of the project's own, by what each takes in: its inputs, the places its command names, and what it said it read as it ran. A place of the
+/// The steps of a build of CMake's that ninja or make makes that run commands of the project's own, by what each takes in: its inputs, the places its command names, and what it said it read as it ran. A place of the
 /// tree is told by how it is spelt and by where its links lead, as the tree tells its files.
 /// </summary>
 internal sealed class OwnSteps

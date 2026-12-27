@@ -957,6 +957,9 @@ public sealed class CleanServiceTests
             Asked.Add((host, measureOnly));
             return Task.FromResult(answer(host));
         }
+
+        public Task<HostCopyRemoval> RemoveUnderAsync(HarnessContext context, string directory, RemovalRecords records, CancellationToken cancellationToken = default)
+            => Task.FromResult(HostCopyRemoval.None);
     }
 
     /// <summary>
@@ -3318,7 +3321,7 @@ public sealed class CleanServiceTests
                 Host = host,
                 Os = harness.Platform.PlatformKey,
                 Processor = harness.Platform.Processor,
-            }), new KnownTrees(), harness.Platform, harness.Output),
+            }), new KnownTrees(), harness.Platform, harness.Output, harness.FileSystem),
             runLock ?? new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord),
             transports,
             new RemoteLegRunner(hosts ?? new ScriptedHostCommands((_, command) => throw HostResults.Unexpected(command)), harness.Output, clock: clock),

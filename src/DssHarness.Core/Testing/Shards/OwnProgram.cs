@@ -18,14 +18,15 @@ internal static class OwnProgram
     /// </summary>
     /// <param name="tests">The leg's tests.</param>
     /// <param name="strategy">The strategy, which says whether an argument gives an option only its framework's programs take.</param>
-    public static bool Takes(SplitTests tests, IOwnOptions strategy)
+    /// <param name="words">What the program reads in place of its args, where they name a file that holds them; null where they do not, or it cannot be read.</param>
+    public static bool Takes(SplitTests tests, IOwnOptions strategy, Func<IReadOnlyList<string>?>? words = null)
     {
         ArgumentNullException.ThrowIfNull(tests);
         ArgumentNullException.ThrowIfNull(strategy);
 
         return !Ctest.Is(tests.Invocation.Runner)
             && !tests.Invocation.RunsTestsOf(DotnetAdapter.ProgramName)
-            && Given(tests, strategy.IsOwn)
+            && (strategy.IsOwn(tests.Invocation.FilterArg ?? string.Empty) || strategy.AreOwn(words is null ? tests.Command.Arguments : words() ?? []))
             && !TestShardStrategies.All.Any(other => other is not (IOwnOptions or ConfiguredShardStrategy) && other.Matches(tests));
     }
 
@@ -50,6 +51,10 @@ internal interface IOwnOptions
     /// <summary>Whether <paramref name="argument"/> gives an option only the framework's programs take.</summary>
     /// <param name="argument">An argument of the command, or its filter option.</param>
     bool IsOwn(string argument);
+
+    /// <summary>Whether <paramref name="arguments"/>, all its command gives it, hold what only the framework's programs take: such an option, or one another's may take too with a value only its own do.</summary>
+    /// <param name="arguments">The arguments.</param>
+    bool AreOwn(IReadOnlyList<string> arguments) => arguments.Any(IsOwn);
 }
 
 /// <summary>

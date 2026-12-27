@@ -70,6 +70,17 @@ public sealed class CodeGraphBind
         }
     }
 
+    /// <summary>Tells the bind under way, where <paramref name="why"/> says one, why what <paramref name="language"/> was bound from could not be kept: the answers stand, and the next sync has nothing to go on from.</summary>
+    /// <param name="language">The language.</param>
+    /// <param name="why">Why; null where it was kept.</param>
+    internal static void Unkept(string language, string? why)
+    {
+        if (why is not null)
+        {
+            Current?.Say($"what {language} was bound from could not be kept, so the next sync binds all of it again: {OnOneLine(why)}");
+        }
+    }
+
     /// <summary>The first line of <paramref name="why"/> that says anything, as one line and without its end: what a program or a project's own error wrote is told over as many as that is.</summary>
     internal static string OnOneLine(string why)
         => ReportText.Printable(LineSplitter.LinesOf(why).Select(line => line.Trim()).FirstOrDefault(line => line.Length > 0) ?? "it said nothing").TrimEnd('.');

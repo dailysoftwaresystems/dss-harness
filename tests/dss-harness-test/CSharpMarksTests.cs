@@ -1273,7 +1273,7 @@ public sealed class CSharpMarksTests
 
         Assert.Equal(
             [
-                ("local-functions", ""), ("dynamic-calls", "dynamic-call"), ("reflection", "reflection"), ("generated-sources", CodeGraphLimit.Generator),
+                ("local-functions", ""), ("dynamic-calls", "dynamic-call"), ("reflection", "reflection"), ("generated-sources", CodeGraphLimit.Generator), ("build-steps", ""),
                 ("same-named-types", ""), ("computed-paths", ""), ("other-listings", ""), ("test-attributes", CSharpExtractor.UntoldRelease), ("shared-collections", ""), ("conventions", ""), ("deep-nesting", "too-deep"),
                 ("preprocessor-branches", "preprocessor-branch"), ("unbound-files", CodeGraphResolverMarks.Unbound), ("partly-bound-files", CodeGraphResolverMarks.PartlyBound), ("compile-errors", CodeGraphResolverMarks.InError),
                 ("unplaced-declarations", CodeGraphResolverMarks.Unplaced), ("huge-files", "huge-file"),

@@ -238,7 +238,7 @@ internal static class RealIsolation
                 Arguments = arguments,
                 WorkingDirectory = directory,
                 Environment = environment,
-                Timeout = TimeSpan.FromSeconds(60),
+                Timeout = TestBound.Hang.Span,
                 Contained = true,
             },
             Token);

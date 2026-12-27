@@ -41,8 +41,8 @@ public sealed partial class HelpTests
             "each under the capability that gives it: view_file (read); find_files (read); search_files (read); read_result (read); git_history (read); harness_read (read); create_file (write, alone "
                 + "in its turn); replace_in_file (write, alone in its turn); insert_in_file (write, alone in its turn); create_directory (write, "
                 + "alone in its turn); delete_file (write, alone in its turn); delete_directory (write, alone in its turn); move_path (write, "
-                + "alone in its turn); web_fetch (web); web_download (web); web_search (web); graph (read); measure (run, alone in its turn); "
-                + "list_tests (run, alone in its turn); build_leg (run, alone in its turn); run_runner (run, alone in its turn); run_program (run, alone in its turn); run_programs (run, alone in its turn); search_issues (read); list_slices (read); note_slice (write); file_issue (write); amend_issue (write); close_issue (write); the run's graph and search_issues wherever the run gives them,",
+                + "alone in its turn); web_fetch (web); web_download (web); web_search (web); graph (read); request_test_tree (read, alone in its turn); measure (run, alone in its turn); "
+                + "list_tests (run, alone in its turn); build_leg (run, alone in its turn); run_runner (run, alone in its turn); run_program (run, alone in its turn); run_programs (run, alone in its turn); search_issues (read); list_slices (read); note_slice (write); file_issue (write); amend_issue (write); close_issue (write); keep_standing (read); the run's graph, request_test_tree, search_issues and keep_standing wherever the run gives them,",
             prose,
             StringComparison.Ordinal);
 
@@ -52,7 +52,7 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains("built for the API clients to give their agents in place of a client's own - the claude-api and glm clients below - and serving the claude-code client every one of them through the engine's tool server, each under the capability that gives it:", prose, StringComparison.Ordinal);
-        Assert.Contains("; the run's graph and search_issues wherever the run gives them, whatever the step's capabilities. Every step is given read_result, whatever its capabilities and whether it is given any other tool: it reads the step's own conversation's records alone - its calls' answers, the messages a compaction gave, the continuation record and a file the engine handed the conversation - each by its id, a page at a time. The run's reporter is given view_file, find_files, search_files, read_result, those that read inside its one root, and no other.", prose, StringComparison.Ordinal);
+        Assert.Contains("; the run's graph, request_test_tree, search_issues and keep_standing wherever the run gives them, whatever the step's capabilities. Every step is given read_result, whatever its capabilities and whether it is given any other tool: it reads the step's own conversation's records alone - its calls' answers, the messages a compaction gave, the continuation record and a file the engine handed the conversation - each by its id, a page at a time. The run's reporter is given view_file, find_files, search_files, read_result, those that read inside its one root, and no other.", prose, StringComparison.Ordinal);
         Assert.Contains("A replace or an insert needs its file viewed first, by its content: one that changed since is refused, nothing written, and an edit keeps the file's encoding (UTF-8 with or without its mark, UTF-16 by its mark), its line endings and whether it ends with a newline.", prose, StringComparison.Ordinal);
         Assert.Contains(
             "a write inside a writable one and through no link below it (a file is read through the file as it was opened, where the open file stands decided again before a byte "

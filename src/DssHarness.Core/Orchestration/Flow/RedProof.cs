@@ -103,7 +103,16 @@ public sealed record FlowProofRuns(
     string With,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Again,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Without,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? WithoutAgain);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? WithoutAgain)
+{
+    /// <summary>
+    /// Run in the copy of the tree with every change still in it, built there, before any change is taken out of it: only a
+    /// test red there as it was in the tree is told anything by the copy, which holds no file git ignores. Null where it was
+    /// not run.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.Never)]
+    public string? InCopy { get; init; }
+}
 
 /// <summary>Another work item a red test was tried without, as a candidate for the one that broke it (<see cref="RedProof.OwnerOf"/>).</summary>
 /// <param name="Item">The item, as the run's record keeps it: the instance that first carried it.</param>
@@ -298,12 +307,12 @@ public sealed record FlowProofLeg(string Leg, IReadOnlyList<FlowProofTest> Tests
 }
 
 /// <summary>A view of the step's tree a proof wrote into its copy: without which work items' changes, and what of them could not be taken out.</summary>
-/// <param name="Without">The work item whose changes were taken out: the first, where several were (<see cref="Also"/>).</param>
+/// <param name="Without">The work item whose changes were taken out: the first, where several were (<see cref="Also"/>); null for the whole tree, every change still in it.</param>
 /// <param name="Copy">The copy that held it.</param>
 /// <param name="TakenOut">Each path a side of the items' changes was taken out of.</param>
 /// <param name="Untaken">Each path that may hold otherwise than the tree without the items' changes, with why.</param>
 /// <param name="Untold">What of the items' changes could not be told and names no path; null where everything was.</param>
-public sealed record FlowProofView(string Without, string Copy, IReadOnlyList<string> TakenOut, IReadOnlyList<RerunUntaken> Untaken, [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Untold)
+public sealed record FlowProofView([property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Without, string Copy, IReadOnlyList<string> TakenOut, IReadOnlyList<RerunUntaken> Untaken, [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Untold)
 {
     /// <summary>
     /// Each other work item whose changes it took out with <see cref="Without"/>'s, in order: of a view that keeps only the
@@ -418,7 +427,9 @@ public sealed record RedProofAsk(FlowRunPlace Place, HarnessContext Context, str
 /// <summary>
 /// The one owner of who broke a red test: for each red leg of a test step of a work item, each test its run reported red
 /// - or the leg itself, where its run named none - run again by the engine, with no model: once more in the step's own
-/// tree, on the build its run made; then twice in a copy of that tree with the item's own changes taken out
+/// tree, on the build its run made; then once in a copy of that tree with every change still in it, all the tests a copy is
+/// to tell of together, for the copy holds no file git ignores: a test not red there as it was in its tree is told nothing by
+/// the copy, and nobody is named for it; then twice in that copy with the item's own changes taken out
 /// (<see cref="RerunTree"/>), built there, then on that build. Each red test gets one verdict by <see cref="VerdictOf"/>,
 /// and an owner only where it is proved: the item, where it passed twice without its changes and all that was taken out
 /// - something, never nothing - is known to be its own; another work item, where the test is red without the item's
@@ -630,6 +641,18 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         };
     }
 
+    /// <summary>What a run that told nothing of a test ended on, closing what is said of it; nothing where it told, or did not say.</summary>
+    private static string AndWhy(string? stopped) => stopped is null ? string.Empty : $" - {stopped}";
+
+    /// <summary>
+    /// Why a run told nothing of the tests of a leg whose line is <paramref name="line"/>: what the line says, or that it has
+    /// none; null where it is one a run of its tests ends in.
+    /// </summary>
+    private static string? Ended(LedgerLine? line)
+        => line is null ? "it has no line of it"
+            : line.Verdict is LegVerdict.Passed or LegVerdict.Failed ? null
+            : $"{Verdicts.Display(line.Verdict)}{(line.Detail.Length > 0 ? $": {line.Detail.TrimEnd('.')}" : string.Empty)}";
+
     /// <summary>The changes of <paramref name="items"/>, as a possessive: each item's name with its 's, joined by "and".</summary>
     private static string Joined(IEnumerable<FlowProofCandidate> items) => ReportText.Listed(items.Select(candidate => $"{candidate.Name}'s"), "and");
 
@@ -797,7 +820,19 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
                 test.Again = FlowProofOutcomes.NotRun;
             }
 
-            await RunAsync(ask.Tree, [.. _legs.Where(leg => !leg.Build)], build: false, skipBuild: true, "run again in the step's own tree, on the build its run made", (test, came) => test.Again = came, cancellationToken).ConfigureAwait(false);
+            await RunAsync(
+                    ask.Tree,
+                    [.. _legs.Where(leg => !leg.Build)],
+                    build: false,
+                    skipBuild: true,
+                    "run again in the step's own tree, on the build its run made",
+                    (test, came) =>
+                    {
+                        (test.Again, test.Stopped) = (came, test.StoppedBy);
+                        test.FailedInTree.UnionWith(test.FailedNow);
+                    },
+                    cancellationToken)
+                .ConfigureAwait(false);
 
             var still = StillRed();
 
@@ -818,20 +853,23 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
                 var untold = unknown;
                 RerunView? view = null;
 
-                if (untold is null)
+                // Where the tree without the item's changes cannot be made, no copy tells anything of them, trusted or not.
+                IReadOnlyList<TestState> trusted = untold is null && Tellable(inTree!) ? await TrustedAsync(still, cancellationToken).ConfigureAwait(false) : still;
+
+                if (untold is null && trusted.Count > 0)
                 {
                     (view, untold) = await ViewAsync([inTree!], "its", cancellationToken).ConfigureAwait(false);
                     untold ??= NothingTaken(view!, "the item's own");
                 }
 
-                if (untold is null)
+                if (untold is null && trusted.Count > 0)
                 {
                     await WithoutAsync(
                             view!.Copy,
-                            still,
-                            (test, came) => test.Without = came,
-                            (test, came) => test.WithoutAgain = came,
-                            test => test.Untold = OtherBuildError(test, "the item's own"),
+                            trusted,
+                            (test, came) => (test.Without, test.Stopped) = (came, test.StoppedBy),
+                            (test, came) => (test.WithoutAgain, test.Stopped) = (came, test.Stopped ?? test.StoppedBy),
+                            test => test.Untold = OtherBuildError(test, "without the item's own changes"),
                             $"without {_itemSaid}'s own changes",
                             cancellationToken)
                         .ConfigureAwait(false);
@@ -938,9 +976,22 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
                 }
             }
 
+            if (_item is null && (folded?.Items ?? []).Where(Tellable).SelectMany(theirs => selected[theirs.Item]).Distinct().ToList() is [_, ..] asked)
+            {
+                // At a step of no item no copy was asked yet; at an item's, each of these was red there with every change in it.
+                foreach (var test in asked.Except(await TrustedAsync(asked, cancellationToken).ConfigureAwait(false)))
+                {
+                    test.OwnerWhy = test.Untold;
+                }
+            }
+
             foreach (var theirs in folded?.Items ?? [])
             {
-                if (await TryAsync(theirs, [.. selected[theirs.Item]], NameOf(theirs.Item), cancellationToken).ConfigureAwait(false))
+                var tests = selected[theirs.Item].Where(test => test.OwnerWhy is null).ToList();
+
+                // One none of whose tests a copy can tell of is not tried, and may be held by the tree all the same: it is taken
+                // out with every other where the changes of the items another test needs are weighed alone.
+                if (tests.Count == 0 || await TryAsync(theirs, tests, NameOf(theirs.Item), cancellationToken).ConfigureAwait(false))
                 {
                     reds.Add(theirs);
                 }
@@ -1088,15 +1139,16 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
                 var first = new Dictionary<TestState, string>();
                 var second = new Dictionary<TestState, string>();
                 var otherwise = new Dictionary<TestState, string>();
+                var stopped = new Dictionary<TestState, string?>();
 
                 if (untold is null)
                 {
                     await WithoutAsync(
                             view!.Copy,
                             tests,
-                            (test, came) => first[test] = came,
-                            (test, came) => second[test] = came,
-                            test => otherwise[test] = OtherBuildError(test, "every other work item's"),
+                            (test, came) => (first[test], stopped[test]) = (came, test.StoppedBy),
+                            (test, came) => (second[test], stopped[test]) = (came, stopped.GetValueOrDefault(test) ?? test.StoppedBy),
+                            test => otherwise[test] = OtherBuildError(test, "without every other work item's changes"),
                             $"with {said} changes alone, every other work item's taken out",
                             cancellationToken)
                         .ConfigureAwait(false);
@@ -1104,7 +1156,9 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
 
                 foreach (var test in tests)
                 {
-                    test.Alone = new FlowProofAlone(items, first.GetValueOrDefault(test), second.GetValueOrDefault(test), untold ?? otherwise.GetValueOrDefault(test));
+                    test.Alone = new FlowProofAlone(items, first.GetValueOrDefault(test), second.GetValueOrDefault(test), untold ?? otherwise.GetValueOrDefault(test) ?? (stopped.GetValueOrDefault(test) is { } why
+                        ? WithoutWhy("every other work item's", first.GetValueOrDefault(test), second.GetValueOrDefault(test)) + AndWhy(why)
+                        : null));
                 }
             }
 
@@ -1152,13 +1206,14 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
             var first = new Dictionary<TestState, string>();
             var second = new Dictionary<TestState, string>();
             var otherwise = new Dictionary<TestState, string>();
+            var stopped = new Dictionary<TestState, string?>();
 
             await WithoutAsync(
                     view!.Copy,
                     tests,
-                    (test, outcome) => first[test] = outcome,
-                    (test, outcome) => second[test] = outcome,
-                    test => otherwise[test] = OtherBuildError(test, $"{name}'s"),
+                    (test, outcome) => (first[test], stopped[test]) = (outcome, test.StoppedBy),
+                    (test, outcome) => (second[test], stopped[test]) = (outcome, stopped.GetValueOrDefault(test) ?? test.StoppedBy),
+                    test => otherwise[test] = OtherBuildError(test, $"without {name}'s changes"),
                     $"without {name}'s folded changes",
                     cancellationToken)
                 .ConfigureAwait(false);
@@ -1175,7 +1230,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
                         AgainOutcomes.Passed => (FlowProofCandidateVerdicts.Needed, built ? $"it built without {name}'s changes" : $"it passed without {name}'s changes, twice"),
                         AgainOutcomes.Red => (FlowProofCandidateVerdicts.NotNeeded, built ? $"its build failed without {name}'s changes too" : $"it was red without {name}'s changes too, twice"),
                         FlowProofVerdicts.Changing => (FlowProofVerdicts.Changing, $"without {name}'s changes it passed once and was red once"),
-                        _ => (FlowProofVerdicts.Untold, WithoutWhy($"{name}'s", without, again)),
+                        _ => (FlowProofVerdicts.Untold, WithoutWhy($"{name}'s", without, again) + AndWhy(stopped.GetValueOrDefault(test))),
                     };
 
                 test.AddCandidate(new FlowProofCandidate(item, name, verdict, said, known, without, again));
@@ -1192,6 +1247,40 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
                 test.AddCandidate(new FlowProofCandidate(item, name, verdict, why, known, null, null));
             }
         }
+
+        /// <summary>
+        /// Those of <paramref name="tests"/> the copy can tell of: each run once in the copy with every change still in it, all
+        /// together, built there, and red there as it was in the step's tree. Every other is told why no copy tells who broke it
+        /// (<see cref="TestState.Untold"/>): it was not so there (<see cref="Distrust"/>), or that copy could not be made, which is
+        /// said as what it is.
+        /// </summary>
+        private async Task<IReadOnlyList<TestState>> TrustedAsync(IReadOnlyList<TestState> tests, CancellationToken cancellationToken)
+        {
+            var (view, untold) = await ViewAsync([], string.Empty, cancellationToken).ConfigureAwait(false);
+
+            if (untold is not null)
+            {
+                foreach (var test in tests)
+                {
+                    test.Untold = untold;
+                }
+
+                return [];
+            }
+
+            const string Why = "in the copy with every change still in it, to tell whether the copy can be trusted";
+            var legs = tests.Select(test => test.Leg).Distinct().ToList();
+
+            void Told(TestState test, string came) => (test.InCopy, test.Untold) = (came, Distrust(test, came));
+
+            await RunAsync(view!.Copy, [.. legs.Where(leg => leg.Build)], build: true, skipBuild: false, $"{Why}: its build", Told, cancellationToken, tests).ConfigureAwait(false);
+            await RunAsync(view.Copy, [.. legs.Where(leg => !leg.Build)], build: false, skipBuild: false, $"{Why}, built there", Told, cancellationToken, tests).ConfigureAwait(false);
+
+            return [.. tests.Where(test => test.Untold is null)];
+        }
+
+        /// <summary>Whether a copy may tell of <paramref name="without"/>: something of it can be taken out, and no doubt of it leaves the view untold whatever it holds.</summary>
+        private static bool Tellable(ItemOwnChanges without) => without.Sides.Count > 0 && without.Doubts.Count == 0;
 
         /// <summary>
         /// Why a view tells nothing of the changes it took out, where it took none out: none of them is in this tree, so a
@@ -1217,13 +1306,14 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
 
         /// <summary>
         /// The copy brought to a view of the step's tree without the changes of each of <paramref name="without"/> at once -
-        /// <paramref name="whose"/>, as a possessive - and why it is not the tree without them where it is not: a path not
+        /// <paramref name="whose"/>, as a possessive - or whole, every change still in it, where none is given; and why it is not the tree without them where it is not: a path not
         /// taken out, something of them not told, a copy not made. A copy whose making a refusal of the run stopped - a place
         /// the walk could not see past among them - is raised, and ends the step (<see cref="KnownCauses.RefusalOfTheRun"/>).
         /// </summary>
         private async Task<(RerunView? View, string? Untold)> ViewAsync(IReadOnlyList<ItemOwnChanges> without, string whose, CancellationToken cancellationToken)
         {
             RerunView view;
+            var which = without.Count == 0 ? "with every change still in it" : $"without {whose} changes";
 
             try
             {
@@ -1241,10 +1331,10 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
                 // A copy git could not make tells nothing of the tree without them; one whose making a refusal of the run
                 // stopped - a place the walk could not see past among them (13) - is the harness unable to prove, never a
                 // verdict: it ends the step.
-                return (null, $"the copy without {whose} changes could not be made: {HarnessException.CauseOf(refused).TrimEnd('.')}");
+                return (null, $"the copy {which} could not be made: {HarnessException.CauseOf(refused).TrimEnd('.')}");
             }
 
-            _views.Add(new FlowProofView(without[0].Item, view.Copy, view.TakenOut, view.Untaken, view.Untold) { Also = [.. without.Skip(1).Select(theirs => theirs.Item)] });
+            _views.Add(new FlowProofView(without.Count == 0 ? null : without[0].Item, view.Copy, view.TakenOut, view.Untaken, view.Untold) { Also = [.. without.Skip(1).Select(theirs => theirs.Item)] });
             Keep(ended: false);
 
             if (view.Whole)
@@ -1255,11 +1345,11 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
             var why = string.Join(
                 "; ",
                 [
-                    .. view.Untaken.Select(untaken => $"'{untaken.Path}' could not be taken out: {untaken.Why}"),
+                    .. view.Untaken.Select(untaken => $"'{untaken.Path}' could not be {(without.Count == 0 ? "copied" : "taken out")}: {untaken.Why}"),
                     .. view.Untold is { } untold ? new[] { untold } : [],
                 ]);
 
-            return (view, $"the tree without {whose} changes could not be made: {why}");
+            return (view, $"the tree {which} could not be made: {why}");
         }
 
         /// <summary>
@@ -1323,16 +1413,23 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
             _runs.Add(new FlowProofRun(number, tree, why, [.. asks.Keys], build, skipBuild, kept));
 
             LegRunResult? result;
+            string? nothing = null;
 
             try
             {
                 result = await run(new RedRun(tree, asks, build, skipBuild, kept), cancellationToken).ConfigureAwait(false);
             }
-            catch (Exception raised) when ((KnownCauses.Answerable(raised) || raised is ProgramStartException) && Unanswered.Ending(raised) is not null)
+            catch (Exception raised) when ((KnownCauses.Answerable(raised) || raised is ProgramStartException)
+                && (Unanswered.Ending(raised) is not null
+                    || raised is HarnessException { ExitCode: HarnessExit.HostUnavailable }
+                    || (tree != ask.Tree && KnownCauses.RefusalOfTheRun(raised) is null)))
             {
-                // The machine did not answer what the run was asked with: none of it ran, and each test is told so.
+                // The machine did not answer what the run was asked with, the host its legs run on was lost, whichever tree they
+                // run in, or the copy could not be made where its legs run: nothing is known of any test there, and each is told so - never as red or
+                // passed. A refusal of the run ends the step, as one of the copy's making does (ViewAsync).
                 result = null;
-                _runs[^1] = _runs[^1] with { Why = $"{why}; nothing of it ran: {HarnessException.CauseOf(raised).TrimEnd('.')}" };
+                nothing = HarnessException.CauseOf(raised).TrimEnd('.');
+                _runs[^1] = _runs[^1] with { Why = $"{why}; nothing of it ran: {nothing}" };
             }
 
             cancellationToken.ThrowIfCancellationRequested();
@@ -1343,6 +1440,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
             foreach (var (leg, tests) in asked)
             {
                 var line = lines.GetValueOrDefault(leg.Leg);
+                var failed = FailuresOf(line);
                 var said = (line?.Again ?? []).GroupBy(again => again.Name, StringComparer.Ordinal).ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
 
                 foreach (var test in tests)
@@ -1350,8 +1448,14 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
                     var again = leg.Whole ? null : said.GetValueOrDefault(test.Name);
 
                     test.Unit ??= again?.Unit;
-                    test.BuildError = build ? line?.Digest?.First : null;
-                    told(test, CameOf(line, again, leg.Whole, leg.Build));
+
+                    var came = CameOf(line, again, leg.Whole, leg.Build);
+
+                    test.BuildError = build || came == FlowProofOutcomes.Unbuilt ? line?.Digest?.First : null;
+                    test.FailedNow = came == AgainOutcomes.Red ? failed.GetValueOrDefault(test.Name) ?? [] : [];
+
+                    test.StoppedBy = came == FlowProofOutcomes.Stopped ? nothing ?? Ended(line) : null;
+                    told(test, came);
                 }
             }
 
@@ -1383,12 +1487,101 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         => tree is not null && copy is not null && string.Equals(tree.Code, copy.Code, StringComparison.Ordinal) && string.Equals(tree.File, copy.File, StringComparison.Ordinal);
 
     /// <summary>
-    /// Why <paramref name="test"/> - a leg red at its build, whose build failed without <paramref name="whose"/> changes too
+    /// Why <paramref name="test"/> - a leg red at its build, whose build failed in the copy <paramref name="which"/> too
     /// - is not told by it: that build failed with another first error than the step's tree's, or either's is not known
     /// (<see cref="SameError"/>), so the copy's build may fail for a reason of its own; both errors are named.
     /// </summary>
-    private static string OtherBuildError(TestState test, string whose)
-        => $"its build failed without {whose} changes too, but {(test.BuildError is { } copy ? $"there its first error is {ErrorSaid(copy)}" : "no first error of that build is known")}, and {(test.Leg.FirstError is { } tree ? $"in the step's tree {ErrorSaid(tree)}" : "none of its build's in the step's tree is known")}: the copy's build may fail for a reason of its own";
+    private static string OtherBuildError(TestState test, string which)
+        => $"its build failed {which} too, but {(test.BuildError is { } copy ? $"there its first error is {ErrorSaid(copy)}" : "no first error of that build is known")}, and {(test.Leg.FirstError is { } tree ? $"in the step's tree {ErrorSaid(tree)}" : "none of its build's in the step's tree is known")}: the copy's build may fail for a reason of its own";
+
+    /// <summary>
+    /// Why the copy cannot tell who broke <paramref name="test"/>, which came out <paramref name="came"/> in it with every
+    /// change still in it; null where it can: the test was red there as in the step's tree - a build by the same first error
+    /// (<see cref="SameError"/>), a named test by a failure of the kind its tree's runs reported (<see cref="FailureKind"/>), or,
+    /// where a run of either says nothing of how it failed, red alone. One that did not build there, or whose run stopped, is said as that, for
+    /// neither is an outcome of the test; any other may need a file git ignores, of which the copy holds none, or does not fail
+    /// every time - and a test red twice in its own tree speaks for the first.
+    /// </summary>
+    private static string? Distrust(TestState test, string came)
+    {
+        const string Whole = "in a copy of this tree with every change still in it";
+
+        if (came == FlowProofOutcomes.Unbuilt)
+        {
+            return $"{Whole}, its leg did not build{(test.BuildError is { } error ? $", its first error {ErrorSaid(error)}" : string.Empty)}, so no copy tells who broke it";
+        }
+
+        if (came == FlowProofOutcomes.Stopped)
+        {
+            return $"{Whole}, its run told nothing of it{AndWhy(test.StoppedBy)}, so no copy tells who broke it";
+        }
+
+        string there;
+
+        if (came != AgainOutcomes.Red)
+        {
+            there = test.Leg.Build ? "it built" : came == AgainOutcomes.Passed ? "it passed" : $"it was {Words(came)}";
+        }
+        else if (test.Leg.Build)
+        {
+            if (test.Leg.FirstError is null || test.BuildError is null || SameError(test.Leg.FirstError, test.BuildError))
+            {
+                return null;
+            }
+
+            return $"{OtherBuildError(test, Whole)}, so the copy is not trusted to tell who broke it and nobody is blamed: it may need a file git ignores, of which the copy holds none";
+        }
+        else if (test.FailedNow.Count == 0 || test.FailedInTree.Count == 0 || test.FailedInTree.Overlaps(test.FailedNow))
+        {
+            return null;
+        }
+        else
+        {
+            there = $"it failed otherwise - {Kinds(test.FailedNow)}, and in its own tree {Kinds(test.FailedInTree)}";
+        }
+
+        return $"{Whole}, {there}, so the copy is not trusted to tell who broke it and nobody is blamed: it may need a file git ignores, of which the copy holds none, or it does not fail every time"
+            + (test.Again == AgainOutcomes.Red ? " - it was red a second time in its own tree, which speaks for the ignored file" : string.Empty);
+
+        static string Kinds(IEnumerable<FailureKind> kinds) => ReportText.Listed(kinds.Select(kind => kind.Said()), "and");
+    }
+
+    /// <summary>
+    /// How a test failed, as its run's report says it and as a run of the same code in another place says it again: its outcome,
+    /// the type of what it threw and where in the tree - never its message, which may hold a time or a path.
+    /// </summary>
+    private readonly record struct FailureKind(string Outcome, string? Thrown, string? File, int? Line)
+    {
+        /// <summary>The kind as a clause says it.</summary>
+        public string Said() => $"{Outcome}{(Thrown is null ? string.Empty : $" by {Thrown}")}{(File is null ? string.Empty : $" at '{File}'{(Line is { } line ? $" line {line.ToString(CultureInfo.InvariantCulture)}" : string.Empty)}")}";
+    }
+
+    /// <summary>
+    /// How each test <paramref name="line"/>'s digest says failed did, by every name a red test may be given there: its id, and
+    /// its class and its name. Read once for all the leg's tests.
+    /// </summary>
+    private static Dictionary<string, List<FailureKind>> FailuresOf(LedgerLine? line)
+    {
+        var failed = new Dictionary<string, List<FailureKind>>(StringComparer.Ordinal);
+
+        foreach (var failure in line?.Digest?.Failures ?? [])
+        {
+            var kind = new FailureKind(failure.Outcome, failure.Exception?.Type, failure.File, failure.Line);
+            var joined = failure.Name is { } name ? failure.Class is { } owner ? $"{owner}.{name}" : name : failure.Id;
+
+            foreach (var given in new[] { failure.Id, joined }.Distinct(StringComparer.Ordinal))
+            {
+                if (!failed.TryGetValue(given, out var kinds))
+                {
+                    failed[given] = kinds = [];
+                }
+
+                kinds.Add(kind);
+            }
+        }
+
+        return failed;
+    }
 
     /// <summary>How a build's first error is said: its code, and the file it names.</summary>
     private static string ErrorSaid(Diagnostic error)
@@ -1792,7 +1985,9 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
             }
             else
             {
-                state.Tests.AddRange(named.Select(test => new TestState { Leg = state, Name = test.Name, Unit = test.Unit, Named = test }));
+                var failed = FailuresOf(line);
+
+                state.Tests.AddRange(named.Select(test => new TestState { Leg = state, Name = test.Name, Unit = test.Unit, Named = test, FailedInTree = [.. failed.GetValueOrDefault(test.Name) ?? []] }));
             }
 
             return state;
@@ -1841,6 +2036,15 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
 
         public string? Again { get; set; }
 
+        /// <summary>How it came out in the copy with every change still in it; null where it was not run there.</summary>
+        public string? InCopy { get; set; }
+
+        /// <summary>How its runs in the step's tree say it failed; none where their reports do not say.</summary>
+        public HashSet<FailureKind> FailedInTree { get; init; } = [];
+
+        /// <summary>How the newest run of the proof says it failed; none where it was not red there, or its report does not say.</summary>
+        public IReadOnlyList<FailureKind> FailedNow { get; set; } = [];
+
         public string? Without { get; set; }
 
         public string? WithoutAgain { get; set; }
@@ -1848,7 +2052,13 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         /// <summary>Of a leg built alone, the first error its newest build in the proof met; null where none is known.</summary>
         public Diagnostic? BuildError { get; set; }
 
-        /// <summary>Why the tree without the item's changes could not be made, or told nothing, where it could not.</summary>
+        /// <summary>Why the newest run of the proof told nothing of it, where its leg ended there otherwise than by its tests; null where it told.</summary>
+        public string? StoppedBy { get; set; }
+
+        /// <summary>The first such why of the runs its own verdict is read from; null where each told.</summary>
+        public string? Stopped { get; set; }
+
+        /// <summary>Why the tree without the item's changes could not be made, or told nothing, where it could not - or why no copy is trusted to tell who broke it (<see cref="Distrust"/>).</summary>
         public string? Untold { get; set; }
 
         public string? Verdict { get; private set; }
@@ -1886,7 +2096,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         /// <summary>Whether which work items selected it is not known (<see cref="FlowProofTest.SelectedUnknown"/>).</summary>
         public bool SelectedUnknown { get; set; }
 
-        private FlowProofRuns Runs => new(AgainOutcomes.Red, Again, Without, WithoutAgain);
+        private FlowProofRuns Runs => new(AgainOutcomes.Red, Again, Without, WithoutAgain) { InCopy = InCopy };
 
         /// <summary>Keeps that it was tried without <paramref name="candidate"/>'s item, and how that came out.</summary>
         public void AddCandidate(FlowProofCandidate candidate)
@@ -1903,6 +2113,11 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         public void Decide(string? item, bool known)
         {
             (Verdict, Why) = VerdictOf(Runs, Untold, ofItem: item is not null);
+
+            if (Verdict == FlowProofVerdicts.Untold && Untold is null)
+            {
+                Why += AndWhy(Stopped);
+            }
 
             if (Verdict != FlowProofVerdicts.Own)
             {

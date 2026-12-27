@@ -194,7 +194,7 @@ public sealed class UnfollowedFilesTests
         var opened = Task.Run(() => Assert.ThrowsAny<IOException>(() => fileSystem.OpenRead(pipe)), TestContext.Current.CancellationToken);
 
         // A read that waits for a writer would hold the test until it is stopped: none comes.
-        await Task.WhenAll(read, opened).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+        await Task.WhenAll(read, opened).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
     }
 
     /// <summary>

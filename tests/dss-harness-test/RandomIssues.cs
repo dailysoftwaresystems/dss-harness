@@ -41,7 +41,7 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
     private const int Sessions = 80;
 
     /// <summary>How long a session may go on with no pass of it ending: the last resort of a stall, never what a session may take.</summary>
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TestBound Bound = TestBound.Hang;
 
     /// <summary>How many passes of a session may end one after another with nothing at work: past them it waits on what never comes.</summary>
     private const int Idle = 2000;
@@ -504,10 +504,10 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
                 (passes, since) = (Volatile.Read(ref _passes), TimeProvider.System.GetTimestamp());
             }
 
-            if (Volatile.Read(ref _idle) > Idle || TimeProvider.System.GetElapsedTime(since) > Bound)
+            if (Volatile.Read(ref _idle) > Idle || TimeProvider.System.GetElapsedTime(since) > Bound.Span)
             {
                 await cut.CancelAsync().ConfigureAwait(false);
-                throw new InvalidOperationException($"the run stands still: {(Volatile.Read(ref _idle) > Idle ? $"{Number(Idle)} passes of it ended with nothing at work" : $"no pass of it ended in {Number((int)Bound.TotalSeconds)} s")}, and the kit runs [{string.Join(", ", _asked.Select(asked => asked.Run.Spelling))}]");
+                throw new InvalidOperationException($"the run stands still: {(Volatile.Read(ref _idle) > Idle ? $"{Number(Idle)} passes of it ended with nothing at work" : $"no pass of it ended in {Number((int)Bound.Span.TotalSeconds)} s")}, and the kit runs [{string.Join(", ", _asked.Select(asked => asked.Run.Spelling))}]");
             }
         }
     }

@@ -271,6 +271,31 @@ public sealed class UnittestShardsTests : IDisposable, IListsItsFixture<Unittest
             return new ShardAnswer(0, "connecting to the database\n", string.Empty);
         });
 
+    /// <summary>
+    /// A failed run's failure is its red tests' alone where unittest ended 1 and the report the program it is started as wrote,
+    /// once its run was over, holds each test it was dealt; anything else leaves it untold, naming what.
+    /// </summary>
+    /// <param name="exitCode">What it ended with.</param>
+    /// <param name="reported">Whether each test it was dealt reported an outcome.</param>
+    /// <param name="beyond">Why it may have failed beyond its red tests; none where it did not.</param>
+    [Theory]
+    [InlineData(1, true, null)]
+    [InlineData(1, false, "unittest ends 1 where a test failed, and its reports do not hold an outcome of each test it was dealt, as those of a run that stopped before its last do not")]
+    [InlineData(1, null, "unittest ends 1 where a test failed, and which tests it was dealt is not listed, so whether each reported an outcome is not read")]
+    [InlineData(5, true, "unittest ended 5, and it ends 1 where a test failed")]
+    [InlineData(null, true, "unittest ended otherwise than with a code of its own, and it ends 1 where a test failed")]
+    public async Task ARunsFailure_IsItsRedTestsAlone_WhereItsReportHoldsEachItWasDealt(int? exitCode, bool? reported, string? beyond)
+        => Assert.Equal(beyond, await new UnittestShards().BeyondAsync(Shards.Ended(exitCode) with { Reported = reported }, TestContext.Current.CancellationToken));
+
+    /// <summary>How help says unittest tells it, whole.</summary>
+    [Fact]
+    public void Unittest_says_what_tells_that_its_red_tests_alone_failed_it()
+        => Assert.Equal(
+            "its exit code 1, which it ends with where a test failed, errored or passed unexpectedly, or a class's or a module's fixture failed, which is told of each of its tests - and with "
+                + "neither of its other codes: 5 where it ran no test, 2 at a usage error - where the report of the program it is started as, written once its run is over, holds an outcome of each "
+                + "test it was dealt",
+            new UnittestShards().Tells);
+
     private SplitTests Tests(string command, Answers? answers = null)
     {
         var words = command.Split('|');

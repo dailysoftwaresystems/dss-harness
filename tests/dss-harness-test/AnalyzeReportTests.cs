@@ -105,7 +105,7 @@ public sealed class AnalyzeReportTests
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     /// <summary>Every bound a test of the command waits for: the one of every row that drives the service, which starts git (<see cref="FlowServiceTests.Bound"/>).</summary>
-    private static TimeSpan Bound => FlowServiceTests.Bound;
+    private static TestBound Bound => FlowServiceTests.Bound;
 
     private const string Workflow = "flow";
 
@@ -1880,6 +1880,7 @@ public sealed class AnalyzeReportTests
             harness.PathBudget,
             harness.Output,
             harness.GitClient,
+            harness.WorktreeService,
             harness.AgentService,
             analyst,
             new DssHarness.Core.Secrets.AgentKeyStore(harness.FileSystem, harness.FilePermissions, harness.Platform),

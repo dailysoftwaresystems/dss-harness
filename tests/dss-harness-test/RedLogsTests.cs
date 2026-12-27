@@ -1,7 +1,9 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.Runtime;
+using DssHarness.Core.Execution;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
 
@@ -11,6 +13,52 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class RedLogsTests
 {
+    /// <summary>A leg not let start says in its ledger who held the machine; an agent told of the leg is told that others did, never another repository's tree or run. Red where the entry holds the ledger's words.</summary>
+    [Fact]
+    public void ALegNotLetStart_IsToldToAnAgent_NamingNoOtherTree()
+    {
+        var holder = Holder("/home/me/another").Describe();
+        var slot = new ProcessSlotRefusedException("linux", "test", $"not admitted after 1m waiting for one of this machine's 4 process slot(s), held by {holder}; {holder}").Message;
+        var line = new LedgerLine("linux", LegVerdict.NotAdmitted, TimeSpan.Zero, slot, false, [], TimeSpan.Zero, TimeSpan.Zero, null, [])
+        {
+            Admission = new AdmissionFact(true, 60),
+            Shards = new LegShards(1, null, 1, [new LegShard(1, 1, 1, null, 0, "not-admitted", slot)], "l"),
+        };
+
+        const string Told = "its test phase was not let start: not admitted after 1m waiting for one of this machine's 4 process slot(s), held by another leg or run of this machine; another leg or run of this machine";
+        var entry = LegRedEntry.Unpassed(line, logOf: null);
+
+        Assert.Equal(Told, (string?)entry["detail"]);
+        Assert.Equal(Told, (string?)entry["shards"]![0]!["detail"]);
+        Assert.Contains(holder, line.Detail, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A holder is taken out of whatever words it stands in, in every form it is named in (<see cref="SlotEntry.Describe"/>), and nothing beside it: neither another path said
+    /// before it, nor what holds the text together. Red where the one changes and the other does not.
+    /// </summary>
+    /// <param name="tree">The holder's tree.</param>
+    [Theory]
+    [InlineData("/home/me/another")]
+    [InlineData("/home/me/it's on a disk/another")]
+    [InlineData("C:\\src\\another repository")]
+    [InlineData("~/another")]
+    public void AHolderIsTakenOut_OfWhateverWordsItStandsIn(string tree)
+    {
+        var one = Holder(tree);
+        var all = new[] { one, one with { Variant = "debug" }, one with { Host = "wsl Ubuntu-24.04", Leg = "linux/shard-2of4" }, one with { Host = "ssh builder", ProcessStamp = "s" } };
+
+        foreach (var holder in all)
+        {
+            Assert.Equal(
+                "leg 'linux' of '/repo': not admitted after 1m: it held a heavy-leg slot, and stood behind another leg or run of this machine, 12s; the machine's heavy legs are recorded in '/state/admission.json'",
+                SlotEntry.Unnamed($"leg 'linux' of '/repo': not admitted after 1m: it held a heavy-leg slot, and stood behind {holder.Describe()}, 12s; the machine's heavy legs are recorded in '/state/admission.json'"));
+        }
+    }
+
+    /// <summary>A leg of another repository's run, holding a slot of the machine.</summary>
+    private static SlotEntry Holder(string tree) => new("m", 7, "R9", DateTimeOffset.UnixEpoch, "test", "linux", "local", tree, 4);
+
     /// <summary>What a step that may read no log is told one by.</summary>
     private static string? Nothing(string log, RedRead red) => null;
 

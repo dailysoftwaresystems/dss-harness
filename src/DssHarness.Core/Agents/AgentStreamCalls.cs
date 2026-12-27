@@ -177,7 +177,7 @@ public static class AgentStreamCalls
     }
 
     /// <summary>A call's input as the JSON object it holds; null where it holds none, or does not read.</summary>
-    private static JsonObject? InputOf(string input)
+    internal static JsonObject? InputOf(string input)
     {
         try
         {

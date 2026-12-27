@@ -1336,7 +1336,7 @@ public sealed class CommitStepTests : AsTheEngineRuns
         await stop.CancelAsync();
 
         // Bounded, so a wait the stop does not end fails here rather than holding the suite.
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => committing.WaitAsync(TimeSpan.FromMinutes(2), Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => committing.WaitAsync(TestBound.Hang, Token));
 
         Assert.Equal(before, await HeadAsync(kit));
         Assert.Equal([" M a.txt"], await StatusAsync(kit));
@@ -1463,13 +1463,13 @@ public sealed class CommitStepTests : AsTheEngineRuns
             return inner.UnstageAsync(tree, paths, limit, cancellationToken);
         }
 
-        public Task<bool> PushAsync(string tree, string remote, string commit, string branch, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken)
+        public Task<bool> PushAsync(string tree, string remote, string commit, string branch, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken, Action? started = null)
             => throw new NotSupportedException("a commit pushes nothing");
 
         public Task<GitPullRequest?> FindPullRequestAsync(string directory, GitPullRequestTarget target, TimeSpan? limit, CancellationToken cancellationToken)
             => throw new NotSupportedException("a commit opens nothing");
 
-        public Task<GitPullRequest> OpenPullRequestAsync(string directory, GitPullRequestTarget target, string title, string bodyFile, bool draft, TimeSpan? limit, CancellationToken cancellationToken)
+        public Task<GitPullRequest> OpenPullRequestAsync(string directory, GitPullRequestTarget target, string title, string bodyFile, bool draft, TimeSpan? limit, CancellationToken cancellationToken, Action? started = null)
             => throw new NotSupportedException("a commit opens nothing");
     }
 

@@ -41,11 +41,14 @@ internal sealed class PyrightDouble : IProcessRunner, IDisposable
     /// <summary>Whether the server ends as it is asked its first question.</summary>
     public bool Ends { get; set; }
 
-    /// <summary>A resolver that binds by it.</summary>
-    public PythonResolver Resolver(CodebaseGraphTree tree)
+    /// <summary>The place it breaks off at as it is asked where the name there is declared, written as <see cref="Declared"/>'s are; null for none.</summary>
+    public string? BreaksAt { get; set; }
+
+    /// <summary>A resolver that binds by it, which keeps what it binds from in <paramref name="store"/>, the tree's own where none is given.</summary>
+    public PythonResolver Resolver(CodebaseGraphTree tree, DssHarness.Core.Orchestration.OrchestrationStore? store = null)
     {
         ArgumentNullException.ThrowIfNull(tree);
-        return new(this, tree.Harness.FileSystem, tree.Store, () => new PythonInstalls(tree.Harness.FileSystem, windows: true, this));
+        return new(this, tree.Harness.FileSystem, store ?? tree.Store, () => new PythonInstalls(tree.Harness.FileSystem, windows: true, this));
     }
 
     public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
@@ -102,6 +105,11 @@ internal sealed class PyrightDouble : IProcessRunner, IDisposable
             }
 
             return;
+        }
+
+        if (method.GetString() == "textDocument/definition" && BreaksAt == $"{Named(asked, request)}:{Position(asked)}")
+        {
+            throw new IOException("the pipe is closed");
         }
 
         JsonNode? result = method.GetString() == "textDocument/definition"

@@ -1685,7 +1685,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
     public void ProtectSecretFile(string path) => _filePermissions.ProtectSecret(path);
 
     /// <summary>
-    /// A temporary file's name beside <paramref name="path"/> (<see cref="TemporaryBeside.For(string)"/>), its directory made where
+    /// A temporary file's name beside <paramref name="path"/> (<see cref="Execution.BesideRecord.TemporaryOf"/>), its directory made where
     /// it is not there and <paramref name="makeDirectory"/> says so (<see cref="Made"/>, whose place's removal names the
     /// file): an atomic write renames the one over the other, which only one volume can do.
     /// </summary>
@@ -1697,7 +1697,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
             Made(directory, path);
         }
 
-        return TemporaryBeside.For(path);
+        return Execution.BesideRecord.TemporaryOf(path);
     }
 
     /// <summary>

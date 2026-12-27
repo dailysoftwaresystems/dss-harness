@@ -50,14 +50,17 @@ restored (what the restore wrote, and its packages) in tars, which keep the prog
 [`.github/actions/take-test-build`](../../../../.github/actions/take-test-build/action.yml). Every
 artifact of `test.yml` is taken by [`.github/actions/take-artifact`](../../../../.github/actions/take-artifact/action.yml),
 never by `actions/download-artifact` itself, which gives up at once where it finds no connection: it tries three times, and fails
-at once where the run holds no such artifact. A shard builds and
+at once where the run holds no such artifact. Each is handed on by
+[`.github/actions/hand-on-artifact`](../../../../.github/actions/hand-on-artifact/action.yml), which tries once more, a minute later. A shard builds and
 restores nothing - a test that builds a project of other packages restores them itself, and fails where that fails -, installs
 `ninja` if the runner lacks it, and runs the test binary directly, not through `dotnet test`, with
 `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS=1` so a test that needs a real build fails where a tool is missing instead of
 skipping green. `ubuntu-latest` also installs every test runner whose tests the harness splits (its Test runners step:
 each at one version, held to its publisher's checksum where it is not Ubuntu's own package) and sets
 `DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS=1`, so a test that runs one fails there where it is missing. The same step installs mypy and pytest
-([`.github/test-runners/python.txt`](../../../../.github/test-runners/python.txt)), named in `DSSHARNESS_TESTS_PYTHON`. The
+([`.github/test-runners/python.txt`](../../../../.github/test-runners/python.txt)), named in `DSSHARNESS_TESTS_PYTHON`, and the headers of doctest and Boost, in the directory
+`DSSHARNESS_TESTS_DOCTEST` and `DSSHARNESS_TESTS_BOOST` name. The step after it fills Composer's cache with Pest's packages, by the commits the test's
+own `composer.lock` names, for the test installs them with no network. The
 Packages of npm step ([`.github/test-runners/npm.txt`](../../../../.github/test-runners/npm.txt)) gives it pyright
 (`DSSHARNESS_TESTS_PYRIGHT`), Vue with its tools (`DSSHARNESS_VUE`) and what mounts a component (`DSSHARNESS_VUE_TEST_UTILS`), and it and `windows-latest` TypeScript 6 and 7
 (`DSSHARNESS_TYPESCRIPT_6`, `DSSHARNESS_TYPESCRIPT_7`: set where no compiler is, they fail its tests). `windows-latest` and

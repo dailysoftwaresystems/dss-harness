@@ -89,6 +89,6 @@ public sealed class HeapWatchTests
     {
         var seen = watch.Readings;
 
-        Assert.True(SpinWait.SpinUntil(() => watch.Readings >= seen + 2, TimeSpan.FromSeconds(60)), "The watch stopped reading the heap.");
+        TestWaits.Until(() => watch.Readings >= seen + 2, () => "The watch stopped reading the heap.");
     }
 }

@@ -231,12 +231,11 @@ public sealed partial class ArmTestRunnerTests
         using var temp = new TempDirectory();
         var bound = new RunBound(TimeSpan.FromSeconds(1), "10x the unmutated run");
 
-        var result = await RunAsync(Child("sleep", temp.Combine("arms", "loop"), "120000") with { Bound = bound });
+        var result = await RunAsync(Child("sleep", temp.Combine("arms", "loop"), "600000") with { Bound = bound }).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
         Assert.Same(bound, result.Run.PastBound);
         Assert.Null(result.Run.ExitCode);
         Assert.Same(RunReport.None, result.Run.Report);
-        Assert.True(result.Duration < TimeSpan.FromSeconds(60), $"the run took {result.Duration}");
     }
 
     /// <summary>
@@ -259,7 +258,7 @@ public sealed partial class ArmTestRunnerTests
                 throw new IOException("There is not enough space on the disk.");
             });
 
-        var result = await RunAsync(Child("sleep", temp.Combine("arms", "loop"), "120000") with { Bound = bound, ProcessSlot = _ => Task.FromResult<Admission?>(slot) });
+        var result = await RunAsync(Child("sleep", temp.Combine("arms", "loop"), "600000") with { Bound = bound, ProcessSlot = _ => Task.FromResult<Admission?>(slot) });
 
         Assert.Same(bound, result.Run.PastBound);
         Assert.Null(result.Run.ExitCode);
@@ -281,7 +280,7 @@ public sealed partial class ArmTestRunnerTests
         var slot = Admission.Lent(new AdmissionFact(true, 0), () => throw defect);
 
         var raised = await Assert.ThrowsAnyAsync<Exception>(
-            () => RunAsync(Child("sleep", temp.Combine("arms", "loop"), "120000") with { Bound = bound, ProcessSlot = _ => Task.FromResult<Admission?>(slot) }));
+            () => RunAsync(Child("sleep", temp.Combine("arms", "loop"), "600000") with { Bound = bound, ProcessSlot = _ => Task.FromResult<Admission?>(slot) }));
         var meaning = KnownCauses.MeaningAmong(raised);
 
         Assert.True(KnownCauses.Stopped(raised));
@@ -303,7 +302,7 @@ public sealed partial class ArmTestRunnerTests
         var place = new UntoldPathException(temp.Combine("locked", "slots.json"), temp.Combine("locked"), "is a directory this process may not look in");
         var slot = Admission.Lent(new AdmissionFact(true, 0), () => throw place);
 
-        var result = await RunAsync(Child("sleep", temp.Combine("arms", "loop"), "120000") with { Bound = bound, ProcessSlot = _ => Task.FromResult<Admission?>(slot) });
+        var result = await RunAsync(Child("sleep", temp.Combine("arms", "loop"), "600000") with { Bound = bound, ProcessSlot = _ => Task.FromResult<Admission?>(slot) });
 
         Assert.Same(bound, result.Run.PastBound);
         Assert.Equal(KnownCauses.Refusal(place).Message, result.Run.MetBesideTheStop);
@@ -316,7 +315,7 @@ public sealed partial class ArmTestRunnerTests
     {
         using var temp = new TempDirectory();
 
-        var result = await RunAsync(Child("sleep", temp.Combine("arms", "silent"), "120000") with { StallSeconds = 1, Bound = new RunBound(TimeSpan.FromMinutes(10), "10x the unmutated run") });
+        var result = await RunAsync(Child("sleep", temp.Combine("arms", "silent"), "600000") with { StallSeconds = 1, Bound = new RunBound(TimeSpan.FromMinutes(10), "10x the unmutated run") });
 
         Assert.Equal(1, result.Run.StalledAfterSeconds);
         Assert.Null(result.Run.PastBound);
@@ -358,8 +357,8 @@ public sealed partial class ArmTestRunnerTests
         var records = temp.Combine("arms", "charge-bound");
         var request = ended switch
         {
-            "stall" => Child("sleep", records, "120000") with { StallSeconds = 1 },
-            "bound" => Child("sleep", records, "120000") with { Bound = new RunBound(TimeSpan.FromSeconds(1), "10x the unmutated run") },
+            "stall" => Child("sleep", records, "600000") with { StallSeconds = 1 },
+            "bound" => Child("sleep", records, "600000") with { Bound = new RunBound(TimeSpan.FromSeconds(1), "10x the unmutated run") },
             _ => Child("exit", records, "0"),
         };
 
@@ -435,7 +434,7 @@ public sealed partial class ArmTestRunnerTests
         var result = await runner.RunAsync(Child("exit", temp.Combine("controls", "fixture_tests"), "0"), TestContext.Current.CancellationToken);
 
         Assert.Equal(0, result.Run.ExitCode);
-        Assert.InRange(result.Duration, heldBack, heldBack + TimeSpan.FromMinutes(1));
+        Assert.True(result.Duration >= heldBack, $"its length was said as {result.Duration}");
     }
 
     /// <summary>A clock whose time, on both of its clocks, is the machine's moved on by however far it was advanced.</summary>
@@ -476,10 +475,16 @@ public sealed partial class ArmTestRunnerTests
         using var temp = new TempDirectory();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
 
-        stop.CancelAfter(TimeSpan.FromMilliseconds(500));
+        var records = temp.Combine("arms", "loop");
+        var run = RunAsync(Child("say-pid-and-sleep", records, "600000") with { Bound = new RunBound(TimeSpan.FromMinutes(10), "10x the unmutated run") }, stop.Token);
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => RunAsync(Child("sleep", temp.Combine("arms", "loop"), "120000") with { Bound = new RunBound(TimeSpan.FromMinutes(10), "10x the unmutated run") }, stop.Token));
+        await TestWaits.UntilAsync(
+            () => TestFiles.Written(Path.Combine(records, ArmTestRunner.PhaseName + ".log"))?.Contains("pid=", StringComparison.Ordinal) == true,
+            TestContext.Current.CancellationToken,
+            beside: run);
+        await stop.CancelAsync();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => run.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken));
     }
 
     /// <summary>

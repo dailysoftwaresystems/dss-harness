@@ -936,6 +936,9 @@ public sealed class ItemSidesTests : AsTheEngineRuns
             Assert.Single(changes.Doubts, doubt => doubt.Path == "a.txt").Why,
             StringComparison.Ordinal);
         Assert.Equal($"the agent's base {OrchestrationReports.Base(kit.Record("a1").Base!)} holds a symbolic link there", Assert.Single(changes.Doubts, doubt => doubt.Path == "old.txt").Why);
+
+        // What a link that stood there led to went with it, which one the agent made says nothing of.
+        Assert.Equal(["link.txt", "old.txt"], changes.Doubts.Where(doubt => doubt.Below).Select(doubt => doubt.Path).Order(StringComparer.Ordinal));
         Assert.Empty(changes.Files);
     }
 

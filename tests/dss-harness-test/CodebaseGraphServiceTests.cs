@@ -2493,7 +2493,7 @@ public sealed class CodebaseGraphServiceTests
     /// The check of the files an answer names takes an extract that does not read out of the graph once its view's gate is
     /// let go: the take-out's move waits while another program holds its file, and no request of the view waits behind it
     /// meanwhile - another check of the view runs to its end while the move is under way. Red where the take-out is made
-    /// under the gate, where that check waits for it (ended here at a minute, as no move here ever ends).
+    /// under the gate, where that check waits for it (ended here at the bound, as no move here ever ends).
     /// </summary>
     [Fact]
     public async Task TheCheckOfAnAnswersFiles_TakesAnExtractOutWithItsViewsGateLetGo_SoAMovesWaitHoldsNoOtherRequest()
@@ -2518,7 +2518,7 @@ public sealed class CodebaseGraphServiceTests
             // Another check of the view, while the move is under way, which the move waits for.
             other = graph.Service.CheckAsync(graph.Request(), ["b.toy"], TestContext.Current.CancellationToken);
             _ = other.ContinueWith(_ => ended.Set(), TaskScheduler.Default);
-            Assert.True(ended.Wait(TimeSpan.FromMinutes(1), TestContext.Current.CancellationToken), "another check of the view waited for the take-out's move");
+            Assert.True(ended.Wait(TestBound.Hang.Span, TestContext.Current.CancellationToken), "another check of the view waited for the take-out's move");
         };
 
         var check = await Assert.ThrowsAsync<HarnessException>(() => graph.WithFiles(files).CheckAsync(null, null, "a.toy"));
@@ -3266,7 +3266,7 @@ public sealed class CodebaseGraphServiceTests
             if (arguments?.FirstOrDefault() as string == graph.Run.GraphManifestFile && !begun.IsSet)
             {
                 begun.Set();
-                Assert.True(written.Wait(TestBound.Hang));
+                Assert.True(written.Wait(TestBound.Hang.Span));
             }
         };
         reading.After = (method, arguments) =>
@@ -3286,14 +3286,14 @@ public sealed class CodebaseGraphServiceTests
             if (method == nameof(IFileSystem.OpenRead) && arguments?[0] as string == record && graph.Manifest().Digest != before && Interlocked.Exchange(ref armed, 0) == 1)
             {
                 written.Set();
-                Assert.True(looked.Wait(TestBound.Hang));
+                Assert.True(looked.Wait(TestBound.Hang.Span));
             }
         };
 
         graph.WithFiles(files);
         graph.Write("a.toy", "class A\nclass Moved\n");
         var answer = Task.Run(() => reader.ReadOnlyAsync(graph.Run, "w", null, TestContext.Current.CancellationToken), TestContext.Current.CancellationToken);
-        Assert.True(begun.Wait(TestBound.Hang, TestContext.Current.CancellationToken));
+        Assert.True(begun.Wait(TestBound.Hang.Span, TestContext.Current.CancellationToken));
         await graph.SyncAsync();
         using var answered = (await answer)!;
 
@@ -4057,7 +4057,7 @@ public sealed class CodebaseGraphServiceTests
             // Each view's first listing is held until the other view's goes on beside it, however late that begins.
             if (tree == one || tree == two)
             {
-                await Task.WhenAny(both.Task, Task.Delay(TestBound.Hang, call.ArgAt<CancellationToken>(1)));
+                await Task.WhenAny(both.Task, Task.Delay(TestBound.Hang.Span, call.ArgAt<CancellationToken>(1)));
             }
 
             await Task.Delay(TimeSpan.FromMilliseconds(200), call.ArgAt<CancellationToken>(1));
@@ -4423,6 +4423,96 @@ public sealed class CodebaseGraphServiceTests
         Assert.Equal(graph.Manifest().Digest, graph.Symbols().Graph);
         Assert.Contains(graph.Symbols().Nodes, node => node.Id == "toy:Fie");
         Assert.Contains(graph.Symbols().Nodes, node => node.Id == "toy:Fee");
+    }
+
+    /// <summary>
+    /// A base's first sync, linked as its lookups are written, while another process writes a newer manifest: its record is not written over that one's, what it
+    /// wrote answers for the tree it read, and its next sync follows the other's change with its own. Red where such a sync ends with neither a link nor lookups.
+    /// </summary>
+    [Fact]
+    public async Task ABaseLinkedAsItsLookupsAreWritten_WhileAnotherProcessWritesANewerManifest_IsAnsweredAsItRead_AndItsNextSyncFollowsTheOther()
+    {
+        using var graph = await Graph.CreateAsync();
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
+        graph.WithFiles(files);
+        graph.Write("f0.toy", "class F0\ncall F1\n");
+        graph.Write("f1.toy", "class F1\n");
+        await graph.CommitAsync();
+        var first = graph.Service;
+        var other = graph.WithFiles(graph.Harness.FileSystem).Service;
+
+        // While this process puts its lookups in place, its manifest written, another syncs a change of f1.
+        var armed = 1;
+        watch.After = (method, args) =>
+        {
+            if (method == nameof(IFileSystem.WriteAtomic) && args?[0] is string path && Path.GetDirectoryName(path) == graph.Run.GraphLookupsDirectory && path.EndsWith(".bin", StringComparison.Ordinal) && Interlocked.Exchange(ref armed, 0) == 1)
+            {
+                graph.Write("f1.toy", "class F1\nclass Fee\n");
+                _ = other.SyncPathsAsync(graph.Request(), ["f1.toy"], TestContext.Current.CancellationToken).GetAwaiter().GetResult();
+            }
+        };
+
+        var synced = await first.SyncAsync(graph.Request(), TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, armed);
+        Assert.NotEqual(graph.Manifest().Digest, synced.Base);
+        Assert.Equal(graph.Manifest().Digest, graph.Symbols().Graph);
+        Assert.Contains(graph.Symbols().Nodes, node => node.Id == "toy:Fee");
+
+        // Its own answers: a node each file and the two classes, the call between them, as it read them, and nothing of the other's.
+        Assert.Equal((2, 1), (synced.Nodes - synced.Files, synced.Edges - synced.EdgeKinds.Single(kind => kind.Kind == CodeEdgeKinds.Contains).Count));
+
+        graph.Write("f0.toy", "class F0\ncall F1\ncall Fee\n");
+        _ = await first.SyncPathsAsync(graph.Request(), ["f0.toy"], TestContext.Current.CancellationToken);
+
+        Assert.Equal(graph.Manifest().Digest, graph.Symbols().Graph);
+        Assert.Contains(graph.Symbols().Edges, edge => edge is { From: "toy:F0", To: "toy:F1" });
+        Assert.Contains(graph.Symbols().Edges, edge => edge is { From: "toy:F0", To: "toy:Fee" });
+    }
+
+    /// <summary>
+    /// A sync by a change, linked from the lookups, that another process's newer manifest has link again when those lookups do not read any more: the tree is
+    /// linked whole, and the sync says the references that link found, every one of the tree. Red where it says the few the link it let go of found.
+    /// </summary>
+    [Fact]
+    public async Task ASyncLinkedAgainWhole_OverANewerManifest_SaysTheReferencesThatLinkFound_NotThoseOfTheOneItLetGoOf()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("f0.toy", "class F0\ncall F1\n");
+
+        // More declared in one file than a block of the lookups holds, so a change of it reads blocks the change of the other does not.
+        graph.Write("f1.toy", "class F1\n" + string.Concat(Enumerable.Range(0, 2_000).Select(at => $"class Other{at:D4}\n")));
+        graph.Write("f2.toy", "class F2\ncall F0\ncall F1\n");
+        graph.Write("f3.toy", "class F3\ncall F0\ncall F2\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var first = graph.Service;
+        var other = graph.Restarted().Service;
+        var before = JsonStateFile.Read<GraphLookupsRecord>(graph.Harness.FileSystem, graph.LookupsFile)!.Files.Select(file => Path.Combine(graph.Run.GraphLookupsDirectory, file.Name)).ToList();
+        List<int> found = [];
+
+        // Its link of f0 made, and before its manifest is written: another process syncs f1, and the lookups this one goes from are there no more.
+        ((CodebaseGraphService)first).LinkedByMoved = (_, resolved) =>
+        {
+            found.Add(resolved);
+
+            if (found.Count == 1)
+            {
+                graph.Write("f1.toy", "class F1\n" + string.Concat(Enumerable.Range(0, 2_000).Select(at => $"class Another{at:D4}\n")));
+                other.SyncPathsAsync(graph.Request(), ["f1.toy"], TestContext.Current.CancellationToken).GetAwaiter().GetResult();
+                before.ForEach(File.Delete);
+            }
+        };
+
+        graph.Write("f0.toy", "class F0\ncall F1\ncall F2\n");
+        var synced = (await first.SyncPathsAsync(graph.Request(), ["f0.toy"], TestContext.Current.CancellationToken))!;
+
+        // One link of the change alone, of the two references of f0; the one after it whole, of those of every file.
+        Assert.Equal([2], found);
+        Assert.Equal(6, synced.Resolved);
+        Assert.Equal(graph.Manifest().Digest, graph.Symbols().Graph);
+        Assert.Contains(graph.Symbols().Edges, edge => edge is { From: "toy:F0", To: "toy:F2" });
+        Assert.Contains(graph.Symbols().Nodes, node => node.Id == "toy:Another0007");
     }
 
     /// <summary>
@@ -5510,7 +5600,7 @@ public sealed class CodebaseGraphServiceTests
             if (method == nameof(IFileSystem.OpenRead) && arguments?[0] as string == graph.Run.GraphManifestFile && Interlocked.Exchange(ref armed, 0) == 1)
             {
                 read.Set();
-                Assert.True(moved.Wait(TestBound.Hang));
+                Assert.True(moved.Wait(TestBound.Hang.Span));
             }
         };
         watch.Before = (method, arguments) =>
@@ -5523,7 +5613,7 @@ public sealed class CodebaseGraphServiceTests
 
         graph.WithFiles(files);
         var view = Task.Run(() => graph.SyncViewAsync("w", worktree), TestContext.Current.CancellationToken);
-        Assert.True(read.Wait(TestBound.Hang, TestContext.Current.CancellationToken));
+        Assert.True(read.Wait(TestBound.Hang.Span, TestContext.Current.CancellationToken));
         await graph.SyncAsync();
         await view;
         await graph.SyncPathsAsync("c.toy");
@@ -5620,25 +5710,28 @@ public sealed class CodebaseGraphServiceTests
         var worktree = await graph.WorktreeAsync("w");
         var other = await graph.WorktreeAsync("v");
         Graph.WriteIn(worktree, "x.toy", "class X\n");
-        Graph.WriteIn(worktree, "y.toy", "class Y\nhold\n");
+        Graph.WriteIn(worktree, "y.toy", "class Y\n");
         await graph.SyncAsync();
-        var held = graph.Extracts().Count;
-
+        var held = graph.Extracts();
+        var (files, watch) = Watched.Over(graph.Harness.FileSystem);
         using var gate = new ManualResetEventSlim();
-        graph.Toy.Gate = gate;
-        var view = Task.Run(() => graph.SyncViewAsync("w", worktree), TestContext.Current.CancellationToken);
-        Assert.True(graph.Toy.Holding.Wait(TestBound.Hang, TestContext.Current.CancellationToken));
-
-        // x's extract is written before y is read, which waits: the first sync of another view ends meanwhile - one that
-        // replaced a record it did not hold, after which a sweep is owed, and that waits for no other view's gate.
-        var deadline = DateTime.UtcNow + TestBound.Hang;
-
-        while (graph.Extracts().Count <= held && DateTime.UtcNow < deadline)
+        var written = new TaskCompletionSource<IReadOnlyList<string>>(TaskCreationOptions.RunContinuationsAsynchronously);
+        watch.After = (_, _) =>
         {
-            await Task.Delay(20, TestContext.Current.CancellationToken);
-        }
+            // An extract of the view is there, and its sync goes no further till the row lets it: the view's record names none yet.
+            if (!written.Task.IsCompleted && graph.Extracts().Except(held).ToList() is { Count: > 0 } made && written.TrySetResult(made))
+            {
+                Assert.True(gate.Wait(TestBound.Hang.Span), "the view's sync was never let go on");
+            }
+        };
+        graph.WithFiles(files);
+        var view = Task.Run(() => graph.SyncViewAsync("w", worktree), TestContext.Current.CancellationToken);
+        var unnamed = await written.Task.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
+        // The first sync of another view ends meanwhile - one that replaced a record it did not hold, after which a sweep is
+        // owed, and that waits for no other view's gate.
         await graph.SyncViewAsync("v", other);
+        Assert.Subset(graph.Extracts().ToHashSet(), unnamed.ToHashSet());
         gate.Set();
         await view;
 
@@ -5745,14 +5838,14 @@ public sealed class CodebaseGraphServiceTests
                 && new System.Diagnostics.StackTrace().ToString().Contains("RebaseViewsAsync", StringComparison.Ordinal) && Interlocked.Exchange(ref armed, 0) == 1)
             {
                 holding.Set();
-                Assert.True(release.Wait(TestBound.Hang));
+                Assert.True(release.Wait(TestBound.Hang.Span));
             }
         };
 
         graph.WithFiles(files);
         graph.Write("a.toy", "class A\nclass One\n");
         var older = Task.Run(() => graph.SyncAsync(), TestContext.Current.CancellationToken);
-        Assert.True(holding.Wait(TestBound.Hang, TestContext.Current.CancellationToken));
+        Assert.True(holding.Wait(TestBound.Hang.Span, TestContext.Current.CancellationToken));
 
         graph.Write("a.toy", "class A\nclass Two\n");
         await graph.SyncAsync();
@@ -7342,6 +7435,41 @@ public sealed class CodebaseGraphServiceTests
         Assert.Equal((3, 1), (synced.Listed, synced.Extracted));
         Assert.Equal(await graph.HeadAsync(), graph.Manifest().Head);
         Assert.Contains(graph.Symbols().Nodes, node => node.Id == "toy:Bee");
+    }
+
+    /// <summary>
+    /// A sync by paths after a commit asks git what the two commits hold differently, and only that: whether the first is
+    /// still held is asked where git failed to compare them, and a failure that is not its loss ends the sync with git's
+    /// words. Red where the first is asked for before every comparison, or where any failure is taken for its loss.
+    /// </summary>
+    [Fact]
+    public async Task ASyncByPathsAfterACommit_AsksWhetherTheRecordedOneIsHeld_OnlyWhereGitFailedToCompareThem()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Write("a.toy", "class A\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        var recorded = graph.Manifest().Head!;
+        graph.Write("a.toy", "class A\nclass Bee\n");
+        await graph.CommitAsync();
+        var git = Forwarding(graph.Harness.GitClient);
+
+        await graph.WithGit(git).SyncPathsAsync("a.toy");
+
+        Assert.Equal(await graph.HeadAsync(), graph.Manifest().Head);
+        await git.DidNotReceive().ResolveCommitAsync(Arg.Any<string>(), recorded, Arg.Any<CancellationToken>());
+
+        var held = graph.Manifest().Head!;
+        graph.Write("a.toy", "class A\nclass Cee\n");
+        await graph.CommitAsync();
+        git.ListNamesChangedBetweenAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<IReadOnlyList<GitName>>(new HarnessException(HarnessExit.FileFailed, "Could not read what changed: the disk failed")));
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => graph.SyncPathsAsync("a.toy"));
+
+        Assert.Equal((HarnessExit.FileFailed, $"git could not list '{graph.Tree}' for the codebase graph: Could not read what changed: the disk failed."), (refused.ExitCode, refused.Message));
+        await git.Received(1).ResolveCommitAsync(Arg.Any<string>(), held, Arg.Any<CancellationToken>());
+        Assert.Equal(held, graph.Manifest().Head);
     }
 
     /// <summary>

@@ -180,7 +180,7 @@ internal static class UnreachedSaid
 
         try
         {
-            await act(stopped ? stop : null, stop.Token).WaitAsync(TimeSpan.FromMinutes(2), TestContext.Current.CancellationToken);
+            await act(stopped ? stop : null, stop.Token).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
             return null;
         }
         catch (Exception ex) when (ex is not TimeoutException)

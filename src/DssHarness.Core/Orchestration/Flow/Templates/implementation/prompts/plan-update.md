@@ -45,6 +45,9 @@ say in `why`, and in the piece's `changed`, what speaks against it.
 
 {update.work}
 
+An item that was folded says what it took, as the run measured it: the files and lines, the tests named, and how full its
+agents' conversations were of what their model's context holds. Size what you add or change against those of its shape.
+
 ## What the recovery is fixing
 
 Every issue that was there before the run that the run has taken is looked up with search_issues, each with its id,
@@ -72,7 +75,10 @@ what became of it, its title and where.
    built, tested, folded and reviewed as any item is.
    - `added`: an item the plan did not have. `item` is the item, exactly as it stands in `items`: sized to one
      builder's cycle, never more and never a sliver of one, with its own definition of done, and named as no work item
-     of this run has been - an item a round built is changed, never added again under its name.
+     of this run has been - an item a round built is changed, never added again under its name. Where an item's step
+     took more than one conversation and part of what is left of it stands apart - its own files, and nothing else of the
+     item needs it - the part may be an `added` item of its own, and the item is `changed` to leave it out. Where what is
+     left needs the rest, the item stays whole.
    - `changed`: an item the plan had, that is now to be done differently, whether it has not started, is being
      built, or is built and committed. `item` is the item as it now stands in `items`, under the name it had.
      Where it was built, a step does it again from what is there: say under `keep` what of the work stays, under

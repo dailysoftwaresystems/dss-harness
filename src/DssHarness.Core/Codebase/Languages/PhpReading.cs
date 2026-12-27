@@ -309,7 +309,7 @@ internal sealed class PhpReading
     {
         _text = PhpLexer.Scan(text);
         _scan = _text.Scan;
-        _variables = new PhpVariables(_text, (from, to) => ValueOf(_scan, from, to, null, _owner), (from, to) => TypeIn(from, to, _owner) is { } type ? new ExtractQualifier(CodeQualifierKinds.Type, type) { OfValue = true } : null);
+        _variables = new PhpVariables(_text, (from, to) => ValueOf(_scan, from, to, null, _owner), (from, to) => TypeIn(from, to, _owner) is { } type ? new ExtractQualifier(CodeQualifierKinds.Type, type) { OfValue = true } : null, CalledOn);
         _prefix = $"{language}:";
         _path = path;
         _testFile = path.StartsWith("tests/", StringComparison.Ordinal) || path.Contains("/tests/", StringComparison.Ordinal)
@@ -2105,6 +2105,13 @@ internal sealed class PhpReading
 
         // The code of an anonymous class's body is the anonymous class's, not the type the reading stands in.
         owner = run.Owner ?? owner;
+
+        // What the code before it gave and proved of its variables is read by the type that code stands in.
+        if (!ReferenceEquals(_owner, owner))
+        {
+            _variables.Reach(run.Within == Itself ? at : run.Within);
+        }
+
         _owner = owner;
 
         QualifiedName From() => key ?? ScriptKey();
@@ -2694,6 +2701,15 @@ internal sealed class PhpReading
             : Own(owner) is var own && (bound.Unless is null || ReferenceEquals(own, Untold)) ? own
             : own with { Unless = bound.Unless };
 
+    /// <summary>
+    /// The class whose method is called by the word at <paramref name="at"/> of the file's own text, before an arrow or colons: the one a name names, and that of the type the
+    /// code stands in of <c>$this</c>, <c>self</c> and <c>static</c>; <see langword="null"/> in a trait, whose class is whichever uses it, in an anonymous class, and of <c>parent</c>.
+    /// </summary>
+    private QualifiedName? CalledOn(int at)
+        => IsVariable(_scan, at) || IsWord(_scan, at, "self") || IsWord(_scan, at, "static") ? _owner is { } owner && !ReferenceEquals(owner, AnonymousClass) && !_traits.Contains(owner) ? owner : null
+            : NoCalls.Contains(_scan.Text(at)) || IsWord(_scan, at, "parent") ? null
+            : ClassName(_scan.Text(at));
+
     private PhpVariables.Bound? Bound(CodeRun? run, int at) => _variables.BoundAt(run is null || run.Within == Itself ? at : run.Within);
 
     /// <summary>
@@ -2903,7 +2919,7 @@ internal sealed class PhpReading
         if (ReferenceEquals(scan, _scan) && (IsWord(scan, name, "self") || IsWord(scan, name, "static")) && _variables.BoundAt(at) is { } bound
             && (IsWord(scan, name, "self") ? bound.Class : bound.This) is { } said)
         {
-            return said is { Kind: CodeQualifierKinds.Type, Or: null, Unless: null } ? said.Name : null;
+            return said is { Kind: CodeQualifierKinds.Type, Or: null, IsOnCondition: false } ? said.Name : null;
         }
 
         return IsWord(scan, name, "self") || IsWord(scan, name, "static") ? ReferenceEquals(owner, AnonymousClass) || (owner is not null && _traits.Contains(owner)) ? null : owner

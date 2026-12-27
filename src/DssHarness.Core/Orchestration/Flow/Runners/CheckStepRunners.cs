@@ -604,9 +604,11 @@ public sealed class ClassClosureStepRunner(
             // changed, each until one writes it - never a path outside the tree or one the agent's own file tools may not read,
             // which the judgement refuses (ClassClosureRules.Reads). Each file is read once, however many questions it is asked. A
             // symbol the file's presence alone answers is asked by the judgement, once those texts are read, never here.
+            // A planned class with no entry is asked of by the plan's own home and sites.
             var searches = new Dictionary<string, List<SiteSearch>>(StringComparer.Ordinal);
+            IReadOnlyList<ClassClosureRecord> placed = [.. entries, .. ClassClosureRules.Unrecorded(planned, entries)];
 
-            foreach (var (path, symbol) in ClassClosureRules.DeclarationsAsked(entries, proof))
+            foreach (var (path, symbol) in ClassClosureRules.DeclarationsAsked(placed, proof))
             {
                 if (!ToldByPresence(KindOf(path, symbol)) && Asked(path, symbol) is { Told: null, Searched: { } searched, Why: { } why })
                 {
@@ -616,7 +618,7 @@ public sealed class ClassClosureStepRunner(
 
             List<string> holders =
             [
-                .. entries.SelectMany(entry => new[] { entry.HomePath }.Concat(entry.Sites.Select(site => site.Path)))
+                .. placed.SelectMany(entry => new[] { entry.HomePath }.Concat(entry.Sites.Select(site => site.Path)))
                     .Concat(changed)
                     .Where(path => ClassClosureRules.Reads(path, unreachable))
                     .Distinct(StringComparer.Ordinal),

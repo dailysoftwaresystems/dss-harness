@@ -97,6 +97,37 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
     /// <summary>How many times the run's conversation was compacted.</summary>
     public int Compactions { get; private set; }
 
+    /// <summary>The conversations the run held, in order, each with what it held of its model's context and how that ended it.</summary>
+    private readonly List<FlowStepConversation> _conversations = [];
+
+    /// <summary>Whether the conversation under way ended on its context, so a session that opens after is another's.</summary>
+    private bool _conversationEnded = true;
+
+    /// <summary>The conversation under way: another begun where the one before ended on its context.</summary>
+    private void Holds(Func<FlowStepConversation, FlowStepConversation> now)
+    {
+        if (_conversationEnded)
+        {
+            _conversations.Add(new FlowStepConversation());
+            _conversationEnded = false;
+        }
+
+        _conversations[^1] = now(_conversations[^1]);
+    }
+
+    /// <summary>
+    /// What the run's last conversation came to, as it was measured once its context ended it (<see cref="StepProgress"/>):
+    /// kept with it in the run's account.
+    /// </summary>
+    /// <param name="came">What it came to; none where it came to nothing.</param>
+    public void CameTo(IReadOnlyList<string> came)
+    {
+        if (_conversations.Count > 0)
+        {
+            _conversations[^1] = _conversations[^1] with { Progress = came };
+        }
+    }
+
     /// <summary>The model the run began on and left, where a fallback moved it; null where none did.</summary>
     public string? FallbackFrom { get; private set; }
 
@@ -162,6 +193,11 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
                 events?.LaunchBegan(Began);
                 _serving = started.Model;
                 Effort = started.Effort ?? Effort;
+                Holds(held => held);
+                break;
+
+            case ContextFill fill:
+                Holds(held => held with { Tokens = fill.Tokens, Context = fill.Context });
                 break;
 
             case MessageSent { Id: { } posted }:
@@ -236,6 +272,12 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
                 _runsTurns += finished.Turns ?? _endedTurns;
                 _endedTurns = 0;
                 _ended = true;
+
+                if (finished.Status is AgentRunStatus.ContextExhausted or AgentRunStatus.ContextHandedOff && !_conversationEnded)
+                {
+                    Holds(held => held with { Ended = finished.Status == AgentRunStatus.ContextHandedOff ? FlowStepConversation.HandedOff : FlowStepConversation.Filled });
+                    _conversationEnded = true;
+                }
 
                 // A run ends so where its last launch never worked: the session that launch opened is none its agent began
                 // in - an earlier launch's beginning stands.
@@ -388,7 +430,8 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
                 ? new(
                     _graphPages.Values.Sum(each => each.Asked),
                     _graphPages.Values.OrderByDescending(each => each.Page).Select(each => new FlowStepGraphAsk(each.Op, each.Asked, each.Page)).First())
-                : null);
+                : null,
+            Conversations: _conversations.Count > 0 ? [.. _conversations] : null);
 
     /// <summary>
     /// One answered <c>graph</c> call's page past the first, counted by the answer it is a page of as the graph tool kept it

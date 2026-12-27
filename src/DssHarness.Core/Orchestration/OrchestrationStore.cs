@@ -4608,6 +4608,59 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     }
 
     /// <summary>
+    /// Writes a resolver's record as <see cref="WriteGraphResolved"/> does; where the file system refuses it - a full disk, a denied file -, takes the older one out
+    /// and answers why: what is read of none is made anew, where the older would be gone on from as if nothing came since. Null where it was written.
+    /// </summary>
+    /// <typeparam name="T">The resolver's record.</typeparam>
+    /// <param name="path">The record's file, under <see cref="OrchestratorLayout.GraphResolvedDirectory"/>.</param>
+    /// <param name="what">What the record is, as a refusal names it.</param>
+    /// <param name="record">The record, which must be one.</param>
+    /// <exception cref="IOException">It could be neither written nor taken out: what the writing met.</exception>
+    /// <exception cref="UnauthorizedAccessException">The same, refused.</exception>
+    internal string? WriteGraphResolvedOrForget<T>(string path, string what, T record)
+        where T : class, Codebase.ICodeGraphResolvedRecord
+        => OrForgotten(() => WriteGraphResolved(path, what, record), path);
+
+    /// <summary>Writes a resolver's record kept with a journal after it as <see cref="WriteGraphResolvedJournaled{TRecord, TLine}"/> does, and takes both out where the file system refuses it, as <see cref="WriteGraphResolvedOrForget"/> does: the writing it left, or why there is none.</summary>
+    internal (JournaledWriting? Writing, string? Why) WriteGraphResolvedJournaledOrForget<TRecord, TLine>(string record, string journal, string what, int size, Func<string, TLine?>? lineOf, Func<string, TRecord> whole)
+        where TRecord : class, IJournaledRecord<TRecord, TLine>
+        where TLine : class, IJournalLine
+    {
+        JournaledWriting? writing = null;
+
+        // The record first: a journal no record names is never read.
+        var why = OrForgotten(() => writing = WriteGraphResolvedJournaled(record, journal, what, size, lineOf, whole), record, journal);
+
+        return (writing, why);
+    }
+
+    /// <summary>Has <paramref name="write"/> done; where the file system refuses it, takes each of <paramref name="files"/> out, in order, and answers why, raising what the writing met where one of them stays.</summary>
+    private string? OrForgotten(Action write, params IReadOnlyList<string> files)
+    {
+        try
+        {
+            write();
+            return null;
+        }
+        catch (Exception unwritten) when (KnownCauses.FileFailure(unwritten))
+        {
+            try
+            {
+                foreach (var file in files.Where(_fileSystem.StandsAtNameOrUnlooked))
+                {
+                    Remove(file);
+                }
+            }
+            catch (Exception kept) when (KnownCauses.FileFailure(kept))
+            {
+                System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(unwritten).Throw();
+            }
+
+            return HarnessException.CauseOf(unwritten);
+        }
+    }
+
+    /// <summary>
     /// A resolver's record kept with a journal after it (<see cref="IJournaledRecord{TSelf, TLine}"/>), at <paramref name="record"/>
     /// and <paramref name="journal"/>, as the one owner of such a record reads one (<see cref="ReadJournaled{TRecord, TLine}"/>);
     /// null where none is there - or one there does not read, told so (<see cref="MadeAgain"/>): the resolver makes it again.

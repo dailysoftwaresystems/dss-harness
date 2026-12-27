@@ -42,14 +42,21 @@ public static class ClaudeLaunch
     public const string McpFileName = "claude-mcp.json";
 
     /// <summary>
+    /// How long Claude Code waits for one call of the engine's tools, in milliseconds: the longest its timers count, for a call waits as long as a slot of the machine or room on
+    /// the disk takes, and the step's own limits end it. Left to itself Claude Code ends a call after 100000000, some 28 hours, or after what the person's own
+    /// <c>MCP_TOOL_TIMEOUT</c> says; the server's <c>timeout</c> stands in place of both, for this server alone.
+    /// </summary>
+    public const int ToolCallMilliseconds = int.MaxValue;
+
+    /// <summary>
     /// What <see cref="McpFileName"/> holds: the one server, the engine's tool server, of type <c>sdk</c> - served in the
-    /// engine's own process, every message of it sent to the host as an <c>mcp_message</c> control request.
+    /// engine's own process, every message of it sent to the host as an <c>mcp_message</c> control request - and how long a call of it may take (<see cref="ToolCallMilliseconds"/>).
     /// </summary>
     public static string McpConfiguration { get; } = new System.Text.Json.Nodes.JsonObject
     {
         ["mcpServers"] = new System.Text.Json.Nodes.JsonObject
         {
-            [ClaudeCodeTools.Server] = new System.Text.Json.Nodes.JsonObject { ["type"] = "sdk", ["name"] = ClaudeCodeTools.Server },
+            [ClaudeCodeTools.Server] = new System.Text.Json.Nodes.JsonObject { ["type"] = "sdk", ["name"] = ClaudeCodeTools.Server, ["timeout"] = ToolCallMilliseconds },
         },
     }.ToText(ClaudeLine.Written);
 

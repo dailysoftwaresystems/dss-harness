@@ -36,6 +36,7 @@ internal sealed class GraphLookupsHeld : IGraphLookups
 
     /// <summary>Every reference that is no probe by the simple name it names: made once, where first asked.</summary>
     private readonly Lazy<ILookup<string, (string Path, string From, int Line)>> _references;
+    private readonly Lazy<ILookup<string, string>> _leavingOut;
 
     /// <summary>What its compiler could not bind of the code of each declaration only generated code declares, by its id: made once, where first asked.</summary>
     private readonly Lazy<ILookup<string, ExtractDynamic>> _marks;
@@ -109,6 +110,8 @@ internal sealed class GraphLookupsHeld : IGraphLookups
             .Where(mark => mark.Node is not null && CodeGraphResolverMarks.IsOne(mark.Kind))
             .ToLookup(mark => mark.Node!.Whole(), StringComparer.Ordinal));
         _outside = new(ReadOutside);
+        _leavingOut = new(() => Work.Each(_extracts.OrderBy(file => file.Key, StringComparer.Ordinal)).SelectMany(file => (file.Value?.LeftOut ?? []).Select(name => (Name: name, file.Key)))
+            .ToLookup(left => left.Name, left => left.Key, StringComparer.Ordinal));
         _saying = new(() => Work.Each(_extracts.Where(file => read.Files[file.Key].State != CodeFileStates.Generated).OrderBy(file => file.Key, StringComparer.Ordinal)).SelectMany(file => GraphFileUnsaid.Of(file.Key, file.Value).Foreign.Select(node => (Node: node, file.Key)))
             .ToLookup(said => said.Node, said => said.Key, StringComparer.Ordinal));
         _answers = new(() => [.. Work.Each(_extracts).Select(file => (file.Key, GraphFileAnswersOf.Extract(file.Value)))]);
@@ -292,6 +295,9 @@ internal sealed class GraphLookupsHeld : IGraphLookups
     public IReadOnlyList<string> FilesNaming(string name) => [.. _references.Value[name].Select(made => made.Path).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> FilesLeavingOut(string name) => [.. _leavingOut.Value[name]];
+
+    /// <inheritdoc/>
     public bool IsTestFile(string path) => _testFiles.Contains(path);
 
     /// <inheritdoc/>
@@ -376,6 +382,9 @@ internal sealed class GraphLookupsHeld : IGraphLookups
 
     /// <summary>Every reference that is no probe, by the name it names.</summary>
     internal ILookup<string, (string Path, string From, int Line)> EveryReference => _references.Value;
+
+    /// <summary>Every name code no build compiles writes, with the files whose code does.</summary>
+    internal ILookup<string, string> EveryLeftOut => _leavingOut.Value;
 
     /// <summary>Every reference to what is declared outside the repository, by the name of that.</summary>
     internal IReadOnlyDictionary<string, List<(string Path, string From, int Line, string Kind)>> EveryOutsideMade => _outside.Value.ByName;

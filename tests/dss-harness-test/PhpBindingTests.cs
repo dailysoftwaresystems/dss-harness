@@ -263,6 +263,135 @@ public sealed class PhpBindingTests
         """);
 
     /// <summary>
+    /// PHPUnit's <c>assertInstanceOf(T::class, $x)</c>, a statement of its own on <c>$this</c>, <c>self</c>, <c>static</c> or PHPUnit's class by its name, proves the class past it as an <c>assert</c> does,
+    /// beside what the variable was; and within another expression, under a condition in no braces, of a class or a value the code does not write there, on another's or by another name, nothing.
+    /// </summary>
+    [Fact]
+    public void AnAssertedInstance_ProvesTheClass_PastIt() => Holds("""
+        use PHPUnit\Framework\Assert as Is;
+        class GoTest extends \PHPUnit\Framework\TestCase
+        {
+            public ?GoTest $other = null;
+            public function testGo($x, $y, $z, $c, Mailer $m, $i, array $rows, $any)
+            {
+                $this->assertInstanceOf(Mailer::class, $x);
+                $x->pick(); // Mailer.pick
+                $x = $z;
+                $x->pick();
+                SELF::AssertInstanceOf(\App\Printer::class, $y, "no {$y->print()}");
+                $y->print(); // Printer.print
+                static::assertInstanceOf(Loud::class, $m,);
+                $m->shout(); // Loud.shout
+                $m->pick(); // Mailer.pick
+                Is::assertInstanceOf(Mailer::class, $i);
+                $i->pick(); // Mailer.pick
+                if ($c) { $this->assertInstanceOf(Mailer::class, $z); $z->pick(); } // Mailer.pick
+                $z->pick();
+                if ($c) $this->assertInstanceOf(Mailer::class, $z);
+                $c = $this->assertInstanceOf(Mailer::class, $z);
+                $c && $this->assertInstanceOf(Mailer::class, $z);
+                foo($this->assertInstanceOf(Mailer::class, $z));
+                $this->assertInstanceOf('App\Mailer', $z);
+                $this->assertInstanceOf($c, $z);
+                $this->assertInstanceOf(Mailer::NAME, $z);
+                $this->assertInstanceOf(Mailer::class, $rows[0]);
+                $this->assertInstanceOf(Mailer::class, $z->next);
+                $this->assertInstanceOf(Mailer::class, $z ?? $c);
+                $this->assertInstanceOf(object: $z, expected: Mailer::class);
+                $this->assertNotInstanceOf(Mailer::class, $z);
+                $this->other->assertInstanceOf(Mailer::class, $z);
+                $c->assertInstanceOf(Mailer::class, $z);
+                Mailer::assertInstanceOf(Mailer::class, $z);
+                Other\Assert::assertInstanceOf(Mailer::class, $z);
+                assertInstanceOf(Mailer::class, $z);
+                $z->pick();
+                foreach ($rows as $row) { $row->pick(); $this->assertInstanceOf(Mailer::class, $row); $row->pick(); } // Mailer.pick
+                array_map(function ($x) { $this->assertInstanceOf(Mailer::class, $x); return $x->pick(); }, $rows); // Mailer.pick
+                (function ($x) { $this->assertInstanceOf(Mailer::class, $x); $x->pick(); })->call($c);
+                $this->assertInstanceOf(Mailer::class, $any);
+                $o = new class { function f($y) { $y->go(); } };
+                $any->pick(); // Mailer.pick
+                assert($z instanceof Mailer);
+                $this->assertInstanceOf(Mailer::class, $z);
+                $z->pick(); // Mailer.pick
+            }
+        }
+        """);
+
+    /// <summary>
+    /// What an assertion of the name proves is proved where what it calls is PHPUnit's: the class inherits it from PHPUnit's own, in the tree or outside it, through any of the repository's, and no
+    /// nearer class or trait has a method of the name. Where it is not, the variable is what it was, and a call on one of no class is marked.
+    /// </summary>
+    [Theory]
+    [InlineData("class T extends \\PHPUnit\\Framework\\TestCase { GO }", true)]
+    [InlineData("class T extends Middle { GO } class Middle extends Base {} abstract class Base extends \\phpunit\\framework\\testcase {}", true)]
+    [InlineData("class T extends \\PHPUnit\\Framework\\Assert { GO }", true)]
+    [InlineData("class T extends \\PHPUnit\\Framework\\TestCase { use Helps; GO } trait Helps { function assertSame($a, $b) {} }", true)]
+    [InlineData("class T { GO }", false)]
+    [InlineData("class T extends \\Lib\\TestCase { GO }", false)]
+    [InlineData("class T extends \\PHPUnit\\Framework\\TestCase { use Checks; GO } trait Checks { function AssertInstanceof($a, $b) {} }", false)]
+    [InlineData("class T extends Base { GO } class Base extends \\PHPUnit\\Framework\\TestCase { static function assertInstanceOf($a, $b) {} }", false)]
+    [InlineData("class T extends \\PHPUnit\\Framework\\TestCase { GO function assertInstanceOf($a, $b) {} }", false)]
+    [InlineData("trait T { GO }", false)]
+    public void WhatAnAssertedInstanceProves_IsAskedOfTheClassItIsCalledOn(string classes, bool proves)
+    {
+        const string Go = "function go($x, Printer $p) {\n$this->assertInstanceOf(Mailer::class, $x);\n$this->assertInstanceOf(Mailer::class, $p);\n$x->pick();\n$p->print();\n$p->pick();\n}";
+        const string PhpUnit = "<?php\nnamespace PHPUnit\\Framework;\nabstract class Assert { final public static function assertInstanceOf(string $expected, mixed $actual): void {} }\nabstract class TestCase extends Assert {}\n";
+        var test = ("tests/T.php", $"<?php\nnamespace App;\n{classes.Replace("GO", Go, StringComparison.Ordinal)}\n");
+        List<string> expected = proves ? ["6 Mailer.pick", "7 Printer.print", "8 Mailer.pick"] : ["7 Printer.print"];
+
+        foreach (var linked in (CodeGraphLinked[])[Link(("src/classes.php", Classes), test), Link(("src/classes.php", Classes), ("lib/PHPUnit.php", PhpUnit), test)])
+        {
+            Assert.Equal(expected, linked.Edges.Where(edge => edge is { From: "php:App.T.go", Kind: CodeEdgeKinds.Calls } && !edge.To.EndsWith("InstanceOf", StringComparison.OrdinalIgnoreCase))
+                .Select(edge => $"{edge.Line} {edge.To["php:App.".Length..]}").Order(StringComparer.Ordinal));
+            Assert.Equal(!proves, linked.Signs.TryGetValue("php:App.T.go", out var signs) && signs.Contains(CodeGraphLimit.Untyped, StringComparer.Ordinal));
+        }
+    }
+
+    /// <summary>What an <c>assert</c> proved stays where an assertion past it is not PHPUnit's, of the same class or of another; and where it is, the more derived of the two answers.</summary>
+    [Theory]
+    [InlineData("\\Lib\\TestCase", "6 Loud.shout", "7 Mailer.pick", "10 Mailer.pick")]
+    [InlineData("\\PHPUnit\\Framework\\TestCase", "6 Loud.shout", "7 Mailer.pick", "10 Mailer.pick", "11 Loud.shout")]
+    public void WhatTheCodeAloneProves_StaysPastAnAssertedInstance(string built, params string[] links)
+    {
+        var linked = Link(("src/classes.php", Classes), ("tests/T.php", $"<?php\nnamespace App;\nclass T extends {built} {{ function go(Sends $m, Sends $n) {{\nassert($m instanceof Loud);\n$this->assertInstanceOf(Loud::class, $m);\n"
+            + "$m->shout();\n$m->pick();\nassert($n instanceof Mailer);\n$this->assertInstanceOf(Loud::class, $n);\n$n->pick();\n$n->shout();\n} }\n"));
+
+        Assert.Equal(links, linked.Edges.Where(edge => edge is { From: "php:App.T.go", Kind: CodeEdgeKinds.Calls }).OrderBy(edge => edge.Line).Select(edge => $"{edge.Line} {edge.To["php:App.".Length..]}"));
+    }
+
+    /// <summary>A base that comes to declare the assertion itself, to extend another class, or to go takes away, synced again, what it proved in a test that did not change, and gives it back.</summary>
+    [Fact]
+    public async Task WhatAnAssertedInstanceProves_IsWhatTheBaseSaysNow()
+    {
+        using var graph = await CodebaseGraphTree.CreateAsync();
+        graph.Over(new PhpExtractor(), new ListedExtractor());
+        graph.Write("src/Cart.php", "<?php\nclass Cart { function add() {} }\n");
+        graph.Write("tests/Base.php", "<?php\nclass Base extends PHPUnit\\Framework\\TestCase {}\n");
+        graph.Write("tests/use.php", "<?php\nclass Uses extends Base { function go($x) {\n$this->assertInstanceOf(Cart::class, $x);\n$x->add();\n} }\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+        Assert.Equal(["4 Cart.add"], Said());
+
+        await Becomes("<?php\nclass Base extends PHPUnit\\Framework\\TestCase { function assertInstanceOf($a, $b) {} }\n", ["3 Base.assertInstanceOf"]);
+        await Becomes("<?php\nclass Base extends PHPUnit\\Framework\\TestCase {}\n", ["4 Cart.add"]);
+        await Becomes("<?php\nclass Base extends Other {}\n", []);
+        await Becomes("<?php\nclass Base extends \\PHPUnit\\Framework\\Assert {}\n", ["4 Cart.add"]);
+        await Becomes("<?php\n", []);
+
+        async Task Becomes(string text, string[] links)
+        {
+            graph.Write("tests/Base.php", text);
+            Assert.Equal(1, (await graph.SyncAsync()).Extracted);
+            Assert.Equal(links, Said());
+            await graph.SyncAsync(rebuild: true);
+            Assert.Equal(links, Said());
+        }
+
+        List<string> Said() => [.. graph.Symbols().Edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls).Select(edge => $"{edge.Line} {edge.To[4..]}").Order(StringComparer.Ordinal)];
+    }
+
+    /// <summary>
     /// A test denied proves the class where it did not hold: past <c>||</c>, in the last of a conditional operator, in the branches past
     /// its <c>if</c>'s; and past the <c>if</c> itself where its block always leaves, and it is a statement nothing else leads past.
     /// </summary>

@@ -84,6 +84,12 @@ public sealed record JUnitCase(
     /// it, named by the test's name, a <c>/</c> and the section's: each says what stood in itself alone.
     /// </summary>
     public bool Sectioned { get; init; }
+
+    /// <summary>
+    /// Whether Catch2 or doctest wrote it, whose report names what stood inside a test - a section, a subcase - by the test's
+    /// name, a <c>/</c> and its own: so what stands before a <c>/</c> of the name may be the test's.
+    /// </summary>
+    public bool Within { get; init; }
 }
 
 /// <summary>
@@ -256,12 +262,13 @@ public sealed class JUnitReport
     /// <summary>A suite of a report, as far as the cases in it are read by it.</summary>
     /// <param name="Depth">How deep in the document it stands.</param>
     /// <param name="Catch2">Whether Catch2 wrote it, which in every version writes the one word <c>tbd</c> for the machine it ran on.</param>
+    /// <param name="Doctest">Whether doctest wrote it, which says its own version of its suite.</param>
     /// <param name="Groups">
     /// Its name behind those of the suites it stands in, parted as Node.js parts them in a test's full name; null where it, or
     /// one of those, is not as Node.js writes a group, which says of each both how many are disabled and the machine.
     /// </param>
     /// <param name="Dotted">The same names, a dot between, as Node.js writes them for a case's class in its later versions.</param>
-    private sealed record Suite(int Depth, bool Catch2, string? Groups, string? Dotted)
+    private sealed record Suite(int Depth, bool Catch2, bool Doctest, string? Groups, string? Dotted)
     {
         /// <summary>The suite <paramref name="reader"/> stands on, in <paramref name="around"/>.</summary>
         public static Suite Of(XmlReader reader, Suite? around)
@@ -272,6 +279,7 @@ public sealed class JUnitReport
             return new Suite(
                 reader.Depth,
                 machine == "tbd",
+                reader.GetAttribute("doctest_version") is not null,
                 around is null || group is null ? group : around.Groups + GroupParts + group,
                 around is null || group is null ? group : $"{around.Dotted}.{group}");
         }
@@ -356,6 +364,7 @@ public sealed class JUnitReport
             Class = node || string.IsNullOrEmpty(owner) ? null : owner,
             Source = string.IsNullOrEmpty(source) ? null : source,
             Sectioned = suite is { Catch2: true } && (string?)@case.Attribute("status") == "run",
+            Within = suite is { Catch2: true } or { Doctest: true },
         };
     }
 

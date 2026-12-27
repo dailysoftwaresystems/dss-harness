@@ -14,7 +14,7 @@ namespace DssHarness.Tests;
 public sealed class CommandInterruptsTests
 {
     /// <summary>The longest a case may take: well past the few seconds each takes.</summary>
-    private static readonly TimeSpan Bound = TimeSpan.FromMinutes(2);
+    private static readonly TestBound Bound = TestBound.Hang;
 
     /// <summary>The terminal's interruption, SIGINT, as Linux and macOS number it.</summary>
     private const int Interrupt = 2;
@@ -164,7 +164,7 @@ public sealed class CommandInterruptsTests
             using var last = LeftByAHardStop.Told(() => ["the last may stay up - 'down last' brings it down"]);
 
             InterruptThisProcess();
-            await Task.Delay(Bound, CancellationToken.None);
+            await Task.Delay(Bound.Span, CancellationToken.None);
             return "finished";
         });
 
@@ -191,7 +191,7 @@ public sealed class CommandInterruptsTests
             }
 
             InterruptThisProcess();
-            await Task.Delay(Bound, CancellationToken.None);
+            await Task.Delay(Bound.Span, CancellationToken.None);
             return "finished";
         });
 
@@ -218,7 +218,11 @@ public sealed class CommandInterruptsTests
         return $"{exit} {said}\n";
     }
 
-    /// <summary>Interrupts this process and waits for the command's token to say so; false where it never does.</summary>
+    /// <summary>
+    /// Interrupts this process and waits for the command's token to say so; false where it never does, asked for half a
+    /// minute, well within what the row waits for its child: a process whose console has the interruption turned off is
+    /// told nothing.
+    /// </summary>
     private static async Task<bool> InterruptedAsync(CancellationToken cancellationToken)
     {
         InterruptThisProcess();

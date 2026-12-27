@@ -24,7 +24,7 @@ internal static class GraphTablesForm
     public static ReadOnlySpan<byte> Mark => "dssgraph"u8;
 
     /// <summary>The revision of the form this build writes, and the one it reads.</summary>
-    public const int Revision = 7;
+    public const int Revision = 8;
 
     /// <summary>How many bytes of entries a block is closed at, a longer entry being a block of its own: what one read of a lookup costs.</summary>
     public const int BlockBytes = 16 * 1024;
@@ -101,23 +101,53 @@ internal sealed class GraphTablesWriter(Stream to)
             throw new ArgumentException($"The table '{name}' is written already.", nameof(name));
         }
 
-        var levels = new List<Block> { new() };
+        var levels = new List<GraphTableBlock> { new() };
         byte[]? before = null;
         long count = 0;
 
         foreach (var (key, value) in Work.Each(entries))
         {
-            if (before is not null && before.AsSpan().SequenceCompareTo(key) >= 0)
-            {
-                throw new ArgumentException($"The table '{name}' is given a key that is not after the one before it.", nameof(entries));
-            }
-
-            before = key;
+            before = GraphTableBlock.After(before, key, name);
             count++;
             Put(levels, 0, key, value);
         }
 
-        _tables.Add((name, count, count == 0 ? null : Closed(levels)));
+        _tables.Add((name, count, count == 0 ? null : Closed(levels, from: 0)));
+    }
+
+    /// <summary>Writes the table <paramref name="name"/>, whose leaves <paramref name="made"/> holds: the very bytes its entries given here would be.</summary>
+    /// <param name="name">The table's name in the file.</param>
+    /// <param name="made">What was made of its entries.</param>
+    /// <exception cref="ArgumentException">The table is written already.</exception>
+    public void Table(string name, GraphTableMade made)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(made);
+
+        if (_tables.Any(table => table.Name == name))
+        {
+            throw new ArgumentException($"The table '{name}' is written already.", nameof(name));
+        }
+
+        GraphBlockAt? root = null;
+
+        if (made.Leaves is [var alone])
+        {
+            root = Placed(alone.Stored);
+        }
+        else if (made.Leaves.Count > 0)
+        {
+            var levels = new List<GraphTableBlock> { new() };
+
+            foreach (var leaf in made.Leaves)
+            {
+                Above(levels, 0, leaf.First, Placed(leaf.Stored));
+            }
+
+            root = Closed(levels, from: 1);
+        }
+
+        _tables.Add((name, made.Count, root));
     }
 
     /// <summary>Ends the file: its tables' directory, <paramref name="head"/> with it, then where that lies.</summary>
@@ -154,9 +184,9 @@ internal sealed class GraphTablesWriter(Stream to)
     }
 
     /// <summary>Puts an entry in the block under way of <paramref name="level"/>, writing that block first where the entry would not lie in it.</summary>
-    private void Put(List<Block> levels, int level, byte[] key, byte[] value)
+    private void Put(List<GraphTableBlock> levels, int level, byte[] key, byte[] value)
     {
-        if (levels[level].Bytes > 0 && levels[level].Bytes + key.Length + value.Length > GraphTablesForm.BlockBytes)
+        if (!levels[level].Takes(key, value))
         {
             Up(levels, level);
         }
@@ -165,26 +195,32 @@ internal sealed class GraphTablesWriter(Stream to)
     }
 
     /// <summary>Writes the block under way of <paramref name="level"/> and puts where it lies in the level above.</summary>
-    private void Up(List<Block> levels, int level)
+    private void Up(List<GraphTableBlock> levels, int level)
     {
         var (first, bytes) = levels[level].Taken();
+        Above(levels, level, first, Stored(bytes));
+    }
+
+    /// <summary>Puts <paramref name="at"/>, where a block of <paramref name="level"/> that begins with <paramref name="first"/> lies, in the level above it.</summary>
+    private void Above(List<GraphTableBlock> levels, int level, byte[] first, GraphBlockAt at)
+    {
         using var held = new MemoryStream();
         using var writer = new BinaryWriter(held);
-        Stored(bytes).Write(writer);
+        at.Write(writer);
         writer.Flush();
 
         if (levels.Count == level + 1)
         {
-            levels.Add(new Block { Level = level + 1 });
+            levels.Add(new GraphTableBlock { Level = level + 1 });
         }
 
         Put(levels, level + 1, first, held.ToArray());
     }
 
-    /// <summary>Writes every block still under way, and answers where the table's root lies.</summary>
-    private GraphBlockAt Closed(List<Block> levels)
+    /// <summary>Writes every block still under way from the level <paramref name="from"/> up, and answers where the table's root lies.</summary>
+    private GraphBlockAt Closed(List<GraphTableBlock> levels, int from)
     {
-        for (var level = 0; ; level++)
+        for (var level = from; ; level++)
         {
             if (level == levels.Count - 1)
             {
@@ -196,7 +232,25 @@ internal sealed class GraphTablesWriter(Stream to)
     }
 
     /// <summary>Writes a block of <paramref name="bytes"/>, deflated where that is shorter, and answers where it lies.</summary>
-    private GraphBlockAt Stored(byte[] bytes)
+    private GraphBlockAt Stored(byte[] bytes) => Placed(GraphStoredBlock.Of(bytes));
+
+    /// <summary>Writes <paramref name="block"/>, and answers where it lies.</summary>
+    private GraphBlockAt Placed(GraphStoredBlock block)
+    {
+        var at = new GraphBlockAt(_written, block.Bytes.Length, block.Digest);
+        to.Write(block.Bytes);
+        _written += block.Bytes.Length;
+        return at;
+    }
+}
+
+/// <summary>A block as its file holds it, wherever in it: its bytes, deflated where that is shorter, and their digest.</summary>
+/// <param name="Bytes">The bytes.</param>
+/// <param name="Digest">Their digest.</param>
+internal readonly record struct GraphStoredBlock(byte[] Bytes, byte[] Digest)
+{
+    /// <summary>The block of <paramref name="bytes"/>.</summary>
+    public static GraphStoredBlock Of(byte[] bytes)
     {
         using var held = new MemoryStream();
         held.WriteByte(1);
@@ -207,53 +261,109 @@ internal sealed class GraphTablesWriter(Stream to)
         }
 
         var stored = held.Length <= bytes.Length ? held.ToArray() : [0, .. bytes];
-        var at = new GraphBlockAt(_written, stored.Length, FileContentHash.BytesOf(stored));
-        to.Write(stored);
-        _written += stored.Length;
-        return at;
+        return new(stored, FileContentHash.BytesOf(stored));
+    }
+}
+
+/// <summary>A table made of its entries before its place in a file is known (<see cref="GraphTableMaker"/>): its leaves as the file holds them, which no place is part of.</summary>
+/// <param name="Leaves">Each leaf, with its first key.</param>
+/// <param name="Count">How many entries they hold.</param>
+internal sealed record GraphTableMade(IReadOnlyList<(byte[] First, GraphStoredBlock Stored)> Leaves, long Count);
+
+/// <summary>
+/// Makes the leaves of a table of the entries it is given, one after another, holding no entry of a leaf that is made: what several tables are made at
+/// once by, and what a table whose entries come a part at a time is.
+/// </summary>
+/// <param name="name">The table's name.</param>
+internal sealed class GraphTableMaker(string name)
+{
+    private readonly List<(byte[] First, GraphStoredBlock Stored)> _leaves = [];
+    private readonly GraphTableBlock _block = new();
+    private byte[]? _before;
+    private long _count;
+
+    /// <summary>Puts <paramref name="value"/> at <paramref name="key"/>.</summary>
+    /// <exception cref="ArgumentException">The key is not after the one before it.</exception>
+    public void Put(byte[] key, byte[] value)
+    {
+        Work.Step();
+        _before = GraphTableBlock.After(_before, key, name);
+        _count++;
+
+        if (!_block.Takes(key, value))
+        {
+            Close();
+        }
+
+        _block.Put(key, value);
     }
 
-    /// <summary>The block under way of one level of a table: each entry's key by what it does not share with the one before it.</summary>
-    private sealed class Block
+    /// <summary>The table of what was put. Nothing is put after.</summary>
+    public GraphTableMade Made()
     {
-        private readonly MemoryStream _held = new();
-        private byte[]? _first;
-        private byte[] _last = [];
-
-        /// <summary>How many levels lie beneath it: none beneath a leaf.</summary>
-        public int Level { get; init; }
-
-        /// <summary>How many bytes of entries it holds.</summary>
-        public long Bytes => _held.Length;
-
-        public void Put(byte[] key, byte[] value)
+        if (_block.Bytes > 0)
         {
-            using var writer = new BinaryWriter(_held, Encoding.UTF8, leaveOpen: true);
-
-            if (_first is null)
-            {
-                _first = key;
-                writer.Write7BitEncodedInt(Level);
-            }
-
-            var shared = _last.AsSpan().CommonPrefixLength(key);
-            writer.Write7BitEncodedInt(shared);
-            writer.Write7BitEncodedInt(key.Length - shared);
-            writer.Write(key.AsSpan(shared));
-            writer.Write7BitEncodedInt(value.Length);
-            writer.Write(value);
-            _last = key;
+            Close();
         }
 
-        /// <summary>The block's first key and bytes, the block begun anew.</summary>
-        public (byte[] First, byte[] Bytes) Taken()
+        return new(_leaves, _count);
+    }
+
+    private void Close()
+    {
+        var (first, bytes) = _block.Taken();
+        _leaves.Add((first, GraphStoredBlock.Of(bytes)));
+    }
+}
+
+/// <summary>The block under way of one level of a table: each entry's key by what it does not share with the one before it.</summary>
+internal sealed class GraphTableBlock
+{
+    private readonly MemoryStream _held = new();
+    private byte[]? _first;
+    private byte[] _last = [];
+
+    /// <summary>How many levels lie beneath it: none beneath a leaf.</summary>
+    public int Level { get; init; }
+
+    /// <summary>How many bytes of entries it holds.</summary>
+    public long Bytes => _held.Length;
+
+    /// <summary>Whether an entry lies in it beside those it holds (<see cref="GraphTablesForm.BlockBytes"/>).</summary>
+    public bool Takes(byte[] key, byte[] value) => Bytes == 0 || Bytes + key.Length + value.Length <= GraphTablesForm.BlockBytes;
+
+    /// <summary><paramref name="key"/>, held to be after <paramref name="before"/>, the one before it in the table <paramref name="name"/>.</summary>
+    /// <exception cref="ArgumentException">It is not.</exception>
+    public static byte[] After(byte[]? before, byte[] key, string name)
+        => before is null || before.AsSpan().SequenceCompareTo(key) < 0 ? key : throw new ArgumentException($"The table '{name}' is given a key that is not after the one before it.", nameof(key));
+
+    public void Put(byte[] key, byte[] value)
+    {
+        using var writer = new BinaryWriter(_held, Encoding.UTF8, leaveOpen: true);
+
+        if (_first is null)
         {
-            var taken = (_first!, _held.ToArray());
-            _held.SetLength(0);
-            _first = null;
-            _last = [];
-            return taken;
+            _first = key;
+            writer.Write7BitEncodedInt(Level);
         }
+
+        var shared = _last.AsSpan().CommonPrefixLength(key);
+        writer.Write7BitEncodedInt(shared);
+        writer.Write7BitEncodedInt(key.Length - shared);
+        writer.Write(key.AsSpan(shared));
+        writer.Write7BitEncodedInt(value.Length);
+        writer.Write(value);
+        _last = key;
+    }
+
+    /// <summary>The block's first key and bytes, the block begun anew.</summary>
+    public (byte[] First, byte[] Bytes) Taken()
+    {
+        var taken = (_first!, _held.ToArray());
+        _held.SetLength(0);
+        _first = null;
+        _last = [];
+        return taken;
     }
 }
 

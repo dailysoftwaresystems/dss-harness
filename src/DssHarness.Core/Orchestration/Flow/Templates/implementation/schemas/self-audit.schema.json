@@ -5,6 +5,7 @@
     "findings",
     "unverified",
     "items",
+    "tests",
     "preExisting"
   ],
   "properties": {
@@ -27,6 +28,36 @@
       "description": "The work items of a further round that would settle the findings; empty says the round is clean: no finding is left that a further round can settle. As many as the findings need, shaped as a plan's: each sized to one builder's cycle, with its own definition of done, each deciding item with its classes and each that decides none saying why in noClass.",
       "items": {
         "$ref": "plan.schema.json#/$defs/workItem"
+      }
+    },
+    "tests": {
+      "type": "array",
+      "description": "Tests that come to a change an item of this run made and that were not chosen for it: they run at the next round's gate, so each goes with a finding and the item that settles it. Empty where you found none.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "item",
+          "tests",
+          "why"
+        ],
+        "properties": {
+          "item": {
+            "type": "string",
+            "description": "The work item, by its name, exactly."
+          },
+          "tests": {
+            "type": "array",
+            "description": "Each a unit's or one test's name, exactly as a leg's runner lists it, never a pattern.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "why": {
+            "type": "string",
+            "description": "What brings the tests to the item's change: what of it they run, read or start."
+          }
+        }
       }
     },
     "preExisting": {

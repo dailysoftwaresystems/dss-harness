@@ -95,7 +95,8 @@ amend:
   maxAddedIterations: 1
 answers:
   # A reasoning step at a limit of its own is given a new conversation, or a compacted
-  # one; past these the limit is asked, with the advisor's recommendation. A reasoning
+  # one - compacted as long as each conversation came further than those before it -;
+  # past these the limit is asked, with the advisor's recommendation. A reasoning
   # step is never recovered: a failed agent is tried again on its model and then on each
   # model of its fallback; an account at its limit for every model, or a provider that
   # fails, is a pause that resumes it; and where it still fails, it asks (onFailure: pause).
@@ -107,7 +108,7 @@ answers:
     times: 2
   contextLimit:
     answer: compact
-    times: 3
+    while: progress
 inputs:
   - name: request
     description: What to do, in words; --input request=@<file> reads it from a file. Empty, the prioritiser chooses the work from the handoff, the backlog and what is red.
@@ -261,6 +262,7 @@ steps:
         onPreExisting: triage-pre-existing-issue
         prompt: prompts/plan-audit.md
         outputs: schemas/plan-audit.schema.json
+        namesTests: plan-audit
       - name: approval
         type: pause
         person: true
@@ -312,19 +314,21 @@ steps:
   # A round is judged by its self-audit, which reads every check of it - the item audit's
   # findings among them, made before the round's items were built - and turns each it finds
   # unsettled into a work item of the next round; the machine's own checks hold it as well.
+  # Where a check is red and the audit names nothing that would mend it, no further round is made on a guess: a person
+  # is asked (unsettled), and says how it goes on.
   - name: rounds
     dependsOn: [planning, baseline]
     repeat:
       until: 'empty(self-audit.items) && (gate.passed ?? true) && (mutations.passed ?? true) && empty(round-checks.findings)'
       maxIterations: 2
-      leftover: 'self-audit.findings'
+      leftover: 'self-audit.latest.findings'
     answers:
       loopBound: accept
     onFailure: recover
     steps:
       - name: item-check
         type: validate-plan
-        items: 'previous.self-audit.items ?? planning.plan.latest.items'
+        items: 'previous.self-audit.latest.items ?? planning.plan.latest.items'
         onFailure: recover
       - name: item-problems
         type: pause
@@ -361,6 +365,7 @@ steps:
         onPreExisting: triage-pre-existing-issue
         prompt: prompts/item-audit.md
         outputs: schemas/plan-audit.schema.json
+        namesTests: plan-audit
       - name: items
         dependsOn: [item-problems, item-audit]
         forEach: 'item-check.items'
@@ -433,6 +438,52 @@ steps:
         graphFrom: changes
         prompt: prompts/self-audit.md
         outputs: schemas/self-audit.schema.json
+        namesTests: self-audit
+      # Red, and the audit names no item that would mend it. The run waits here, with nothing paid but the
+      # recommendation, until a person says how it goes on. Two of the answers give the rounds one more, past their
+      # bound too (anotherRound): only a person's word does. The third ends them as they stand, what the audit found
+      # their leftover, which the deferrals read.
+      - name: unsettled
+        type: pause
+        person: true
+        dependsOn: [self-audit]
+        when: 'empty(self-audit.items) && !((gate.passed ?? true) && (mutations.passed ?? true) && empty(round-checks.findings))'
+        onFailure: recover
+        question: |-
+          Round {iteration} ended red, and its audit can name nothing that would mend it. No agent works on until you answer.
+
+          Red:
+          {run.red}
+
+          The logs:
+          {run.redLogs}
+
+          The registry's checks found: {round-checks.findings ?? 'nothing: they did not run'}
+
+          What was tried, item by item:
+          {run.tried}
+
+          What the audit says:
+          {self-audit.findings ?? 'nothing: it did not run'}
+
+          Answer continue with how it goes on: the audit makes work items of your words, and a further round builds them. Answer again for a further round without them: the audit looks once more for what would mend it. Answer accept to go on to the handoff with what is red, named there as it is.
+        options: [continue, again, accept]
+        text: [continue]
+        anotherRound: [continue, again]
+        endsTheLoop: [accept]
+      - name: way-on
+        type: reason
+        resume: self-audit
+        dependsOn: [unsettled]
+        when: "(unsettled.answer ?? 'accept') != 'accept'"
+        retries: 3
+        backoffSeconds: 30
+        onFailure: pause
+        onPreExisting: triage-pre-existing-issue
+        graphFrom: changes
+        prompt: prompts/way-on.md
+        outputs: schemas/self-audit.schema.json
+        namesTests: self-audit
   # The run's end begins here: it waits until every older issue a step met is decided - by its
   # triage, or by the person it was asked of - and its fix has ended, or its plan is made, so the
   # handoff and the pull request say what became of each. The scribe's work holds, from its start,

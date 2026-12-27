@@ -314,6 +314,49 @@ public sealed class PhpUnitShardsTests : IDisposable
         return new ShardRun(new TestCommand("phpunit", [], new EnvironmentVariables()), results) { About = [path, "App\\\\CartTest"] };
     }
 
+    /// <summary>
+    /// A failed run's failure is its red tests' alone where PHPUnit ended 1 or 2 as it counts, is a release whose code was
+    /// read, and counts at its end nothing but tests, assertions, errors and failures, as many of those as its report does;
+    /// anything else leaves it untold, naming what.
+    /// </summary>
+    /// <param name="exitCode">What it ended with.</param>
+    /// <param name="version">The version its output names.</param>
+    /// <param name="counts">What it counts at its end.</param>
+    /// <param name="beyond">Why it may have failed beyond its red tests, after what it ends so for; empty where it did not.</param>
+    [Theory]
+    [InlineData(1, "13.4.8", "Tests: 6, Assertions: 5, Failures: 2.", "")]
+    [InlineData(2, "11.5.58", "Tests: 6, Assertions: 5, Errors: 1, Failures: 1.", "")]
+    [InlineData(1, "12.4.1", "Tests: 6, Assertions: 5, Failures: 2.", "it is PHPUnit 12.4.1, a version whose rules are not read here: those of its final releases of 11.5, 12.5, 13.4 are")]
+    [InlineData(1, "13.4.8", "Tests: 6, Assertions: 5, Failures: 2, PHPUnit Warnings: 1, Skipped: 1.", "it counts at its end what it may be asked to fail for too, PHPUnit Warnings: 1, Skipped: 1")]
+    [InlineData(2, "13.4.8", "Tests: 6, Assertions: 5, Errors: 1, Failures: 2.", "it counts 3 errors and failures at its end and 2 in its report, which counts none of what a class set up or took down")]
+    [InlineData(2, "13.4.8", "Tests: 6, Assertions: 5, Failures: 2.", "it ended 2 where it counts 0 errors")]
+    [InlineData(1, "13.4.8", "", "its output shows no count of how its tests came out")]
+    public async Task ARunsFailure_IsItsRedTestsAlone_WhereItCountsNothingElse(int exitCode, string version, string counts, string beyond)
+    {
+        var output = $"PHPUnit {version} by Sebastian Bergmann and contributors.\n\nF.F...\n\nFAILURES!\n{counts}\n";
+        var report = _temp.WriteFile("red.xml", ShardFixtures.Text("phpunit", "report.xml").Replace("errors=\"0\" failures=\"0\"", "errors=\"0\" failures=\"2\"", StringComparison.Ordinal));
+
+        Assert.Equal(
+            beyond.Length == 0 ? null : $"PHPUnit ends 1 where a test failed and 2 where one errored, and {beyond}",
+            await new PhpUnitShards().BeyondAsync(Shards.Ended(exitCode, output) with { Reported = true, Report = report }, TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>Another code of its own, a run stopped by its own time limit or by an error of its own, is no test's.</summary>
+    [Fact]
+    public async Task ARunEndedOtherwise_MayHaveFailedBeyondItsRedTests()
+        => Assert.Equal(
+            "PHPUnit ended 124, and it ends 1 where a test failed and 2 where one errored",
+            await new PhpUnitShards().BeyondAsync(Shards.Ended(124) with { Reported = true }, TestContext.Current.CancellationToken));
+
+    /// <summary>How help says PHPUnit tells it, whole.</summary>
+    [Fact]
+    public void PhpUnit_says_what_tells_that_its_red_tests_alone_failed_it()
+        => Assert.Equal(
+            "its exit code 1 where a test failed, 2 where one errored, where its output begins by naming a final release of 11.5, 12.5, 13.4 and counts at its end nothing but tests, assertions, errors "
+                + "and failures - no warning, notice or deprecation, no risky, skipped or incomplete test, each of which it may be asked to fail for - and as many errors and failures as its JUnit "
+                + "report, which holds an outcome of each test it was dealt and counts none of what a class set up or took down",
+            new PhpUnitShards().Tells);
+
     private SplitTests Tests(string command, Answers? answers = null)
     {
         var words = command.Split('|');

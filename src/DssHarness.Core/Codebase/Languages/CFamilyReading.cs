@@ -309,6 +309,9 @@ internal sealed class CFamilyReading
     /// <summary>Whether the file's closed scope was declared.</summary>
     private bool _closedDeclared;
 
+    /// <summary>Whether it is read to be compared (<see cref="CodeFileInput.Compared"/>): each declaration then says where it is written, and each type the order of its fields.</summary>
+    public bool Compared { get; init; }
+
     /// <summary>Reads <paramref name="text"/>, the file <paramref name="path"/>.</summary>
     /// <param name="language">The implementation's name, which prefixes every id.</param>
     /// <param name="path">The file's path.</param>
@@ -426,6 +429,38 @@ internal sealed class CFamilyReading
         return false;
     }
 
+    /// <summary>
+    /// Each name the code of <paramref name="extract"/>'s nodes writes, as a reference of the innermost node that holds its line, with nothing said of what it means: what a file nothing binds is told by.
+    /// None of a directive, whose names the reader's own references say, of a word of the language, nor the name a node declares itself by.
+    /// </summary>
+    /// <param name="extract">What this reader read of the file.</param>
+    internal IReadOnlyList<ExtractReference> Names(FileExtract extract)
+    {
+        var lines = new ClangShares.NodeLines(extract.Nodes);
+        var declared = new HashSet<QualifiedName>();
+        var names = new HashSet<(QualifiedName, string, string, int)>();
+        var references = new List<ExtractReference>();
+
+        foreach (var at in Work.Each(_scan.Code(0, _scan.Count)).Where(at => _scan.IsName(at) && !_keywords.Contains(_scan.Text(at))))
+        {
+            var (name, line) = (_scan.Text(at), _scan[at].Line);
+
+            if (lines.At(line) is not { } node || (name == node.Name && declared.Add(node.Id)))
+            {
+                continue;
+            }
+
+            var kind = _scan.Is(_scan.Next(at), "(") ? CodeEdgeKinds.Calls : CodeEdgeKinds.Uses;
+
+            if (names.Add((node.Id, kind, name, line)))
+            {
+                references.Add(new(node.Id, kind, name, line));
+            }
+        }
+
+        return references;
+    }
+
     /// <summary>The file's extract.</summary>
     public FileExtract Read()
     {
@@ -445,6 +480,7 @@ internal sealed class CFamilyReading
         {
             References = [.. read.References.Select(reference => reference with { Probe = true })],
             Imports = _unnamed.Count == 0 ? read.Imports : [.. read.Imports.Select(import => IsUnheld(import.Line) ? import with { Unheld = true } : import)],
+            CodeOrders = Compared ? [.. OrdersOf(read)] : null,
         };
 
         // The includes come first among the imports, in the file's order, as the bodies were read, none of them within another.
@@ -457,6 +493,21 @@ internal sealed class CFamilyReading
 
             return _nextUnnamed < _unnamed.Count && _unnamed[_nextUnnamed].First < line;
         }
+    }
+
+    /// <summary>Of each type, its fields in the order they are written in: a value is laid out by it, and made in it, by braces that name none of them.</summary>
+    private static IEnumerable<CodeOrder> OrdersOf(FileExtract read)
+        => read.Nodes.Where(node => node is { SubKind: "field", Prototype: false, Parent: not null, Written: not null } && !node.Modifiers.Contains(CodeModifiers.Static, StringComparer.Ordinal))
+            .GroupBy(node => node.Parent!)
+            .Select(fields => new CodeOrder(fields.Key, string.Empty, CodeOrder.Layout, [.. fields.OrderBy(field => field.Written![^1].Start).Select(field => (field.Id.Whole(), true))]));
+
+    /// <summary>Where the tokens from <paramref name="start"/> to <paramref name="last"/> are written, with the comma that follows the last where one does; null where nothing asks.</summary>
+    private IReadOnlyList<(long Start, long End)>? PlacesOf(int start, int last) => Compared ? [RunOf(start, last)] : null;
+
+    private (long Start, long End) RunOf(int start, int last)
+    {
+        var end = Math.Clamp(last, start, _scan.Count - 1);
+        return (_scan[start].Start, _scan[_scan.Is(end + 1, ",") || _scan.Is(end + 1, ";") ? end + 1 : end].End);
     }
 
     // ---- Directives: includes, macros, and what lies under a conditional ----
@@ -485,8 +536,8 @@ internal sealed class CFamilyReading
                     Include(token, rest);
                     break;
 
-                // The include guard's own macro names nothing a reader looks for.
-                case "define" when _guard < 0 || at != _guard + 1:
+                // The include guard's own macro names nothing a reader looks for, but one that has a text: a value the file gives where nothing gave one before.
+                case "define" when _guard < 0 || at != _guard + 1 || CFamilyLexer.ScanDirective(_scan.Source, _lines, rest, token.End, _cpp).Count > 1:
                     Define(at, rest);
                     break;
             }
@@ -586,6 +637,7 @@ internal sealed class CFamilyReading
         var key = _extract.Add(new ExtractNode(Id(name, !_header), CodeNodeKinds.Member, name, name, token.Line, token.EndLine, ExtractText.Signature(ExtractText.Flat($"#define {body.Spelled(0, past)}")))
         {
             SubKind = "macro",
+            Written = PlacesOf(at, at),
             Textual = true,
             Scope = Placed(null, !_header),
             Summary = ScanComments.Summary(_scan, at),
@@ -1382,6 +1434,7 @@ internal sealed class CFamilyReading
                 var key = _extract.Add(new ExtractNode(Id(qualified, local), CodeNodeKinds.Member, name, qualified, _scan[named].Line, _scan[_scan.Previous(stop)].EndLine, ExtractText.Signature(name))
                 {
                     SubKind = "enumerator",
+                    Written = PlacesOf(named, _scan.Previous(stop)),
                     Scope = Placed(holder.Scope, local && holder.Owner is null),
                     Parent = parent,
                     Summary = ScanComments.Summary(_scan, named),
@@ -1621,6 +1674,7 @@ internal sealed class CFamilyReading
         var key = _extract.Add(new ExtractNode(Id(frame.Qualify(spelled), local: true), CodeNodeKinds.Member, spelled, frame.Qualify(spelled), line, _scan[last].EndLine, _scan.Signature(at, past))
         {
             SubKind = "test",
+            Written = PlacesOf(at, last),
             Scope = frame.Scope,
             Parent = frame.Parent,
             Summary = ScanComments.Summary(_scan, at),
@@ -2304,6 +2358,7 @@ internal sealed class CFamilyReading
         var key = _extract.Add(new ExtractNode(Id(name, fileLocal || entry), CodeNodeKinds.Member, head.Name, qualified, _scan[start].Line, _scan[last].EndLine, _scan.Signature(start, body >= 0 ? body : _scan.Is(last, ";") ? last : last + 1))
         {
             SubKind = subKind,
+            Written = PlacesOf(start, last),
             Scope = Placed(scopePrefix ?? frame.Scope, fileLocal && frame.Owner is null && head.Written is null),
             Parent = frame.Parent,
             BodyStart = body >= 0 ? _scan[body].Line : null,
@@ -2517,13 +2572,14 @@ internal sealed class CFamilyReading
     /// <summary>What a declaration says of each variable or field it declares.</summary>
     /// <param name="Start">The index of its first token.</param>
     /// <param name="Last">The index of its last.</param>
+    /// <param name="Typed">The index past the type all of them share.</param>
     /// <param name="Frame">Where it stands.</param>
     /// <param name="Local">Whether what it declares is its file's alone.</param>
     /// <param name="Prototype">Whether it says it declares without defining, as an <c>extern</c> does.</param>
     /// <param name="Making">What making a value of its type makes, where a declarator is no pointer and no reference.</param>
     /// <param name="Modifiers">Its specifiers that are modifiers.</param>
     /// <param name="Summary">What the comments above it say.</param>
-    private sealed record VariablesSaid(int Start, int Last, ScanFrame Frame, bool Local, bool Prototype, TypeMaking Making, IReadOnlyList<string> Modifiers, string? Summary);
+    private sealed record VariablesSaid(int Start, int Last, int Typed, ScanFrame Frame, bool Local, bool Prototype, TypeMaking Making, IReadOnlyList<string> Modifiers, string? Summary);
 
     /// <summary>
     /// The variables or the fields <paramref name="declarators"/> name, in the declaration from <paramref name="start"/> to
@@ -2542,7 +2598,7 @@ internal sealed class CFamilyReading
 
         var (head, after) = body < 0 ? (first.At, first.At) : (body, _scan.Past(body));
         List<string> modifiers = [.. _scan.Code(start, head).Concat(_scan.Code(after, first.At)).Select(index => _scan.Text(index)).Where(Modifying.Contains).Distinct(StringComparer.Ordinal)];
-        var said = new VariablesSaid(start, last, frame, local, prototype, making, modifiers, SummaryAt(start));
+        var said = new VariablesSaid(start, last, first.Own, frame, local, prototype, making, modifiers, SummaryAt(start));
         var type = _scan.Signature(start, body < 0 ? first.Own : body);
 
         foreach (var declared in declarators)
@@ -2600,6 +2656,7 @@ internal sealed class CFamilyReading
         {
             Signed = signature,
             SubKind = owner is not null ? "field" : "variable",
+            Written = !Compared ? null : said.Typed > said.Start ? [(_scan[said.Start].Start, _scan[said.Typed].Start), RunOf(declared.Own, declared.End - 1)] : [RunOf(said.Start, declared.End - 1)],
             Scope = Placed(scope ?? frame.Scope, said.Local && owner is null),
             Parent = frame.Parent,
             Summary = said.Summary,
@@ -2867,6 +2924,7 @@ internal sealed class CFamilyReading
         {
             Signed = header ?? HeaderText.Whole(_scan.Signature(start, signatureEnd)),
             SubKind = subKind,
+            Written = PlacesOf(start, last),
             Scope = Placed(frame.Scope, local && frame.Owner is null),
             Parent = frame.Parent,
             BodyStart = _scan.Is(signatureEnd, "{") ? _scan[signatureEnd].Line : null,
@@ -3352,6 +3410,7 @@ internal sealed class CFamilyReading
         => new(Id(qualified, local: true), CodeNodeKinds.Member, name, qualified, _scan[written.Start].Line, _scan[last].EndLine, signature)
         {
             SubKind = subKind,
+            Written = PlacesOf(written.Start, last),
             Scope = frame.Scope,
             Parent = frame.Parent,
             Summary = ScanComments.Summary(_scan, written.Start),

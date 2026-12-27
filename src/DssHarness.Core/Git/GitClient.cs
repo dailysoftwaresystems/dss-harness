@@ -2380,7 +2380,8 @@ public sealed partial class GitClient(
         TimeSpan limit,
         ProcessIsolation? isolation,
         IReadOnlyDictionary<string, string>? values,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action? started = null)
         => RunCoreAsync(
             directory,
             arguments,
@@ -2389,7 +2390,8 @@ public sealed partial class GitClient(
             standardInput: null,
             cancellationToken,
             limit: limit,
-            hooks: new HookRun(isolation, values ?? new Dictionary<string, string>(StringComparer.Ordinal)));
+            hooks: new HookRun(isolation, values ?? new Dictionary<string, string>(StringComparer.Ordinal)),
+            started: started);
 
     /// <inheritdoc/>
     public Task<GitCommandResult> RunRemoteAsync(
@@ -2482,7 +2484,8 @@ public sealed partial class GitClient(
         string? outputLog = null,
         IReadOnlyList<(string Name, string Value)>? settings = null,
         Stream? outputTo = null,
-        bool makes = false)
+        bool makes = false,
+        Action? started = null)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
@@ -2688,6 +2691,7 @@ public sealed partial class GitClient(
                 Timeout = limit,
                 Isolation = hooks?.Isolation,
                 MakesItsRepository = makes,
+                OnStarted = started,
 
                 // An answer a caller reads from a file of its own is written there whole as it arrives, and only its tail is
                 // held here: what one cat-file of a commit's every file answers is as large as the commit.

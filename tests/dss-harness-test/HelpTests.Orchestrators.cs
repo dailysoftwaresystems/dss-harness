@@ -1038,7 +1038,7 @@ public sealed partial class HelpTests
                 + "why, each the attempt's own; every question a person was asked",
             orchestrators,
             StringComparison.Ordinal);
-        Assert.Contains("a step's attempt and an answer kept nowhere '<instance>@<attempt>'", orchestrators, StringComparison.Ordinal);
+        Assert.Contains("a step's attempt, its conversations and an answer kept nowhere '<instance>@<attempt>'", orchestrators, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1156,8 +1156,8 @@ public sealed partial class HelpTests
                 + "review sent it back), the classes reopened, the hotspots, the issues carried to a later round, fixed there or "
                 + "left, and what its loops left; the tests each work item affected, each entry of the run's record of affected "
                 + "tests as it reads, each leg's choice counted by what chose each unit, the units named and run nowhere, what the "
-                + "graph missed - each unit a check named that no change chose and that failed in a run of the item's - and what "
-                + "ran besides its choice, each such unit that did not, both said where every leg chose now and none ran whole - and their totals, with what the choice saved: the units run of those listed, how long they worked, and an estimate for all listed, each unit left out taken as long as its leg's that ran; who broke each red test the run's test steps "
+                + "graph missed - each unit a check named that no change chose and that failed in a run of the item's, or in a gate that ran it for its name alone - and what "
+                + "ran besides its choice, each such unit that did not, both said where every leg chose now and none ran whole, each with who named it - a review, the self-audit, or the audit of the plan, whose names, given before anything was built, are no fault of the change that was - and their totals, with what the choice saved: the units run of those listed - by the newest visit of a step visited again -, how long they worked, and an estimate for all listed, each unit left out taken as long as its leg's that ran, a choice whose tests no step timed counted by itself; who broke each red test the run's test steps "
                 + "proved - its verdict, what the run's red results say of it, its owner or not known, and how it came out in each "
                 + "run of its proof - with each proof's count of each verdict, its runs, the views of a copy it made and whether it "
                 + "ended, and their totals; and the signals a reader starts from",

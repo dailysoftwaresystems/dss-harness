@@ -198,7 +198,8 @@ internal sealed class Working : IDisposable
             var line = StoppedLeavingException.Told(
                 result.Status == AgentRunStatus.Completed
                     ? $"side-task '{_layout.Name}' answered on {result.EndedOn ?? Serving.Model}"
-                    : $"side-task '{_layout.Name}' {EndedAs(result.LeftSaid(), tried.Repeated)}",
+                    : $"side-task '{_layout.Name}' {EndedAs(result.LeftSaid(), tried.Repeated)}"
+                        + (result.Status is AgentRunStatus.ContextExhausted or AgentRunStatus.ContextHandedOff ? $"; --resume {_layout.Name} --prompt \"...\" goes on with it in a new conversation" : string.Empty),
                 seen.Untold);
 
             // The answer is built from what the turn did before its record is ended, inside the turn's own way out: whatever
@@ -252,7 +253,7 @@ internal sealed class Working : IDisposable
         }
 
         return new SideTaskAnswer(
-            result.Status == AgentRunStatus.Completed && result.FinalText is { Length: > 0 } text
+            (result.Status == AgentRunStatus.Completed ? result.FinalText : result.Handoff?.Answer) is { Length: > 0 } text
                 ? outcome with { Data = [ReportText.Visible(text)] }
                 : outcome);
     }
@@ -520,7 +521,7 @@ internal sealed class Working : IDisposable
 
         try
         {
-            return await RunWithLegsAsync(Request(message, messages: null, interrupt: cut, turn.Token) with { Raised = ended => did = ended }, front, turn.Token).ConfigureAwait(false);
+            return await RunWithLegsAsync(Request(message, messages: null, interrupt: cut, turn.Token) with { Raised = ended => did = ended, HandsOffFull = front.OneShot }, front, turn.Token).ConfigureAwait(false);
         }
         catch (Exception stopped) when (turn.IsCancellationRequested && KnownCauses.StoppedWithoutDefect(stopped))
         {
@@ -577,7 +578,7 @@ internal sealed class Working : IDisposable
         else if (result.Status is not (AgentRunStatus.Completed or AgentRunStatus.Cancelled))
         {
             chat.Say($"the turn {ReportText.Clause(EndedAs(result, tried.Repeated))}; "
-                + (result.Status == AgentRunStatus.ContextExhausted
+                + (result.Status is AgentRunStatus.ContextExhausted or AgentRunStatus.ContextHandedOff
                     ? "the next message begins a new conversation, going on from the conversation so far"
                     : KeptWhole));
         }
@@ -1171,6 +1172,7 @@ internal sealed class Working : IDisposable
             Interrupt = interrupt,
             Chat = messages is not null,
             Moved = _moved,
+            KeepsStanding = true,
             Graph = _graph?.Support(_now.Ground),
         };
     }
@@ -1568,6 +1570,12 @@ internal sealed class Working : IDisposable
         private readonly IFileSystem _fileSystem = fileSystem;
         private readonly Action<string>? _say = say;
         private AppendLog? _transcript;
+
+        /// <summary>
+        /// Whether nobody talks with the agent: its one shot's agent is asked for a handoff before its conversation is full,
+        /// for the message that goes on with it, where a chat's goes on to the answer its person waits for.
+        /// </summary>
+        public bool OneShot => _say is null;
 
         /// <summary>What the turns were seen to do.</summary>
         public SeenTurns Seen { get; } = new(clock);
@@ -2205,12 +2213,12 @@ internal sealed class Working : IDisposable
         /// made into a list only by whoever reduces it.
         /// </summary>
         public ConversationSoFar Whole
-            => new(_takenOutAt, _count, _step, _items, _itemCount, _answers, _answerCount, _reader.First, LastSession?.SessionId);
+            => new(_takenOutAt, _count, _step, _items, _itemCount, _answers, _answerCount, _reader.First, LastSession?.SessionId, _reader.Handoff);
 
         /// <summary>
         /// Whether the conversation outgrew its model's context: the last run of the stream that worked - one that began a
         /// session and ended any way but <see cref="AgentRunStatus.NotStarted"/> - ended
-        /// <see cref="AgentRunStatus.ContextExhausted"/>. A run given the compaction of it begins a session of its own, so
+        /// <see cref="AgentRunStatus.ContextExhausted"/>, or handed off just before (<see cref="AgentRunStatus.ContextHandedOff"/>). A run given the compaction of it begins a session of its own, so
         /// once one has worked the conversation goes on as any does; a run that never began one, or never started all the
         /// same, leaves it as it stood.
         /// </summary>
@@ -2232,6 +2240,7 @@ internal sealed class Working : IDisposable
                 case RunStarted when _started:
                     _before = _last;
                     _given.Clear();
+                    _reader.NextRun();
                     return;
 
                 case RunStarted:
@@ -2337,7 +2346,7 @@ internal sealed class Working : IDisposable
                     // any answer - leaves it as it stood, as one that began none does.
                     if (finished.Status != AgentRunStatus.NotStarted)
                     {
-                        Outgrown = finished.Status == AgentRunStatus.ContextExhausted;
+                        Outgrown = finished.Status is AgentRunStatus.ContextExhausted or AgentRunStatus.ContextHandedOff;
                     }
 
                     _worked = false;
@@ -2364,6 +2373,7 @@ internal sealed class Working : IDisposable
     /// <param name="answerCount">How many answers the fold held.</param>
     /// <param name="first">The conversation's first message as it was sent; null where none was.</param>
     /// <param name="left">The last session the conversation names a stored conversation by; null where it names none.</param>
+    /// <param name="handoff">The handoff its agent left as its newest run ended; null where it left none.</param>
     internal sealed class ConversationSoFar(
         int[] takenOutAt,
         int count,
@@ -2373,7 +2383,8 @@ internal sealed class Working : IDisposable
         ToolCallFinished[] answers,
         int answerCount,
         string? first,
-        string? left)
+        string? left,
+        string? handoff)
     {
         /// <summary>Whether nothing streamed yet.</summary>
         public bool Empty => count == 0;
@@ -2406,7 +2417,7 @@ internal sealed class Working : IDisposable
                 answered[answers[at].Id] = answers[at];
             }
 
-            return new AgentAttemptItems(first ?? string.Empty, standing, answered);
+            return new AgentAttemptItems(first ?? string.Empty, standing, answered) { Handoff = handoff };
         }
     }
 

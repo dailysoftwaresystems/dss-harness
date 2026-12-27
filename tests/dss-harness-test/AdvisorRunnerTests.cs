@@ -1,11 +1,18 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Git;
+using DssHarness.Core.Legs;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Output;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Schemas;
 using DssHarness.Core.Secrets;
+using DssHarness.Core.Worktrees;
+using NSubstitute;
 
 namespace DssHarness.Tests;
 
@@ -42,6 +49,9 @@ public sealed class AdvisorRunnerTests
 
         /// <summary>How the run answers; a completed run with no output unless a test changes it.</summary>
         public Func<AgentStepRequest, AgentRunResult> Answer { get; set; } = _ => new AgentRunResult(AgentRunStatus.Completed, FinalText: "done");
+
+        /// <summary>Where set, what the run does in place of <see cref="Answer"/>, given its request and its token: its tools called as a client calls them.</summary>
+        public Func<AgentStepRequest, CancellationToken, Task<AgentRunResult>>? Works { get; set; }
 
         /// <summary>The events the run says before it answers, as a client says them.</summary>
         public List<AgentEvent> Says { get; } = [];
@@ -88,7 +98,7 @@ public sealed class AdvisorRunnerTests
                 }
             }
 
-            return Answer(step);
+            return Works is { } works ? await works(step, cancellationToken) : Answer(step);
         }
 
         public async IAsyncEnumerable<AgentEvent> Stream(AgentStepRequest step, [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken cancellationToken = default)
@@ -155,7 +165,7 @@ public sealed class AdvisorRunnerTests
     }
 
     /// <summary>The advisor runner over the kit's repository and the fake agent runner, isolated as the tests' agents are unless a test says otherwise.</summary>
-    internal static AdvisorRunner Runner(OrchestrationKit kit, IAgentRunner agents, DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService? updates = null, DssHarness.Core.Agents.Isolation.IAgentIsolation? isolation = null, IFileSystem? fileSystem = null)
+    internal static AdvisorRunner Runner(OrchestrationKit kit, IAgentRunner agents, DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService? updates = null, DssHarness.Core.Agents.Isolation.IAgentIsolation? isolation = null, IFileSystem? fileSystem = null, IWorktreeService? worktrees = null, AgentTreeRooms? treeRooms = null, FlowLegTools? legTools = null, TimeProvider? clock = null)
         => new(
             kit.Harness.ContextLoader,
             kit.Harness.Platform,
@@ -166,7 +176,22 @@ public sealed class AdvisorRunnerTests
             kit.Harness.Output,
             isolation ?? new TestIsolation(),
             new FlowRunOwner(kit.Harness.OrchestrationStore, kit.Harness.Identity),
-            updates);
+            worktrees ?? kit.Harness.WorktreeService,
+            kit.Harness.GitClient,
+            updates,
+            clock,
+            treeRooms,
+            legTools);
+
+    /// <summary>The run's records, holding the commit step <paramref name="call"/> is asked of.</summary>
+    internal static void WriteACommitStep(OrchestrationKit kit, FlowAdvisorCall call)
+    {
+        var store = kit.Harness.OrchestrationStore;
+        store.WriteDefinition(kit.Layout, call.Place!.Definition);
+        store.WriteFlow(
+            kit.Layout,
+            new FlowFile(2, "o1", "flow", FlowRunContext.DigestOf(call.Place.Definition), new Dictionary<string, string>(), "Paused", new FlowBudgetRecord(0, 0, 0), 0, [new FlowStepRecord("save", "save", false, "Done", 1, 1, [], [], "commit")], [], DateTimeOffset.UnixEpoch));
+    }
 
     /// <summary>What the engine asks of every recommendation of a question whose answers make no work, after the prompt.</summary>
     private const string Asks = "\n\n## What the run asks of every recommendation\n\n- Recommend the best solution for the long term, never a workaround.\n- `why`: " + FlowAdviceWords.ToThePerson;
@@ -184,7 +209,7 @@ public sealed class AdvisorRunnerTests
     /// the kit's own, or <paramref name="prompt"/> - for the runner reads
     /// none of the workflow's files itself.
     /// </summary>
-    private static FlowAdvisorCall Call(OrchestrationKit kit, string? agent = "reader", string instance = "think", IReadOnlyList<FlowQuestionOption>? answers = null, string prompt = Recommend)
+    internal static FlowAdvisorCall Call(OrchestrationKit kit, string? agent = "reader", string instance = "think", IReadOnlyList<FlowQuestionOption>? answers = null, string prompt = Recommend)
         => new(
             new FlowAdvisor("advisor", "prompts/recommend.md", Tier: "best", Model: null, Effort: "high", Client: null),
             "o1",
@@ -261,7 +286,11 @@ public sealed class AdvisorRunnerTests
         Assert.Equal((kit.Worktree("reader"), true), startsIn);
         Assert.True(Directory.Exists(asked.Workspace.WorkDirectory));
         Assert.Equal([asked.Workspace.WorkDirectory], asked.Ground!.WritableRoots);
-        Assert.Contains(kit.Main, asked.Ground.ReadRoots);
+
+        // Of the main checkout it reads the run's records and the legs' logs, and no file a fold may write while it advises.
+        Assert.DoesNotContain(kit.Main, asked.Ground.ReadRoots);
+        Assert.Contains(kit.Layout.Directory, asked.Ground.ReadRoots);
+        Assert.Contains(new HarnessLayout(kit.Main, kit.Main).RunsDirectory, asked.Ground.ReadRoots);
         Assert.Equal(
             "Question of\nthink\nkind\nturnLimit\nproblem\n'think' reached its turns (12 turns)\nTried: attempt 1 of the step\nThe answers:\n- more: one more of what was bounded\n- retry: the step runs again as a new attempt\nThe bar:\nPrefer the cheaper answer.\n\nThe input:\nbuild the login" + Asks,
             asked.Prompt);
@@ -271,6 +300,273 @@ public sealed class AdvisorRunnerTests
         Assert.Empty(JsonSchemaSubset.SubsetProblems(JsonNode.Parse(asked.Output.Schema)!));
         Assert.Equal("q1", asked.Output.Name);
         Assert.Null(asked.Output.AskRounds);
+    }
+
+    /// <summary>
+    /// The advisor asked for a step that works in no agent's tree reads a copy of the main tree's HEAD, no file a fold may write
+    /// while it thinks, and is told the commit and the name of each file the main checkout holds changed in no commit. The copy
+    /// is kept and moved to the HEAD of the next asking. Red where the main checkout is its root.
+    /// </summary>
+    [Fact]
+    public async Task AStepWithNoAgentsTree_IsAdvisedOverACopyOfHead_MovedToTheNext_ToldWhatIsInNoCommit()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.Harness.CommitAllAsync(kit.Main, "configured", Token);
+        OrchestrationKit.Write(kit.Main, "read.txt", "committed\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "one", Token);
+        var first = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!;
+        OrchestrationKit.Write(kit.Main, "read.txt", "not yet\n");
+        OrchestrationKit.Write(kit.Main, "new.txt", "new\n");
+        var held = new List<string>();
+        agents.Answer = step =>
+        {
+            held.Add(File.ReadAllText(Path.Combine(step.Workspace.WorkingDirectory, "read.txt")).Trim());
+            return new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"answer":"more","why":"w"}""");
+        };
+
+        _ = await Runner(kit, agents).AdviseAsync(Call(kit, agent: null), Token);
+        await kit.Harness.CommitAllAsync(kit.Main, "two", Token);
+        _ = await Runner(kit, agents).AdviseAsync(Call(kit, agent: null) with { QuestionId = "q2" }, Token);
+        var second = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!;
+
+        var copy = Path.Combine(kit.Layout.TempDirectory, "advisor");
+        Assert.Equal(["committed", "not yet"], held);
+        Assert.All(agents.Asked, asked => Assert.Equal((copy, copy), (asked.Workspace.Worktree, asked.Workspace.WorkingDirectory)));
+        Assert.All(agents.Asked, asked => Assert.Equal([asked.Workspace.WorkDirectory], asked.Ground!.WritableRoots));
+        Assert.All(agents.Asked, asked => Assert.DoesNotContain(kit.Main, asked.Ground!.ReadRoots));
+        Assert.Contains(
+            $"\n\n## What you read of the repository\n\nThe main tree at commit {ReportText.Commit(first)}, in your working directory. The main checkout holds changes in no commit, "
+            + $"which you cannot read; where your answer rests on one, say so: {Names.All(["read.txt", "new.txt"])}.\n\n",
+            agents.Asked[0].Prompt,
+            StringComparison.Ordinal);
+        Assert.Contains($"\n\nThe main tree at commit {ReportText.Commit(second)}, in your working directory. Every change in the main checkout is committed.\n\n", agents.Asked[1].Prompt, StringComparison.Ordinal);
+        Assert.Equal([copy], Directory.GetDirectories(kit.Layout.TempDirectory, "advisor*"));
+    }
+
+    /// <summary>
+    /// An asking at another commit, while the kept copy is read, is given a copy of its own, taken away as it ends: the copy a
+    /// model reads never moves under it. One at the same commit reads the kept one beside it.
+    /// </summary>
+    [Fact]
+    public async Task AnAskingAtAnotherCommit_WhileTheCopyIsRead_HasOneOfItsOwn_TakenAwayAfter()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.Harness.CommitAllAsync(kit.Main, "configured", Token);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        agents.HoldsAfterSaying = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reading = Runner(kit, agents).AdviseAsync(Call(kit, agent: null), stop.Token);
+        await agents.HoldsAfterSaying.Task.WaitAsync(Token);
+        agents.HoldsAfterSaying = null;
+        agents.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"answer":"more","why":"w"}""");
+
+        _ = await Runner(kit, agents).AdviseAsync(Call(kit, agent: null) with { QuestionId = "q2" }, Token);
+        OrchestrationKit.Write(kit.Main, "later.txt", "later\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "later", Token);
+        _ = await Runner(kit, agents).AdviseAsync(Call(kit, agent: null) with { QuestionId = "q3" }, Token);
+
+        var copy = Path.Combine(kit.Layout.TempDirectory, "advisor");
+        Assert.Equal([copy, copy, $"{copy}-2"], agents.Asked.Select(asked => asked.Workspace.WorkingDirectory));
+        Assert.False(File.Exists(Path.Combine(copy, "later.txt")), "the copy that is read was moved");
+        Assert.Equal([copy], Directory.GetDirectories(kit.Layout.TempDirectory, "advisor*"));
+
+        await stop.CancelAsync();
+        _ = await reading;
+    }
+
+    /// <summary>
+    /// A commit step's question is about the change that is in no commit yet: its advisor reads the live main checkout, no copy
+    /// made, and holds read on it. Every other step with no agent's tree, and the run's own question, hold nothing.
+    /// </summary>
+    [Fact]
+    public async Task ACommitStepsQuestion_IsAdvisedOverTheLiveMainCheckout_WhichItHolds()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        var call = Call(kit, agent: null, instance: "save");
+        WriteACommitStep(kit, call);
+
+        _ = await Runner(kit, agents).AdviseAsync(call, Token);
+
+        var asked = Assert.Single(agents.Asked);
+        Assert.Null(asked.Workspace.Worktree);
+        Assert.Contains(kit.Main, asked.Ground!.ReadRoots);
+        Assert.Contains($"\n\nThe main checkout, '{kit.Main}', as it stands, with its changes in no commit.\n\n", asked.Prompt, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(Path.Combine(kit.Layout.TempDirectory, "advisor")));
+
+        Assert.Equal([new FlowClaim(FlowClaims.Main, FlowClaimKind.Read)], FlowClaims.OfAdvice(null, "commit"));
+        Assert.Equal([new FlowClaim("a1", FlowClaimKind.Read)], FlowClaims.OfAdvice("a1", "commit"));
+        Assert.Empty(FlowClaims.OfAdvice(null, "pause"));
+        Assert.Empty(FlowClaims.OfAdvice(null, null));
+    }
+
+    /// <summary>A changed file the advisor may not read is counted in what it is told of the main checkout, never named. Red where every path is.</summary>
+    [Fact]
+    public async Task AChangedFileItMayNotRead_IsCounted_NeverNamed()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        var config = Path.Combine(kit.Main, ".harness-config", "config.json");
+        File.WriteAllText(config, File.ReadAllText(config).Replace("\"providers\": [", "\"agentPolicy\": { \"restrictions\": [\"Read(vault/**)\"] },\n  \"providers\": [", StringComparison.Ordinal));
+        await kit.Harness.CommitAllAsync(kit.Main, "configured", Token);
+        OrchestrationKit.Write(kit.Main, "vault/hidden.txt", "one\n");
+
+        _ = await Runner(kit, agents).AdviseAsync(Call(kit, agent: null), Token);
+        OrchestrationKit.Write(kit.Main, "seen.txt", "two\n");
+        _ = await Runner(kit, agents).AdviseAsync(Call(kit, agent: null) with { QuestionId = "q2" }, Token);
+
+        Assert.Contains(" where your answer rests on one, say so: 1 path(s) you may not read.\n\n", agents.Asked[0].Prompt, StringComparison.Ordinal);
+        Assert.Contains($" where your answer rests on one, say so: {Names.All(["seen.txt"])}, and 1 path(s) you may not read.\n\n", agents.Asked[1].Prompt, StringComparison.Ordinal);
+        Assert.All(agents.Asked, asked => Assert.DoesNotContain("hidden.txt", asked.Prompt, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A copy whose first files were being written as git was killed says it stands on the commit, and holds a part of it: git holds
+    /// it locked, and it is made again before an advisor reads it. Red where the commit git records alone is asked.
+    /// </summary>
+    [Fact]
+    public async Task ACopyGitWasKilledMaking_IsMadeAgain_BeforeAnAdvisorReadsIt()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        OrchestrationKit.Write(kit.Main, ".gitattributes", "slow.txt filter=slow\n");
+        OrchestrationKit.Write(kit.Main, "slow.txt", "whole\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "configured", Token);
+        var head = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!;
+        var copy = kit.Layout.AdvisorCopy(1);
+        var writing = temp.Combine("writing");
+        await kit.Harness.RunGitAsync(kit.Main, ["config", "filter.slow.smudge", $": > '{writing.Replace('\\', '/')}'; sleep 600"], Token);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        var making = kit.Harness.WorktreeService.CreateCopyAsync(kit.Main, copy, head, stop.Token);
+
+        await TestWaits.UntilAsync(() => File.Exists(writing), Token, making);
+
+        await stop.CancelAsync();
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => making);
+        var left = await kit.Harness.WorktreeService.FindCopyAsync(kit.Main, copy, Token);
+        Assert.Equal(head, left?.Commit);
+        Assert.NotNull(left!.LockReason);
+        Assert.False(File.Exists(Path.Combine(copy, "slow.txt")), "git was not killed as it wrote the files");
+        await kit.Harness.RunGitAsync(kit.Main, ["config", "--unset", "filter.slow.smudge"], Token);
+        string? read = null;
+        agents.Answer = step =>
+        {
+            read = File.ReadAllText(Path.Combine(step.Workspace.WorkingDirectory, "slow.txt")).Trim();
+            return new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"answer":"more","why":"w"}""");
+        };
+
+        _ = await Runner(kit, agents).AdviseAsync(Call(kit, agent: null), Token);
+
+        Assert.Equal("whole", read);
+        Assert.Null((await kit.Harness.WorktreeService.FindCopyAsync(kit.Main, copy, Token))!.LockReason);
+        Assert.Contains("advisor: WARN - the copy the advisor reads is made again: git holds it locked, as it does one whose files were not all written", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>A copy that stands ready is read while another holds the main tree's lock, as a leg on the main tree does for as long as it runs. Red, never ending, where the lock is taken before the copy is looked at.</summary>
+    [Fact]
+    public async Task ACopyThatStandsReady_IsRead_WhileTheMainTreesLockIsHeld()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.Harness.CommitAllAsync(kit.Main, "configured", Token);
+        _ = await Runner(kit, agents).AdviseAsync(Call(kit, agent: null), Token);
+
+        using (await MainTreeWriteLock.TakeAsync(kit.Main, Token))
+        {
+            _ = await Runner(kit, agents).AdviseAsync(Call(kit, agent: null) with { QuestionId = "q2" }, Token);
+        }
+
+        Assert.Equal([kit.Layout.AdvisorCopy(1), kit.Layout.AdvisorCopy(1)], agents.Asked.Select(asked => asked.Workspace.WorkingDirectory));
+    }
+
+    /// <summary>
+    /// The disk's room for the copy is weighed before it is made, by the owner of the agents' worktrees' room, and never waited for: short of it, the
+    /// question is advised over the records alone, the advisor told so and the person warned, nothing made and nothing left claimed. The person is told who holds the room; the model, which may be told no
+    /// other repository's tree or run, how many. With the room it is read. Red where the model is told as the person is.
+    /// </summary>
+    [Fact]
+    public async Task WhereTheDiskHasNoRoomForTheCopy_TheAdvisorGoesOnWithoutIt_AndIsToldSo()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.Harness.CommitAllAsync(kit.Main, "configured", Token);
+        var head = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!;
+        var bytes = (await kit.Harness.GitClient.SizeOfCheckOutAsync(kit.Main, head, Token)).Bytes;
+        var disk = new ScriptedRoom(kit.Harness.FileSystem, bytes + (bytes / 2));
+        var queue = new MachineDispatchQueue(disk, kit.Harness.Output, kit.Harness.Identity, temp.Combine("state", "admission.json"));
+        var locator = Substitute.For<IRepositoryLocator>();
+        _ = locator.LocateAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult<HarnessLayout?>(new HarnessLayout(kit.Main, kit.Main)));
+        var rooms = new AgentTreeRooms(queue, disk, kit.Harness.GitClient, new TreeAdmission(HostDoubles.MachineSettings(kit.Harness.FileSystem), locator, kit.Harness.ContextLoader));
+        var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
+        var anothers = await rooms.ForACopyAsync(context, "anothers-run", "run-orchestrator", temp.Combine("anothers-tree"), head, "a worktree", _ => { }, Token);
+        Assert.Null(anothers.Short);
+
+        agents.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"answer":"more","why":"w"}""");
+        var advice = await Runner(kit, agents, treeRooms: rooms).AdviseAsync(Call(kit, agent: null), Token);
+
+        var without = Assert.Single(agents.Asked);
+        Assert.Null(without.Workspace.Worktree);
+        Assert.DoesNotContain(kit.Main, without.Ground!.ReadRoots);
+        Assert.False(Directory.Exists(kit.Layout.AdvisorCopy(1)));
+        Assert.Contains(
+            $"\n\nNo file of the repository, as no copy of its HEAD could be made: there is no room for one on the disk, where the copy the advisor reads needs ",
+            without.Prompt,
+            StringComparison.Ordinal);
+        Assert.Contains("advisor: WARN - question 'q1' of 'think' is advised without the repository's files: The copy the advisor reads was not made of commit ", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+        Assert.Contains(" claimed by 1 other(s) on this machine", without.Prompt, StringComparison.Ordinal);
+
+        foreach (var name in new[] { "anothers-run", "anothers-tree" })
+        {
+            Assert.DoesNotContain(name, without.Prompt, StringComparison.Ordinal);
+            Assert.Contains(name, kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+        }
+
+        // What the recommendation says of it is given to the advisor that weighs a person's idea, and is told again as it is read back after a crash.
+        var recommended = new FlowRecommendation("given", "more", Why: "w") { Tests = advice.Tests, Reading = advice.Reading };
+        _ = await Runner(kit, agents, treeRooms: rooms).AdviseAsync(Weighing(kit, 1) with { Idea = new FlowIdeaAsked(1, "why not less", [], recommended) }, Token);
+        Assert.Contains("it read no file of the repository: there is no room for one on the disk, where the copy the advisor reads needs ", agents.Asked[1].Prompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("anothers-", agents.Asked[1].Prompt, StringComparison.Ordinal);
+        JsonStateFile.Write(kit.Harness.FileSystem, Path.Combine(advice.Directory!, AgentRunner.ResultFileName), new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"answer":"more","why":"w"}"""), Token);
+        Assert.Equal(advice.Reading, (await Runner(kit, agents, treeRooms: rooms).AdviseAsync(Call(kit, agent: null), Token)).Reading);
+        Assert.Equal(2, agents.Asked.Count);
+
+        anothers.Claim.Dispose();
+        _ = await Runner(kit, agents, treeRooms: rooms).AdviseAsync(Call(kit, agent: null) with { QuestionId = "q2" }, Token);
+        Assert.Equal(kit.Layout.AdvisorCopy(1), agents.Asked[2].Workspace.Worktree);
+
+        // What it claimed is given back once it is made: another of the same size fits.
+        var again = await rooms.ForACopyAsync(context, "o1", "advisor", kit.Layout.AdvisorCopy(2), head, "a copy", _ => { }, Token);
+        Assert.Null(again.Short);
+        again.Claim.Dispose();
+    }
+
+    /// <summary>Where no copy of HEAD can be made, the question is advised all the same, over the run's records and the legs' logs alone, the advisor told so and the person warned.</summary>
+    [Fact]
+    public async Task WhereNoCopyCanBeMade_TheAdvisorHasTheRecordsAlone_AndIsToldSo()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        var worktrees = Substitute.For<IWorktreeService>();
+        _ = worktrees.FindCopyAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult<GitWorktree?>(null));
+        _ = worktrees.CreateCopyAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(WorktreeOutcome.Failed(CommandOutcome.Failed(HarnessExit.CommandFailed, "the disk is full."))));
+        agents.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: """{"answer":"more","why":"w"}""");
+
+        var advice = await Runner(kit, agents, worktrees: worktrees).AdviseAsync(Call(kit, agent: null), Token);
+
+        var asked = Assert.Single(agents.Asked);
+        var head = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!;
+        Assert.Equal("more", advice.Answer);
+        Assert.Null(asked.Workspace.Worktree);
+        Assert.DoesNotContain(kit.Main, asked.Ground!.ReadRoots);
+        Assert.Contains(kit.Layout.Directory, asked.Ground.ReadRoots);
+        Assert.Contains(
+            $"\n\nNo file of the repository, as no copy of its HEAD could be made: The copy the advisor reads could not be made of commit {ReportText.Commit(head)}: the disk is full. Say in your answer that you could not look.\n\n",
+            asked.Prompt,
+            StringComparison.Ordinal);
+        Assert.Contains("advisor: WARN - question 'q1' of 'think' is advised without the repository's files: ", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -810,9 +1106,9 @@ public sealed class AdvisorRunnerTests
         using var ending = CancellationTokenSource.CreateLinkedTokenSource(Token);
 
         var asking = Runner(kit, agents).AdviseAsync(Call(kit), ending.Token);
-        await agents.HoldsAfterSaying.Task.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        await agents.HoldsAfterSaying.Task.WaitAsync(TestBound.Hang, Token);
         await ending.CancelAsync();
-        var advice = await asking.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        var advice = await asking.WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal(
             (null, said, 1200L, (1000 * 10 + 200 * 50) / 1_000_000.0, Path.Combine(kit.Layout.InstanceDirectory("think", "reader"), "advice", "1")),
@@ -838,9 +1134,9 @@ public sealed class AdvisorRunnerTests
         using var ending = CancellationTokenSource.CreateLinkedTokenSource(Token);
 
         var asking = Runner(kit, agents).AdviseAsync(Call(kit), ending.Token);
-        await agents.HoldsAfterSaying.Task.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        await agents.HoldsAfterSaying.Task.WaitAsync(TestBound.Hang, Token);
         await ending.CancelAsync();
-        var advice = await asking.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        var advice = await asking.WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal(
             (null, "the asking was ended before the advisor answered. Then, met beside it: There is not enough space on the disk.", 1200L, (Exception?)null),
@@ -865,9 +1161,9 @@ public sealed class AdvisorRunnerTests
         using var ending = CancellationTokenSource.CreateLinkedTokenSource(Token);
 
         var asking = Runner(kit, agents).AdviseAsync(Call(kit), ending.Token);
-        await agents.HoldsAfterSaying.Task.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        await agents.HoldsAfterSaying.Task.WaitAsync(TestBound.Hang, Token);
         await ending.CancelAsync();
-        var raised = await Assert.ThrowsAsync<AggregateException>(() => asking.WaitAsync(TimeSpan.FromSeconds(30), Token));
+        var raised = await Assert.ThrowsAsync<AggregateException>(() => asking.WaitAsync(TestBound.Hang, Token));
 
         Assert.Equal((HarnessExit.InternalError, true), (KnownCauses.MeaningAmong(raised).ExitCode, KnownCauses.MeaningAmong(raised).Defect));
     }
@@ -891,9 +1187,9 @@ public sealed class AdvisorRunnerTests
         using var ending = CancellationTokenSource.CreateLinkedTokenSource(Token);
 
         var asking = Runner(kit, agents).AdviseAsync(Call(kit), ending.Token);
-        await agents.HoldsAfterSaying.Task.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        await agents.HoldsAfterSaying.Task.WaitAsync(TestBound.Hang, Token);
         await ending.CancelAsync();
-        var advice = await asking.WaitAsync(TimeSpan.FromSeconds(30), Token);
+        var advice = await asking.WaitAsync(TestBound.Hang, Token);
 
         Assert.Same(untold, advice.Untold);
         Assert.Equal(

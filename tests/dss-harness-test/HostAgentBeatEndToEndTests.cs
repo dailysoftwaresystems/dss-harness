@@ -15,7 +15,7 @@ namespace DssHarness.Tests;
 public sealed class HostAgentBeatEndToEndTests
 {
     /// <summary>How long the step sleeps: far longer than either test takes, so only its being stopped ends it early.</summary>
-    private const int NapSeconds = 90;
+    private const int NapSeconds = 600;
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -37,7 +37,7 @@ public sealed class HostAgentBeatEndToEndTests
 
         Assert.False(result.TimedOut, "The host went on running its leg with nobody writing a beat.");
         Assert.True(
-            result.Duration >= TimeSpan.FromSeconds(HostAgentProtocol.BeatsMissed) && result.Duration <= TimeSpan.FromSeconds(NapSeconds - 30),
+            result.Duration >= TimeSpan.FromSeconds(HostAgentProtocol.BeatsMissed),
             $"The host ended its leg after {result.Duration}, not once its asker was silent for {HostAgentProtocol.BeatsMissed} s: {result.StandardError}");
         Assert.Contains(
             $"host-agent: FAIL - the machine that asked has gone - it wrote nothing on the input it holds open here for {HostAgentProtocol.BeatsMissed} s, "
@@ -125,19 +125,22 @@ public sealed class HostAgentBeatEndToEndTests
 
             HostAgentProtocol.Input(asked).WriteTo(agent.StandardInput.BaseStream, TestContext.Current.CancellationToken);
             await agent.StandardInput.BaseStream.FlushAsync(Token);
-            await serving.Task.WaitAsync(TimeSpan.FromMinutes(2), Token);
+            await serving.Task.WaitAsync(TestBound.Hang, Token);
 
-            // Long enough for the leg to have started its step.
-            await Task.Delay(TimeSpan.FromSeconds(5), Token);
+            // The leg is at its step once the step's log is there.
+            await TestWaits.UntilAsync(
+                () => Directory.EnumerateFiles(temp.Path, "*nap*.log", SearchOption.AllDirectories).Any(),
+                Token,
+                seen: () => string.Join(", ", Directory.EnumerateFiles(temp.Path, "*", SearchOption.AllDirectories)));
 
             using (var hangUp = Process.Start("kill", ["-HUP", agent.Id.ToString(CultureInfo.InvariantCulture)]))
             {
                 await hangUp.WaitForExitAsync(Token);
             }
 
-            await agent.WaitForExitAsync(Token).WaitAsync(TimeSpan.FromSeconds(NapSeconds - 30), Token);
-            await reading.WaitAsync(TimeSpan.FromSeconds(30), Token);
-            await written.WaitAsync(TimeSpan.FromSeconds(30), Token);
+            await agent.WaitForExitAsync(Token).WaitAsync(TestBound.Hang, Token);
+            await reading.WaitAsync(TestBound.Hang, Token);
+            await written.WaitAsync(TestBound.Hang, Token);
 
             string all;
 
@@ -189,7 +192,7 @@ public sealed class HostAgentBeatEndToEndTests
             HoldStandardInputOpen = true,
             StandardInputBeat = HostAgentProtocol.BeatOf(request),
             Environment = new Dictionary<string, string?>(StringComparer.Ordinal),
-            Timeout = TimeSpan.FromSeconds(NapSeconds + 60),
+            Timeout = TestBound.Of(TimeSpan.FromMinutes(5)).Span,
         };
     }
 

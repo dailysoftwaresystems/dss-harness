@@ -273,6 +273,12 @@ public sealed class PhaseRunner(
     private readonly TimeProvider _wallClock = wallClock ?? TimeProvider.System;
 
     /// <summary>
+    /// What a phase's silence and its own length are counted by, and its stall bound's looks wait on: the system's
+    /// monotonic clock, unless a test needs one it moves itself.
+    /// </summary>
+    internal TimeProvider Monotonic { get; init; } = TimeProvider.System;
+
+    /// <summary>
     /// The variables a phase started with <paramref name="environment"/> has, all of them: what the process runner gives
     /// every program it starts beneath it (<see cref="IProcessRunner.Sees"/>).
     /// </summary>
@@ -422,7 +428,7 @@ public sealed class PhaseRunner(
         // — reading the request, opening the log, resolving the program, a machine under load taking
         // its time over any of it — is this tool's own, and counting it as the child being quiet is
         // how a slow launch reads as a hung command.
-        var clock = new StallClock();
+        var clock = new StallClock(Monotonic);
 
         // Every timing mark goes to the record beside the log as it is found, and nothing of them is held: a pattern that
         // matches every line of a flood costs the record its lines and the phase nothing.
@@ -724,7 +730,7 @@ public sealed class PhaseRunner(
     /// is a quarter of the bound so the phase is stopped near the moment it is due, and never more
     /// often than every 50 milliseconds, which would cost more than it measures.
     /// </summary>
-    private static async Task WatchAsync(StallClock clock, TimeSpan bound, CancellationTokenSource stall, CancellationToken finished)
+    private async Task WatchAsync(StallClock clock, TimeSpan bound, CancellationTokenSource stall, CancellationToken finished)
     {
         var poll = TimeSpan.FromMilliseconds(Math.Clamp(bound.TotalMilliseconds / 4, 50, 1000));
 
@@ -732,7 +738,7 @@ public sealed class PhaseRunner(
         {
             while (!finished.IsCancellationRequested)
             {
-                await Task.Delay(poll, finished).ConfigureAwait(false);
+                await Task.Delay(poll, Monotonic, finished).ConfigureAwait(false);
 
                 if (clock.Overdue(bound))
                 {

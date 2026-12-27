@@ -23,8 +23,9 @@ namespace DssHarness.Core.Testing.Shards;
 /// each test's id and class; a platform of version 1 takes no value there and exits 5, and is refused, naming the least. xUnit v3's own listing ends on Linux (Ubuntu 24.04, .NET SDK 10.0.115)
 /// with the terminal's reset, <c>ESC [ 0 m</c>, on a line of its own - on Windows it goes through the console and reaches
 /// no pipe - so a listing is read as the one JSON value it begins with (<see cref="Read"/>). A file of arguments, named
-/// after <c>@</c>, takes any number of them, a line each; where they are ids, one the platform would read there as
-/// something else - an option, another file of arguments, a comment, two words - is refused as they are listed
+/// after <c>@</c>, takes any number of them, a line each; where they are ids, one no such line holds - a quotation mark in
+/// it, as NUnit's id of a case given a text has - is given on the command line (<see cref="LineOf"/>), and one the platform
+/// reads as something else there too - an option, another file of arguments - is refused as they are listed
 /// (<see cref="RefuseUnreadIds"/>).
 /// </para>
 /// <para>
@@ -325,35 +326,59 @@ internal static class TestApplications
         => DotnetClasses.Of(tests.Select(test => (test.Class!, new ListedTest(test.Full, NameBy(test, given)) { Off = test.Off })));
 
     /// <summary>
-    /// <paramref name="run"/> given <paramref name="units"/> in a file after <paramref name="arguments"/>, and asked for the
-    /// report its applications write. An application given none of its tests, or whose tests are each skipped, may exit
-    /// <see cref="NoTests"/> over it, which is passed over: what a shard did not report is caught by its name.
+    /// A run given <paramref name="units"/> in a file after <paramref name="arguments"/>, and asked for the
+    /// report its applications write; and one more for as many of those no line of that file holds (<see cref="LineOf"/>),
+    /// given on the command line, as fit on none before it. An application given none of its tests, or whose tests are each
+    /// skipped, may exit <see cref="NoTests"/> over it, which is passed over: what a shard did not report is caught by its
+    /// name.
     /// </summary>
     /// <param name="tests">The leg's tests.</param>
     /// <param name="listing">Their listing (<see cref="ListAsync"/>).</param>
     /// <param name="units">The units.</param>
-    /// <param name="run">The run.</param>
-    /// <param name="arguments">What the run is given before them.</param>
+    /// <param name="next">Makes a run.</param>
+    /// <param name="arguments">What a run is given before them.</param>
     /// <param name="handed">What each application reads of them, each word as it reads it (<see cref="DotnetTest.ApplicationGiven"/>).</param>
-    public static ShardRun Given(SplitTests tests, TestListing listing, IEnumerable<TestUnit> units, ShardRun run, IReadOnlyList<string> arguments, IReadOnlyList<string> handed)
+    /// <exception cref="HarnessException">No command line holds one of those given there.</exception>
+    public static IReadOnlyList<ShardRun> Given(SplitTests tests, TestListing listing, IEnumerable<TestUnit> units, Func<ShardRun> next, Func<ShardRun, IReadOnlyList<string>> arguments, IReadOnlyList<string> handed)
     {
         ArgumentNullException.ThrowIfNull(tests);
         ArgumentNullException.ThrowIfNull(listing);
-        ArgumentNullException.ThrowIfNull(run);
+        ArgumentNullException.ThrowIfNull(next);
+        ArgumentNullException.ThrowIfNull(arguments);
 
-        tests.Files.WriteAllTextAtomic(
-            run.Given,
-            string.Concat(units.SelectMany(unit => unit.Tests).Select(test => test.Given).Distinct(StringComparer.Ordinal).Prepend(listing.About[0]).Select(line => line + "\n")),
-            CancellationToken.None);
+        var given = listing.About[0];
+        var told = units.SelectMany(unit => unit.Tests).Select(test => test.Given).Distinct(StringComparer.Ordinal).ToLookup(name => given != ById || LineOf(name) is not null);
+        var lines = told[true].Select(name => given == ById ? LineOf(name)! : name).ToList();
+        var beside = GivenText.Divide(told[false], GivenText.LengthOf, GivenText.LengthOf(given), out var tooLong, GivenText.RoomOf(tests.Command))
+            ?? throw new HarnessException(
+                HarnessExit.CommandFailed,
+                $"A command line does not hold the test '{ReportText.Printable(tooLong!)}', which no file of arguments does either, so its application cannot be given it. No test was run.");
+        var ignoring = Ignoring(tests, handed);
 
-        return run with
-        {
-            Command = run.Command with
+        // Those in the file are all in the first run.
+        return
+        [
+            .. (beside.Count == 0 ? [[]] : beside).Select((names, at) =>
             {
-                Arguments = [.. arguments, "@" + run.Given, .. listing.About.Skip(1)],
-                Environment = new EnvironmentVariables(run.Command.Environment) { [IgnoredVariable] = Ignoring(tests, handed) },
-            },
-        };
+                var run = next();
+                IReadOnlyList<string> file = [];
+
+                if (at == 0 && lines.Count > 0)
+                {
+                    tests.Files.WriteAllTextAtomic(run.Given, string.Concat(lines.Prepend(given).Select(line => line + "\n")), CancellationToken.None);
+                    file = ["@" + run.Given];
+                }
+
+                return run with
+                {
+                    Command = run.Command with
+                    {
+                        Arguments = [.. arguments(run), .. file, .. names.Count == 0 ? [] : names.Prepend(given), .. listing.About.Skip(1)],
+                        Environment = new EnvironmentVariables(run.Command.Environment) { [IgnoredVariable] = ignoring },
+                    },
+                };
+            }),
+        ];
     }
 
     /// <summary>
@@ -495,11 +520,12 @@ internal static class TestApplications
         };
 
     /// <summary>
-    /// Refuses tests whose ids the file of arguments a shard is given them in would give as no id: the platform's parser
-    /// (<c>CommandLine/Parser.cs</c>, <c>ResponseFileHelper.cs</c>) trims each line of it and passes over one that is empty
-    /// or begins with <c>#</c>, divides a line at each blank outside a pair of <c>"</c> and takes off the quotes, takes a
-    /// word that begins with <c>-</c> for an option of its own wherever it stands, and reads the file a word that begins
-    /// with <c>@</c> names in its place - and it honours no <c>--</c>. An id is given in no other place.
+    /// Refuses tests whose ids the platform reads as something else however they are given. Its parser
+    /// (<c>CommandLine/CommandLineParser.cs</c>, read of 2.5.1 and 2.5.3) takes the blanks off both ends of an option's
+    /// value, and the quotation marks or apostrophes off one that begins and ends with them; takes a word that begins with
+    /// <c>-</c> for an option of its own wherever it stands, and reads the file a word that begins with <c>@</c> names in its
+    /// place - and it honours no <c>--</c>. Every other id it takes as it stands on the command line, and of a file of
+    /// arguments as <see cref="LineOf"/> says.
     /// </summary>
     private static void RefuseUnreadIds(TestApplication application, IReadOnlyList<ApplicationTest> listed)
     {
@@ -508,15 +534,23 @@ internal static class TestApplications
         if (unread.Count > 0)
         {
             throw Unlisted(
-                $"'{application.Path}' takes its tests by their ids, and lists some that the file of arguments a shard is given them in "
-                + "would give as no id - one that is empty, begins with '-', '@' or '#', or holds a blank or '\"', is read there as "
+                $"'{application.Path}' takes its tests by their ids, and lists some that it would read as no id - one that is empty, "
+                + "begins with '-' or '@', begins or ends with a blank, stands between two quotation marks or two apostrophes, or holds a null character, is read as "
                 + $"something else: {string.Join(", ", unread.Select(ReportText.Quoted))}");
         }
     }
 
-    /// <summary>Whether the platform reads <paramref name="id"/> as itself on a line of a file of arguments (<see cref="RefuseUnreadIds"/>).</summary>
+    /// <summary>Whether the platform reads <paramref name="id"/>, given as an option's value, as itself (<see cref="RefuseUnreadIds"/>).</summary>
     private static bool IsReadAsItself(string id)
-        => id.Length > 0 && id[0] is not ('-' or '@' or '#') && !id.Any(character => char.IsWhiteSpace(character) || character == '"');
+        => id.Length > 0 && id[0] is not ('-' or '@') && !char.IsWhiteSpace(id[0]) && !char.IsWhiteSpace(id[^1]) && !(id[0] is '"' or '\'' && id[^1] == id[0]) && !id.Contains('\0', StringComparison.Ordinal);
+
+    /// <summary>
+    /// The line of a file of arguments the platform reads as <paramref name="id"/>, one <see cref="IsReadAsItself"/>; null where none is, which is given on the command line. Its reader of one
+    /// (<c>ResponseFileHelper.cs</c>, read of 2.5.1 and 2.5.3) reads each line of the text apart, passes over one that begins
+    /// with <c>#</c>, divides one at each blank outside a pair of <c>"</c>, and takes every <c>"</c> away.
+    /// </summary>
+    private static string? LineOf(string id)
+        => id.AsSpan().IndexOfAny('"', '\r', '\n') >= 0 ? null : id[0] == '#' || id.Any(char.IsWhiteSpace) ? $"\"{id}\"" : id;
 
     /// <summary>Refuses tests whose ids, listed again, are others, which no process given the first ones would run.</summary>
     private static void RefuseOtherIds(TestApplication application, IReadOnlyList<ApplicationTest> listed, IReadOnlyList<ApplicationTest> again)
@@ -673,14 +707,54 @@ internal static class TestApplications
             {
                 var type = test.TryGetProperty("type", out var said) && said.ValueKind == JsonValueKind.Object ? said : default;
                 var named = TextOf(type, "typeName");
+                var method = TextOf(type, "methodName");
+                var uid = TextOf(test, "uid") ?? throw new FormatException("A test has no uid.");
+                var shown = TextOf(test, "displayName") ?? string.Empty;
 
                 return new ApplicationTest(
-                    TextOf(test, "uid") ?? throw new FormatException("A test has no uid."),
-                    named is null || TextOf(type, "methodName") is null ? null : TextOf(type, "namespace") is { Length: > 0 } space ? $"{space}.{named}" : named,
-                    TextOf(type, "methodName"),
-                    TextOf(test, "displayName") ?? string.Empty);
+                    uid,
+                    named is null || method is null ? null : RunBy(uid, TextOf(type, "namespace") is { Length: > 0 } space ? $"{space}.{named}" : named, method, shown),
+                    method,
+                    shown);
             })
             : null;
+
+    /// <summary>
+    /// The class that runs the test <paramref name="uid"/>, said to be of <paramref name="type"/>, by the name its report
+    /// gives it. NUnit says the type that declares the test, and names what runs it in the id alone, the test's fully
+    /// qualified name: the class that inherits it (<c>Ns.Built.Kept</c>, of <c>Ns.Base</c>), and the fixture as it is given
+    /// arguments or a name (<c>Ns.Given("eu",2).One</c>), which its report names as its class. Where its source names the
+    /// test itself (<c>Ns.Built.A case</c>), it is of the type where the id begins with that; else the name it is shown by
+    /// begins with the class, without its namespace, and the class is the first of that one's names. An id of another form,
+    /// as a digest, says nothing of it.
+    /// </summary>
+    /// <param name="uid">The test's id.</param>
+    /// <param name="type">The type it is said to be of, with its namespace.</param>
+    /// <param name="method">Its method.</param>
+    /// <param name="shown">The name it is shown by.</param>
+    private static string RunBy(string uid, string type, string method, string shown)
+    {
+        if (uid.StartsWith($"{type}.", StringComparison.Ordinal))
+        {
+            return type;
+        }
+
+        var runs = VstestShards.ClassOf(uid);
+
+        if (runs.Length < uid.Length && uid.AsSpan(runs.Length + 1) is var rest && rest.StartsWith(method, StringComparison.Ordinal) && (rest.Length == method.Length || rest[method.Length] is '(' or '<'))
+        {
+            return runs;
+        }
+
+        var first = shown;
+
+        while (VstestShards.ClassOf(first) is var less && less.Length < first.Length)
+        {
+            first = less;
+        }
+
+        return first.Length < shown.Length && (uid == shown || uid.EndsWith($".{shown}", StringComparison.Ordinal)) ? uid[..^(shown.Length - first.Length)] : type;
+    }
 
     /// <summary>
     /// xUnit's own listing: an array of tests, each with its <c>ID</c>, its <c>Class</c> and its <c>Method</c>; why it would

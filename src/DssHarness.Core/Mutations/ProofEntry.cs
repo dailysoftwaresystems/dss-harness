@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace DssHarness.Core.Mutations;
 
 /// <summary>What the proof of affected tests says of one arm on one leg (<see cref="ProofEntry.Verdict"/>).</summary>
@@ -28,12 +30,12 @@ public static class ProofVerdicts
 /// Where the codebase graph knows a test of that name - its file and line - which the walk from the arm's change did not
 /// reach; <see langword="null"/> where it knows none, and the graph does not read the test at all.
 /// </param>
-public sealed record ProofMiss(string Test, string? Known);
+public sealed record ProofMiss([property: JsonRequired] string Test, string? Known = null);
 
 /// <summary>A test the arm's change reached, with the walk's path to it from what the arm changed.</summary>
 /// <param name="Test">The test, by its qualified name as the graph holds it.</param>
 /// <param name="Path">Each step of the walk, from the change: how each node stands to the one before it.</param>
-public sealed record ProofReach(string Test, IReadOnlyList<string> Path);
+public sealed record ProofReach([property: JsonRequired] string Test, [property: JsonRequired] IReadOnlyList<string> Path);
 
 /// <summary>
 /// What <c>prove-affected-tests</c> found of one arm on one leg: the arm's change given to the selection the shipped flow

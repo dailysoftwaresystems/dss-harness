@@ -507,7 +507,7 @@ internal sealed class CodebaseAffectedIndex
     /// takes the file in.
     /// </summary>
     private static bool IsToldCodeOf(HeldCode code, string folder, string path, IReadOnlyList<ICodeGraphExtractor> readers)
-        => !readers.Any(reader => code.Languages.Contains(reader.Language, StringComparer.Ordinal))
+        => (!code.Alone && !readers.Any(reader => code.Languages.Contains(reader.Language, StringComparer.Ordinal)))
             || code.Holds(folder.Length == 0 ? path : path[(folder.Length + 1)..]);
 
     /// <summary>
@@ -518,7 +518,7 @@ internal sealed class CodebaseAffectedIndex
     /// compiles none of what one does, whatever a file it imports adds.
     /// </summary>
     private HeldCode? CodeOf(string path)
-        => _held.GetOrAdd(path, of => _queries.ExtractOf(of)?.Code is { } code ? new HeldCode(code, code.Untold || (UnreadLanguageOf(of) is null && _codeSaid.Value.Contains(CodeGraphIds.FileId(of)))) : null);
+        => _held.GetOrAdd(path, of => _queries.ExtractOf(of)?.Code is { } code ? new HeldCode(code, code.Untold || (!code.Alone && UnreadLanguageOf(of) is null && _codeSaid.Value.Contains(CodeGraphIds.FileId(of)))) : null);
 
     /// <summary>
     /// Whether the file at <paramref name="path"/> is built only where what is not seen takes it in: a project of a kind that
@@ -669,21 +669,21 @@ internal sealed class CodebaseAffectedIndex
             : [.. CodeGraphExtractors.OfThisBuild.All.Where(of => readers.Any(reader => of.BuiltBy?.Contains(reader.Language, StringComparer.Ordinal) == true)).Select(of => of.Language)];
 
     /// <summary>
-    /// The languages of what a change of <paramref name="path"/>, which could not be read, may be a change of: its own (<see cref="LanguagesOf(string)"/>); of a link whose name says none those of the file it leads to, else those of the projects it stands in, which build what is below it.
+    /// The languages of what a change of <paramref name="path"/>, which could not be read, may be a change of: its own (<see cref="LanguagesOf(string)"/>); of a link whose name says none those of the file it leads to, else, as of a submodule, those of the projects it stands in, which build what is below it.
     /// </summary>
     /// <param name="path">A file's path, relative to the tree with forward separators.</param>
-    /// <param name="gone">Whether it was a link the view holds no more.</param>
-    internal IReadOnlyList<string> LanguagesOf(string path, bool gone)
+    /// <param name="below">Whether what the change moved or took away there stood for what is below it (<see cref="GraphAffectedDoubt.Below"/>).</param>
+    internal IReadOnlyList<string> LanguagesOf(string path, bool below)
     {
         var own = LanguagesOf(path);
         var entry = _queries.Files.GetValueOrDefault(path);
 
-        if (own.Count > 0 || ReadersOf(path).Count > 0 || !(gone || entry is { State: CodeFileStates.Link }))
+        if (own.Count > 0 || ReadersOf(path).Count > 0 || !(below || entry is { State: CodeFileStates.Link }))
         {
             return own;
         }
 
-        if (entry is not null && _queries.Root.LeadsTo(path) is { } file && _queries.Files.ContainsKey(file))
+        if (entry is { State: CodeFileStates.Link } && _queries.Root.LeadsTo(path) is { } file && _queries.Files.ContainsKey(file))
         {
             return LanguagesOf(file);
         }
@@ -1176,6 +1176,9 @@ internal sealed class CodebaseAffectedIndex
 
         /// <summary>Whether what its project imports may say more of its code than its items do: every file below it is its code then.</summary>
         public bool Untold { get; }
+
+        /// <summary>Whether its project builds what the steps take in alone (<see cref="ExtractCode.Alone"/>).</summary>
+        public bool Alone => _code.Alone;
 
         /// <summary>The steps that name each path, by their order.</summary>
         private readonly Dictionary<string, List<int>> _paths = new(StringComparer.Ordinal);

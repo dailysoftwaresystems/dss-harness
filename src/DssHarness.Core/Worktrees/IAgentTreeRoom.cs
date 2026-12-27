@@ -29,4 +29,11 @@ public interface IAgentTreeRoom
 /// <summary>A room on the disk short of one more worktree.</summary>
 /// <param name="Said">What the worktree needs, what is free, and who holds the rest of it.</param>
 /// <param name="Holders">Each other run or build of the machine that has a claim on the room, or holds worktrees there while it works: what may free it though nothing of this run does. Empty where none is.</param>
-public sealed record TreeRoomShort(string Said, IReadOnlyList<string> Holders);
+public sealed record TreeRoomShort(string Said, IReadOnlyList<string> Holders)
+{
+    /// <summary>
+    /// <see cref="Said"/> with those that hold the rest counted and none named, for a model to be told: the tree and the run of another repository
+    /// are no words of this one's.
+    /// </summary>
+    public string Unnamed { get; init; } = Said;
+}

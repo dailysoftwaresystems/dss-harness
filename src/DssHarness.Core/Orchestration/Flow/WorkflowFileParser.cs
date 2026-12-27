@@ -767,13 +767,14 @@ public static class WorkflowFileParser
             var answer = RequireScalarIn(keys, $"{owner}.{kind}.answer", problems);
             var times = IntIn(keys, $"{owner}.{kind}.times", problems);
             var then = ScalarIn(keys, $"{owner}.{kind}.then", problems);
+            var moving = ScalarIn(keys, $"{owner}.{kind}.while", problems);
 
             if (answer is null)
             {
                 continue;
             }
 
-            yield return (kind, new FlowAnswer(answer, times, then));
+            yield return (kind, new FlowAnswer(answer, times, then) { While = moving });
         }
     }
 
@@ -1440,6 +1441,7 @@ public static class WorkflowFileParser
                     Independent = BooleanIn(keys, $"{where}.independent", problems),
                     OnPreExisting = ScalarIn(keys, $"{where}.onPreExisting", problems),
                     FilesIssues = BooleanIn(keys, $"{where}.filesIssues", problems),
+                    NamesTests = EnumIn(keys, $"{where}.namesTests", problems, [.. Testing.Affected.AffectedNamers.Audits]),
                     Raised = EnumIn(keys, $"{where}.raised", problems, [WorkflowStep.RaisedByPreExisting, WorkflowStep.RaisedByPlan]),
                     OnAddress = EnumIn(keys, $"{where}.onAddress", problems, [WorkflowStep.Recover]),
                     Restrictions = StringListIn(keys, $"{where}.restrictions", problems, Agents.Policy.AgentRule.Problem),
@@ -1672,6 +1674,8 @@ public static class WorkflowFileParser
                     Options = StringListIn(keys, $"{where}.options", problems) ?? [],
                     Text = StringListIn(keys, $"{where}.text", problems) ?? [],
                     Person = BooleanIn(keys, $"{where}.person", problems),
+                    AnotherRound = StringListIn(keys, $"{where}.anotherRound", problems) ?? [],
+                    EndsTheLoop = StringListIn(keys, $"{where}.endsTheLoop", problems) ?? [],
                     Questions = ScalarIn(keys, $"{where}.questions", problems),
                     PreAnswer = ReadPreAnswers(keys, where, problems),
                 };

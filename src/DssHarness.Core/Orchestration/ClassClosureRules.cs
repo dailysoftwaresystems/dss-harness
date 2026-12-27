@@ -1103,7 +1103,8 @@ public static class ClassClosureRules
 
     /// <summary>
     /// Judges <paramref name="record"/> against the classes <paramref name="planned"/> declares and the proof
-    /// <paramref name="proof"/> gathered. A record with no entry for a planned class is a problem; an entry no plan
+    /// <paramref name="proof"/> gathered. A record with no entry for a planned class is a problem, with what the tree says of the
+    /// class's planned home and sites beside it (<see cref="Unrecorded"/>); an entry no plan
     /// declares - a class the builder added - is judged like the rest, for its sites, its searches, its neighbours and its
     /// claim are the record's own. An entry whose count of cells pinned did not read (<see cref="ClassClosureRecord.CellsPinned"/>
     /// null, <see cref="ClassClosureRecord.Read"/>) is judged by nothing: its caller says the count's refusal instead, so
@@ -1146,11 +1147,9 @@ public static class ClassClosureRules
             TouchesOf(proof, proof.TouchesByOthers),
             TouchesOf(proof, proof.TouchesAll),
             Searched(record, plannedById, proof));
-        var recorded = new HashSet<string>(StringComparer.Ordinal);
 
         foreach (var entry in record)
         {
-            recorded.Add(entry.Class);
             problems.AddRange(EntryProblems(entry, plannedById.GetValueOrDefault(entry.Class), proof, changed, lookups, ref unreadSaid));
 
             var (unsearched, unsure) = LookedFor(entry, plannedById.GetValueOrDefault(entry.Class), proof, lookups);
@@ -1168,12 +1167,16 @@ public static class ClassClosureRules
             AuditsAndTouches(entry, proof, lookups, audits, hotspots, touches);
         }
 
-        foreach (var declared in planned)
+        foreach (var missing in Unrecorded(planned, record))
         {
-            if (!recorded.Contains(declared.Id))
+            problems.Add($"class '{missing.Class}' has no entry in the record");
+
+            if (HomeGone(missing, plannedById[missing.Class], proof) is { } gone)
             {
-                problems.Add($"class '{declared.Id}' has no entry in the record");
+                problems.Add(gone);
             }
+
+            problems.AddRange(missing.Sites.SelectMany(site => SiteProblems(missing, site, proof, changed)));
         }
 
         // A manual lane's record is what closes its row, with no plan beside it to say which classes it decides: one that
@@ -1613,6 +1616,101 @@ public static class ClassClosureRules
         static string Quoted(IEnumerable<string> arms) => string.Join(", ", arms.Select(arm => $"'{arm}'"));
     }
 
+    /// <summary>That the home of <paramref name="entry"/> is not where it names it, as the tree stands; null where it is, or where that is not told. A home is where the decision stands: one the tree does not declare closes nothing, whoever named it.</summary>
+    private static string? HomeGone(ClassClosureRecord entry, PlannedClass? planned, ClassClosureProof proof)
+    {
+        if (proof.Declares is not { } holds || !Reads(entry.HomePath, proof.Unreachable) || !holds(entry.HomePath, proof.NamesTheFile(entry.HomePath, entry.HomeSymbol) ? string.Empty : entry.HomeSymbol).Gone)
+        {
+            return null;
+        }
+
+        return planned is not null && proof.SamePath(entry.HomePath, planned.HomePath) && string.Equals(entry.HomeSymbol, planned.HomeSymbol, StringComparison.Ordinal)
+            ? $"class '{entry.Class}': the planned home '{entry.HomeSymbol}' in '{entry.HomePath}' is not there: name the home as the tree declares it (home) and why it moved (homeMoved)"
+                + (entry.Sites.Any(site => site.After == ClassClosureRecord.Home && proof.SamePath(site.Path, planned.HomePath) && string.Equals(site.Symbol.Trim(), planned.HomeSymbol.Trim(), StringComparison.Ordinal))
+                    ? $", and under sites what became of '{entry.HomeSymbol}' in '{entry.HomePath}' - {ClassClosureRecord.Deleted}, where nothing of that name is left there"
+                    : string.Empty)
+            : $"class '{entry.Class}': the home '{entry.HomeSymbol}' in '{entry.HomePath}' is not there: name the home as the tree declares it";
+    }
+
+    /// <summary>What is wrong with one <paramref name="site"/> of <paramref name="entry"/>, held to the tree as it stands and to the paths the agent changed.</summary>
+    private static IEnumerable<string> SiteProblems(ClassClosureRecord entry, (string Path, string Symbol, string Before, string After) site, ClassClosureProof proof, IReadOnlySet<string>? changed)
+    {
+        // A site is a file of the tree: one that names none is refused at the record's door, never asked of a file system,
+        // which would look at the tree's root; and one outside the tree, or one the agent's own file tools may not read, is
+        // refused alike, never looked at or read.
+        if (string.IsNullOrWhiteSpace(site.Path))
+        {
+            yield return $"class '{entry.Class}': a site names no path: a site is a file of the tree, named by its path from the repository's root";
+            yield break;
+        }
+
+        if (OutOfReach(site.Path, proof.Unreachable) is { } outside)
+        {
+            yield return $"class '{entry.Class}': the site '{site.Path}' {outside}: a site is a file of the tree, named by its path from the repository's root, and nothing of it was read";
+            yield break;
+        }
+
+        if (site.After == ClassClosureRecord.Deleted && proof.Declares is { } declares)
+        {
+            // A site that is a whole file names no symbol of its own. Its home's name may prove the class still there,
+            // and proves nothing by its absence, for the file may have written the class by another name: the file
+            // itself is asked for then, gone or not.
+            var whole = proof.NamesTheFile(site.Path, site.Symbol);
+            var symbol = SymbolAsked(entry, site, proof);
+            var named = string.IsNullOrWhiteSpace(symbol) ? null : declares(site.Path, symbol);
+            var standing = whole && named != ClassClosureDeclares.Still ? declares(site.Path, string.Empty) : named!;
+
+            // What cannot be told is never passed as deleted, and never said to be there: it is a problem of its own.
+            if (!standing.Gone)
+            {
+                var said = string.IsNullOrWhiteSpace(symbol) ? "the class" : $"'{symbol}'";
+
+                yield return standing.Untold is { } why
+                    ? $"class '{entry.Class}': the site '{site.Path}' is deleted, but whether it still declares {said} cannot be told: {why}"
+                    : $"class '{entry.Class}': the site '{site.Path}' is deleted, but it still declares {said}";
+            }
+        }
+
+        if (site.After == ClassClosureRecord.ReadsHome && changed is not null && !changed.Contains(ClassClosureReading.PathOf(site.Path)))
+        {
+            yield return $"class '{entry.Class}': the site '{site.Path}' reads its home, but the agent changed nothing at it";
+        }
+    }
+
+    /// <summary>
+    /// Each class of <paramref name="planned"/> that <paramref name="record"/> has no entry for, as the plan has it end: its home, and each
+    /// site the plan says the end of. What the tree says of those is told beside the entry's lack, so one answer puts both right.
+    /// </summary>
+    /// <param name="planned">The classes the plan declares.</param>
+    /// <param name="record">The record.</param>
+    public static IReadOnlyList<ClassClosureRecord> Unrecorded(IReadOnlyList<PlannedClass> planned, IReadOnlyList<ClassClosureRecord> record)
+    {
+        ArgumentNullException.ThrowIfNull(planned);
+        ArgumentNullException.ThrowIfNull(record);
+
+        var recorded = record.Select(entry => entry.Class).ToHashSet(StringComparer.Ordinal);
+
+        return
+        [
+            .. planned.Where(declared => !recorded.Contains(declared.Id)).Select(declared => new ClassClosureRecord(
+                declared.Id,
+                declared.Invariant,
+                declared.HomePath,
+                declared.HomeSymbol,
+                HomeMoved: null,
+                [.. declared.Sites.Where(site => site.Then is { Length: > 0 }).Select(site => (site.Path, site.Symbol, string.Empty, site.Then!))],
+                Searches: [],
+                Axes: [],
+                CellsPinned: 0,
+                PinTests: [],
+                ArmId: null,
+                ArmWhy: null,
+                Neighbours: [],
+                Claim: string.Empty,
+                HomeAudit: null)),
+        ];
+    }
+
     /// <summary>
     /// The problems of one entry of the record, judged against its class's plan and the proof, whose changed paths are
     /// <paramref name="changed"/>; the files whose text a test's name was sought in and not read named with the first test of
@@ -1645,19 +1743,11 @@ public static class ClassClosureRules
         // A path as every path of a class is read, folded where this machine folds a path's case.
         string PathKey(string path) => proof.PathComparison is StringComparison.OrdinalIgnoreCase ? ClassClosureReading.PathOf(path).ToUpperInvariant() : ClassClosureReading.PathOf(path);
 
-        // A home is where the decision stands: one the tree does not declare closes nothing, whoever named it.
-        var homeGone = proof.Declares is { } holds
-            && Reads(entry.HomePath, proof.Unreachable)
-            && holds(entry.HomePath, proof.NamesTheFile(entry.HomePath, entry.HomeSymbol) ? string.Empty : entry.HomeSymbol).Gone;
+        var homeGone = HomeGone(entry, planned, proof);
 
-        if (homeGone)
+        if (homeGone is not null)
         {
-            problems.Add(planned is not null && proof.SamePath(entry.HomePath, planned.HomePath) && string.Equals(entry.HomeSymbol, planned.HomeSymbol, StringComparison.Ordinal)
-                ? $"class '{entry.Class}': the planned home '{entry.HomeSymbol}' in '{entry.HomePath}' is not there: name the home as the tree declares it (home) and why it moved (homeMoved)"
-                    + (entry.Sites.Any(site => site.After == ClassClosureRecord.Home && proof.SamePath(site.Path, planned.HomePath) && string.Equals(site.Symbol.Trim(), planned.HomeSymbol.Trim(), StringComparison.Ordinal))
-                        ? $", and under sites what became of '{entry.HomeSymbol}' in '{entry.HomePath}' - {ClassClosureRecord.Deleted}, where nothing of that name is left there"
-                        : string.Empty)
-                : $"class '{entry.Class}': the home '{entry.HomeSymbol}' in '{entry.HomePath}' is not there: name the home as the tree declares it");
+            problems.Add(homeGone);
         }
 
         // A home is a file of the tree as a site is: one outside it, or one the agent's own file tools may not read, is refused
@@ -1674,46 +1764,7 @@ public static class ClassClosureRules
 
         foreach (var site in entry.Sites)
         {
-            // A site is a file of the tree: one that names none is refused at the record's door, never asked of a file system,
-            // which would look at the tree's root; and one outside the tree, or one the agent's own file tools may not read, is
-            // refused alike, never looked at or read.
-            if (string.IsNullOrWhiteSpace(site.Path))
-            {
-                problems.Add($"class '{entry.Class}': a site names no path: a site is a file of the tree, named by its path from the repository's root");
-                continue;
-            }
-
-            if (OutOfReach(site.Path, proof.Unreachable) is { } outside)
-            {
-                problems.Add($"class '{entry.Class}': the site '{site.Path}' {outside}: a site is a file of the tree, named by its path from the repository's root, and nothing of it was read");
-                continue;
-            }
-
-            if (site.After == ClassClosureRecord.Deleted && proof.Declares is { } declares)
-            {
-                // A site that is a whole file names no symbol of its own. Its home's name may prove the class still there,
-                // and proves nothing by its absence, for the file may have written the class by another name: the file
-                // itself is asked for then, gone or not.
-                var whole = proof.NamesTheFile(site.Path, site.Symbol);
-                var symbol = SymbolAsked(entry, site, proof);
-                var named = string.IsNullOrWhiteSpace(symbol) ? null : declares(site.Path, symbol);
-                var standing = whole && named != ClassClosureDeclares.Still ? declares(site.Path, string.Empty) : named!;
-
-                // What cannot be told is never passed as deleted, and never said to be there: it is a problem of its own.
-                if (!standing.Gone)
-                {
-                    var said = string.IsNullOrWhiteSpace(symbol) ? "the class" : $"'{symbol}'";
-
-                    problems.Add(standing.Untold is { } why
-                        ? $"class '{entry.Class}': the site '{site.Path}' is deleted, but whether it still declares {said} cannot be told: {why}"
-                        : $"class '{entry.Class}': the site '{site.Path}' is deleted, but it still declares {said}");
-                }
-            }
-
-            if (site.After == ClassClosureRecord.ReadsHome && changed is not null && !changed.Contains(ClassClosureReading.PathOf(site.Path)))
-            {
-                problems.Add($"class '{entry.Class}': the site '{site.Path}' reads its home, but the agent changed nothing at it");
-            }
+            problems.AddRange(SiteProblems(entry, site, proof, changed));
         }
 
         foreach (var (data, call) in entry.Searches)
@@ -1893,7 +1944,7 @@ public static class ClassClosureRules
                 {
                     problems.Add($"class '{entry.Class}': the arm '{armId}' is not an arm of the registry its worktree holds");
                 }
-                else if (!homeGone && !proof.SamePath(named.Site, entry.HomePath))
+                else if (homeGone is null && !proof.SamePath(named.Site, entry.HomePath))
                 {
                     // Held to a home that is there alone: where the work moved it and the record does not say so, the arm may be right.
                     problems.Add($"class '{entry.Class}': the arm '{armId}' mutates '{named.Site}', not the home '{entry.HomePath}'");

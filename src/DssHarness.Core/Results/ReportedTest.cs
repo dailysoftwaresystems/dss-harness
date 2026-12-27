@@ -39,7 +39,7 @@ public sealed record ReportedTest(string Name, string? Class, double? Seconds, b
     /// </summary>
     public string? Source { get; init; }
 
-    /// <summary>The one of its runner's projects it ran in, which may have no name; <see langword="null"/> where the file says none.</summary>
+    /// <summary>The one of its runner's projects it ran in - of a TRX, the name of the program that holds it - which may have no name; <see langword="null"/> where the file says none.</summary>
     public string? Project { get; init; }
 
     /// <summary>
@@ -56,6 +56,29 @@ public sealed record ReportedTest(string Name, string? Class, double? Seconds, b
     /// many: as in the digest, nothing here is cut.
     /// </summary>
     public bool Red { get; init; }
+
+    /// <summary>
+    /// Whether the file names what stood inside a test by the test's name, a <c>/</c> and its own, as Catch2 writes a section
+    /// and doctest a subcase in a JUnit report: its <see cref="Name"/> may then be no test's, but begin with one's.
+    /// </summary>
+    public bool Within { get; init; }
+
+    /// <summary>
+    /// What a runner that lists each test by its name may have listed it by: its <see cref="Name"/>, then, where that may
+    /// begin with the test's (<see cref="Within"/>), what stands before each <c>/</c> of it, the longest first.
+    /// </summary>
+    public IEnumerable<string> Names
+    {
+        get
+        {
+            yield return Name;
+
+            for (var at = Within ? Name.LastIndexOf('/') : -1; at > 0; at = Name.LastIndexOf('/', at - 1))
+            {
+                yield return Name[..at];
+            }
+        }
+    }
 
     /// <summary>What it came to: red where the file says so, whether or not it says it ran, and skipped where it did not run.</summary>
     public TestOutcome Outcome => Red ? TestOutcome.Failed : Ran ? TestOutcome.Passed : TestOutcome.Skipped;

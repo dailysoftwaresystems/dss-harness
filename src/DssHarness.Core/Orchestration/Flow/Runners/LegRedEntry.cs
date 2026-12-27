@@ -228,6 +228,7 @@ public static class LegRedEntry
     internal static IReadOnlyList<(JsonObject Entry, ResultDigest? Digest)> Digested(LedgerLine line, bool arms, Func<LedgerLine, string?, RedLog?>? logOf)
     {
         ArgumentNullException.ThrowIfNull(line);
+        line = line.ForAModel();
 
         var entries = new List<(JsonObject, ResultDigest?)>();
         var redArms = arms ? line.Arms.Where(arm => FlowLegVerdicts.ClassOf(arm.Verdict) == FlowLegClass.Red).ToList() : [];
@@ -259,7 +260,7 @@ public static class LegRedEntry
     {
         ArgumentNullException.ThrowIfNull(line);
 
-        return LegsOwn(line, arms: false, logOf);
+        return LegsOwn(line.ForAModel(), arms: false, logOf);
     }
 
     /// <summary>The leg's own entry, its verdict its own and not an arm's: of every red leg, and of a leg that neither passed nor is red.</summary>

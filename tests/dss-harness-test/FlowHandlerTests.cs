@@ -1452,7 +1452,7 @@ public sealed class FlowHandlerTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
         var session = coordinator.RunAsync(cancel);
-        await heldStarted.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await heldStarted.Task.WaitAsync(TestBound.Hang, cancel);
         await coordinator.SettledAsync(cancel);
 
         // The target's new visit runs; what depends on it has not started beside it.
@@ -1579,19 +1579,13 @@ public sealed class FlowHandlerTests
             .OnAsync("late", async _ =>
             {
                 // The second begins once the first has asked, so there is a question to wait on.
-                while (run!.Instances.GetValueOrDefault("first")?.WaitingQuestion is null)
-                {
-                    await Task.Delay(5, cancel);
-                }
+                await TestWaits.UntilAsync(() => run!.Instances.GetValueOrDefault("first")?.WaitingQuestion is not null, cancel);
 
                 return FlowStepResult.Ended(passed: true, HarnessExit.Success);
             })
             .OnAsync("check", async step =>
             {
-                while (step.Visit == 1 && run!.Instances.GetValueOrDefault("second")?.WaitingQuestion is null)
-                {
-                    await Task.Delay(5, cancel);
-                }
+                await TestWaits.UntilAsync(() => step.Visit != 1 || run!.Instances.GetValueOrDefault("second")?.WaitingQuestion is not null, cancel);
 
                 return step.Visit == 1 ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "the read failed") : FlowStepResult.Ended(passed: true, HarnessExit.Success);
             });
@@ -1644,13 +1638,7 @@ public sealed class FlowHandlerTests
                 Exit = LegExit.Unwitnessed,
             };
 
-        async Task WaitsAsync(string step)
-        {
-            while (run!.Instances.GetValueOrDefault(step)?.WaitingQuestion is null)
-            {
-                await Task.Delay(5, cancel);
-            }
-        }
+        Task WaitsAsync(string step) => TestWaits.UntilAsync(() => run!.Instances.GetValueOrDefault(step)?.WaitingQuestion is not null, cancel, seen: () => $"'{step}' asks nothing");
 
         var runner = new FakeRunner()
             .On("first", Asks)
@@ -1855,7 +1843,7 @@ public sealed class FlowHandlerTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
         var session = coordinator.RunAsync(cancel);
-        await started.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await started.Task.WaitAsync(TestBound.Hang, cancel);
 
         // The check's failure, then its handler's end: the redirect is decided, and waits for slow and early.
         await coordinator.SettledAsync(cancel);
@@ -1933,7 +1921,7 @@ public sealed class FlowHandlerTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
 
         var session = coordinator.RunAsync(cancel);
-        await verifying.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await verifying.Task.WaitAsync(TestBound.Hang, cancel);
         await coordinator.SettledAsync(cancel);
         await coordinator.SettledAsync(cancel);
 
@@ -2020,7 +2008,7 @@ public sealed class FlowHandlerTests
         {
             var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
             var session = coordinator.RunAsync(cancel);
-            await verifying.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+            await verifying.Task.WaitAsync(TestBound.Hang, cancel);
             await coordinator.SettledAsync(cancel);
             await coordinator.SettledAsync(cancel);
 
@@ -2112,7 +2100,7 @@ public sealed class FlowHandlerTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
         var session = coordinator.RunAsync(cancel);
-        await heldStarted.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await heldStarted.Task.WaitAsync(TestBound.Hang, cancel);
         await coordinator.SettledAsync(cancel);
 
         // The first item's redirect waits for its slow step; the second's, decided meanwhile, waits its turn.

@@ -79,6 +79,7 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
             .ToList();
 
         var files = new List<string>();
+        var repositories = new List<string>();
 
         foreach (var path in listed)
         {
@@ -86,9 +87,17 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
 
             try
             {
-                if (_fileSystem.KindOf(Path.Combine(directory, path.Replace('/', Path.DirectorySeparatorChar))) == PathKind.File)
+                var place = Path.Combine(directory, path.Replace('/', Path.DirectorySeparatorChar));
+                var kind = _fileSystem.KindOf(place);
+
+                if (kind == PathKind.File)
                 {
                     files.Add(path);
+                }
+                else if (kind == PathKind.Directory && _fileSystem.StandsAtNameOrUnlooked(Path.Combine(place, GitFile.Name)))
+                {
+                    // git lists a repository of its own, a submodule or a clone, as itself, and none of its files.
+                    repositories.Add(path.TrimEnd('/'));
                 }
             }
             catch (Exception ex) when (KnownCauses.FileFailure(ex))
@@ -97,7 +106,7 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
             }
         }
 
-        return AgentListing.Named(files, unnamed, unread, firstUnread);
+        return AgentListing.Named(files, unnamed, unread, firstUnread) with { Repositories = [.. repositories.Order(StringComparer.Ordinal)] };
     }
 
     /// <summary>
@@ -225,7 +234,7 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
         ArgumentOutOfRangeException.ThrowIfNegative(context);
 
         var count = new AgentSearchCount();
-        var listing = await list(directory, cancellationToken).ConfigureAwait(false);
+        var listing = (await list(directory, cancellationToken).ConfigureAwait(false)).HeldTo(path => mayRead(Path.Combine(directory, path.Replace('/', Path.DirectorySeparatorChar))));
 
         // One file is no progress to show.
         using var progress = listing.Files.Count > 1 ? CallProgress.Current?.Begin(new WorkUnderWay("searching", Unit: "file", Done: 0, Total: listing.Files.Count)) : null;
@@ -601,6 +610,30 @@ public sealed record AgentListing
     public AgentSearchUnread? FirstUnread { get; }
 
     /// <summary>
+    /// The repositories of their own under the directory, a submodule or a clone, relative to it: git lists each as itself, so
+    /// none of its files is among <see cref="Files"/>, and an agent told nothing takes what is there for what is nowhere.
+    /// </summary>
+    public IReadOnlyList<string> Repositories { get; init; } = [];
+
+    /// <summary>How many repositories of their own the reader may not read: counted and never named, as a file is.</summary>
+    private int RefusedRepositories { get; init; }
+
+    /// <summary>The listing with each of <see cref="Repositories"/> the reader may not read counted in place of named, so none is named to be looked in and then refused.</summary>
+    /// <param name="mayRead">Whether the reader may read a directory, by its path relative to the one listed.</param>
+    internal AgentListing HeldTo(Func<string, bool> mayRead)
+    {
+        // A rule of what lies beneath a directory ('Read(vault/**)') never matches the directory, so a name in it is asked too:
+        // any will do, for a rule that names one file there leaves the rest to be looked in.
+        var read = Repositories.Where(path => mayRead(path) && mayRead($"{path}/any")).ToList();
+
+        return this with { Repositories = read, RefusedRepositories = RefusedRepositories + Repositories.Count - read.Count };
+    }
+
+    /// <summary>The listing without each of <see cref="Repositories"/> that <paramref name="leavesOut"/> takes, as the files it takes are left out.</summary>
+    /// <param name="leavesOut">Whether a place is left out, by its path relative to the directory listed.</param>
+    internal AgentListing Without(Func<string, bool> leavesOut) => this with { Repositories = [.. Repositories.Where(path => !leavesOut(path))] };
+
+    /// <summary>
     /// The listing of <paramref name="files"/>: each whose name a pattern reads, in ordinal order, every other counted in
     /// <paramref name="unnamed"/> by why (<see cref="AgentNamesLeftOut.Reads(string)"/>) - one with a name of white space
     /// alone, wherever the listing begins; on Windows one a git listing names with a '\' in it, a separator there, which a
@@ -628,7 +661,8 @@ public sealed record AgentListing
 
     /// <summary>
     /// What the listing left out, a note each: the files whose names no pattern reads, a note for each cause
-    /// (<see cref="AgentNamesLeftOut.Note"/>), and the places it could not read, with why the first was not.
+    /// (<see cref="AgentNamesLeftOut.Note"/>), each repository of its own by its directory, and the places it could not read,
+    /// with why the first was not.
     /// </summary>
     /// <param name="said">How a place is said, from its path relative to the directory listed.</param>
     public IEnumerable<string> LeftOut(Func<string, string> said)
@@ -638,6 +672,16 @@ public sealed record AgentListing
         foreach (var (cause, count) in _unnamed)
         {
             yield return AgentNamesLeftOut.Note(cause, count);
+        }
+
+        if (RefusedRepositories > 0)
+        {
+            yield return Refused(RefusedRepositories, "path");
+        }
+
+        if (Repositories.Count > 0)
+        {
+            yield return $"[not looked in, as each is a repository of its own: {string.Join(", ", Repositories.Select(said))}; find_files and search_files look in one given as path]";
         }
 
         if (FirstUnread is { } first)

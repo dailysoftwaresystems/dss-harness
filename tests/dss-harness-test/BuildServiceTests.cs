@@ -153,7 +153,7 @@ public sealed partial class BuildServiceTests
         using var temp = new TempDirectory();
         var token = TestContext.Current.CancellationToken;
         var (factory, tracked) = await TrackedTreeAsync(temp, token);
-        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = type, Path = type == "dart" ? "." : "App.slnx" } };
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = type, Path = type == "dart" ? "." : "App.slnx", Targets = type == "dart" ? ["bin/app.dart"] : null } };
         string[] files = type == "dart" ? ["out"] : ["bin/App/debug_net10.0/App.dll", "bin/Lib/debug/Other.dll"];
         var runner = new Seeing(started =>
         {
@@ -185,6 +185,63 @@ public sealed partial class BuildServiceTests
         Assert.Equal(verdict, result.Verdict.Verdict);
         Assert.StartsWith(said, verdict == LegVerdict.Passed ? result.WitnessedSaid : result.Verdict.Detail, StringComparison.Ordinal);
         Assert.Equal(which switch { "missing" => BuildLacks.Missing, "none" => BuildLacks.Undeclared, _ => null }, result.Verdict.Lacks);
+    }
+
+    /// <summary>
+    /// A Dart project that names no targets has no program to compile: its build is its packages resolved, by the program of
+    /// the SDK its pubspec takes, passes saying that nothing was compiled - on a leg's line too, whatever that leg ran - and
+    /// fails where that fails. One that names a target is compiled as it was, whichever SDK it takes.
+    /// </summary>
+    /// <param name="flutter">Whether its pubspec takes the Flutter SDK.</param>
+    /// <param name="target">The target it names; none where it names none.</param>
+    /// <param name="exitCode">What each phase ends with.</param>
+    [Theory]
+    [InlineData(false, null, 0)]
+    [InlineData(true, null, 0)]
+    [InlineData(false, null, 69)]
+    [InlineData(true, null, 69)]
+    [InlineData(false, "bin/app.dart", 0)]
+    [InlineData(true, "bin/app.dart", 0)]
+    public async Task ADartBuildWithNoTargets_ResolvesItsPackagesAlone_AndSaysNothingWasCompiled(bool flutter, string? target, int exitCode)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+
+        temp.WriteFile("app/pubspec.yaml", $"name: units\n{(flutter ? "dev_dependencies:\n  flutter_test:\n    sdk: flutter\n" : string.Empty)}");
+
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = "dart", Path = "app", Targets = target is null ? null : [target] } };
+        var runner = new Seeing(started =>
+        {
+            if (started.Arguments[0] == "compile")
+            {
+                Directory.CreateDirectory(request.BuildDirectory);
+                File.WriteAllText(Path.Combine(request.BuildDirectory, "out"), "built");
+            }
+        })
+        {
+            ExitCode = exitCode,
+            Last = "Because units depends on nothing there is, version solving failed.",
+        };
+        var result = await BuildOnceAsync(factory, request, token, Service(factory, exitCode: 0, phases: runner, leaves: []));
+        var pub = flutter && target is null ? DartAdapter.FlutterProgram(request.PlatformKey) : "dart";
+
+        Assert.Equal(
+            target is null ? [$"{pub} pub get"] : new[] { "dart pub get", $"dart compile exe {target}" },
+            runner.Started.Select(started => string.Join(' ', [started.FileName, .. started.Arguments.TakeWhile(argument => argument != "--output")])));
+        Assert.All(runner.Started, started => Assert.Equal(temp.Combine("app"), started.WorkingDirectory));
+
+        if (exitCode != 0)
+        {
+            Assert.Equal((LegVerdict.Failed, $"pub-get exited {exitCode}"), (result.Verdict.Verdict, result.Verdict.Detail));
+            Assert.Null(result.WitnessedSaid);
+            return;
+        }
+
+        var said = target is null ? $"compiled nothing, for project 'app' names no targets: {pub} pub get was all of it" : "witnessed by 1 file(s) dart compile's own command names for what it builds";
+
+        Assert.Equal((LegVerdict.Passed, said), (result.Verdict.Verdict, result.WitnessedSaid));
+        Assert.Equal($"its build {said}", result.SaidOn(new LegEntry { Leg = "a", Verdict = LegVerdict.Passed }).Detail);
     }
 
     /// <summary>
@@ -10903,7 +10960,7 @@ public sealed partial class BuildServiceTests
         public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => Locate(command);
     }
 
-    /// <summary>Each phase does <paramref name="starting"/> as it starts, and then runs until it is stopped - for 30 seconds at most.</summary>
+    /// <summary>Each phase does <paramref name="starting"/> as it starts, and then runs until it is stopped - to the bound at most.</summary>
     private sealed class UntilStopped(Action starting, string? left = null, Exception? metBeside = null, int? unended = null) : IProcessRunner
     {
         public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
@@ -10912,7 +10969,7 @@ public sealed partial class BuildServiceTests
 
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
+                await Task.Delay(TestBound.Hang.Span, cancellationToken);
             }
             catch (OperationCanceledException) when (unended is not null)
             {
@@ -10927,7 +10984,7 @@ public sealed partial class BuildServiceTests
                 throw metBeside is null ? stop : KnownCauses.BesideFailure(stop, metBeside);
             }
 
-            throw new TimeoutException("A phase that runs until it is stopped ran 30 seconds, and nothing stopped it.");
+            throw new TimeoutException("A phase that runs until it is stopped ran to the bound, and nothing stopped it.");
         }
 
         public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);
@@ -10936,19 +10993,13 @@ public sealed partial class BuildServiceTests
     }
 
     /// <summary>
-    /// Each phase ends, having printed nothing, once the room of <paramref name="rooms"/> has been read three times - or
-    /// 30 seconds have passed without it.
+    /// Each phase ends, having printed nothing, once the room of <paramref name="rooms"/> has been read three times.
     /// </summary>
     private sealed class ReadThrice(Rooms rooms) : IProcessRunner
     {
         public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
-            var started = System.Diagnostics.Stopwatch.StartNew();
-
-            while (rooms.Asked.Count < 3 && started.Elapsed < TimeSpan.FromSeconds(30))
-            {
-                await Task.Delay(1, cancellationToken);
-            }
+            await TestWaits.UntilAsync(() => rooms.Asked.Count >= 3, cancellationToken);
 
             return new ProcessResult(0, string.Empty, string.Empty, TimeSpan.Zero, TimedOut: false);
         }
@@ -11037,7 +11088,7 @@ public sealed partial class BuildServiceTests
     }
 
     /// <summary>
-    /// Each phase does <paramref name="starting"/>, runs until something stops it - for 30 seconds at most - then does
+    /// Each phase does <paramref name="starting"/>, runs until something stops it - to the bound at most - then does
     /// <paramref name="stopped"/>, and is stopped: a caller asking to stop a build its floor stopped first.
     /// </summary>
     private sealed class StoppedTwice(Action starting, Action stopped) : IProcessRunner
@@ -11048,7 +11099,7 @@ public sealed partial class BuildServiceTests
 
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(30), cancellationToken);
+                await Task.Delay(TestBound.Hang.Span, cancellationToken);
             }
             catch (OperationCanceledException)
             {
@@ -11056,7 +11107,7 @@ public sealed partial class BuildServiceTests
                 throw;
             }
 
-            throw new TimeoutException("A phase that runs until it is stopped ran 30 seconds, and nothing stopped it.");
+            throw new TimeoutException("A phase that runs until it is stopped ran to the bound, and nothing stopped it.");
         }
 
         public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => new(command, DssHarness.Core.Hosts.ProgramFound.OnPath, command);

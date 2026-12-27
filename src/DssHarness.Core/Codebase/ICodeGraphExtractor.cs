@@ -51,6 +51,14 @@ public interface ICodeGraphExtractor
     bool MayBeGenerated(string path, CodeText text) => true;
 
     /// <summary>
+    /// Of a file that is a project of its own though it is code - an app of one file its toolchain builds as it stands -, the digest of what of it says how it is built, so its resolver asks of its
+    /// build again as that moves and not as its code does; <see langword="null"/> of every other file.
+    /// </summary>
+    /// <param name="path">The file's path, relative to the tree with forward separators.</param>
+    /// <param name="text">Its text.</param>
+    string? AppOf(string path, CodeText text) => null;
+
+    /// <summary>
     /// The implementations, by name, whose projects build its files by standing above them: of each, the nearest above a
     /// file is the file's. Empty where no implementation reads what builds its files, which are then of the projects that
     /// take them in alone; <see langword="null"/> where a file it reads may be any project's, as data may.
@@ -84,6 +92,17 @@ public interface ICodeGraphExtractor
     /// </summary>
     /// <param name="taken">What the change took out, and the tree without it.</param>
     IEnumerable<(string Path, string Why)> CompiledByNone(CodeFilesTakenOut taken) => [];
+
+    /// <summary>
+    /// Whether a project of its language may build the file at a path of the tree that leads to a file by a link, where none the graph holds builds it there: any may, but where the implementation can tell of
+    /// the project files that none does, so the file is built by the projects of its own path alone.
+    /// </summary>
+    /// <param name="tree">The tree, whose files hold none at such a path.</param>
+    Func<string, bool> MayTakeIn(CodeFilesStanding tree) => _ => true;
+
+    /// <summary>Whether the file at <paramref name="path"/>, no project's own, says by its items what files each project that imports it takes in.</summary>
+    /// <param name="path">The path of a file it reads.</param>
+    bool SaysWhatProjectsTakeIn(string path) => false;
 
     /// <summary>The files beside a project file it reads, by name, whose code may say what the project is built on, which no reading of it tells.</summary>
     IReadOnlyList<string> ProjectsSaidBeside => [];
@@ -178,6 +197,12 @@ public interface ICodeGraphExtractor
     /// binds them: two files of a tree may each define one, for two programs. False where a name is one thing in the tree.
     /// </summary>
     bool DefinesByProgram => false;
+
+    /// <summary>
+    /// Whether its resolver links each place that makes a value to the constructor it runs, whatever words ask for the value - a library's template, a field, a base - so that code that names a type
+    /// otherwise runs none of its constructors. False where a place may make one and say none, as a container handed a type does.
+    /// </summary>
+    bool SaysEachMaking => false;
 
     /// <summary>Whether what a file of its language includes is text, put where the include stands: within a function's body, a table or an enumeration too.</summary>
     bool IncludesText => false;
@@ -458,6 +483,13 @@ public sealed record CodeGraphLimit(string Name, string Says)
     /// </summary>
     public IReadOnlyList<string> Signs { get; init; } = [];
 
+    /// <summary>
+    /// Whether what a mark of its signs tells is not read (<see cref="ExtractDynamic.Unread"/>) stands for its own lines, so that what follows is read as it is: a macro in the place of a
+    /// declaration, a declaration passed over with its body, a block in a language not read. False where what follows may be read wrong for it, to the file's end, as past a string that never closes. Each limit that
+    /// names one sign says the same (<see cref="CodeGraphExtractors.StandsAlone"/>).
+    /// </summary>
+    public bool StandsAlone { get; init; }
+
     /// <summary>A limit no sign is named for: its short name and its clause.</summary>
     public static implicit operator CodeGraphLimit((string Name, string Says) limit) => new(limit.Name, limit.Says);
 
@@ -485,7 +517,13 @@ public sealed record CodeGraphExtractorHelp(string Reads, IReadOnlyList<CodeGrap
 
 /// <summary>What a change took out of a tree, as an implementation is asked who compiled it (<see cref="ICodeGraphExtractor.CompiledByNone"/>).</summary>
 /// <param name="Files">Each file it took out, once, by its path, relative to the tree with forward separators.</param>
-/// <param name="Standing">Each file the tree holds without them.</param>
-/// <param name="ExtractOf">What the graph holds of one of those; null where it holds nothing of it.</param>
+/// <param name="Tree">The tree without them.</param>
 /// <param name="IsBuilt">Whether a project the graph holds builds the file at a path, though the tree holds it no more.</param>
-public sealed record CodeFilesTakenOut(IReadOnlyList<string> Files, IReadOnlyList<string> Standing, Func<string, FileExtract?> ExtractOf, Func<string, bool> IsBuilt);
+public sealed record CodeFilesTakenOut(IReadOnlyList<string> Files, CodeFilesStanding Tree, Func<string, bool> IsBuilt);
+
+/// <summary>The files of a tree, as an implementation is asked what its project files say.</summary>
+/// <param name="Files">Each file the tree holds, by its path, relative to it with forward separators: none a link leads to, which stands at its own path.</param>
+/// <param name="ExtractOf">What the graph holds of one of those; null where it holds nothing of it.</param>
+/// <param name="LinkOf">The first link a path goes through, from the tree's root; null where it goes through none (<see cref="CodeGraphTreeRoot.LinkOf"/>).</param>
+/// <param name="Paths">How paths compare where the tree stands.</param>
+public sealed record CodeFilesStanding(IReadOnlyCollection<string> Files, Func<string, FileExtract?> ExtractOf, Func<string, string?> LinkOf, StringComparer Paths);

@@ -99,6 +99,7 @@ internal static class GraphLookupsAlike
         asked.AddRange(Names(held.ByLoose).Select(name => ($"loose {name}", (Func<IGraphLookups, object?>)(of => of.Loose(name)))));
         asked.AddRange(held.EveryReference.Select(name => name.Key).Append(None).Select(name => ($"references {name}", (Func<IGraphLookups, object?>)(of => of.References(name)))));
         asked.AddRange(held.EveryReference.Select(name => name.Key).Append(None).Select(name => ($"files naming {name}", (Func<IGraphLookups, object?>)(of => of.FilesNaming(name)))));
+        asked.AddRange(held.EveryLeftOut.Select(name => name.Key).Append(None).Select(name => ($"files leaving out {name}", (Func<IGraphLookups, object?>)(of => of.FilesLeavingOut(name)))));
         asked.AddRange(held.EveryOutsideAsked.Select(name => name.Key).Append(None).Select(name => ($"outside asked {name}", (Func<IGraphLookups, object?>)(of => of.OutsideAsked(name)))));
         asked.AddRange(held.EveryOutsideMade.Keys.Append(None).Select(name => ($"outside made {name}", (Func<IGraphLookups, object?>)(of => of.OutsideMade(name)))));
         asked.AddRange(held.Frequencies.Keys.Append("nosuchword").Select(word => ($"weight {word}", (Func<IGraphLookups, object?>)(of => of.WeightOf(word)))));

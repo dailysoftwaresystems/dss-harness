@@ -1232,7 +1232,8 @@ public sealed class AgentService(
                 path);
         }
 
-        // The agent's worktree is held too: a leg building in it would be building what is being replaced.
+        // The agent's worktree is held whole: a leg building in it would be building what is being replaced. The main tree is
+        // only read, and shared with whatever reads or builds in it (TakesOf).
         var hold = await HoldAsync(context.Layout, RefreshCommand, met, cancellationToken, main, path).ConfigureAwait(false);
 
         if (hold.Refusal is { } held)
@@ -5176,7 +5177,7 @@ public sealed class AgentService(
     {
         ArgumentNullException.ThrowIfNull(planned);
 
-        var holders = _treeHolders.Read(layout, _runLock.LocalTreesWhole(command, RunId.New(), trees), [], KeptCopiesAsked.None) with { CopiesUnasked = command == DeleteCommand };
+        var holders = _treeHolders.Read(layout, TakesOf(layout, command, RunId.New(), trees), [], KeptCopiesAsked.None) with { CopiesUnasked = command == DeleteCommand };
 
         // Its --apply takes those trees and asks no copy kept in a worktree, so all this reading meets is met at its hold, and no
         // removal is weighed - a deletion's dry run that weighs its removal answers through DryRemovalAsync, by its own Begins: how
@@ -5499,6 +5500,25 @@ public sealed class AgentService(
     }
 
     /// <summary>
+    /// What the --apply of <paramref name="command"/> takes of <paramref name="trees"/>, asked alike by its hold and by its dry
+    /// run: each whole, but the main tree of a refresh, which only reads it - shared, under a variant of that run's own, so the
+    /// legs that build and test there go on beside it, as it goes on beside them, and a fold, a sync and whatever else takes the
+    /// tree whole waits for it, or has it wait. What writes the tree in place - a side-task, a fold - it meets at the tree's own
+    /// lock (<see cref="TreeAsync"/>).
+    /// </summary>
+    /// <param name="layout">The repository.</param>
+    /// <param name="command">The command whose --apply takes them.</param>
+    /// <param name="runId">The run that takes them.</param>
+    /// <param name="trees">The trees, by their own paths.</param>
+    private IReadOnlyList<LockRequest> TakesOf(HarnessLayout layout, string command, RunId runId, string[] trees)
+        =>
+        [
+            .. _runLock.LocalTreesWhole(command, runId, trees).Zip(trees, (take, tree) => command == RefreshCommand && tree == layout.MainCheckoutRoot
+                ? take with { Scope = LockScope.TreeShared, Variant = $"{RefreshCommand}-{runId}" }
+                : take),
+        ];
+
+    /// <summary>
     /// Takes each of <paramref name="trees"/> on this machine whole for the --apply of <paramref name="command"/>, as
     /// <see cref="HoldAsync(HarnessLayout, string, HoldersMet?, Func{IReadOnlyList{LockRequest}, TreeHeld}?, CancellationToken, string[])"/>
     /// says, who holds them read where the lock file does not read as every dry run but that of a deletion that weighs its
@@ -5555,7 +5575,7 @@ public sealed class AgentService(
     private async Task<Hold> HoldAsync(HarnessLayout layout, string command, HoldersMet? met, Func<IReadOnlyList<LockRequest>, TreeHeld>? unread, CancellationToken cancellationToken, string[] trees)
     {
         var runId = RunId.New();
-        IReadOnlyList<LockRequest> requests = [.. _runLock.LocalTreesWhole(command, runId, trees)];
+        var requests = TakesOf(layout, command, runId, trees);
         LockAttempts asked;
 
         try

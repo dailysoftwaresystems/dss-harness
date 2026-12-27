@@ -146,13 +146,14 @@ read in full that reached no test, with what it reached:
 A unit may name only tests that are there or that the item writes, and none a leg leaves out. Judge each change that
 reached no test, beside changes that reached one: where a test comes to it and was not chosen, or it adds a behaviour
 no test pins, that is a finding, which says what brings the test to the change, and the work item that repairs it
-names the tests. That more tests could have run is none: a file of a kind the engine does not read chooses no test and
+names the tests. Name a test that was not chosen in `tests` too, by the item whose change it comes to: it runs at the
+next round's gate, and the run's report says whether the choice missed it. That more tests could have run is none: a file of a kind the engine does not read chooses no test and
 is named so. A noTests whose reason does not hold is a finding too.
 
 ## What to return
 
 The findings; what you could not
-verify; and the work items of a further round, none where the round is clean, shaped as the plan's items are, as many as the findings need: each sized to one
+verify; the tests an item's choice left out, by the item; and the work items of a further round, none where the round is clean, shaped as the plan's items are, as many as the findings need: each sized to one
 builder's cycle, never more and never a sliver of one, each with its own definition of done - statements a check can
 answer one by one, by the rule for a definition of done below, the run's base commit being `{orient.startCommit}`, the
 first of them the finding it settles - and each that changes a decision with its classes - each

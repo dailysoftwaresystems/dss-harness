@@ -99,8 +99,9 @@ public static class AgentStepGround
         var reads = new List<string> { workspace.WorkingDirectory, workspace.WorkDirectory };
 
         // One whose step names its commit holds nothing of the main tree, whose files a fold writes beside it: of the main
-        // checkout it reads what the run and its legs recorded, and no file of the repository's.
-        var committed = workspace is { Worktree: not null, OnlyReads: true } && step.Commit is not null;
+        // checkout it reads what the run and its legs recorded, and no file of the repository's - the advisor given no copy
+        // of that commit, for none could be made, among them.
+        var committed = (workspace.Worktree is null || workspace.OnlyReads) && step.Commit is not null;
 
         if (committed)
         {

@@ -231,7 +231,7 @@ public static class CodeGraphContract
 
         go.Set();
 
-        Assert.All(threads, thread => Assert.True(thread.Join(TimeSpan.FromMinutes(2)), "a thread extracting the fixtures did not end in two minutes"));
+        Assert.All(threads, thread => Assert.True(thread.Join(TestBound.Hang.Span), "a thread extracting the fixtures did not end in two minutes"));
         Assert.True(unlike.IsEmpty, $"'{extractor.Language}' answers otherwise from many threads at once: {string.Join("; ", unlike.Distinct().Take(5))}");
     }
 

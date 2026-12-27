@@ -147,6 +147,13 @@ public sealed class FlowQuestion(string Id, string Kind, string Instance, string
     /// </summary>
     public string? Handler { get; internal set => Set(ref field, value); }
 
+    /// <summary>The repeat, by its instance, that goes round once more where an option that says so is answered (<see cref="FlowQuestionOption.Round"/>); null where none does.</summary>
+    public string? Loop { get; internal set => Set(ref field, value); }
+
+    /// <summary>Whether <paramref name="answer"/>, one the question offers, has its loop go round once more.</summary>
+    /// <param name="answer">The answer, as the question's options spell it.</param>
+    internal bool GivesARound(string answer) => Loop is not null && FlowGrants.GivesARound(Held, answer);
+
     /// <summary>The name of the file, among the run's own plans, that holds the plan it was answered with (<see cref="OrchestratorLayout.FixPlanFile"/>); null until one is made.</summary>
     public string? Plan { get; internal set => Set(ref field, value); }
 
@@ -321,7 +328,8 @@ public sealed class FlowQuestion(string Id, string Kind, string Instance, string
             Askings.Count == 0 ? null : Askings,
             Plan,
             Blocks,
-            Withdrawn);
+            Withdrawn,
+            Loop);
 
     /// <summary>
     /// The question a record of <c>questions.jsonl</c> holds, whole - its state, every answer it was given with who gave
@@ -355,6 +363,7 @@ public sealed class FlowQuestion(string Id, string Kind, string Instance, string
             Plan = entry.Plan,
             Blocks = entry.Blocks,
             Withdrawn = entry.Withdrawn,
+            Loop = entry.Loop,
             RaisedBy = raisedBy,
             AgentQuestions = entry.Questions,
             Recommendation = entry.Recommendation ?? FlowRecommendation.NotSought,
@@ -663,6 +672,7 @@ public static class FlowQuestions
             // The question was raised with an estimate of this answer: another is given only for another solution.
             _ when option.Days is not null => FlowEstimate.MayBeGiven,
             (_, Fix) or (OlderIssue, "plan") => FlowEstimate.Given,
+            _ when option.Round == true => FlowEstimate.Given,
 
             // What a repository's own option sets going is its workflow's to know.
             ("pause", _) => FlowEstimate.MayBeGiven,
@@ -710,7 +720,12 @@ public static class FlowQuestions
             .. options.Where(OfTheKind).Select(option =>
             {
                 var text = TakesText(kind, step, option);
-                return new FlowQuestionOption(option, FlowAnswerDoes.Of(kind, option, text), text, TextOptional: option == Plan || (kind == OlderIssue && option == "fix"));
+
+                return kind == "pause" && (step?.AnotherRound.Contains(option, StringComparer.Ordinal) ?? false)
+                        ? new FlowQuestionOption(option, FlowAnswerDoes.OfAPause(option, text, round: true), text, Round: true)
+                    : kind == "pause" && (step?.EndsTheLoop.Contains(option, StringComparer.Ordinal) ?? false)
+                        ? new FlowQuestionOption(option, FlowAnswerDoes.OfAPause(option, text, ends: true), text)
+                    : new FlowQuestionOption(option, FlowAnswerDoes.Of(kind, option, text), text, TextOptional: option == Plan || (kind == OlderIssue && option == "fix"));
             }),
             IdeaOptionOf(kind),
         ];

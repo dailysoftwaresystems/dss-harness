@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Xml;
 using DssHarness.Core.Codebase.MSBuild;
 using Microsoft.Build.Construction;
 using Microsoft.Build.Definition;
@@ -14,7 +15,9 @@ namespace DssHarness.BuildTool;
 /// Every call this program makes of MSBuild, in this file alone: what an older SDK's lacks is met in one question's answer
 /// (<see cref="MissingMethodException"/>, <see cref="TypeLoadException"/>), never before.
 /// </summary>
-internal sealed class MSBuildCalls(string sdk)
+/// <param name="sdk">The folder of the SDK whose MSBuild answers.</param>
+/// <param name="own">Whether each question is asked from the folder this program was started in: it is then a run of its own, and nothing it evaluates is by another's folder.</param>
+internal sealed class MSBuildCalls(string sdk, bool own)
 {
     /// <summary>What MSBuild's reserved property for the folder it was started from is named: this program's own, where a run of its own would be the project's.</summary>
     private const string StartedFrom = "MSBuildStartupDirectory";
@@ -32,7 +35,7 @@ internal sealed class MSBuildCalls(string sdk)
             return null;
         }
 
-        _session ??= new Session(sdk);
+        _session ??= new Session(sdk, own);
         return question.Method switch
         {
             "evaluate" => _session.Evaluate(question, to),
@@ -46,7 +49,7 @@ internal sealed class MSBuildCalls(string sdk)
     /// What questions share until the files they are of may have moved: each file of an import read once, and each target of a
     /// project others refer to built once for all that ask the same of it.
     /// </summary>
-    private sealed class Session(string sdk) : IDisposable
+    private sealed class Session(string sdk, bool own) : IDisposable
     {
         /// <summary>
         /// The metadata MSBuild gives every item of the times of the file it names: each is a look at the disk as it is read, and nothing here reads one but a project whose file names it, to make an item's name of it. So
@@ -65,13 +68,22 @@ internal sealed class MSBuildCalls(string sdk)
         private (Question Of, Project Project)? _last;
         private bool _building;
 
+        /// <summary>
+        /// What <c>dotnet</c> itself gives a build of a project that is no file: MSBuild's task looks for the file of each project a target names, NuGet's restore naming the very one, and takes one that is held in memory where
+        /// it is told so; and it then takes none that is asked for a target it may lack.
+        /// </summary>
+        private static readonly KeyValuePair<string, string>[] Unlooked = [new("_BuildNonexistentProjectsByDefault", bool.TrueString), new("RestoreUseSkipNonexistentTargets", bool.FalseString)];
+
+        /// <summary>Each project known that is no file, by its path, with its text: MSBuild finds it by that path, wherever one is named, while it is held here.</summary>
+        private readonly Dictionary<string, (string Text, ProjectRootElement Root)> _unfiled = [];
+
         /// <summary>How many evaluations the comparison by folder made (<see cref="ApartOf"/>), told with each build's answer.</summary>
         private int _compared;
 
-        /// <summary>Of each file read, by its path: whether it is not the SDK's, whether it names <see cref="StartedFrom"/>, whether it may read by the folder it is evaluated in, by a function (<see cref="CSharpFunctions.ReadsByFolder"/>) or a time of an item's file, whether it names a time of an item's file (<see cref="Times"/>), and each folder a <c>\</c> of its follows (<see cref="Standing"/>). The SDK's own do none but the last for what this asks. Of a workload's, which .NET ships beside the SDK (<see cref="_shipped"/>), the functions count as little, and the rest as a project's own.</summary>
-        private readonly Dictionary<string, (bool Own, bool StartedFrom, bool Calls, bool Times, HashSet<string> Folders)> _files = [];
+        /// <summary>Of each file read, by its path: whether it is not the SDK's, whether it names <see cref="StartedFrom"/>, whether it may read by the folder it is evaluated in, by a function (<see cref="CSharpFunctions.ReadsByFolder"/>) or a time of an item's file, whether it names a time of an item's file (<see cref="Times"/>), and each folder a <c>\</c> of its follows (<see cref="Standing"/>). The SDK's own do none but the last for what this asks. Of a workload's, which .NET ships beside the SDK (<see cref="_shipped"/>), <c>Ships</c> says so: the functions, and a <c>\</c> after what it reads of an item, count as little, and the rest as a project's own.</summary>
+        private readonly Dictionary<string, (bool Own, bool Ships, bool StartedFrom, bool Calls, bool Times, HashSet<string> Folders)> _files = [];
 
-        /// <summary>The folders .NET's own files are in (<see cref="CSharpSdkReads.Shipped"/>): the functions one calls are the SDK's own reading, as those of a file in the SDK's folder.</summary>
+        /// <summary>The folders .NET's own files are in (<see cref="CSharpSdkReads.Shipped"/>): the functions one calls, and the <c>\</c> it writes after what it reads of an item, are the SDK's own reading, as those of a file in the SDK's folder.</summary>
         private readonly IReadOnlyList<string> _shipped = [.. CSharpSdkReads.Shipped(sdk, Environment.GetEnvironmentVariable).Select(folder => Path.TrimEndingDirectorySeparator(folder) + Path.DirectorySeparatorChar)];
 
         /// <summary>The names of the folders in each folder asked of.</summary>
@@ -121,7 +133,7 @@ internal sealed class MSBuildCalls(string sdk)
 
             _ = Referring(project.FullPath, project.GlobalProperties).Stood.Add(question.From);
             var asked = BuildManager.DefaultBuildManager.PendBuildRequest(new BuildRequestData(
-                project.CreateProjectInstance(), [question.Target!], null, BuildRequestDataFlags.ProvideProjectStateAfterBuild | BuildRequestDataFlags.ReplaceExistingProjectInstance));
+                project.CreateProjectInstance(), question.Target!.Split(';'), null, BuildRequestDataFlags.ProvideProjectStateAfterBuild | BuildRequestDataFlags.ReplaceExistingProjectInstance));
             var result = asked.Execute();
 
             if (result.OverallResult != BuildResultCode.Success || result.ProjectStateAfterBuild is not { } state)
@@ -132,7 +144,7 @@ internal sealed class MSBuildCalls(string sdk)
             // What it took of a project it refers to is that project's evaluation, which MSBuild made here.
             var asking = (project.FullPath, Under(project.GlobalProperties));
 
-            foreach (var (built, given) in _heard.Built(asked.SubmissionId).Where(built => built.Key != asking))
+            foreach (var (built, given) in _heard.Built(asked.SubmissionId).Where(built => !own && built.Key != asking))
             {
                 if (ApartOf(built.Path, given, question.From, project.GetPropertyValue(StartedFrom)) is { } apart)
                 {
@@ -197,7 +209,15 @@ internal sealed class MSBuildCalls(string sdk)
                 _projects.UnloadProject(last.Project);
             }
 
-            var project = _projects.LoadProject(question.Project, question.Given, null);
+            foreach (var (path, text) in question.Unfiled.Where(one => _unfiled.GetValueOrDefault(one.Key).Text != one.Value))
+            {
+                using var reader = XmlReader.Create(new StringReader(text));
+                var root = ProjectRootElement.Create(reader, _projects);
+                root.FullPath = path;
+                _unfiled[path] = (text, root);
+            }
+
+            var project = _unfiled.TryGetValue(question.Project, out var held) ? new Project(held.Root, new Dictionary<string, string>(question.Given.Concat(Unlooked), StringComparer.OrdinalIgnoreCase), null, _projects) : _projects.LoadProject(question.Project, question.Given, null);
             _last = (question, project);
             return project;
         }
@@ -251,7 +271,7 @@ internal sealed class MSBuildCalls(string sdk)
             {
                 var there = ApartIn(folder);
 
-                if (here.Keys.Concat(there.Keys).Where(name => In(here, name) != In(there, name) && Reads(path, referred, (here.TryGetValue(name, out var value) ? value : there[name]).Named)).ToList() is { Count: > 0 } apart && OfTheFolder(apart) is { } name)
+                if (here.Keys.Concat(there.Keys).Where(name => In(here, name) != In(there, name) && Reads(path, referred, name.Named)).ToList() is { Count: > 0 } apart && OfTheFolder(apart) is { Kind: not Kind.None } name)
                 {
                     return $"'{path}', which it is built with, reads something by a relative path: its {name} is another evaluated in '{folder}', as here, and in '{from}', as by a run of this project's own";
                 }
@@ -302,14 +322,14 @@ internal sealed class MSBuildCalls(string sdk)
             }
 
             // What the evaluation in the folder leaves otherwise than the one in the first folder does, null for what it leaves none of.
-            IReadOnlyDictionary<string, (string? Named, string? Value)> ApartIn(string folder)
+            IReadOnlyDictionary<Left, string?> ApartIn(string folder)
             {
                 // One that reads nothing by the folder but which folders stand in it is one in all in which the same do.
                 var of = referred.ByFolder == true ? folder : Standing(referred, folder);
 
                 if (of == (referred.ByFolder == true ? first : Standing(referred, first)))
                 {
-                    return new Dictionary<string, (string? Named, string? Value)>();
+                    return new Dictionary<Left, string?>();
                 }
 
                 if (!referred.Apart.TryGetValue(of, out var apart))
@@ -321,10 +341,10 @@ internal sealed class MSBuildCalls(string sdk)
                 return apart;
             }
 
-            string? In(IReadOnlyDictionary<string, (string? Named, string? Value)> apart, string name) => apart.TryGetValue(name, out var value) ? value.Value : referred.First.GetValueOrDefault(name).Value;
+            string? In(IReadOnlyDictionary<Left, string?> apart, Left name) => apart.TryGetValue(name, out var value) ? value : referred.First.GetValueOrDefault(name);
 
             // The first that is the folder's own: a value that is another each time it is made - a time, a new id - is told by making the first folder's again, and known from then on.
-            string? OfTheFolder(List<string> apart)
+            Left OfTheFolder(List<Left> apart)
             {
                 if (apart.Exists(name => !referred.EachTime.Contains(name)))
                 {
@@ -334,15 +354,15 @@ internal sealed class MSBuildCalls(string sdk)
                 return apart.Find(name => !referred.EachTime.Contains(name));
             }
 
-            static Dictionary<string, (string? Named, string? Value)> Differing(Dictionary<string, (string? Named, string Value)> one, Dictionary<string, (string? Named, string Value)> other)
-                => one.Keys.Concat(other.Keys).Distinct().Where(name => one.GetValueOrDefault(name).Value != other.GetValueOrDefault(name).Value).ToDictionary(name => name, name => (one.TryGetValue(name, out var had) ? had.Named : other[name].Named, (string?)other.GetValueOrDefault(name).Value));
+            static Dictionary<Left, string?> Differing(Dictionary<Left, string> one, Dictionary<Left, string> other)
+                => one.Keys.Concat(other.Keys).Distinct().Where(name => one.GetValueOrDefault(name) != other.GetValueOrDefault(name)).ToDictionary(name => name, name => other.GetValueOrDefault(name));
         }
 
         /// <summary>
         /// The names of the folders in <paramref name="folder"/> by which MSBuild may read the project's files otherwise there, on every system but Windows: it takes a value with a <c>\</c> for a path, and writes each as
         /// <c>/</c>, where the value's first name is a folder's in the one it stands in (dotnet/msbuild main's <c>FileUtilities.MaybeAdjustFilePath</c>) - <c>obj\</c> is <c>obj/</c> once that folder is there. Those of its folders that a
-        /// <c>\</c> follows in one of the project's files, or that a value of a property or of an item's metadata begins with, for such a value may be made of that one; and, where one of its own files writes a <c>\</c> after what it reads of an item
-        /// (<see cref="OfAnItem"/>), each part of an item's name, for that may be its folder. None on Windows, which reads both alike.
+        /// <c>\</c> follows in one of the project's files, or that a value of a property or of an item's metadata begins with, for such a value may be made of that one; and, where one of its own files, no workload's, writes a <c>\</c> after what it reads of an item
+        /// (<see cref="OfAnItem"/>), what each metadata MSBuild gives an item itself may begin with (<see cref="BeginsOf"/>). None on Windows, which reads both alike.
         /// </summary>
         private string Standing(Referred referred, string folder)
         {
@@ -358,7 +378,7 @@ internal sealed class MSBuildCalls(string sdk)
                     _folders[folder] = names = [.. Directory.EnumerateDirectories(folder).Select(one => Path.GetFileName(one)).Order(StringComparer.Ordinal)];
                 }
 
-                referred.Begins ??= BeginsOf(referred.First!, referred.Files.Any(file => ReadOf(file) is { Own: true } own && own.Folders.Contains(OfAnItem)));
+                referred.Begins ??= BeginsOf(referred.First!, referred.Files.Any(file => ReadOf(file) is { Own: true, Ships: false } own && own.Folders.Contains(OfAnItem)) ? referred.Files : null);
                 referred.Standing[folder] = standing = string.Join('\0', names.Where(name => referred.Begins.Contains(name) || referred.Files.Any(file => ReadOf(file).Folders.Contains(name))));
             }
 
@@ -368,34 +388,41 @@ internal sealed class MSBuildCalls(string sdk)
         /// <summary>What <see cref="FoldersOf"/> says of a text that writes a <c>\</c> after a metadata's value or an item list's, as <c>%(RecursiveDir)\</c> or <c>@(Kept)\</c>: no folder is named so.</summary>
         private const string OfAnItem = "%(";
 
-        /// <summary>What each value of a property, and of a metadata of an item or of its type, begins with in <paramref name="values"/> (<see cref="EvaluatedIn"/>), up to a separator; and each part of an item's name where <paramref name="items"/> says so.</summary>
-        private static HashSet<string> BeginsOf(Dictionary<string, (string? Named, string Value)> values, bool items)
+        /// <summary>What each value of a property, and of a metadata of an item or of its type, begins with in <paramref name="values"/> (<see cref="EvaluatedIn"/>), up to a separator; and, where <paramref name="files"/>, the project's and those it imports, are given,
+        /// each metadata MSBuild gives an item itself: each part of the item's name (<c>RelativeDir</c>, <c>RecursiveDir</c>), the last without its ending (<c>Filename</c>) and that ending (<c>Extension</c>), and the same two of each file, which may be the one that names the
+        /// item (<c>DefiningProjectName</c>, <c>DefiningProjectExtension</c>). The folder <c>Directory</c> begins with, the first of the project's own path, a property's value tells (<c>MSBuildProjectDirectoryNoRoot</c>); the others begin with a separator.</summary>
+        private static HashSet<string> BeginsOf(Dictionary<Left, string> values, IReadOnlyList<string>? files)
         {
             var begins = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-            foreach (var (said, (named, value)) in values)
+            foreach (var (left, value) in values)
             {
-                if (named is null)
+                if (left.Kind is Kind.Property or Kind.Given or Kind.Metadata)
                 {
-                    continue;
+                    foreach (var one in value.Split(';'))
+                    {
+                        var trimmed = one.Trim();
+                        begins.Add(trimmed.IndexOfAny(['/', '\\']) is var end and > 0 ? trimmed[..end] : trimmed);
+                    }
                 }
-
-                var property = said.StartsWith("property ", StringComparison.Ordinal);
-
-                // Of an item its name, then each of its metadata, as Name=Value: the name counts below alone, or each folder of a project's own would.
-                foreach (var one in property ? value.Split(';') : value.Split('\0').Where(part => part.Contains('=', StringComparison.Ordinal)).SelectMany(part => part[(part.IndexOf('=', StringComparison.Ordinal) + 1)..].Split(';')))
+                else if (left.Kind == Kind.Item && files is not null)
                 {
-                    var trimmed = one.Trim();
-                    begins.Add(trimmed.IndexOfAny(['/', '\\']) is var end and > 0 ? trimmed[..end] : trimmed);
-                }
-
-                if (items && !property)
-                {
-                    begins.UnionWith(value.Split('\0').SelectMany(part => part.Split('/', '\\')));
+                    // Where nothing writes a \ after what it reads of an item it counts for nothing, or each folder of a project's own would.
+                    begins.UnionWith(value.Split('/', '\\'));
+                    OfTheName(value);
                 }
             }
 
+            files?.ToList().ForEach(OfTheName);
+
             return begins;
+
+            void OfTheName(string path)
+            {
+                var name = path[(path.LastIndexOfAny(['/', '\\']) + 1)..];
+                begins.Add(Path.GetFileNameWithoutExtension(name));
+                begins.Add(Path.GetExtension(name));
+            }
         }
 
         /// <summary>
@@ -486,10 +513,9 @@ internal sealed class MSBuildCalls(string sdk)
 
         /// <summary>
         /// All an evaluation leaves a build where the project is evaluated anew, as MSBuild evaluates one another refers to, standing in <paramref name="folder"/>, and the files it is made of: its properties, its items
-        /// and what each type gives its own, the imports, the targets it begins with and the tasks its files that are not the SDK's name, each by what it is said as, with the name a target reads it by; none where the
-        /// build is of it whoever reads. After it the process stands in <paramref name="from"/> again, where the question does.
+        /// and what each type gives its own, the imports, the targets it begins with and the tasks its files that are not the SDK's name, each by what it is (<see cref="Left"/>). After it the process stands in <paramref name="from"/> again, where the question does.
         /// </summary>
-        private (Dictionary<string, (string? Named, string Value)> Values, IReadOnlyList<string> Files) EvaluatedIn(string folder, string from, string path, IDictionary<string, string> given)
+        private (Dictionary<Left, string> Values, IReadOnlyList<string> Files) EvaluatedIn(string folder, string from, string path, IDictionary<string, string> given)
         {
             Directory.SetCurrentDirectory(folder);
             _compared++;
@@ -498,32 +524,46 @@ internal sealed class MSBuildCalls(string sdk)
             {
                 var evaluated = ProjectInstance.FromFile(path, new ProjectOptions { GlobalProperties = given, ProjectCollection = _projects });
                 IReadOnlyList<string> files = [path, .. evaluated.ImportPaths];
-                var values = new Dictionary<string, (string? Named, string Value)>(StringComparer.Ordinal)
+                var values = new Dictionary<Left, string>
                 {
-                    ["list of imports"] = (null, string.Join('\0', files)),
-                    ["list of initial targets"] = (null, string.Join('\0', evaluated.InitialTargets)),
-                    ["list of default targets"] = (null, string.Join('\0', evaluated.DefaultTargets)),
+                    [new(Kind.List, "imports")] = string.Join('\0', files),
+                    [new(Kind.List, "initial targets")] = string.Join('\0', evaluated.InitialTargets),
+                    [new(Kind.List, "default targets")] = string.Join('\0', evaluated.DefaultTargets),
                 };
 
                 foreach (var property in evaluated.Properties)
                 {
-                    values[$"property '{property.Name}'"] = (property.Name, property.EvaluatedValue);
+                    values[new(Kind.Property, property.Name, property.Name)] = property.EvaluatedValue;
                 }
 
                 foreach (var (type, definition) in evaluated.ItemDefinitions)
                 {
-                    values[$"definition of '{type}' items"] = (type, Told(definition.Metadata));
+                    foreach (var one in definition.Metadata)
+                    {
+                        values[new(Kind.Given, one.Name, type)] = one.EvaluatedValue;
+                    }
                 }
 
                 foreach (var type in evaluated.Items.GroupBy(item => item.ItemType, StringComparer.OrdinalIgnoreCase))
                 {
-                    values[$"list of '{type.Key}' items"] = (type.Key, string.Join('\0', type.Select(item => $"{item.EvaluatedInclude}\0{Told(item.Metadata)}")));
+                    // Each a value of its own, so one that is another each time hides none beside it.
+                    var at = 0;
+
+                    foreach (var item in type)
+                    {
+                        values[new(Kind.Item, type.Key, type.Key, ++at)] = item.EvaluatedInclude;
+
+                        foreach (var one in item.Metadata)
+                        {
+                            values[new(Kind.Metadata, one.Name, type.Key, at)] = one.EvaluatedValue;
+                        }
+                    }
                 }
 
                 foreach (var task in files.Where(file => ReadOf(file).Own).SelectMany(file => ProjectRootElement.Open(file, _projects).UsingTasks))
                 {
                     var name = evaluated.ExpandString(task.TaskName);
-                    values[$"task '{name}' named in {task.Location.LocationString}"] = (name[(name.LastIndexOf('.') + 1)..], evaluated.ExpandString($"{task.AssemblyFile}\0{task.AssemblyName}\0{task.Condition}"));
+                    values[new(Kind.Task, $"'{name}' named in {task.Location.LocationString}", name[(name.LastIndexOf('.') + 1)..])] = evaluated.ExpandString($"{task.AssemblyFile}\0{task.AssemblyName}\0{task.Condition}");
                 }
 
                 return (values, files);
@@ -532,9 +572,6 @@ internal sealed class MSBuildCalls(string sdk)
             {
                 Directory.SetCurrentDirectory(from);
             }
-
-            static string Told(IEnumerable<ProjectMetadataInstance> metadata)
-                => string.Join('\0', metadata.OrderBy(one => one.Name, StringComparer.OrdinalIgnoreCase).Select(one => $"{one.Name}={one.EvaluatedValue}"));
         }
 
         private Referred Referring(string path, IDictionary<string, string> given)
@@ -543,18 +580,20 @@ internal sealed class MSBuildCalls(string sdk)
             return _referred.TryGetValue(evaluated, out var referred) ? referred : _referred[evaluated] = new Referred();
         }
 
-        private (bool Own, bool StartedFrom, bool Calls, bool Times, HashSet<string> Folders) ReadOf(string file)
+        private (bool Own, bool Ships, bool StartedFrom, bool Calls, bool Times, HashSet<string> Folders) ReadOf(string file)
         {
             if (!_files.TryGetValue(file, out var read))
             {
-                var own = !file.StartsWith(sdk, StringComparison.OrdinalIgnoreCase);
-                var text = own && File.Exists(file) ? File.ReadAllText(file) : string.Empty;
+                var written = !file.StartsWith(sdk, StringComparison.OrdinalIgnoreCase);
+                var ships = _shipped.Any(folder => file.StartsWith(folder, StringComparison.OrdinalIgnoreCase));
+                var unfiled = _unfiled.GetValueOrDefault(file).Text;
+                var text = unfiled ?? (written && File.Exists(file) ? File.ReadAllText(file) : string.Empty);
                 var times = Times.Any(time => text.Contains(time, StringComparison.OrdinalIgnoreCase));
 
                 // The time of an item's file, asked as the project is evaluated, is of what is at its path from the folder MSBuild stands in.
                 // Those of the SDK's own files too: they are read whole for it, once.
-                var folders = OperatingSystem.IsWindows() || !File.Exists(file) ? [] : FoldersOf(own ? text : File.ReadAllText(file));
-                _files[file] = read = (own, text.Contains(StartedFrom, StringComparison.OrdinalIgnoreCase), times || (!_shipped.Any(folder => file.StartsWith(folder, StringComparison.OrdinalIgnoreCase)) && CSharpFunctions.ReadsByFolder(text)), times, folders);
+                var folders = OperatingSystem.IsWindows() || (unfiled is null && !File.Exists(file)) ? [] : FoldersOf(written ? text : File.ReadAllText(file));
+                _files[file] = read = (written, ships, text.Contains(StartedFrom, StringComparison.OrdinalIgnoreCase), times || (!ships && CSharpFunctions.ReadsByFolder(text)), times, folders);
             }
 
             return read;
@@ -564,7 +603,7 @@ internal sealed class MSBuildCalls(string sdk)
         /// Why the evaluation is not the one a run of its own would make: a file it is made of reads the folder MSBuild was started from (<see cref="StartedFrom"/>),
         /// this program's for every project. The SDK's own read it for what a command line gives a restore alone. Null where none does. Each file read once.
         /// </summary>
-        private string? Moved(Project project) => MovedOf(project.FullPath, project.GlobalProperties, () => project.Imports.Select(import => import.ImportedProject.FullPath));
+        private string? Moved(Project project) => own ? null : MovedOf(project.FullPath, project.GlobalProperties, () => project.Imports.Select(import => import.ImportedProject.FullPath));
 
         /// <summary>The same of the project at <paramref name="path"/> evaluated under <paramref name="given"/>, whose imports are asked for where it was not told of so yet: what it imports may be by the framework.</summary>
         private string? MovedOf(string path, IDictionary<string, string> given, Func<IEnumerable<string>> imported)
@@ -600,17 +639,60 @@ internal sealed class MSBuildCalls(string sdk)
         }
     }
 
+    /// <summary>What a value an evaluation leaves is of.</summary>
+    private enum Kind
+    {
+        /// <summary>Of nothing.</summary>
+        None,
+
+        /// <summary>A list of the project's own: its imports, or the targets it begins with.</summary>
+        List,
+
+        /// <summary>A property.</summary>
+        Property,
+
+        /// <summary>A metadata a type gives its items.</summary>
+        Given,
+
+        /// <summary>The name of an item.</summary>
+        Item,
+
+        /// <summary>A metadata of an item.</summary>
+        Metadata,
+
+        /// <summary>A task a file of the project's names.</summary>
+        Task,
+    }
+
+    /// <summary>
+    /// One value an evaluation leaves a build, by what it is of: <paramref name="Named"/> is the name a target reads it by, null where the build is of it whoever reads; <paramref name="At"/> the place of an item among
+    /// those of its type, from 1. An item is a value of its own, and each of its metadata another.
+    /// </summary>
+    private readonly record struct Left(Kind Kind, string Name, string? Named = null, int At = 0)
+    {
+        /// <summary>What it is said as.</summary>
+        public override string ToString() => Kind switch
+        {
+            Kind.List => $"list of {Name}",
+            Kind.Property => $"property '{Name}'",
+            Kind.Given => $"'{Name}' every '{Named}' item is given",
+            Kind.Item => $"'{Name}' item {At}",
+            Kind.Metadata => $"'{Name}' of '{Named}' item {At}",
+            _ => $"task {Name}",
+        };
+    }
+
     /// <summary>What a session knows of the evaluation of a project another refers to, under one set of properties.</summary>
     private sealed class Referred
     {
         /// <summary>The folders MSBuild was handed its evaluation from, beside the one it evaluates in itself: the project's own, once it is asked itself.</summary>
         public HashSet<string> Stood { get; } = [];
 
-        /// <summary>What its evaluation in the first folder left, by what each is said as, with the name a target reads it by; null before it was made.</summary>
-        public Dictionary<string, (string? Named, string Value)>? First { get; set; }
+        /// <summary>What its evaluation in the first folder left; null before it was made.</summary>
+        public Dictionary<Left, string>? First { get; set; }
 
         /// <summary>What its evaluation in each folder left otherwise than <see cref="First"/>; in one of those that have the same folders, by their names (<see cref="Standing"/>), where nothing else is by the folder (<see cref="ByFolder"/>).</summary>
-        public Dictionary<string, IReadOnlyDictionary<string, (string? Named, string? Value)>> Apart { get; } = [];
+        public Dictionary<string, IReadOnlyDictionary<Left, string?>> Apart { get; } = [];
 
         /// <summary>Of each folder asked of, the names <see cref="Session.Standing"/> tells of it.</summary>
         public Dictionary<string, string> Standing { get; } = [];
@@ -619,7 +701,7 @@ internal sealed class MSBuildCalls(string sdk)
         public HashSet<string>? Begins { get; set; }
 
         /// <summary>What is another each time it is evaluated, wherever.</summary>
-        public HashSet<string> EachTime { get; } = [];
+        public HashSet<Left> EachTime { get; } = [];
 
         /// <summary>Its targets by their names, once asked for.</summary>
         public ILookup<string, ProjectTargetElement>? Targets { get; set; }

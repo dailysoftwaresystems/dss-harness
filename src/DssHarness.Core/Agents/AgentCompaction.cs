@@ -58,6 +58,7 @@ public sealed record AgentCompacted(string Record, int KeptWordForWord, int Redu
 /// <summary>
 /// The engine's compaction: a reduction the engine works out from the stored stream, the same
 /// input always giving the same output, no model in it - the run context and the task whole as they were sent, the
+/// handoff the agent answered as the conversation ended, where it said its work stands (<see cref="AgentStanding"/>) and the files its tree says it changed, the
 /// last iterations word for word by the continuation record's rule, every earlier message of the agent its text whole
 /// with its thinking left out, every earlier call one line, every earlier result left out, and every message the
 /// engine sent since the first whole - where that is more than the reduced part's bound, the oldest of the agent's
@@ -89,15 +90,16 @@ public static class AgentCompaction
     /// <param name="bounds">The compaction's bounds.</param>
     /// <param name="ground">The ground of the step the record begins a conversation of: what tells it where a call's whole result is (<see cref="Runtime.KeptPlaces"/>).</param>
     /// <param name="kept">The results of the conversation the record begins, where each message it gives by reference is kept whole (<see cref="Runtime.KeptResults.KeepMessage"/>).</param>
-    public static AgentCompacted Reduce(IReadOnlyList<AgentEvent> attempt, AgentCompactionBounds bounds, Policy.AgentPolicyGround ground, Runtime.KeptResults kept)
-        => Reduce(attempt, bounds, ground, kept, AgentCompactionBounds.LastIterations);
+    /// <param name="changed">The files the agent's work has changed so far, as its tree says, said after where it stands; null where none is said - an agent that only reads, a side-task.</param>
+    public static AgentCompacted Reduce(IReadOnlyList<AgentEvent> attempt, AgentCompactionBounds bounds, Policy.AgentPolicyGround ground, Runtime.KeptResults kept, IReadOnlyList<string>? changed = null)
+        => Reduce(attempt, bounds, ground, kept, AgentCompactionBounds.LastIterations, changed);
 
     /// <summary>
     /// The compaction of an attempt, its last <paramref name="last"/> iterations word for word: the one reduction
-    /// <see cref="Reduce(IReadOnlyList{AgentEvent}, AgentCompactionBounds, Policy.AgentPolicyGround, Runtime.KeptResults)"/> gives, and the tests'
+    /// <see cref="Reduce(IReadOnlyList{AgentEvent}, AgentCompactionBounds, Policy.AgentPolicyGround, Runtime.KeptResults, IReadOnlyList{string})"/> gives, and the tests'
     /// way to hold the iterations kept apart from the rest.
     /// </summary>
-    internal static AgentCompacted Reduce(IReadOnlyList<AgentEvent> attempt, AgentCompactionBounds bounds, Policy.AgentPolicyGround ground, Runtime.KeptResults kept, int last)
+    internal static AgentCompacted Reduce(IReadOnlyList<AgentEvent> attempt, AgentCompactionBounds bounds, Policy.AgentPolicyGround ground, Runtime.KeptResults kept, int last, IReadOnlyList<string>? changed = null)
     {
         ArgumentNullException.ThrowIfNull(attempt);
 
@@ -110,7 +112,8 @@ public static class AgentCompaction
             bounds,
             ground,
             kept,
-            last);
+            last,
+            changed);
     }
 
     /// <summary>
@@ -125,13 +128,15 @@ public static class AgentCompaction
     /// <param name="ground">The ground of the step the record begins a conversation of.</param>
     /// <param name="kept">The results of the conversation the record begins, where each message it gives by reference is kept whole.</param>
     /// <param name="last">How many of the last iterations it keeps word for word.</param>
-    internal static AgentCompacted Reduce(AgentAttemptItems read, string? left, AgentCompactionBounds bounds, Policy.AgentPolicyGround ground, Runtime.KeptResults kept, int last = AgentCompactionBounds.LastIterations)
+    /// <param name="changed">The files the agent's work has changed so far, as its tree says; null where none is said.</param>
+    internal static AgentCompacted Reduce(AgentAttemptItems read, string? left, AgentCompactionBounds bounds, Policy.AgentPolicyGround ground, Runtime.KeptResults kept, int last = AgentCompactionBounds.LastIterations, IReadOnlyList<string>? changed = null)
     {
         ArgumentNullException.ThrowIfNull(read);
         ArgumentNullException.ThrowIfNull(bounds);
         ArgumentNullException.ThrowIfNull(ground);
         ArgumentNullException.ThrowIfNull(kept);
 
+        read = WithoutItsHandoff(read);
         var first = read.First;
         var items = read.Items;
         var answers = read.Answers;
@@ -188,6 +193,15 @@ public static class AgentCompaction
         written.AppendLine(first.TrimEnd());
         written.AppendLine();
 
+        // Where the work stands, before all that led there: the handoff it answered, its own account as it kept it last, then what its tree says.
+        var handed = read.Handoff is { } handoff ? $"What you left for yourself as the conversation before this one ended:{Environment.NewLine}{handoff.Trim()}" : null;
+
+        foreach (var stands in new[] { handed, AgentStanding.Of(read), Changed(changed, bounds, kept) }.OfType<string>())
+        {
+            written.AppendLine(stands);
+            written.AppendLine();
+        }
+
         if (reducedItems.Count > 0)
         {
             written.AppendLine("Reduced, everything up to the last iterations:");
@@ -219,6 +233,56 @@ public static class AgentCompaction
         {
             Left = left,
         };
+    }
+
+    /// <summary>
+    /// The attempt without the asking of its handoffs, which is no word to go on by - it tells the agent to stop - and without
+    /// the message its newest run answered the last with, which the record gives of its own (<see cref="AgentAttemptItems.Handoff"/>).
+    /// </summary>
+    private static AgentAttemptItems WithoutItsHandoff(AgentAttemptItems read)
+    {
+        var asked = -1;
+
+        for (var at = 0; at < read.Items.Count; at++)
+        {
+            Work.Step();
+            asked = read.Items[at].Engine is { Which: AgentMessageKind.HandoffQuestion } ? at : asked;
+        }
+
+        return asked < 0
+            ? read
+            : read with
+            {
+                Items = [.. read.Items.Where((item, at) => item.Engine is not { Which: AgentMessageKind.HandoffQuestion }
+                    && !(read.Handoff is not null && at > asked && item.Agent is { Calls.Count: 0 }))],
+            };
+    }
+
+    /// <summary>
+    /// The files the work has changed so far, a line each, as the tree says them; null where none is said. A list past the
+    /// reduced part's bound is given by reference, kept whole where <c>read_result</c> reads it, as a message past it is.
+    /// </summary>
+    private static string? Changed(IReadOnlyList<string>? changed, AgentCompactionBounds bounds, Runtime.KeptResults kept)
+    {
+        if (changed is null)
+        {
+            return null;
+        }
+
+        if (changed.Count == 0)
+        {
+            return "Your work has changed no file so far, as its tree says.";
+        }
+
+        var paths = string.Join(Environment.NewLine, changed);
+
+        if (paths.Length > bounds.ReducedChars)
+        {
+            _ = kept.KeepMessage(paths);
+            paths = Reference(paths);
+        }
+
+        return $"The files your work has changed so far, as its tree says:{Environment.NewLine}{paths}";
     }
 
     /// <summary>The place in <paramref name="items"/> the last <paramref name="kept"/> iterations begin at: everything before it is the reduced part.</summary>

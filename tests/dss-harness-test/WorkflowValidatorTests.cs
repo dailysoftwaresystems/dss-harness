@@ -1092,6 +1092,63 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
+    /// An option that gives another round is one the step offers, of a step in a loop, and only a person's word: what answers it
+    /// beforehand would give it in every round it makes.
+    /// </summary>
+    [Fact]
+    public void AnotherRound_IsAPersonsWordAlone_AndOfAStepInALoop()
+    {
+        var problems = Problems(
+            """
+            name: default
+            inputs:
+              - name: go
+            steps:
+              - name: orient
+                type: orient
+              - name: outside
+                type: pause
+                question: what now?
+                person: true
+                options: [go, stop]
+                anotherRound: [go]
+                endsTheLoop: [stop]
+              - name: rounds
+                repeat:
+                  until: "inside.answer == 'stop'"
+                  maxIterations: 2
+                steps:
+                  - name: inside
+                    type: pause
+                    question: and now?
+                    options: [go, stop]
+                    anotherRound: [go, on]
+                    preAnswer:
+                      - when: "input.go == 'yes'"
+                        answer: go
+                  - name: right
+                    type: pause
+                    person: true
+                    question: and then?
+                    options: [go, stop]
+                    anotherRound: [go]
+                    endsTheLoop: [stop, go, halt]
+            """);
+
+        Assert.Equal(
+            [
+                "step 'outside' says endsTheLoop, and is no step of a group that repeats and reads its until at each iteration's end; only such a loop is ended by what one of its steps was answered",
+                "step 'outside' says anotherRound, and no group around it repeats; there is no loop to go round once more",
+                "step 'rounds.inside' says the option 'on' gives another round, and offers no such option",
+                "step 'rounds.inside' says anotherRound without person: true; an answer a configuration gives beforehand would be given in every round it makes, and the loop would never end",
+                "step 'rounds.inside' is answered beforehand with 'go', which gives another round (anotherRound); it would be given in every round it makes, and the loop would never end",
+                "step 'rounds.right' says the option 'halt' ends the loop, and offers no such option",
+                "step 'rounds.right' says the option 'go' both gives the loop another round and ends it",
+            ],
+            problems);
+    }
+
+    /// <summary>
     /// A person's pause offers what it takes and is never answered beforehand; another's may be, and the answer's kind
     /// is one the engine raises.
     /// </summary>
@@ -4431,6 +4488,36 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
+    /// <c>while</c> is given to a context's limit answered compact alone, as its one word, in the place of times; and with it no
+    /// times are missed, nor by a <c>then</c>.
+    /// </summary>
+    [Fact]
+    public void AnAnswerGivenWhileTheWorkMoves_IsAContextsAlone_InThePlaceOfTimes()
+    {
+        static string Flow(string kind, string answer) => $"""
+            name: default
+            answers:
+              {kind}:
+                {answer.ReplaceLineEndings("\n    ")}
+            steps:
+              - name: think
+                type: reason
+                agent: thinker
+                prompt: prompts/think.md
+                outputs: schemas/think.json
+            """;
+        IEnumerable<string> Of(string kind, string answer) => Problems(Flow(kind, answer)).Where(problem => problem.StartsWith("the workflow", StringComparison.Ordinal));
+
+        Assert.Empty(Of("contextLimit", "answer: compact\nwhile: progress"));
+        Assert.Empty(Of("contextLimit", "answer: compact\nwhile: progress\nthen: fail"));
+        Assert.Equal(["the workflow answers 'contextLimit' while 'always'; the one thing it is given while is 'progress'"], Of("contextLimit", "answer: compact\nwhile: always"));
+        Assert.Equal(["the workflow answers 'contextLimit' with times and while: it is given a number of times, or as long as the work moves, never both"], Of("contextLimit", "answer: compact\nwhile: progress\ntimes: 2"));
+        Assert.Equal(
+            ["the workflow answers 'turnLimit' with more while progress; while is read of 'contextLimit' answered compact alone, whose conversations are measured by what each came to"],
+            Of("turnLimit", "answer: more\nwhile: progress"));
+    }
+
+    /// <summary>
     /// An answer given beforehand is one its kind offers, counted only where the same question can come again and
     /// ended only by an answer that ends the matter; a person's kind, a failure's and an ask's are never answered by
     /// a configuration, a budget only by the workflow, a pause only on its own step, and skip only on a skippable one.
@@ -4671,7 +4758,7 @@ public sealed class WorkflowValidatorTests
                 "the workflow answers 'noChecks', which no step of it raises; the answer would be read by nothing",
                 "the workflow answers 'turnLimit' with retry and no times: say how many times, from 1 to 20",
                 "step 'think' answers 'loopBound', which it never raises; the answer would be read by nothing",
-                "step 'think' answers 'contextLimit' with compact and no times: say how many times, from 1 to 20",
+                "step 'think' answers 'contextLimit' with compact and no times: say how many times, from 1 to 20, or while: progress",
                 "group 'stage' answers 'checksUnsettled', which no step in it raises; the answer would be read by nothing",
                 "step 'stage.drop' answers 'foldNewRows', which it never raises; the answer would be read by nothing",
                 "step 'stage.catch-up' answers 'foldOutside', which it never raises; the answer would be read by nothing",
@@ -6603,15 +6690,15 @@ public sealed class WorkflowValidatorTests
                 "'d.when' reads 'make.ready', and step 'make', a create-agent step, has no output to read",
                 "'e.when' reads 'check.code.x', and the engine's fact 'code' of step 'check' says 'check.code' is a whole number, which has no property 'x'",
                 "'f.when' reads 'input.request.x', and input 'request' says 'input.request' is a text, which has no property 'x'",
-                "'g.when' reads 'run.statuz', and the run has no 'statuz': an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.earlierItems, run.affected, run.itemAffected, run.itemUntold, run.toReview too",
+                "'g.when' reads 'run.statuz', and the run has no 'statuz': an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.redLogs, run.tried, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.earlierItems, run.affected, run.itemAffected, run.itemUntold, run.toReview too",
                 "'h.when' reads 'run.ran', which is text for a template, not a value for an expression: the engine writes it from its step records for a person to read",
                 "'items.inner.when' reads 'item.path', and the work item of group 'items' says 'item' is a text, which has no property 'path'",
                 "'i.when' reads 'checks.found', and group 'checks' holds no step 'found' and gathers none of that name",
                 "'i.when' reads 'it.x', and each item of 'checks.findings' says 'it' is a text, which has no property 'x'",
                 "'j.when' reads 'items.x', and group 'items' holds no step 'x' and gathers nothing",
-                "'k.when' reads 'run', and the run's own are read by name alone, and this names none: an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.earlierItems, run.affected, run.itemAffected, run.itemUntold, run.toReview too",
-                "'l.message' reads 'run', and the run's own are read by name alone, and this names none: an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.earlierItems, run.affected, run.itemAffected, run.itemUntold, run.toReview too",
-                "'m.message' reads 'run[0].name', and the run's own are read by name alone, and this names none: an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.earlierItems, run.affected, run.itemAffected, run.itemUntold, run.toReview too",
+                "'k.when' reads 'run', and the run's own are read by name alone, and this names none: an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.redLogs, run.tried, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.earlierItems, run.affected, run.itemAffected, run.itemUntold, run.toReview too",
+                "'l.message' reads 'run', and the run's own are read by name alone, and this names none: an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.redLogs, run.tried, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.earlierItems, run.affected, run.itemAffected, run.itemUntold, run.toReview too",
+                "'m.message' reads 'run[0].name', and the run's own are read by name alone, and this names none: an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.itemArms, run.nextRound, and a template run.ran, run.notRun, run.red, run.redLogs, run.tried, run.leftover, run.assumptions, run.preExisting, run.commits, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.earlierItems, run.affected, run.itemAffected, run.itemUntold, run.toReview too",
             ],
             Problems(
                 """
@@ -7563,6 +7650,44 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
+    /// A step whose answer names tests, one that goes on with another's work too, gives a schema that requires them as a list: one that does not is refused. Red where an audit
+    /// is let answer with none, unsaid.
+    /// </summary>
+    /// <param name="properties">What the schema says of its members.</param>
+    /// <param name="required">The members it requires.</param>
+    /// <param name="holds">Whether the step stands.</param>
+    [Theory]
+    [InlineData("\"tests\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}", "\"tests\"", true)]
+    [InlineData("\"tests\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}", "", false)]
+    [InlineData("\"tests\": {\"type\": \"string\"}", "\"tests\"", false)]
+    public void AStepThatNamesTests_RequiresThemOfItsAnswer(string properties, string required, bool holds)
+        => Assert.Equal(
+            holds ? [] : ["step 'again' says namesTests: self-audit, and its schema 'schemas/audit.json' does not require 'tests' as a list; the tests it names are read there"],
+            Problems(
+                """
+                name: default
+                steps:
+                  - name: audit
+                    type: reason
+                    agent: auditor
+                    prompt: prompts/audit.md
+                    outputs: schemas/audit.json
+                  - name: again
+                    type: reason
+                    resume: audit
+                    dependsOn: [audit]
+                    namesTests: self-audit
+                    prompt: prompts/audit.md
+                    outputs: schemas/audit.json
+                """,
+                new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["agents/auditor.md"] = "---\nname: auditor\ndescription: audits\n---\nYou audit.\n",
+                    ["prompts/audit.md"] = "Audit it.\n",
+                    ["schemas/audit.json"] = $$"""{"type": "object", "additionalProperties": false, "properties": { {{properties}} }, "required": [{{required}}]}""",
+                }));
+
+    /// <summary>
     /// A reason step files issues where it writes and begins the work: one that only reads, and one that goes on with
     /// another's work, are refused saying so. Red where the check lets either stand (WorkflowValidator).
     /// </summary>
@@ -7836,7 +7961,7 @@ public sealed class WorkflowValidatorTests
                     prompt: prompts/think.md
                     outputs: schemas/think.json
                 """), hasCommitTemplate: false, files: null),
-            TestContext.Current.CancellationToken).WaitAsync(TimeSpan.FromMinutes(2), TestContext.Current.CancellationToken);
+            TestContext.Current.CancellationToken).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
         Assert.Equal(
             [

@@ -11,6 +11,7 @@ using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Worktrees;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Projects;
 
 namespace DssHarness.Core.Build;
 
@@ -47,6 +48,9 @@ public sealed record BuildRequest(
         get => _buildDirectory ?? Variant.DirectoryUnder(TreeRoot);
         init => _buildDirectory = value;
     }
+
+    /// <summary>Whether its project is a Dart package that takes the Flutter SDK (<see cref="Pubspec.TakesFlutter"/>), as the build reads it of the tree it builds.</summary>
+    public bool TakesFlutter { get; init; }
 
     /// <inheritdoc cref="Hosts.HostReport.ProgramDirectories"/>
     public ProgramDirectories ProgramDirectories { get; init; } = ProgramDirectories.None;
@@ -142,9 +146,16 @@ public sealed record BuildResult(
     /// <summary>What names <see cref="Witnessed"/>, as a sentence names it (<see cref="BuildMakes.By"/>).</summary>
     public string WitnessedBy { get; init; } = string.Empty;
 
-    /// <summary>What <see cref="Witnessed"/> says on a leg's line, so no pass reads as one taken on an exit code; null where it says nothing.</summary>
+    /// <summary>What a build that had nothing to compile says of it (<see cref="BuildMakes.Uncompiled"/>); null of every other.</summary>
+    public string? Uncompiled { get; init; }
+
+    /// <summary>
+    /// What <see cref="Witnessed"/> says on a leg's line, so no pass reads as one taken on an exit code, or that nothing was
+    /// compiled, so none reads as a program's; null where it says nothing.
+    /// </summary>
     public string? WitnessedSaid
-        => Witnessed.Count > 0 ? $"witnessed by {ReportText.Counted(Witnessed.Count, "file")} {WitnessedBy} names for what it builds" : null;
+        => Uncompiled is not null ? Uncompiled
+            : Witnessed.Count > 0 ? $"witnessed by {ReportText.Counted(Witnessed.Count, "file")} {WitnessedBy} names for what it builds" : null;
 
     /// <summary>
     /// <paramref name="entry"/>, the line of a leg this build was made for - its tests', a runner's - saying what witnessed the
@@ -496,6 +507,11 @@ public sealed partial class BuildService(
         // By the configuration the leg builds by, which for a leg in a copy is the copy's: the run was refused by the tree's
         // before anything ran, and a copy's can give its tool no way the tree's gave it.
         KeepGoing.RequireFor(config, request, adapter);
+
+        if (adapter is DartAdapter)
+        {
+            request = request with { TakesFlutter = DartAdapter.TakesFlutter(_fileSystem, request.TreeRoot, request.Project) };
+        }
 
         var buildDirectory = request.BuildDirectory;
         var overlay = request.Variant.Overlay(config, request.Project);
@@ -1004,7 +1020,7 @@ public sealed partial class BuildService(
             {
                 CMakeAdapter => _toolchainReader.Makes(request.Project, buildDirectory, asked),
                 DotnetAdapter when witness is not null => witness.Makes(),
-                DartAdapter => DartAdapter.Makes,
+                DartAdapter => DartAdapter.Makes(request),
                 _ => BuildMakes.Untold($"{adapter.Program} names none of what it makes"),
             };
 
@@ -1105,7 +1121,14 @@ public sealed partial class BuildService(
                 .ConfigureAwait(false);
         }
 
-        return (await FinishAsync(ReachedVerdict.Of(LegVerdict.Passed), dependencies).ConfigureAwait(false)) with { Witnessed = told?.Files ?? [], WitnessedBy = told?.By ?? string.Empty };
+        return (await FinishAsync(ReachedVerdict.Of(LegVerdict.Passed), dependencies).ConfigureAwait(false)) with
+        {
+            Witnessed = told?.Files ?? [],
+            WitnessedBy = told?.By ?? string.Empty,
+
+            // Said whatever the project declares: what stands there was made by no compile of this build.
+            Uncompiled = adapter is DartAdapter ? DartAdapter.Makes(request).Uncompiled : null,
+        };
 
         // Closes the guards, folds what they saw into the verdict, and records what this build was
         // built from. Local because every exit from this method has to do all three: a build that

@@ -67,10 +67,30 @@ internal sealed record ClangOptions
         "-fpeel-loops", "-fsplit-", "-fvectorize", "-fslp-vectorize", "-fmerge-", "-fkeep-", "-finline-limit=", "-finline-small-functions", "-fvar-tracking", "-ftrivial-auto-var-init=", "-fzero-call-used-regs=",
         "-fexcess-precision=", "-ffp-", "-ftime-", "-fuse-ld=", "-ftls-model=", "-fvtable-verify=", "-ftrack-macro-expansion=", "-fdeps-", "-fmodule-mapper=", "-fpch-", "-fabi-version=", "-fabi-compat-version=",
         "-fnew-abi-version=", "-fclang-abi-compat=", "-freorder-", "-fcx-", "-fshow-", "-fwhole-program", "-fdebug-", "-feliminate-", "-save-temps", "-mpreferred-stack-boundary=", "-mincoming-stack-boundary=",
-        "-Wa,", "-Wl,",
+        "-Wa,", "-Wl,", "-fexec-charset=", "-fwide-exec-charset=",
         "-W", "-g", "-fdiagnostics-", "-fvisibility", "-fstack-protector", "-flto", "-fmessage-length=", "-fdebug-prefix-map=", "-ffile-prefix-map=", "-fmacro-prefix-map=",
         "-fstack-clash-protection", "-fcf-protection", "-pedantic",
     ];
+
+    /// <summary>How an option names a file of gcc's own that says how its programs are called: only by a name of an embedded gcc's own is it let through, for a file of the project's may load code.</summary>
+    private static readonly IReadOnlyList<string> Specs = ["--specs=", "-specs="];
+
+    /// <summary>Those that say only what the program is linked of: no calls of a system, or a debugger's.</summary>
+    private static readonly FrozenSet<string> Linked = new[] { "nosys.specs", "rdimon.specs" }.ToFrozenSet(StringComparer.Ordinal);
+
+    /// <summary>The one that says a folder of headers besides, of the C library's small build (<see cref="Small"/>).</summary>
+    private const string Smalls = "nano.specs";
+
+    /// <summary>
+    /// What gcc's <c>-fhardened</c> stands for of what the code means, which clang does not take: the checks of its library, those of the C library's calls where it optimizes, and code that may be
+    /// loaded anywhere. Given before all the command says, whose own word on any of them stands.
+    /// </summary>
+    private const string Hardened = "-fhardened";
+
+    /// <summary>How gcc and how cl is told the character set of the sources (<see cref="Charset"/>).</summary>
+    private const string InputCharset = "-finput-charset=";
+
+    private const string SourceCharset = "source-charset:";
 
     /// <summary>What begins as a warning does and hands on options that say what the code means, each let through by itself (<see cref="OfPreprocessor"/>).</summary>
     private const string HandedOn = "-Wp,";
@@ -88,7 +108,7 @@ internal sealed record ClangOptions
         "-fworking-directory", "-fexperimental-new-pass-manager", "-fembed-bitcode", "-fseh-exceptions", "-fapplication-extension", "-fgnu-unique", "-fcanonical-system-headers", "-ftoplevel-reorder", "-faggressive-loop-optimizations",
         "-fenforce-eh-specs", "-fweak", "-fpretty-templates", "-fimplicit-templates", "-fimplicit-inline-templates", "-fimplement-inlines", "-fnonansi-builtins", "-maccumulate-outgoing-args",
         "-nostdlib", "-nostdlib++", "-nodefaultlibs", "-nostartfiles", "-static", "-static-libgcc", "-static-libstdc++", "-static-libasan", "-static-pie", "-shared", "-rdynamic", "-pie", "-no-pie", "-pg", "-p", "-time", "-H", "-Q",
-        "-integrated-as", "-no-canonical-prefixes", "-Qunused-arguments",
+        "-integrated-as", Hardened, "-no-canonical-prefixes", "-Qunused-arguments",
     }.ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary>cl's options that say what the code means and take a value, joined or as the next word.</summary>
@@ -100,7 +120,7 @@ internal sealed record ClangOptions
     /// <summary>cl's options that say what the code means, whole.</summary>
     private static readonly FrozenSet<string> ClWhole = new[]
     {
-        "GR", "GR-", "MD", "MDd", "MT", "MTd", "LD", "LDd", "J", "TP", "TC", "X", "u", "utf-8", "permissive-", "permissive", "Za", "Ze", "vmb", "vmg", "vmm", "vms", "vmv", "m32", "m64",
+        "GR", "GR-", "MD", "MDd", "MT", "MTd", "LD", "LDd", "J", "TP", "TC", "X", "u", "utf-8", "permissive-", "permissive", "Za", "Ze", "vmb", "vmg", "vmm", "vms", "vmv", "m32", "m64", "kernel",
     }.ToFrozenSet(StringComparer.Ordinal);
 
     /// <summary>
@@ -111,13 +131,13 @@ internal sealed record ClangOptions
     [
         "Fo", "Fd", "Fa", "FA", "Fp", "Fe", "Fm", "Fr", "FR", "Yu", "Yc", "Y-", "W", "wd", "we", "wo", "w1", "w2", "w3", "w4", "O", "RTC", "GS", "Gs", "Gy", "Gm", "Gw", "GL", "GF", "Gd", "Gr", "Gz", "Gv", "GT",
         "MP", "Zi", "ZI", "Z7", "Zf", "Zo", "Zp", "Zm", "ZH:", "errorReport:", "diagnostics:", "fp:", "guard:", "external:W", "external:templates", "external:anglebrackets", "Q", "favor:",
-        "doc", "analyze", "validate-charset", "d1", "d2", "vd", "experimental:", "options:strict", "volatile:", "cgthreads",
+        "doc", "analyze", "validate-charset", "execution-charset:", "d1", "d2", "vd", "experimental:", "options:strict", "volatile:", "cgthreads",
     ];
 
     /// <summary>cl's options that say only what is made of the code or how the compile is told, whole.</summary>
     private static readonly FrozenSet<string> ClMade = new[]
     {
-        "nologo", "c", "w", "FS", "FC", "bigobj", "sdl", "sdl-", "JMC", "JMC-", "showIncludes", "Bt+", "source-charset:utf-8", "execution-charset:utf-8", "Brepro", "Zl", "homeparams", "presetPadding", "GA", "Gh", "GH", "hotpatch", "kernel-", "await", "await:strict",
+        "nologo", "c", "w", "FS", "FC", "bigobj", "sdl", "sdl-", "JMC", "JMC-", "showIncludes", "Bt+", "Brepro", "Zl", "homeparams", "presetPadding", "GA", "Gh", "GH", "hotpatch", "kernel-", "await", "await:strict",
         "showFilenames",
     }.ToFrozenSet(StringComparer.Ordinal);
 
@@ -131,6 +151,12 @@ internal sealed record ClangOptions
 
     /// <summary>The word that leaves the file unread, as the command writes it; null where every one is known.</summary>
     public string? Refused { get; }
+
+    /// <summary>The word that asks for the small build of an embedded gcc's C library, whose headers stand in a folder of their own beside that gcc (<see cref="ClangCompile.SmallHeaders"/>); null where none does.</summary>
+    public string? Small { get; private init; }
+
+    /// <summary>The character set the files are written in, by a name .NET has of it, where the command says one that is not UTF-8 (<see cref="ClangCharsets"/>); null where it says none.</summary>
+    public string? Charset { get; private init; }
 
     /// <summary>
     /// The options of <paramref name="command"/>, one compile as the build runs it.
@@ -150,6 +176,8 @@ internal sealed record ClangOptions
         }
 
         var given = new List<string>();
+        string? small = null;
+        string? charset = null;
 
         for (var at = 1; at < command.Count; at++)
         {
@@ -167,6 +195,19 @@ internal sealed record ClangOptions
                 break;
             }
 
+            if (!cl && Specs.FirstOrDefault(option => word.StartsWith(option, StringComparison.Ordinal)) is { } specs && (Linked.Contains(word[specs.Length..]) || word[specs.Length..] == Smalls))
+            {
+                small = word[specs.Length..] == Smalls ? word : small;
+                continue;
+            }
+
+            if ((cl ? word.Length > 1 && word[0] is '/' or '-' && word.AsSpan(1).StartsWith(SourceCharset, StringComparison.Ordinal) ? word[(SourceCharset.Length + 1)..] : null
+                : word.StartsWith(InputCharset, StringComparison.Ordinal) ? word[InputCharset.Length..] : null) is { } name && ClangCharsets.Of(name) is { } known)
+            {
+                charset = known.CodePage == System.Text.Encoding.UTF8.CodePage ? null : known.WebName;
+                continue;
+            }
+
             var taken = Precompiled(command, at, given) is var words and > 0 ? words
                 : cl ? OfCl(word, next, given)
                 : OfGnu(word, next, given);
@@ -179,7 +220,12 @@ internal sealed record ClangOptions
             at += taken - 1;
         }
 
-        return new(given, null);
+        if (!cl && command.Contains(Hardened, StringComparer.Ordinal))
+        {
+            given.InsertRange(0, given.LastOrDefault(word => word.StartsWith("-O", StringComparison.Ordinal)) is null or "-O0" ? ["-fPIE", "-D_GLIBCXX_ASSERTIONS"] : ["-fPIE", "-D_GLIBCXX_ASSERTIONS", "-D_FORTIFY_SOURCE=3"]);
+        }
+
+        return new(given, null) { Small = small, Charset = charset };
     }
 
     /// <summary>

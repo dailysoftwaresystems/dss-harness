@@ -5596,6 +5596,7 @@ public sealed class CodeGraphLinkerTests
             PathMappings = Chance(random, 4) ? RandomMappings(random) : null,
             Literals = nodes.Count > 0 && Chance(random, 3) ? LiteralRow.Table(new LiteralRow(Pick(random, Chance(random, 3) ? RandomPaths : RandomData), 1)) : [],
             Paths = Chance(random, 3) ? RandomReads(random, nodes, references.Count) : null,
+            LeftOut = references.Count % 3 == 0 ? null : [.. RandomNames.Where((_, name) => name % 3 == references.Count % 3).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)],
             BoundWithin = Chance(random, 4),
             KindsApart = Chance(random, 4),
             WrittenWhole = Chance(random, 4),
@@ -5625,6 +5626,7 @@ public sealed class CodeGraphLinkerTests
         string[] globals = ["$a", "$b", "*"];
         var changes = Enumerable.Range(0, random.Next(1, 6)).Select(_ => Pick(random, CodeChangeKinds.All) is var kind && kind == CodeChangeKinds.Global
             ? new ExtractChange(kind, Pick(random, globals[..2]))
+            : kind == CodeChangeKinds.Assertion ? new ExtractChange(kind, Pick(random, RandomNames)) { On = Dotted(random), Of = Dotted(random), Through = Dotted(random) }
             : new ExtractChange(kind, kind == CodeChangeKinds.Method ? Pick(random, RandomNames) : Dotted(random)) { Argument = Chance(random, 3) ? null : random.Next(0, 2), Closure = Chance(random, 4) }).ToList();
 
         for (var at = 0; at < changes.Count - 1; at++)
@@ -5636,7 +5638,7 @@ public sealed class CodeGraphLinkerTests
             ? new ExtractUnless(from, random.Next(from, changes.Count + 1)) { Before = at > 0 && Chance(random, 3) ? random.Next(0, at) : null, Also = at > 0 && Chance(random, 4) ? random.Next(0, at) : null }
             : null!).ToList();
 
-        ExtractQualifier On(ExtractQualifier qualifier) => qualifier with { Unless = Chance(random, 2) ? random.Next(0, unless.Count) : null };
+        ExtractQualifier On(ExtractQualifier qualifier) => qualifier with { Unless = Chance(random, 2) ? random.Next(0, unless.Count) : null, Proven = Chance(random, 3) ? random.Next(0, unless.Count) : null };
 
         ExtractQualifier Beside(int at) => On(Chance(random, 2) && at > 0
             ? new ExtractQualifier(CodeQualifierKinds.Value) { Link = random.Next(0, at) }

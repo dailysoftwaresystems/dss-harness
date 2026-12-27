@@ -61,20 +61,27 @@ public sealed class WritesOutside
 
     /// <summary>
     /// Looks at the worktree before a program starts, and keeps the look; first tries again what an earlier program's end left
-    /// changed.
+    /// changed. A look whose program's end was never settled - git could not say what differs as that ended, or as the step
+    /// started again - is put back by as the step's start is (<see cref="AgainAsync"/>), what stands at each file kept first, and
+    /// what is answered says so, for a person; null where nothing is to be said.
     /// </summary>
     /// <param name="cancellationToken">Stops the look.</param>
     /// <exception cref="HarnessException">git could not say what differs, or the look could not be kept.</exception>
-    public async Task LookAsync(CancellationToken cancellationToken)
+    public async Task<string?> LookAsync(CancellationToken cancellationToken)
     {
         // What stays changed of an earlier program is still owed as it was before that one, never as this one finds it.
-        var owed = _fileSystem.IsFileOrUnlooked(Record) ? (await BackAsync(Kept(), cancellationToken).ConfigureAwait(false)).Owed : [];
+        var earlier = _fileSystem.IsFileOrUnlooked(Record) ? Kept() : null;
+        var unsettled = earlier is null ? null : UnsettledOf(earlier);
+        var outcome = earlier is null ? new Outcome([], [], [], []) : await BackAsync(earlier, cancellationToken, unsettled).ConfigureAwait(false);
+        var owed = outcome.Owed;
         var (files, head) = await OutsideAsync(cancellationToken).ConfigureAwait(false);
         var still = owed.Select(one => one.Name).ToHashSet(StringComparer.Ordinal);
 
         _fileSystem.CreateDirectory(_directory);
         var entries = files.Where(file => !still.Contains(file.Key)).Select(file => WithBytes(file.Value)).Concat(owed).ToList();
         JsonStateFile.Write(_fileSystem, Record, new Look(head, Ran: true, entries), cancellationToken);
+
+        return unsettled is null ? null : SaidLate(outcome, unsettled);
     }
 
     /// <summary>
@@ -95,19 +102,27 @@ public sealed class WritesOutside
 
     /// <summary>
     /// Puts back what a look still kept says as the step ends, when the look goes whatever is left. What is left changed is
-    /// said; null where nothing is.
+    /// said, and what was put back that no program's end settled, with where what stood there is kept; null where nothing is.
     /// </summary>
     public async Task<string?> EndAsync()
     {
         // The bytes are kept between the programs of one attempt, beside no record where all is as it was.
-        var left = _fileSystem.IsFileOrUnlooked(Record) ? (await SettledAsync(CancellationToken.None).ConfigureAwait(false)).Left : [];
+        string? said = null;
+
+        if (_fileSystem.IsFileOrUnlooked(Record))
+        {
+            // One no program's end settled may hold what a person changed since: kept first, as a start again keeps it.
+            var unsettled = UnsettledOf(Kept());
+            var outcome = await SettledAsync(CancellationToken.None, unsettled).ConfigureAwait(false);
+            said = unsettled is not null ? SaidLate(outcome, unsettled) : outcome.Left.Count == 0 ? null : string.Join("; ", LeftSaid(outcome.Left));
+        }
 
         if (_fileSystem.StandsAtNameOrUnlooked(_directory))
         {
             _fileSystem.DeleteDirectory(_directory);
         }
 
-        return left.Count == 0 ? null : string.Join("; ", LeftSaid(left));
+        return said;
     }
 
     /// <summary>
@@ -120,17 +135,43 @@ public sealed class WritesOutside
     /// <param name="shared">What the agent shares with the main tree; null where nothing.</param>
     public async Task<string?> AgainAsync(SeedRecord? shared)
     {
-        var outcome = _fileSystem.IsFileOrUnlooked(Record) ? await SettledAsync(CancellationToken.None, new Replaced(shared)).ConfigureAwait(false) : new Outcome([], [], [], []);
+        var outcome = new Outcome([], [], [], []);
 
-        // Every one that stands, not this start's alone: an earlier start a kill cut off may have said nothing of its own.
-        var kept = _fileSystem.IsDirectoryOrUnlooked(_replaced)
-            ? string.Join(", ", _fileSystem.EnumerateDirectories(_replaced).OrderBy(directory => directory.Length).ThenBy(directory => directory, StringComparer.Ordinal).Select(directory => $"'{directory}'"))
-            : string.Empty;
+        if (_fileSystem.IsFileOrUnlooked(Record))
+        {
+            // Beside the look first: where git cannot say now what differs, the step's next program or its end puts back by it, keeps what stands there, and leaves what is shared too.
+            JsonStateFile.Write(_fileSystem, Record, Kept() with { Again = true, Shared = shared }, CancellationToken.None);
+
+            outcome = await SettledAsync(CancellationToken.None, new Replaced(shared)).ConfigureAwait(false);
+        }
+
+        return SaidSince(outcome, "a program the engine's end cut off", []);
+    }
+
+    /// <summary>What a putting back by <paramref name="look"/> keeps first: what stands at each file, where no end of its program settled it; null where all that differs is the program's.</summary>
+    private static Replaced? UnsettledOf(Look look) => look.Ran || look.Again ? new Replaced(look.Shared) : null;
+
+    /// <summary>What a putting back says that no program's end and no start of the step had done (<see cref="SaidSince"/>).</summary>
+    /// <param name="outcome">What it did.</param>
+    /// <param name="replaced">What it kept first: of a file it then could not put back, which stands as it was, the copy is no news.</param>
+    private string? SaidLate(Outcome outcome, Replaced replaced)
+        => SaidSince(outcome, "an earlier program, which could not be done as that ended", replaced.Directory is { } own ? [.. _saidKept, own] : _saidKept);
+
+    /// <summary>
+    /// What a putting back as before <paramref name="program"/> says, which kept first what stood at each file: what it put back, or, where it found all of it put back by an earlier one that failed
+    /// before it said so, where what stood there is kept all the same; and what it left. Null where nothing is to be said.
+    /// </summary>
+    /// <param name="outcome">What it did.</param>
+    /// <param name="program">The program.</param>
+    /// <param name="saidBefore">The directories not named again where it put nothing back.</param>
+    private string? SaidSince(Outcome outcome, string program, HashSet<string> saidBefore)
+    {
+        var named = KeptAside().Where(directory => outcome.Back.Count > 0 || !saidBefore.Contains(directory)).ToList();
+        var kept = string.Join(", ", named.Select(directory => $"'{directory}'"));
+        _saidKept.UnionWith(named);
         List<string> said =
         [
-            .. outcome.Back.Count == 0 ? Array.Empty<string>()
-                : [$"{Named(outcome.Back)}, outside the paths it writes, {(outcome.Back.Count == 1 ? "is" : "are")} put back as before a program the engine's end cut off, whoever changed {(outcome.Back.Count == 1 ? "it" : "them")} since"
-                    + (kept.Length == 0 ? string.Empty : $": what stood there is kept in {kept}")],
+            .. outcome.Back.Count == 0 ? Array.Empty<string>() : [SaidBack(outcome.Back, program, kept)],
             .. outcome.Back.Count > 0 || kept.Length == 0 ? Array.Empty<string>()
                 : [$"what stood where a start of it put files back outside the paths it writes is kept in {kept}"],
             .. LeftSaid(outcome.Left),
@@ -138,6 +179,19 @@ public sealed class WritesOutside
 
         return said.Count == 0 ? null : string.Join("; ", said);
     }
+
+    private static string SaidBack(IReadOnlyList<string> back, string program, string kept)
+        => $"{Named(back)}, outside the paths it writes, {(back.Count == 1 ? "is" : "are")} put back as before {program}, whoever changed {(back.Count == 1 ? "it" : "them")} since"
+            + (kept.Length == 0 ? string.Empty : $": what stood there is kept in {kept}");
+
+    /// <summary>Each directory that keeps what stood where something was put back, every one that stands: an earlier start a kill cut off may have said nothing of its own.</summary>
+    private IReadOnlyList<string> KeptAside()
+        => _fileSystem.IsDirectoryOrUnlooked(_replaced)
+            ? [.. _fileSystem.EnumerateDirectories(_replaced).OrderBy(directory => directory.Length).ThenBy(directory => directory, StringComparer.Ordinal)]
+            : [];
+
+    /// <summary>The directories of what is kept that were named here: a start names each again, as an earlier one may have been cut off before anyone read it, and a later look or the end none twice.</summary>
+    private readonly HashSet<string> _saidKept = new(StringComparer.Ordinal);
 
     /// <summary>What the look kept says, put back, and the look narrowed to what is still owed, or let go.</summary>
     private async Task<Outcome> SettledAsync(CancellationToken cancellationToken, Replaced? replaced = null)
@@ -147,7 +201,7 @@ public sealed class WritesOutside
 
         if (outcome.Owed.Count > 0)
         {
-            JsonStateFile.Write(_fileSystem, Record, look with { Ran = false, Files = outcome.Owed }, cancellationToken);
+            JsonStateFile.Write(_fileSystem, Record, look with { Ran = false, Again = false, Files = outcome.Owed, Shared = null }, cancellationToken);
         }
         else
         {
@@ -530,7 +584,14 @@ public sealed class WritesOutside
     /// <param name="Head">The commit it stood on.</param>
     /// <param name="Ran">Whether a program ran since, or may have: all that differs is looked for then, and else what the files name alone.</param>
     /// <param name="Files">Each file that was not as the commit has it, or is owed to be as it was.</param>
-    private sealed record Look(string? Head, bool Ran, IReadOnlyList<OutsideFile> Files);
+    private sealed record Look(string? Head, bool Ran, IReadOnlyList<OutsideFile> Files)
+    {
+        /// <summary>Whether the step started again since, and that start may not have settled the look: what differs may be a person's change then, of a file still owed too.</summary>
+        public bool Again { get; init; }
+
+        /// <summary>What the agent shares with the main tree, as a start of the step that may not have settled the look was told it.</summary>
+        public SeedRecord? Shared { get; init; }
+    }
 
     /// <summary>One file outside the step's paths.</summary>
     /// <param name="Name">Its path from the worktree's root, as git names it.</param>

@@ -149,7 +149,7 @@ public sealed class ClientGateTests
             cancellation.ThrowIfCancellationRequested();
         });
         using var bounded = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
-        bounded.CancelAfter(TestBound.Hang);
+        bounded.CancelAfter(TestBound.Hang.Span);
         var lane = gates.Lane("anthropic", "hash-of-key", new ClientGateSettings(4, InputTokensPerMinute: 100));
 
         using var first = await lane.EnterAsync(60, bounded.Token);

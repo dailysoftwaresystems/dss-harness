@@ -20,7 +20,7 @@ namespace DssHarness.Tests;
 public sealed class FlowPlanUpdateTests
 {
     /// <summary>Every bound a test of a session waits for: a session that hangs fails the test rather than the run's minutes.</summary>
-    private static readonly TimeSpan Bound = TimeSpan.FromSeconds(30);
+    private static readonly TestBound Bound = TestBound.Hang;
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -1962,7 +1962,7 @@ public sealed class FlowPlanUpdateTests
             await runner.StartedAsync("planning.plan");
             await runner.StartedAsync("beside");
             plan.TrySetResult(FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "no plan"));
-            await UntilAsync(() => coordinator.OpenQuestions.Any(question => question.Kind == "failure"));
+            await TestWaits.UntilAsync(() => coordinator.OpenQuestions.Any(question => question.Kind == "failure"), Token);
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("in fact, build only the parser")));
             beside.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
@@ -2158,7 +2158,7 @@ public sealed class FlowPlanUpdateTests
             // The first update is planned in the plan's own agent, while the planning's group is over and the next one runs.
             await runner.StartedAsync("later.wait");
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("in fact, build only the parser")));
-            await UntilAsync(() => UpdatesOf(harness, layout).Updates.Any(update => update is { Id: "u1", State: FlowUpdateStates.Done }));
+            await TestWaits.UntilAsync(() => UpdatesOf(harness, layout).Updates.Any(update => update is { Id: "u1", State: FlowUpdateStates.Done }), Token);
 
             // The next group's end finds the plan's work over: nothing waits that plans again, so its agent is deleted.
             wait.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
@@ -2166,7 +2166,7 @@ public sealed class FlowPlanUpdateTests
             await planDeleted.Task.WaitAsync(Bound, Token);
 
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("and the lexer too")));
-            await UntilAsync(() => UpdatesOf(harness, layout).Updates.Any(update => update is { Id: "u2", State: FlowUpdateStates.Done }));
+            await TestWaits.UntilAsync(() => UpdatesOf(harness, layout).Updates.Any(update => update is { Id: "u2", State: FlowUpdateStates.Done }), Token);
             last.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
             var end = await coordinator.Ends(session);
@@ -2302,12 +2302,7 @@ public sealed class FlowPlanUpdateTests
             mend.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
             var plan = FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"items": [], "scope": []}"""));
 
-            if (inAnAgent)
-            {
-                // The take-in reads the main tree, which the planning step holds till it ends.
-                planned.TrySetResult(plan);
-            }
-
+            // The take-in only reads the main tree, as the planning step does: it goes on beside it.
             await runner.StartedAsync("planning.survey+2");
             planned.TrySetResult(plan);
 
@@ -2338,6 +2333,7 @@ public sealed class FlowPlanUpdateTests
             .On("survey", run => FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: run.Spelling == "planning.survey" ? [FlowPreExistingTests.Issue("a hole in the parser", blocks: true), FlowPreExistingTests.Issue("a slow reader", blocks: true)] : null))
             .On("triage", run => run.Issue!.Title == "a slow reader" ? FlowPreExistingTests.Course("fix", run.Issue.Title) : FlowPreExistingTests.AsksAbout(run.Issue.Title));
         var mend = runner.Hold("mend");
+        var takenIn = runner.Hold("take-in");
         var planned = runner.Hold("planupdate");
 
         using (records)
@@ -2348,19 +2344,20 @@ public sealed class FlowPlanUpdateTests
 
             var session = coordinator.RunAsync(Token);
             await runner.StartedAsync("recover.mend");
-            await UntilAsync(() => coordinator.OpenQuestions.Any(question => question.Kind == FlowQuestions.OlderIssue));
+            await TestWaits.UntilAsync(() => coordinator.OpenQuestions.Any(question => question.Kind == FlowQuestions.OlderIssue), Token);
             await AnsweredAsync(coordinator, coordinator.OpenQuestions.Single(question => question.Kind == FlowQuestions.OlderIssue).Id, "ignore");
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("in fact, build only the parser")));
             await runner.StartedAsync("planning.planupdate");
             mend.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
-            await UntilItIsAsync(harness, layout, "recover.mend", FlowInstanceState.Done);
+            await runner.StartedAsync("recover.take-in");
             await coordinator.SettledAsync(Token);
 
-            // The take-in waits for the main tree, which the planning step holds, and the step runs again only after it.
+            // The step runs again only once the take-in, held here, has ended.
             Assert.DoesNotContain("planning.survey+2", runner.Started);
             var ignored = coordinator.Instances["triage"].Output!;
             Assert.Equal(("ignore", null), (ignored["course"]!.GetValue<string>(), ignored["decidedFor"]?.GetValue<string>()));
 
+            takenIn.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
             planned.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"items": [], "scope": []}""")));
             Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
             Assert.Equal("held?", coordinator.OpenQuestions.Single().Problem);
@@ -2413,7 +2410,7 @@ public sealed class FlowPlanUpdateTests
             async Task IgnoredAsync(string title)
             {
                 bool AsksOfIt(FlowQuestion question) => question.Kind == FlowQuestions.OlderIssue && coordinator.Instances.Values.Any(step => step.Spelling == question.AskedBy(coordinator) && step.Issue?.Title == title);
-                await UntilAsync(() => coordinator.OpenQuestions.Any(AsksOfIt));
+                await TestWaits.UntilAsync(() => coordinator.OpenQuestions.Any(AsksOfIt), Token);
                 await AnsweredAsync(coordinator, coordinator.OpenQuestions.Single(AsksOfIt).Id, "ignore");
             }
 
@@ -2563,8 +2560,11 @@ public sealed class FlowPlanUpdateTests
     }
 
     /// <summary>Waits, within the test's bound, until the run's records on disk say <paramref name="instance"/> stands as <paramref name="state"/>.</summary>
-    private static Task UntilItIsAsync(HarnessFactory harness, OrchestratorLayout layout, string instance, FlowInstanceState state)
-        => UntilAsync(() => harness.OrchestrationStore.ReadSpeltFlow(layout) is { } flow && flow.Steps.Any(step => step.Instance == instance && step.State == state.ToString()));
+    internal static Task UntilItIsAsync(HarnessFactory harness, OrchestratorLayout layout, string instance, FlowInstanceState state)
+        => TestWaits.UntilAsync(
+            () => harness.OrchestrationStore.ReadSpeltFlow(layout) is { } flow && flow.Steps.Any(step => step.Instance == instance && step.State == state.ToString()),
+            Token,
+            seen: () => $"'{instance}' is waited for to stand {state}, and the run's records hold {string.Join(", ", (harness.OrchestrationStore.ReadSpeltFlow(layout)?.Steps ?? []).Select(step => $"{step.Instance} {step.State}"))}");
 
     /// <summary>
     /// Hands <paramref name="answer"/> to the running session, whose loop alone changes the run, and waits till it took it and settled: an
@@ -2575,18 +2575,6 @@ public sealed class FlowPlanUpdateTests
     {
         Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAnswerAsync(question, answer)));
         await coordinator.SettledAsync(Token);
-    }
-
-    /// <summary>Waits, within the test's bound, until <paramref name="holds"/>.</summary>
-    private static async Task UntilAsync(Func<bool> holds)
-    {
-        using var bound = CancellationTokenSource.CreateLinkedTokenSource(Token);
-        bound.CancelAfter(Bound);
-
-        while (!holds())
-        {
-            await Task.Delay(10, bound.Token);
-        }
     }
 
     /// <summary>
@@ -2715,7 +2703,7 @@ public sealed class FlowPlanUpdateTests
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("in fact, build only the parser")));
 
             // The update is planned and its then decided while the plan is in flight, which then fails.
-            await UntilAsync(() => UpdatesOf(harness, layout).Updates.Single().Then is not null);
+            await TestWaits.UntilAsync(() => UpdatesOf(harness, layout).Updates.Single().Then is not null, Token);
             plan.TrySetResult(FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "no plan"));
 
             Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
@@ -2807,7 +2795,7 @@ public sealed class FlowPlanUpdateTests
             var session = coordinator.RunAsync(Token);
             await runner.StartedAsync("planning.survey");
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("in fact, build only the parser")));
-            await UntilAsync(() => UpdatesOf(harness, layout).Updates.Single().Then is not null);
+            await TestWaits.UntilAsync(() => UpdatesOf(harness, layout).Updates.Single().Then is not null, Token);
             survey.TrySetResult(FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "red"));
 
             Assert.Equal(FlowRunStatus.Failed, (await coordinator.Ends(session)).Status);
@@ -3418,9 +3406,9 @@ public sealed class FlowPlanUpdateTests
             await UntilItIsAsync(harness, layout, "tell", FlowInstanceState.Done);
 
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("two items, in fact")));
-            await UntilAsync(() => AskedOverPrep(1));
+            await TestWaits.UntilAsync(() => AskedOverPrep(1), Token);
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("two items still")));
-            await UntilAsync(() => AskedOverPrep(2));
+            await TestWaits.UntilAsync(() => AskedOverPrep(2), Token);
             survey.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
             Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
@@ -3581,11 +3569,11 @@ public sealed class FlowPlanUpdateTests
             await UntilItIsAsync(harness, layout, "tell", FlowInstanceState.Done);
 
             // The first ending asks of the agent alone; the second asks of the handler at its bound too; the third asks both.
-            await UntilAsync(() => Asked("openAgents").Count == 1);
+            await TestWaits.UntilAsync(() => Asked("openAgents").Count == 1, Token);
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("two items, in fact")));
-            await UntilAsync(() => Asked("visitBound").Count == 1 && Asked("openAgents").Count == 2);
+            await TestWaits.UntilAsync(() => Asked("visitBound").Count == 1 && Asked("openAgents").Count == 2, Token);
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("two items still")));
-            await UntilAsync(() => Asked("visitBound").Count == 2 && Asked("openAgents").Count == 3);
+            await TestWaits.UntilAsync(() => Asked("visitBound").Count == 2 && Asked("openAgents").Count == 3, Token);
             survey.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
             Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
@@ -3705,7 +3693,7 @@ public sealed class FlowPlanUpdateTests
         {
             last = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), inputs: Request, records: crashing, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
             var session = last.RunAsync(Token);
-            await UntilAsync(() => Asked().Count == 1);
+            await TestWaits.UntilAsync(() => Asked().Count == 1, Token);
 
             if (where == "in a resumed session")
             {
@@ -3714,9 +3702,9 @@ public sealed class FlowPlanUpdateTests
             }
             else if (fails)
             {
-                await UntilAsync(() => harness.OrchestrationStore.ReadSpeltFlow(layout)!.Redirects is [{ Question: not null }]);
+                await TestWaits.UntilAsync(() => harness.OrchestrationStore.ReadSpeltFlow(layout)!.Redirects is [{ Question: not null }], Token);
                 _ = last.OfferAmendmentAsync("two items, in fact");
-                await UntilAsync(() => files.Held);
+                await TestWaits.UntilAsync(() => files.Held, Token);
                 survey!.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
                 Assert.Contains(files.Failure, KnownCauses.EachKept(await Assert.ThrowsAnyAsync<Exception>(async () => await last.Ends(session))));
 
@@ -3733,11 +3721,11 @@ public sealed class FlowPlanUpdateTests
 
                 if (crashes)
                 {
-                    await UntilAsync(() => crashing.Ended);
+                    await TestWaits.UntilAsync(() => crashing.Ended, Token);
                 }
                 else
                 {
-                    await UntilAsync(() => Asked().Count == 2);
+                    await TestWaits.UntilAsync(() => Asked().Count == 2, Token);
                 }
 
                 survey!.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
@@ -3837,9 +3825,9 @@ public sealed class FlowPlanUpdateTests
             await UntilItIsAsync(harness, layout, "tell", FlowInstanceState.Done);
 
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("two items, in fact")));
-            await UntilAsync(() => AskedOverPrep(1));
+            await TestWaits.UntilAsync(() => AskedOverPrep(1), Token);
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("two items still")));
-            await UntilAsync(() => AskedOverPrep(2));
+            await TestWaits.UntilAsync(() => AskedOverPrep(2), Token);
             survey.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
             Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
@@ -3880,7 +3868,7 @@ public sealed class FlowPlanUpdateTests
         {
             var coordinator = Begun(definition, records, harness, layout, runner, clock, runName: "r1");
             var session = coordinator.RunAsync(Token);
-            await UntilAsync(() => harness.OrchestrationStore.ReadSpeltQuestions(layout) is { } asked && asked.Questions.Any(question => question.Kind == "visitBound"));
+            await TestWaits.UntilAsync(() => harness.OrchestrationStore.ReadSpeltQuestions(layout) is { } asked && asked.Questions.Any(question => question.Kind == "visitBound"), Token);
 
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAnswerAsync(QuestionsOf(harness, layout).Questions.Single().Id, "fail")));
             Assert.Equal(new FlowWeighed(FlowHandedOver.Refused, Over), await coordinator.Weighed(coordinator.OfferAmendmentAsync("in fact, build only the parser")));
@@ -4289,7 +4277,7 @@ public sealed class FlowPlanUpdateTests
             }
 
             // The update is planned and its then decided, and then the check fails, or the plan before it.
-            await UntilAsync(() => UpdatesOf(harness, layout).Updates.Single().Then is not null);
+            await TestWaits.UntilAsync(() => UpdatesOf(harness, layout).Updates.Single().Then is not null, Token);
             _ = plan?.TrySetResult(FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "no plan"));
 
             Assert.Equal(FlowRunStatus.Failed, (await coordinator.Ends(session)).Status);
@@ -5950,7 +5938,7 @@ public sealed class FlowPlanUpdateTests
         {
             var coordinator = Begun(definition, records, harness, layout, runner);
             var session = coordinator.RunAsync(Token);
-            await UntilAsync(() => harness.OrchestrationStore.ReadSpeltQuestions(layout) is { } asked && asked.Questions.Any(question => question.Kind == "loopBound"));
+            await TestWaits.UntilAsync(() => harness.OrchestrationStore.ReadSpeltQuestions(layout) is { } asked && asked.Questions.Any(question => question.Kind == "loopBound"), Token);
 
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("in fact, build only the parser")));
             await runner.StartedAsync("planning#1.planupdate");
@@ -6561,7 +6549,7 @@ public sealed class FlowPlanUpdateTests
             await UntilItIsAsync(harness, layout, "mend", FlowInstanceState.Done);
 
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("in fact, build only the parser")));
-            await UntilAsync(() => harness.OrchestrationStore.ReadSpeltUpdates(layout) is { Updates.Count: 1 });
+            await TestWaits.UntilAsync(() => harness.OrchestrationStore.ReadSpeltUpdates(layout) is { Updates.Count: 1 }, Token);
 
             var taken = UpdatesOf(harness, layout).Updates.Single();
             Assert.Equal((FlowUpdateStates.UnderWay, (string?)null), (taken.State, taken.Step));
@@ -6602,7 +6590,7 @@ public sealed class FlowPlanUpdateTests
 
             // The handler ends and decides its redirect: the run is held no more, while the planning step is still at work.
             mending.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
-            await UntilAsync(() => harness.OrchestrationStore.ReadSpeltFlow(layout)!.Hold is null);
+            await TestWaits.UntilAsync(() => harness.OrchestrationStore.ReadSpeltFlow(layout)!.Hold is null, Token);
             Assert.Equal(FlowInstanceState.Running, coordinator.Instances["planning.planupdate"].State);
 
             planning.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
@@ -6704,7 +6692,7 @@ public sealed class FlowPlanUpdateTests
 
             // The handler ends, and sends the run back to the planning while the update is planned in it.
             mend.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
-            await UntilAsync(() => harness.OrchestrationStore.ReadSpeltFlow(layout) is { Hold: null });
+            await TestWaits.UntilAsync(() => harness.OrchestrationStore.ReadSpeltFlow(layout) is { Hold: null }, Token);
             held.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
             PlannedInTheVisitTheRedirectMade(await coordinator.Ends(session), runner, UpdatesOf(harness, layout).Updates.Single(), "planning.planupdate");

@@ -697,7 +697,7 @@ public sealed class ToolResolutionTests
                 FileName = name,
                 Environment = new Dictionary<string, string?>(StringComparer.Ordinal) { ["PATH"] = onPath },
                 ProgramDirectories = new ProgramDirectories([raised], []),
-                Timeout = TimeSpan.FromSeconds(30),
+                Timeout = TestBound.Hang.Span,
             },
             TestContext.Current.CancellationToken);
 
@@ -823,7 +823,7 @@ public sealed class ToolResolutionTests
         TestHost.StartableProgram(appended, name);
 
         var result = await new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create(), CliRunner.CliProgram).RunAsync(
-            new ProcessRequest { FileName = name, ProgramDirectories = ProgramDirectories.After([appended]), Timeout = TimeSpan.FromSeconds(30) },
+            new ProcessRequest { FileName = name, ProgramDirectories = ProgramDirectories.After([appended]), Timeout = TestBound.Hang.Span },
             TestContext.Current.CancellationToken);
 
         Assert.Equal(0, result.ExitCode);
@@ -851,7 +851,7 @@ public sealed class ToolResolutionTests
                 FileName = name,
                 Environment = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase) { ["PATH"] = elsewhere },
                 ProgramDirectories = ProgramDirectories.After([found]),
-                Timeout = TimeSpan.FromSeconds(30),
+                Timeout = TestBound.Hang.Span,
             },
             TestContext.Current.CancellationToken);
 

@@ -624,6 +624,28 @@ public sealed class ProjectDetectorTests
         Assert.Equal(told ? ["cmake"] : Array.Empty<string>(), detected.Select(project => project.Type));
     }
 
+    /// <summary>
+    /// A package that takes the Flutter SDK - a dependency of any section from it, or its environment naming the Flutter it
+    /// needs - is one <c>flutter test</c> runs; a package of the Dart SDK alone, one that only has a dependency named so, and a
+    /// pubspec that cannot be read are not.
+    /// </summary>
+    [Theory]
+    [InlineData("dependencies:\n  flutter:\n    sdk: flutter\n", true)]
+    [InlineData("dev_dependencies:\n  flutter_test:\n    sdk: flutter\n", true)]
+    [InlineData("environment:\n  sdk: ^3.0.0\n  flutter: '>=3.44.0'\n", true)]
+    [InlineData("environment:\n  sdk: ^3.0.0\ndev_dependencies:\n  test: 1.31.1\n", false)]
+    [InlineData("dependencies:\n  flutter: ^1.0.0\n", false)]
+    [InlineData("dependencies: [\n", false)]
+    public void Detect_TellsAPackageThatTakesFlutter(string pubspec, bool flutter)
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile("pubspec.yaml", $"name: units\n{pubspec}");
+
+        var project = Assert.Single(Detected(temp.Path));
+
+        Assert.Equal(("dart", flutter), (project.Type, project.Flutter));
+    }
+
     [Fact]
     public void Detect_RecognisesDart()
     {

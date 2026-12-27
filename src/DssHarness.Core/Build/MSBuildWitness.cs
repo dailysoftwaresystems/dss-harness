@@ -786,7 +786,7 @@ internal sealed partial class MSBuildWitness
 
           <Target Name="_DssHarnessReportsAtOnce" AfterTargets="_DssHarnessSay"
                   Condition="'$(DssHarnessTested)' != '' and '$({RefusesReports})' == 'true' and '$(_DssHarnessReports)' != ''">
-            <Error Text="dssharness: $(MSBuildProjectName) asks its test application for xUnit v3's own report in its $(_DssHarnessReports.Replace(' ', ' and ')), {DotnetTest.ReportsLost}; dotnet test runs the applications side by side, and the leg's results are read from there. No test was run: {DotnetTest.OneAtATime}." />
+            <Error Text="dssharness: $(MSBuildProjectName) asks its test application for xUnit v3's own report in its $(_DssHarnessReports.Replace(' ', ' and ')), {DotnetTest.ReportsLost}; dotnet test runs the applications side by side, and the leg's results are read from there. No test was run: {DotnetTest.EachKept}." />
           </Target>
 
         </Project>

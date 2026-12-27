@@ -345,7 +345,11 @@ public sealed partial class AgentToolRuntime
                             tree = LegTreeHold is { } hold ? await hold(token).ConfigureAwait(false) : null;
 
                             // Held to the step's named paths by nothing: what stands outside them is read, to be put right after it.
-                            await (beyond?.LookAsync(token) ?? Task.CompletedTask).ConfigureAwait(false);
+                            if (beyond is not null && await beyond.LookAsync(token).ConfigureAwait(false) is { } earlier)
+                            {
+                                await _events.EmitAsync(new Notice(_run.Mask.Redact($"'{call.Program}': {earlier}")) { SaysLeft = true }).ConfigureAwait(false);
+                            }
+
                             began = true;
                         },
                     },
@@ -554,7 +558,8 @@ public sealed partial class AgentToolRuntime
             }
         }
 
-        return met.Message.TrimEnd('.');
+        // Its wait for a slot among them, whose holders are other runs' of the machine.
+        return SlotEntry.Unnamed(met.Message).TrimEnd('.');
     }
 
     /// <summary>Says to the person what the system said, which the agent's answer leaves out.</summary>

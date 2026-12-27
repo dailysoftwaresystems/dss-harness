@@ -344,7 +344,7 @@ public sealed class FlowRunReportTests
             ]),
             Affected = new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, "r1", Began,
             [
-                new FlowAffectedTests("items[2]", [], "items[2].verify", Began) { Item = "items[2]", Name = "three", Named = [new AffectedNamed("Check.1", AffectedNamers.Check)], Legs = [] },
+                new FlowAffectedTests("items[2]", [], "items[2].verify", Began) { Item = "items[2]", Name = "three", Named = [new AffectedNamed("Check.1", AffectedNamers.Review)], Legs = [] },
                 new FlowAffectedTests("shared", ["Plan.1"], "ship", Began),
             ]),
             Proofs = [new FlowProof(FlowProof.CurrentSchema, "items[2].verify", 1, "items[2]", [new FlowProofLeg("linux", [proof], null)]) { ItemSaid = "work item 'three' (items[2])", Ended = true }],
@@ -576,6 +576,38 @@ public sealed class FlowRunReportTests
         var run = FlowRunReport.Of(source)["theRun"]!;
 
         Assert.Equal((2, 900.0), (run["sessions"]!.GetValue<int>(), run["pausedSeconds"]!.GetValue<double>()));
+    }
+
+    /// <summary>
+    /// The report tells what each attempt's conversations held of their model's context, how that ended them, what they came
+    /// to and how often they were compacted; one that took more than one is listed for a person and is a signal, for its work
+    /// did not fit its agent's context, and one that held one is neither.
+    /// </summary>
+    [Fact]
+    public void AnAttemptThatTookMoreThanOneConversation_IsToldWithEach_AndIsASignal()
+    {
+        var steps = new[]
+        {
+            FlowItemSizesTests.Step("build", "reason", attempts:
+            [
+                new FlowStepAttempt(1, Compactions: 1) { Conversations = [new(900_000, 1_000_000, FlowStepConversation.HandedOff, ["its tree changed"]), new(41_000, 1_000_000, FlowStepConversation.Filled, []), new(12, null)] },
+            ]),
+            FlowItemSizesTests.Step("review", "reason", attempts: [new FlowStepAttempt(1) { Conversations = [new(7, 10)] }]),
+        };
+        var flow = FlowItemSizesTests.Flow(steps, "o1");
+        var report = FlowRunReport.Of(Source() with { Flow = flow });
+
+        Assert.Equal(["build@1", "review@1"], report["conversations"]!.AsArray().Select(held => held!["id"]!.GetValue<string>()));
+        Assert.Equal(
+            """[{"tokens":900000,"context":1000000,"ended":"handedOff","progress":["its tree changed"],"said":"900,000 of 1,000,000 tokens, handed off, its tree changed"},{"tokens":41000,"context":1000000,"ended":"filled","progress":[],"said":"41,000 of 1,000,000 tokens, its context filled, came no further"},{"tokens":12,"context":null,"ended":null,"progress":null,"said":"12 tokens"}]""",
+            report["conversations"]![0]!["conversations"]!.ToJsonString());
+        Assert.Equal(
+            ["build attempt 1 took 3 conversation(s): its work did not fit its agent's context"],
+            report["signals"]!.AsArray().Where(signal => signal!["kind"]!.GetValue<string>() == "moreThanOneConversation").Select(signal => signal!["said"]!.GetValue<string>()));
+        Assert.Contains(
+            "build@1 held 3 conversation(s), compacted once: 900,000 of 1,000,000 tokens, handed off, its tree changed; then 41,000 of 1,000,000 tokens, its context filled, came no further; then 12 tokens",
+            FlowRunReport.Markdown(report),
+            StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -966,7 +998,8 @@ public sealed class FlowRunReportTests
 
     /// <summary>
     /// What the choice of tests saved is told of each leg and in all: the units listed and run, how long they worked - every shard's time added, else the test phase's - and an estimate of all that was listed, each unit
-    /// left out as long as its leg's that ran; a choice of none is nought of the same, and a leg that no attempt timed is counted and not estimated.
+    /// left out as long as its leg's that ran; a choice of none is nought of the same, a unit whose name another of the listing bears is each of them, and a choice whose tests no attempt timed, as one whose build failed and whose shards never ran,
+    /// is counted by itself and in none of what ran.
     /// </summary>
     [Fact]
     public void WhatTheChoiceOfTestsSaved_IsTold_InUnitsAndInSecondsEstimated()
@@ -980,13 +1013,13 @@ public sealed class FlowRunReportTests
         var measured = new Dictionary<string, FlowStepLeg[]>(StringComparer.Ordinal)
         {
             ["a"] = [new("wsl", "passed", 100, Phases: [new("build", 90), new("test", 9)], Shards: [new(1, 2, 3, "passed", 1), new(2, 2, 5, "passed", 3)]), new("mac", "passed", 50, Phases: [new("build", 40), new("test", 10)])],
-            ["b"] = [new("native", "passed", 7, Phases: [new("build", 7)])],
+            ["b"] = [new("native", "failed", 7, Phases: [new("build", 7)], Shards: [])],
         };
         var run = source with
         {
             Affected = new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, "r1", Began,
             [
-                Entry("one", "a", Leg("wsl", 10, 4), Leg("mac", 5, 0, whole: true)),
+                Entry("one", "a", Leg("wsl", 10, 3) with { Units = [new AffectedUnit("Two", AffectedSources.Changes, [], [], []) { Alike = 2 }, .. Leg("wsl", 10, 2).Units] }, Leg("mac", 5, 0, whole: true)),
                 Entry("two", "b", Leg("wsl", 10, 0), Leg("native", 6, 2)),
             ]),
             Flow = source.Flow with
@@ -1000,14 +1033,36 @@ public sealed class FlowRunReportTests
 
         // Two seconds a unit of wsl's: six left out of the first choice, all ten of the second.
         Assert.Equal(
-            ["wsl 10 4 8 20", "mac 5 5 10 10", "wsl 10 0 0 20", "native 6 2  "],
+            ["wsl 10 4 8 20", "mac 5 5 10 10", "wsl 10 0 0 20", "native 6   "],
             affected["entries"]!.AsArray().SelectMany(entry => entry!["legs"]!.AsArray()).Select(leg => $"{leg!["id"]} {leg["listed"]} {leg["ran"]} {leg["ranSeconds"]} {leg["wholeSeconds"]}"));
-        Assert.EndsWith(""","listed":31,"ran":11,"ranSeconds":18,"wholeSeconds":50,"untimed":1}""", affected["totals"]!.ToJsonString(), StringComparison.Ordinal);
+        Assert.EndsWith(""","listed":25,"ran":9,"ranSeconds":18,"wholeSeconds":50,"unestimated":0,"untimed":1}""", affected["totals"]!.ToJsonString(), StringComparison.Ordinal);
         Assert.Contains(
-            "\n  ran 11 of 31 listed unit(s) (35.5%): 18.0 s of an estimated 50.0 s, each unit left out taken as long as its leg's that ran; 1 choice(s) of a leg not timed, so of no time told\n",
+            "\n  ran 9 of 25 listed unit(s) (36.0%): 18.0 s of an estimated 50.0 s, each unit left out taken as long as its leg's that ran\n  1 choice(s) of units whose tests no step timed, so whether they ran is not told, and they are counted in none of what ran\n",
             FlowRunReport.Text(report),
             StringComparison.Ordinal);
         Assert.Equal(report.ToJsonString(), FlowRunReport.Of(run).ToJsonString());
+
+        // Named for by a check since, which keeps the entry: its legs are timed by the step whose choice they are.
+        var kept = run with { Affected = run.Affected with { Entries = [run.Affected.Entries[0] with { By = "b", ChosenBy = "a" }, run.Affected.Entries[1]] } };
+
+        Assert.Equal(affected["totals"]!.ToJsonString(), FlowRunReport.Of(kept)["affectedTests"]!["totals"]!.ToJsonString());
+
+        // Visited again, wsl ran whole and then two units, which took the 8 seconds: four a unit, by which the other choice is told; and the last visit owes mac a choice, so its time is of none known.
+        var again = run with
+        {
+            Affected = run.Affected with
+            {
+                Entries =
+                [
+                    Entry("one", "a", FlowAffectedTests.Joined(Leg("wsl", 10, 0, whole: true), Leg("wsl", 10, 2)), Leg("mac", 5, 1) with { Owed = true }),
+                    Entry("two", "b", Leg("wsl", 10, 0)),
+                ],
+            },
+        };
+
+        Assert.Equal(
+            ["wsl 10 2 8 40", "mac 5   ", "wsl 10 0 0 40"],
+            FlowRunReport.Of(again)["affectedTests"]!["entries"]!.AsArray().SelectMany(entry => entry!["legs"]!.AsArray()).Select(leg => $"{leg!["id"]} {leg["listed"]} {leg["ran"]} {leg["ranSeconds"]} {leg["wholeSeconds"]}"));
     }
 
     /// <summary>
@@ -1042,13 +1097,15 @@ public sealed class FlowRunReportTests
         {
             Item = "items[0]",
             Name = "a",
-            Named = [new AffectedNamed("Check.1", AffectedNamers.Check), new AffectedNamed("Check.2", AffectedNamers.Check), new AffectedNamed("Gone", AffectedNamers.Check), new AffectedNamed("Plan.1", AffectedNamers.Plan)],
+            Named = [new AffectedNamed("Check.1", AffectedNamers.Review), new AffectedNamed("Check.2", AffectedNamers.Review), new AffectedNamed("Gone", AffectedNamers.Review), new AffectedNamed("Plan.1", AffectedNamers.Plan),
+                new AffectedNamed("Late.1", AffectedNamers.SelfAudit), new AffectedNamed("Starts.1", AffectedNamers.PlanAudit), new AffectedNamed("Never.1", AffectedNamers.SelfAudit)],
+            NamedRan = [new FlowNamedRan("Late.1", true), new FlowNamedRan("Starts.1", true)],
             Legs = [chose],
             Ran = [new FlowAffectedRan("wsl", "Check.1", AgainOutcomes.Red, [], "items[0].verify", Began)],
             Untested = [untested],
             Nowhere = ["Gone"],
         };
-        var b = new FlowAffectedTests("items[1]", [], "items[1].verify", Began) { Item = "items[1]", Name = "b", Named = [new AffectedNamed("Other.1", AffectedNamers.Check)], Legs = [chose with { Units = [] }, whole] };
+        var b = new FlowAffectedTests("items[1]", [], "items[1].verify", Began) { Item = "items[1]", Name = "b", Named = [new AffectedNamed("Other.1", AffectedNamers.Review)], Legs = [chose with { Units = [] }, whole] };
         var step = new FlowAffectedTests("verify", ["Plan.1"], "verify", Began);
         var source = Source() with { Affected = new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, "r1", Began, [a, b, step]) };
 
@@ -1058,24 +1115,28 @@ public sealed class FlowRunReportTests
         Assert.Equal(["items[0]", "items[1]", "verify"], affected["entries"]!.AsArray().Select(entry => entry!["id"]!.GetValue<string>()));
         Assert.Equal([a.Told(), b.Told(), step.Told()], affected["entries"]!.AsArray().Select(entry => entry!["said"]!.GetValue<string>()));
         Assert.Equal(
-            """[{"id":"wsl","listed":8,"ran":4,"ranSeconds":null,"wholeSeconds":null,"changes":1,"named":2,"filter":1,"whole":null}]""",
+            """[{"id":"wsl","listed":8,"ran":null,"ranSeconds":null,"wholeSeconds":null,"changes":1,"named":2,"filter":1,"whole":null}]""",
             affected["entries"]![0]!["legs"]!.ToJsonString());
-        Assert.Equal(["Check.1"], affected["entries"]![0]!["missed"]!.AsArray().Select(unit => unit!.GetValue<string>()));
-        Assert.Equal(["Check.2"], affected["entries"]![0]!["besides"]!.AsArray().Select(unit => unit!.GetValue<string>()));
+        Assert.Equal("""[{"unit":"Check.1","by":"review"},{"unit":"Late.1","by":"self-audit"},{"unit":"Starts.1","by":"plan-audit"}]""", affected["entries"]![0]!["missed"]!.ToJsonString());
+        Assert.Equal("""[{"unit":"Check.2","by":"review"}]""", affected["entries"]![0]!["besides"]!.ToJsonString());
         Assert.Empty(affected["entries"]![1]!["missed"]!.AsArray());
         Assert.Equal(
-            """{"entries":3,"changes":1,"named":2,"filter":1,"wholeLegs":1,"untested":1,"nowhere":1,"missed":1,"besides":1,"listed":16,"ran":4,"ranSeconds":null,"wholeSeconds":null,"untimed":2}""",
+            """{"entries":3,"changes":1,"named":2,"filter":1,"wholeLegs":1,"untested":1,"nowhere":2,"missed":{"review":1,"self-audit":1,"plan-audit":1},"besides":{"review":1,"self-audit":0,"plan-audit":0},"listed":8,"ran":0,"ranSeconds":null,"wholeSeconds":null,"unestimated":1,"untimed":1}""",
             affected["totals"]!.ToJsonString());
 
         string[] lines =
         [
             a.Told(),
-            "the graph missed 'Check.1' of 'items[0]': a check named it, no change chose it, and it failed",
-            "run besides 'Check.2' of 'items[0]': a check named it, no change chose it, and no run of the item named it red",
+            "the graph missed 'Check.1' of 'items[0]': a review named it, no change chose it, and it failed",
+            "the graph missed 'Late.1' of 'items[0]': the self-audit named it, no change chose it, and it failed",
+            "the graph missed 'Starts.1' of 'items[0]': the audit of its plan named it, before anything of it was built, no change chose it, and it failed",
+            "not run 'Never.1' of 'items[0]': the self-audit named it, and no test step of the item and no gate ran it since",
+            "run besides 'Check.2' of 'items[0]': a review named it, no change chose it, and no run named it red",
             b.Told(),
             step.Told(),
-            "in all, 3 entr(ies): unit(s) chosen for the changes 1, named 2, listed under a filter as a person wrote it 1; leg(s) run whole 1; change(s) that reach no test 1; unit(s) named and run nowhere 1; unit(s) the graph missed 1; unit(s) run besides 1",
-            "ran 4 of 16 listed unit(s) (25.0%); 2 choice(s) of a leg not timed, so of no time told",
+            "in all, 3 entr(ies): unit(s) chosen for the changes 1, named 2, listed under a filter as a person wrote it 1; leg(s) run whole 1; change(s) that reach no test 1; unit(s) named and run nowhere 2; unit(s) the graph missed 1 by a review, 1 by the self-audit and 1 by the audit of a plan; unit(s) run besides 1 by a review, 0 by the self-audit and 0 by the audit of a plan",
+            "ran 0 of 8 listed unit(s) (0.0%); how long 1 choice(s) of none would have taken is not told, for no unit of the leg was timed",
+            "1 choice(s) of units whose tests no step timed, so whether they ran is not told, and they are counted in none of what ran",
         ];
 
         Assert.Contains($"affected tests:\n{string.Join("\n", lines.Select(line => $"  {line}"))}\n", FlowRunReport.Text(report), StringComparison.Ordinal);

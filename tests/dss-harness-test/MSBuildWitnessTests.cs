@@ -3412,7 +3412,7 @@ public sealed class MSBuildWitnessTests
         Assert.Equal(
             "dssharness: $(MSBuildProjectName) asks its test application for xUnit v3's own report in its "
                 + $"$(_DssHarnessReports.Replace(' ', ' and ')), {DotnetTest.ReportsLost}; dotnet test runs the applications side by "
-                + $"side, and the leg's results are read from there. No test was run: {DotnetTest.OneAtATime}.",
+                + $"side, and the leg's results are read from there. No test was run: {DotnetTest.EachKept}.",
             (string?)Assert.Single(refuses.Elements()).Attribute("Text"));
     }
 

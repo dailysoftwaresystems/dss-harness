@@ -28,10 +28,10 @@ public sealed record AgentToolDefinition(string Name, AgentCapability Needs, boo
 
     /// <summary>
     /// Whether the tool is offered by its capability (<see cref="Needs"/>) - every tool but <c>read_result</c> and the run's
-    /// graph and its <c>search_issues</c>: <c>read_result</c> offered to every step, for it reads the step's own
+    /// graph, its <c>search_issues</c> and its <c>keep_standing</c>: <c>read_result</c> offered to every step, for it reads the step's own
     /// conversation's records alone - its calls' answers, the messages a compaction gave, the continuation record, a file
     /// the engine handed the conversation - which
-    /// any step may be given by their ids (<see cref="KeptResults"/>); the graph and <c>search_issues</c> each offered
+    /// any step may be given by their ids (<see cref="KeptResults"/>); the graph, <c>search_issues</c> and <c>keep_standing</c>, which touches nothing, each offered
     /// wherever the run gives it, whatever the step's capabilities: the graph's operations are chosen by them already, its
     /// <c>edit</c> where the step writes, and <c>search_issues</c> reads the run's state as the engine holds it, never a
     /// file, and is given by the step alone (<see cref="Orchestration.Flow.WorkflowStep.LooksUpIssues"/>).
@@ -65,6 +65,9 @@ public sealed record AgentToolOffer
     /// <summary>Whether the step's whole reads are narrowed (<c>graphReads: narrow</c>).</summary>
     public bool NarrowReads { get; init; }
 
+    /// <summary>Whether the run is given <c>request_test_tree</c>: a run's advisor, where the repository declares legs.</summary>
+    public bool TestTree { get; init; }
+
     /// <summary>Whether the run is given its measure tool.</summary>
     public bool Measure { get; init; }
 
@@ -82,6 +85,9 @@ public sealed record AgentToolOffer
 
     /// <summary>Whether the run is given <c>note_slice</c>: a step that writes a work item's code, where the run has another work item (<see cref="AgentRun.Notes"/>).</summary>
     public bool Notes { get; init; }
+
+    /// <summary>Whether the run is given <c>keep_standing</c>: one whose conversation is gone on with from its compaction, a reason step or a side-task (<see cref="AgentRun.KeepsStanding"/>).</summary>
+    public bool Standing { get; init; }
 
     /// <summary>Whether the run is given <c>build_leg</c>.</summary>
     public bool BuildLeg { get; init; }
@@ -127,10 +133,12 @@ public sealed record AgentToolOffer
             GraphBuilt = run.Graph?.Tool is not null,
             NarrowReads = run.Graph?.Narrow == true,
             Measure = run.Legs?.Measure is not null,
+            TestTree = run.Legs?.TestTree is not null,
             Issues = run.Issues is not null,
             Slices = run.Slices is not null,
             KeptIssues = run.KeptIssues is not null,
             Notes = run.Notes is not null,
+            Standing = run.KeepsStanding,
             ListTests = run.Legs?.ListTests is not null,
             BuildLeg = run.Legs?.Build is not null,
             Programs = run.Legs?.Programs is not null,
@@ -172,6 +180,9 @@ public static class AgentTools
     /// <summary>Runs one of this tool's own verbs that read local state alone, answering with what the verb answers.</summary>
     public const string HarnessRead = "harness_read";
 
+    /// <summary>An advisor's ask for a tree to test in.</summary>
+    public const string RequestTestTree = "request_test_tree";
+
     /// <summary>Looks up the issues that were there before the run which the run holds.</summary>
     public const string SearchIssues = "search_issues";
 
@@ -189,6 +200,9 @@ public static class AgentTools
 
     /// <summary>Tells the agent at work on another work item of the run something that affects it.</summary>
     public const string NoteSlice = "note_slice";
+
+    /// <summary>Keeps where the agent's work stands, for the conversation that goes on with it.</summary>
+    public const string KeepStanding = "keep_standing";
 
     /// <summary>Writes a new file.</summary>
     public const string CreateFile = "create_file";
@@ -292,6 +306,7 @@ public static class AgentTools
     public static IReadOnlyList<AgentToolDefinition> Registry { get; } = Rows(new AgentToolOffer
     {
         Graph = CodebaseGraphTool.Operations(write: true, narrow: true, pack: true, changes: true, mapPages: 1),
+        TestTree = true,
         Measure = true,
         ListTests = true,
         BuildLeg = true,
@@ -301,6 +316,7 @@ public static class AgentTools
         Slices = true,
         KeptIssues = true,
         Notes = true,
+        Standing = true,
     });
 
     /// <summary>
@@ -404,6 +420,13 @@ public static class AgentTools
             // wherever the run gives it, its operations chosen by the step's capabilities already.
             new(AgentGraphSupport.ToolName, AgentCapability.Read, false, CodebaseGraphTool.Description(graph), CodebaseGraphTool.Schema(graph)) { OfTheRun = true, ByCapability = false },
 
+            // An advisor's ask for a tree to test in, which its measure and list_tests then test: offered where the run gives it, whatever its
+            // capabilities, for it reads alone and writes nothing of the repository's; alone in its turn, for those wait on it.
+            new(RequestTestTree, AgentCapability.Read, true,
+                $"Gives you a tree of your own to run tests in, which {AgentLegCalls.ListTestsToolName} and {AgentMeasureSupport.ToolName} then use. Look first at what the run's records and its legs' logs already show, and ask for one only where they do not answer. "
+                + "It holds the code you read; the answer names it. Nothing built or changed there reaches the repository, and it is taken away once you have answered. Where the disk has no room yet, the call waits until it has: that takes none of your time.",
+                Schema()) { OfTheRun = true, ByCapability = false },
+
             // The run's measure tool: a build and a test run, never a read beside others, so alone in its turn - a
             // side-task's legs holding its lock themselves, each that works in the main tree once it is admitted.
             new(AgentMeasureSupport.ToolName, AgentCapability.Run, true, AgentMeasureSupport.Told, AgentMeasureSupport.Asked(offer.Legs)) { OfTheRun = true },
@@ -484,6 +507,17 @@ public static class AgentTools
                     ("id", Text($"The issue's id, as {SearchIssues} gives it."), true),
                     ("done", Text("What was done, against what the issue said remained."), true),
                     ("shown_by", Text("What shows it: the test that failed before and passes now, or the measurement, by name."), true))) { OfTheRun = true },
+
+            // Where the agent stands, in its own words: kept by the stream that holds the call, whose newest one the
+            // compaction carries (AgentStanding), so it touches nothing and any step may be given it.
+            new(KeepStanding, AgentCapability.Read, false,
+                "Keeps where your work stands, in your own words, for you to go on from where this conversation fills and a new one takes its place: that one is told what you wrote and called, but no result of a call, so what is only in your head or in a result is lost unless it is here. "
+                + "Call it each time you finish a unit of a long task - a change made and checked, a question settled - beside your next call, so it takes no turn of its own; a task done in a few calls needs none. Give it whole: it replaces what you kept before.",
+                Schema(
+                    ("done", Text("What is finished and what you established, naming the files."), true),
+                    ("left", Text("What the task still needs."), true),
+                    ("next", Text("What you do next, exactly enough to begin on it."), true),
+                    ("decided", Text("What you decided, with why, that the files do not say; leave it out where nothing."), false))) { OfTheRun = true, ByCapability = false },
         ];
     }
 
@@ -514,6 +548,7 @@ public static class AgentTools
     {
         WebSearch => offer.WebSearch is { Sources: [_, ..] },
         AgentGraphSupport.ToolName => offer.Graph is not null,
+        RequestTestTree => offer.TestTree,
         AgentMeasureSupport.ToolName => offer.Measure,
         AgentLegCalls.ListTestsToolName => offer.ListTests,
         AgentLegCalls.BuildToolName => offer.BuildLeg,
@@ -523,6 +558,7 @@ public static class AgentTools
         ListSlices => offer.Slices,
         FileIssue or AmendIssue or CloseIssue => offer.KeptIssues,
         NoteSlice => offer.Notes,
+        KeepStanding => offer.Standing,
         _ => true,
     };
 
@@ -543,14 +579,15 @@ public static class AgentTools
     {
         ArgumentNullException.ThrowIfNull(ground);
 
-        return RowGives(tool, ground.Given, heldToARoot: ground.ReporterRoot is not null);
+        return RowGives(tool, ground.Given, heldToARoot: ground.ReporterRoot is not null)
+            || (ground.TestsAside && tool.Name is (AgentMeasureSupport.ToolName or AgentLegCalls.ListTestsToolName));
     }
 
     /// <summary>
     /// Whether <paramref name="tool"/>'s row gives it to a step whose tools are given <paramref name="given"/>, its reads
     /// held to one root or not: the one rule of it. A tool offered by its capability where it is among
     /// <paramref name="given"/> (<see cref="AgentPolicyGround.Given"/> - the run's reporter's, reading alone), <c>read_result</c>,
-    /// the graph and <c>search_issues</c> on any ground (<see cref="AgentToolDefinition.ByCapability"/>); and never one that reads past a root to a step held to
+    /// the graph, <c>search_issues</c> and <c>keep_standing</c> on any ground (<see cref="AgentToolDefinition.ByCapability"/>); and never one that reads past a root to a step held to
     /// one (<see cref="AgentToolDefinition.PastARoot"/>).
     /// </summary>
     private static bool RowGives(AgentToolDefinition tool, IReadOnlyList<AgentCapability> given, bool heldToARoot)

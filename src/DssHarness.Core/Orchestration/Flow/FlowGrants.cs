@@ -23,7 +23,8 @@ public readonly record struct FlowGranted(string Question, string About, FlowGra
 
 /// <summary>
 /// What a run's bounds were granted past their own, and where the records keep it: each answer that grants one more -
-/// a repeat's <c>more</c> or <c>fix</c> one more iteration of that repeat, a handler's one more visit of that handler in
+/// a repeat's <c>more</c> or <c>fix</c> one more iteration of that repeat, a <c>pause</c> step's option that gives
+/// another round (<c>anotherRound</c>) one more of the repeat around it, a handler's one more visit of that handler in
 /// the scope its source ended in, the recovery's one more visit of it - every one of them
 /// in <c>questions.jsonl</c>, and each iteration a plan update added to a loop at its bound, in the update's entry. The
 /// one owner the engine applies an answer by and counts the answers back by at a resume, and the facts count what is
@@ -45,6 +46,21 @@ public static class FlowGrants
             ("recoveryBound", "more" or FlowQuestions.Fix) => FlowGrant.Recovery,
             _ => null,
         };
+
+    /// <summary>Whether an answer to <paramref name="question"/> can grant past a bound: one of a kind that asks at one (<see cref="Granting"/>), or of a <c>pause</c> step's an option of which gives the loop around it another round.</summary>
+    /// <param name="question">The question.</param>
+    public static bool CanGrant(FlowQuestionEntry question)
+    {
+        ArgumentNullException.ThrowIfNull(question);
+
+        return question.Loop is not null || Granting.Contains(question.Kind, StringComparer.Ordinal);
+    }
+
+    /// <summary>Whether <paramref name="answer"/> is one of <paramref name="options"/> that has the loop around the step that asks go round once more.</summary>
+    /// <param name="options">The answers the question takes, as its record holds them.</param>
+    /// <param name="answer">The answer.</param>
+    internal static bool GivesARound(IReadOnlyList<FlowQuestionOption> options, string answer)
+        => options.Any(option => option.Round == true && string.Equals(option.Answer, answer, StringComparison.Ordinal));
 
     /// <summary>
     /// Whether one of the answers a question of <paramref name="kind"/> holds is the one that grants what it says: the one the
@@ -107,6 +123,12 @@ public static class FlowGrants
     {
         foreach (var asked in questions?.Questions ?? [])
         {
+            // One round of the loop for the question, whichever of its answers asked for it and whatever that was changed to.
+            if (asked.Loop is { } loop && asked.Answers.FirstOrDefault(given => GivesARound(asked.Options, given.Answer)) is { } round)
+            {
+                yield return new(asked.Id, loop, FlowGrant.Iteration, Handler: null, round.By?.Who == "configuration");
+            }
+
             if (asked.RaisedBy?.Step is not { } about)
             {
                 continue;
@@ -135,7 +157,7 @@ public static class FlowGrants
 
     /// <summary>
     /// How many iterations past its own bound each repeat instance was granted, by the repeat's own instance id: each
-    /// <c>more</c> its bound was answered, and each iteration a plan update added to it. One look at each answer and each
+    /// <c>more</c> its bound was answered, each other round a <c>pause</c> step's answer gave it, and each iteration a plan update added to it. One look at each answer and each
     /// update, however many loops the run holds.
     /// </summary>
     /// <param name="questions">The run's questions and answers; null where it holds none.</param>

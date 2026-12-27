@@ -102,6 +102,8 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
         public IReadOnlyList<ExtractEdge>? Edges { get; init; }
 
+        public ExtractPrograms? Programs { get; init; }
+
         public string? Generated { get; init; }
 
         public IReadOnlyList<StoredDynamic> Dynamic { get; init; } = [];
@@ -168,6 +170,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public IReadOnlyList<string>? Globals { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public IReadOnlyList<string>? LeftOut { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool InstancesByValue { get; init; }
@@ -340,9 +345,10 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 })],
                 Bound = extract.Bound,
                 Edges = extract.Edges,
+                Programs = extract.Programs,
                 Generated = extract.Generated,
                 Dynamic = [.. extract.Dynamic.Select(mark => StoredDynamic.Of(mark, mark.Node is { } node ? Place(node, string.Create(CultureInfo.InvariantCulture, $"its mark at line {mark.Line} stands in")) : null))],
-                Built = extract.Built is { } built ? new StoredBuilt(built.Language, built.Reaches, built.Files) { Lack = built.Lack, Dynamic = built.Dynamic is { } marks ? [.. marks.Select(mark => StoredDynamic.Of(mark, null) with { Generated = mark.Node?.Whole() })] : null, Edges = built.Edges, Types = built.Types, References = built.References } : null,
+                Built = extract.Built is { } built ? new StoredBuilt(built.Language, built.Reaches, built.Files) { Lack = built.Lack, Dynamic = built.Dynamic is { } marks ? [.. marks.Select(mark => StoredDynamic.Of(mark, null) with { Generated = mark.Node?.Whole() })] : null, Edges = built.Edges, Types = built.Types, References = built.References, Elsewhere = built.Elsewhere } : null,
                 Literals = extract.Literals is { } literals
                     ? [.. literals.Select(literal => new StoredLiteral(literal.Value, [.. literal.Places.Select(place => new StoredPlace(place.Line) { Joined = place.Joined, Node = place.Node is { } node ? Place(node, $"its literal '{literal.Value}' is held by") : null, Binds = place.Binds })]))]
                     : null,
@@ -377,6 +383,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 Changes = extract.Changes,
                 Unless = extract.Unless,
                 Globals = extract.Globals,
+                LeftOut = extract.LeftOut,
                 InstancesByValue = extract.InstancesByValue,
                 NodesByValue = extract.NodesByValue is { } byValue ? [.. byValue.Select(id => Place(id, "it says the code binds a value's members as C# does of")).Order()] : null,
                 FolderUnit = extract.FolderUnit,
@@ -599,9 +606,10 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 })],
                 Bound = Bound,
                 Edges = Edges,
+                Programs = Programs,
                 Generated = Generated,
                 Dynamic = [.. Dynamic.Select((mark, at) => mark.Mark(mark.Node is { } node ? IdAt(node, $"mark {at.ToString(CultureInfo.InvariantCulture)} stands in") : null))],
-                Built = Built is { } built ? new ExtractBuilt(built.Language, built.Reaches, built.Files) { Lack = built.Lack, Dynamic = built.Dynamic is { } marks ? [.. marks.Select(mark => mark.Mark(mark.Generated is { } generated ? QualifiedName.Of(generated) : null))] : null, Edges = built.Edges, Types = built.Types, References = built.References } : null,
+                Built = Built is { } built ? new ExtractBuilt(built.Language, built.Reaches, built.Files) { Lack = built.Lack, Dynamic = built.Dynamic is { } marks ? [.. marks.Select(mark => mark.Mark(mark.Generated is { } generated ? QualifiedName.Of(generated) : null))] : null, Edges = built.Edges, Types = built.Types, References = built.References, Elsewhere = built.Elsewhere } : null,
                 Literals = Literals is null ? null : [.. Literals.Select(literal => new ExtractLiteral(literal.Value, [.. literal.Places.Select(place => new ExtractLiteralPlace(place.Line) { Joined = place.Joined, Node = place.Node is { } node ? IdAt(node, $"a place of the literal '{literal.Value}' is held by") : null, Binds = place.Binds })]))],
                 Paths = Paths is null ? null : [.. Paths.Select((path, at) => new ExtractPath(path.Names, path.Line)
                 {
@@ -630,6 +638,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                 Changes = Changes,
                 Unless = Unless,
                 Globals = Globals,
+                LeftOut = LeftOut,
                 InstancesByValue = InstancesByValue,
                 NodesByValue = NodesByValue?.Select(at => IdAt(at, "it says the code binds a value's members as C# does of")).ToHashSet(),
                 FolderUnit = FolderUnit,
@@ -869,6 +878,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public int? Unless { get; init; }
 
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public int? Proven { get; init; }
+
         public int? Node { get; init; }
 
         /// <summary><paramref name="qualifier"/>, which names no node of its file, as the record holds it.</summary>
@@ -879,9 +891,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         public ExtractQualifier Read() => Alone() with { Or = Or?.Alone() };
 
         private static StoredQualifier One(ExtractQualifier qualifier)
-            => new(qualifier.Kind) { Name = qualifier.Name?.Whole(), Link = qualifier.Link, OfValue = qualifier.OfValue, OfThis = qualifier.OfThis, Unless = qualifier.Unless };
+            => new(qualifier.Kind) { Name = qualifier.Name?.Whole(), Link = qualifier.Link, OfValue = qualifier.OfValue, OfThis = qualifier.OfThis, Unless = qualifier.Unless, Proven = qualifier.Proven };
 
-        private ExtractQualifier Alone() => new(Kind, Name is { } named ? QualifiedName.Of(named) : null) { Link = Link, OfValue = OfValue, OfThis = OfThis, Unless = Unless };
+        private ExtractQualifier Alone() => new(Kind, Name is { } named ? QualifiedName.Of(named) : null) { Link = Link, OfValue = OfValue, OfThis = OfThis, Unless = Unless, Proven = Proven };
     }
 
     /// <summary>One literal as its record holds it.</summary>
@@ -942,6 +954,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public IReadOnlyList<string>? References { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        public IReadOnlyList<string>? Elsewhere { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
         public ExtractLack? Lack { get; init; }

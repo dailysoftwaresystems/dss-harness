@@ -32,7 +32,7 @@ internal sealed class ClangResolver(
     Func<string, CancellationToken, Task<IDisposable>> hold) : ICodeGraphResolver
 {
     /// <summary>What begins the tag of every file it answers; a change of what it makes of clang's answers changes it.</summary>
-    internal const string Tag = "clang:9:";
+    internal const string Tag = "clang:13:";
 
     /// <summary>Why no file of a tree none of whose builds is there is bound, and what to do about it.</summary>
     internal static readonly string NoBuild = $"no build of the tree says how its C and C++ files are compiled: run '{ToolPackage.Command} build --legs <leg>' in it once, naming a leg of its project, whose CMake is {Build.CMakeToolchainReader.Oldest} or later";
@@ -96,10 +96,14 @@ internal sealed class ClangResolver(
         var before = records.Kept();
         var standing = Standing(records, units, before);
         var of = OfBefore(tree);
+        var programs = new ClangPrograms(toolchains, files, units.ToDictionary(unit => unit.Key, StringComparer.Ordinal));
+        var binding = new ClangBinding(records, standing, untold, programs) { Names = (_, _) => [] };
+        var configured = Configured(tree.Root);
 
-        return new Judgement(clang, units, untold, records, before, standing, of)
+        return new Judgement(clang, units, untold, records, before, standing, of, programs, configured)
         {
-            KeptOfAnother = standing.Count < units.Count || before.Count > units.Count || of is not { } bound || bound.Tree != tree.DigestFor(Languages) || bound.Elsewhere != Named(new(records, standing, untold)),
+            KeptOfAnother = standing.Count < units.Count || before.Count > units.Count || of is not { } bound || bound.Tree != tree.DigestFor(Languages) || bound.Elsewhere != Named(binding)
+                || (bound.Configured != configured && binding.Around.Any()),
         };
     }
 
@@ -161,10 +165,11 @@ internal sealed class ClangResolver(
 
         while (true)
         {
-            var binding = new ClangBinding(records, units, judged.Untold);
+            var binding = new ClangBinding(records, units, judged.Untold, judged.Programs) { Names = (path, extract) => NamesOf(tree, path, extract, null) };
             whole |= Named(binding) != judged.Bound?.Elsewhere;
             var moved = whole ? linked
-                : binding.Moved(new(records, judged.Before.ToDictionary(unit => unit.Key, unit => unit.Value!, StringComparer.Ordinal), judged.Untold)).Concat(request.Changed!).Where(linked.Contains).ToHashSet(StringComparer.Ordinal);
+                : binding.Moved(new(records, judged.Before.ToDictionary(unit => unit.Key, unit => unit.Value!, StringComparer.Ordinal), judged.Untold, judged.Programs) { Names = (_, _) => [] })
+                    .Concat(judged.Bound?.Configured != judged.Configured ? binding.Around : []).Concat(request.Changed!).Where(linked.Contains).ToHashSet(StringComparer.Ordinal);
 
             foreach (var path in moved.Order(StringComparer.Ordinal))
             {
@@ -200,8 +205,23 @@ internal sealed class ClangResolver(
 
         records.Write(units, judged.Before, whole, cancellationToken);
         files.CreateDirectory(tree.Place);
-        files.WriteAllTextAtomic(RecordOf(tree), $"{tree.DigestWith(Languages, bound)}\n{Named(new(records, units, judged.Untold))}\n", cancellationToken);
+        files.WriteAllTextAtomic(RecordOf(tree), $"{tree.DigestWith(Languages, bound)}\n{Named(new(records, units, judged.Untold, judged.Programs) { Names = (_, _) => [] })}\n{judged.Configured}\n", cancellationToken);
         return bound;
+    }
+
+    /// <summary>The names the code of the file at <paramref name="path"/> writes: as it stands in <paramref name="tree"/>, or as <paramref name="text"/> holds it. None of one that is gone since it was read, which the next sync reads again.</summary>
+    private IReadOnlyList<ExtractReference> NamesOf(CodeGraphTree tree, string path, FileExtract extract, CodeGraphSideText? text)
+    {
+        var file = Path.Combine(tree.Root, path);
+        var held = text is not null ? text.Read : files.IsFileOrUnlooked(file) ? files.ReadAllText(file) : null;
+
+        if (held is null || tree.Entries.GetValueOrDefault(path)?.Language is not { } language)
+        {
+            return [];
+        }
+
+        using var code = CodeText.Of(held);
+        return new CFamilyReading(language, path, code, language == new CppExtractor().Language).Names(extract);
     }
 
     /// <summary>Has clang read each of <paramref name="asked"/> and puts what each came to in <paramref name="units"/>: what clang answers of one is held no longer than it takes to say it of each file.</summary>
@@ -287,6 +307,7 @@ internal sealed class ClangResolver(
         var tree = version.Tree;
         var linked = version.Side.Linked(Languages);
         var (clang, units, untold) = await UnitsAsync(tree, cancellationToken).ConfigureAwait(false);
+        var programs = new ClangPrograms(toolchains, files, units.ToDictionary(unit => unit.Key, StringComparer.Ordinal));
         var records = new ClangRecords(files, tree, Languages) { Touching = Touching };
         var before = Standing(records, units, records.Kept());
         // What a link of the tree held before is a place, not a text of the language: which file a unit read by it is not known here.
@@ -354,8 +375,8 @@ internal sealed class ClangResolver(
                 continue;
             }
 
-            var binding = new ClangBinding(records, after, untold);
-            var of = new ClangBinding(records, before, untold);
+            var binding = new ClangBinding(records, after, untold, programs) { Names = (path, extract) => NamesOf(version.Side, path, extract, version.Texts.GetValueOrDefault(path)) };
+            var of = new ClangBinding(records, before, untold, programs) { Names = (_, _) => [] };
             var moved = binding.Elsewhere != of.Elsewhere ? linked : binding.Moved(of).Concat(version.Texts.Keys).Where(linked.Contains).ToHashSet(StringComparer.Ordinal);
 
             foreach (var path in moved.Order(StringComparer.Ordinal))
@@ -490,12 +511,17 @@ internal sealed class ClangResolver(
         }
     }
 
+    /// <summary>Which configure of each build of the tree at <paramref name="root"/> answered last: what each program is made of is what that one says.</summary>
+    private string Configured(string root)
+        => Path.Combine(root, VariantKey.BuildRootName) is var builds && files.IsDirectoryOrUnlooked(builds)
+            ? ClangRecords.Digest(files.EnumerateDirectories(builds).Order(StringComparer.Ordinal).Select(build => $"{build}\0{toolchains.Answered(build)}")) : string.Empty;
+
     /// <summary>Whether <paramref name="file"/> is what CMake compiles a precompiled header by.</summary>
     private static bool IsPrecompiled(string file) => Path.GetFileNameWithoutExtension(file) == "cmake_pch" && SpeltPath.WindowsForward(file).Contains("/CMakeFiles/", StringComparison.Ordinal);
 
-    /// <summary>The tree the last bind of the tree's place made, and what it said of the files no unit reads; null where none did, or one stopped.</summary>
-    private (string Tree, string Elsewhere)? OfBefore(CodeGraphTree tree)
-        => files.IsFileOrUnlooked(RecordOf(tree)) && files.ReadAllText(RecordOf(tree)).Split('\n') is [var digest, var elsewhere, ..] ? (digest, elsewhere) : null;
+    /// <summary>The tree the last bind of the tree's place made, what it said of the files no unit reads, and which configures it read the programs of; null where none did, or one stopped.</summary>
+    private (string Tree, string Elsewhere, string Configured)? OfBefore(CodeGraphTree tree)
+        => files.IsFileOrUnlooked(RecordOf(tree)) && files.ReadAllText(RecordOf(tree)).Split('\n') is [var digest, var elsewhere, var configured, ..] ? (digest, elsewhere, configured) : null;
 
     private static string RecordOf(CodeGraphTree tree) => Path.Combine(tree.Place, "bound");
 
@@ -503,7 +529,8 @@ internal sealed class ClangResolver(
 
     /// <summary>What a judgement read, which its bind takes.</summary>
     private sealed class Judgement(
-        ClangInstall? clang, IReadOnlyList<ClangUnitAsked> units, string? untold, ClangRecords records, IReadOnlyDictionary<string, ClangUnitRecord?> before, IReadOnlyDictionary<string, ClangUnitRecord> standing, (string Tree, string Elsewhere)? bound)
+        ClangInstall? clang, IReadOnlyList<ClangUnitAsked> units, string? untold, ClangRecords records, IReadOnlyDictionary<string, ClangUnitRecord?> before, IReadOnlyDictionary<string, ClangUnitRecord> standing, (string Tree, string Elsewhere, string Configured)? bound,
+        ClangPrograms programs, string configured)
         : CodeGraphJudgement([])
     {
         internal ClangInstall? Clang { get; } = clang;
@@ -520,6 +547,10 @@ internal sealed class ClangResolver(
         /// <summary>Those of the units there are whose files all stand.</summary>
         internal IReadOnlyDictionary<string, ClangUnitRecord> Standing { get; } = standing;
 
-        internal (string Tree, string Elsewhere)? Bound { get; } = bound;
+        internal (string Tree, string Elsewhere, string Configured)? Bound { get; } = bound;
+
+        internal ClangPrograms Programs { get; } = programs;
+
+        internal string Configured { get; } = configured;
     }
 }

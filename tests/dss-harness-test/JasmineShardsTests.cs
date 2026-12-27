@@ -209,6 +209,68 @@ public sealed class JasmineShardsTests : IDisposable, IListsItsFixture<JasmineSh
             return new ShardAnswer(0, ShardFixtures.Text("jasmine", "enumerate.json"), string.Empty);
         });
 
+    /// <summary>
+    /// A failed run's failure is its red specs' alone where jasmine ended 3, each spec it was dealt was reported, and the
+    /// report the reporter given it wrote names no failure outside a spec; anything else leaves it untold, naming what.
+    /// </summary>
+    /// <param name="exitCode">What it ended with.</param>
+    /// <param name="reported">Whether each spec it was dealt reported an outcome.</param>
+    /// <param name="properties">What its report names beside its specs.</param>
+    /// <param name="beyond">Why it may have failed beyond its red specs; empty where it did not.</param>
+    [Theory]
+    [InlineData(3, true, "<property name=\"excluded\" value=\"cart adds\"/>", "")]
+    [InlineData(3, true, "<property name=\"outside\" value=\"cart: the store did not close\"/><property name=\"outside\" value=\"the whole run: late\"/>", "jasmine ends 3 where a spec failed, and its run failed outside its specs too, in cart: the store did not close; the whole run: late")]
+    [InlineData(3, true, "<property", "jasmine ends 3 where a spec failed, and what its report says of its run could not be read: ")]
+    [InlineData(3, false, "", "jasmine ends 3 where a spec failed, and its reports do not hold an outcome of each test it was dealt, as those of a run that stopped before its last do not")]
+    [InlineData(3, null, "", "jasmine ends 3 where a spec failed, and which tests it was dealt is not listed, so whether each reported an outcome is not read")]
+    [InlineData(1, true, "", "jasmine ended 1, and it ends 3 where a spec failed")]
+    [InlineData(null, true, "", "jasmine ended otherwise than with a code of its own, and it ends 3 where a spec failed")]
+    public async Task ARunsFailure_IsItsRedSpecsAlone_WhereItsReportNamesNoneOutsideThem(int? exitCode, bool? reported, string properties, string beyond)
+    {
+        var report = _temp.WriteFile("report.xml", $"<testsuites><testsuite><properties>{properties}</properties><testcase name=\"cart removes\"><failure message=\"no\"/></testcase></testsuite></testsuites>");
+        var asked = new Answers((_, _) => new ShardAnswer(0, "jasmine v7.0.0\njasmine-core v7.0.2\n", string.Empty));
+        var said = await _strategy.BeyondAsync(Shards.Ended(exitCode, tests: Tests("npx|jasmine|--no-color", asked)) with { Reported = reported, Report = report }, TestContext.Current.CancellationToken);
+
+        // What a broken document's reader says of it is its own.
+        Assert.Equal(beyond, beyond.EndsWith(": ", StringComparison.Ordinal) ? said![..beyond.Length] : said ?? string.Empty);
+
+        // Asked its version only where nothing else leaves it untold.
+        Assert.Equal(beyond.Length == 0 ? ["npx jasmine version"] : [], asked.Asked.Select(question => string.Join(' ', [question.Program, .. question.Arguments])));
+    }
+
+    /// <summary>A jasmine whose code was not read, or that says no version of its own, tells nothing by how it ended.</summary>
+    /// <param name="exitCode">What it ends with, asked its version.</param>
+    /// <param name="answer">What it says.</param>
+    /// <param name="beyond">Why its run is left untold.</param>
+    [Theory]
+    [InlineData(0, "jasmine v5.13.0\njasmine-core v5.13.0\n", "it is jasmine 5.13.0, a version whose rules are not read here: those of its final releases of 7.0 are")]
+    [InlineData(0, "jasmine v7.0.0-beta.1\njasmine-core v7.0.0\n", "it is jasmine 7.0.0-beta.1, a version whose rules are not read here: those of its final releases of 7.0 are")]
+    [InlineData(0, "jasmine-core v7.0.2", "jasmine did not say its version, asked: ")]
+    [InlineData(1, "jasmine v7.0.0", "jasmine did not say its version, asked: ")]
+    public async Task AJasmineWhoseCodeWasNotRead_LeavesItsRunUntold(int exitCode, string answer, string beyond)
+    {
+        var report = _temp.WriteFile("report.xml", "<testsuites><testsuite><testcase name=\"cart removes\"><failure message=\"no\"/></testcase></testsuite></testsuites>");
+        var tests = Tests("jasmine", new Answers((_, _) => new ShardAnswer(exitCode, answer, string.Empty)));
+
+        Assert.StartsWith(beyond, await _strategy.BeyondAsync(Shards.Ended(3, tests: tests) with { Reported = true, Report = report }, TestContext.Current.CancellationToken), StringComparison.Ordinal);
+    }
+
+    /// <summary>A report its specs took away leaves it untold: it is no failure of the harness's, which would lose the red specs read elsewhere.</summary>
+    [Fact]
+    public async Task ARunWhoseReportIsNotThere_IsLeftUntold()
+        => Assert.Equal(
+            "jasmine ends 3 where a spec failed, and its report is not there, so what that says of its run is not read",
+            await _strategy.BeyondAsync(Shards.Ended(3) with { Reported = true, Report = _temp.Combine("gone", "report.xml") }, TestContext.Current.CancellationToken));
+
+    /// <summary>How help says jasmine tells it, whole.</summary>
+    [Fact]
+    public void Jasmine_says_what_tells_that_its_red_specs_alone_failed_it()
+        => Assert.Equal(
+            "its exit code 3, which it ends with where its run failed - and with none of its other codes: 1 at an error of its own, 2 where its run was not complete, 4 where Node.js "
+                + "ended before it did - where the report the reporter it is given wrote holds an outcome of each spec it was dealt and names no failure outside a spec, as what a suite or "
+                + "the run set up or took down is, and jasmine says it is a final release of 7.0, asked by its version command",
+            _strategy.Tells);
+
     private SplitTests Tests(string command, Answers? answers = null)
     {
         var words = command.Split('|');

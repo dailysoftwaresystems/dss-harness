@@ -59,7 +59,17 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         // says, a value narrowed in braces -, so all of it is left out: an error is what clang cannot make sense of.
         string[] words = [Path.Combine(programs, question.Cl ? "clang-cl" : "clang"), "-resource-dir", resources, "-fno-delayed-template-parsing", .. question.Options, "-Wno-everything", question.File];
         var index = library.CreateIndex(0, 0);
-        var ended = library.Parse(index, words, ClangLibrary.DetailedPreprocessingRecord, question.Texts ?? new Dictionary<string, string>(StringComparer.Ordinal), out var unit);
+        var texts = new Dictionary<string, string>(question.Texts ?? new Dictionary<string, string>(), StringComparer.Ordinal);
+        var turned = new Dictionary<string, string>(StringComparer.Ordinal);
+        int ended;
+        IntPtr unit;
+
+        // Which files the unit is of clang alone says: each that is written in another character set is turned into UTF-8, and all read again with it so, until none is left.
+        do
+        {
+            ended = library.Parse(index, words, ClangLibrary.DetailedPreprocessingRecord, texts, out unit);
+        }
+        while (ended == 0 && unit != IntPtr.Zero && question.Charset is { } charset && Turn(unit, ClangCharsets.Of(charset)!, question.Directory, texts, turned));
 
         if (ended != 0 || unit == IntPtr.Zero)
         {
@@ -73,7 +83,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         try
         {
             var laid = ClangTexts.ByPath(question.Laid ?? new Dictionary<string, string>());
-            var walk = new Walk(library, tree, index, unit) { AsksOutside = _asks, Laid = laid, At = question.Directory, Options = question.Options };
+            var walk = new Walk(library, tree, index, unit) { AsksOutside = _asks, Laid = laid, Turned = turned, At = question.Directory, Options = question.Options };
             _ = walk.Files();
             var (asked, outside) = walk.Asked();
             var sought = walk.Sought(question);
@@ -91,6 +101,41 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         {
             library.DisposeUnit(unit);
         }
+    }
+
+    /// <summary>
+    /// Puts each file <paramref name="unit"/> was read of that holds what is no UTF-8 in <paramref name="texts"/>, turned into it from <paramref name="charset"/>, and what it holds, digested, in
+    /// <paramref name="turned"/>, by the name clang has of it; whether there was one, the unit then let go.
+    /// </summary>
+    private bool Turn(IntPtr unit, System.Text.Encoding charset, string directory, Dictionary<string, string> texts, Dictionary<string, string> turned)
+    {
+        var found = false;
+        ClangLibrary.InclusionVisitor included = (file, _, _, _) =>
+        {
+            var name = Named(library, file, directory);
+
+            if (!texts.ContainsKey(name) && library.FileContents(unit, file, out var length) is var held && held != IntPtr.Zero
+                && Bytes(held, length) is var bytes && ClangCharsets.Turned(bytes, charset) is { } text)
+            {
+                (texts[name], turned[name], found) = (text, FileContentHash.Of(bytes), true);
+            }
+        };
+        library.Inclusions(unit, included, IntPtr.Zero);
+        GC.KeepAlive(included);
+
+        if (found)
+        {
+            library.DisposeUnit(unit);
+        }
+
+        return found;
+    }
+
+    private static byte[] Bytes(IntPtr held, nuint length)
+    {
+        var bytes = new byte[checked((int)length)];
+        System.Runtime.InteropServices.Marshal.Copy(held, bytes, 0, bytes.Length);
+        return bytes;
     }
 
     /// <summary>What clang said of the unit's errors - the first in its words, and how many more - and whether that first is in what the tree writes; null where it has none.</summary>
@@ -298,6 +343,12 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         /// <summary>The innermost declaration of the graph's around the cursor looked at, among the unit's symbols; -1 for none.</summary>
         private int _within = -1;
 
+        /// <summary>The member whose code is looked at; null within none.</summary>
+        private ClangLibrary.Cursor? _member;
+
+        /// <summary>Where the innermost lambda around that holds a copy of what it names begins; null within none.</summary>
+        private (IntPtr File, uint At)? _copying;
+
         internal Walk(ClangLibrary library, ClangTreeFiles tree, IntPtr index, IntPtr unit)
         {
             (_library, _tree, _index, _unit) = (library, tree, index, unit);
@@ -365,7 +416,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
             {
                 if (_trees[at].Length > 0 && _library.FileContents(_unit, handle, out var length) is var held && held != IntPtr.Zero)
                 {
-                    contents[at] = FileContentHash.Of(Bytes(held, length));
+                    contents[at] = Turned.GetValueOrDefault(Named(_library, handle, At)) ?? FileContentHash.Of(Bytes(held, length));
                 }
             }
 
@@ -381,6 +432,9 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
 
         /// <summary>The options the build compiles the unit with.</summary>
         internal required IReadOnlyList<string> Options { get; init; }
+
+        /// <summary>What each file that was turned into UTF-8 for clang holds as it stands, digested, by the name clang has of it.</summary>
+        internal required IReadOnlyDictionary<string, string> Turned { get; init; }
 
         /// <summary>The graph's file of each path one that is gone is laid at.</summary>
         internal required IReadOnlyDictionary<string, string> Laid { get; init; }
@@ -457,13 +511,6 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         }
 
         private static readonly System.Text.RegularExpressions.Regex AsksFor = LinearRegex.Compile("__has_(?:include(?:_next)?|embed)[ \\t]*\\([ \\t]*[\"<]([^\">\\r\\n]+)[\">]");
-
-        private static byte[] Bytes(IntPtr held, nuint length)
-        {
-            var bytes = new byte[checked((int)length)];
-            System.Runtime.InteropServices.Marshal.Copy(held, bytes, 0, bytes.Length);
-            return bytes;
-        }
 
         internal ClangUnit Read()
         {
@@ -588,7 +635,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
                     _links.Add(new(file, line, column, ClangLinkKind.Call, symbol, _within));
                 }
 
-                Runs(called, made, file, line, column);
+                Runs(called, made, file, line, column, _within);
                 Use(_library.Referenced(place), file, line, column);
             }
 
@@ -790,11 +837,18 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
                 }
 
                 // A class names itself where it declares its constructor or its destructor, which clang tells of either.
+                var from = around is { } within ? SymbolOf(within) : -1;
                 var isOwn = around is { } holder && (Base(SymbolOf(holder)) == Base(symbol) || Base(SymbolOf(_library.ParentOf(holder))) == Base(symbol));
+
+                // An item of braces that a constructor the compiler makes makes: what that one runs no word says, whatever else the line names of the type.
+                if (!isOwn && named.Kind == Kinds.Constructor)
+                {
+                    Runs(named, MadeOf(named), file, line, column, from);
+                }
 
                 if (!isOwn && linked.Add((file, line, Base(symbol))))
                 {
-                    _links.Add(new(file, line, column, ClangLinkKind.Use, symbol, around is { } within ? SymbolOf(within) : -1));
+                    _links.Add(new(file, line, column, ClangLinkKind.Use, symbol, from));
                     Use(named, file, line, column);
                 }
             }
@@ -986,7 +1040,9 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
                 if (at.Kind is not (Kinds.Struct or Kinds.Class or Kinds.Union or Kinds.ClassTemplate or Kinds.PartialSpecialization))
                 {
                     var pattern = PatternOf(at) is { } from ? SymbolOf(from) : -1;
-                    Through(_library.Definition(at) is var whole && _library.IsNull(whole) == 0 ? whole : at, pattern);
+                    var written = _library.Definition(at) is var whole && _library.IsNull(whole) == 0 ? whole : at;
+                    Runs(Framed(written));
+                    Through(written, pattern);
 
                     foreach (var meant in Work.Each(_meant.GetValueOrDefault(instance) ?? []))
                     {
@@ -1074,14 +1130,19 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
                 // Every place below it, each told once.
                 void Through(ClangLibrary.Cursor whole, int pattern)
                 {
-                    var left = new Stack<ClangLibrary.Cursor>([whole]);
+                    var left = new Stack<(ClangLibrary.Cursor, (IntPtr, uint)?)>([(whole, null)]);
 
-                    while (left.TryPop(out var above))
+                    while (left.TryPop(out var one))
                     {
+                        var (above, copying) = one;
+
                         foreach (var child in Children(above))
                         {
                             Work.Step();
-                            left.Push(child);
+                            var (copies, holder) = child.Kind == Kinds.Lambda ? Holding(child, whole) : (false, null);
+                            left.Push((child, copies ? Written(child) : copying));
+                            Runs(holder is { } held ? RunBy(held, Ran.Copy) : child.Kind == Kinds.NameUse ? Captured(child, copying) : []);
+                            Runs(child.Kind == Kinds.Lambda ? Framed(child) : []);
 
                             if (child.Kind == Kinds.RangeFor)
                             {
@@ -1092,6 +1153,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
                             else if (child.Kind == Kinds.InitializerList)
                             {
                                 body.Next.UnionWith(ClassOf(_library.Type(child)) is { } made ? [Born(made)] : []);
+                                Runs(Copied(child));
                             }
                             else if (child.Kind == Kinds.Unexposed)
                             {
@@ -1310,10 +1372,13 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
 
             var outer = _within;
             var span = _span;
+            var (member, copying) = (_member, _copying);
 
             if ((Declared.Contains(cursor.Kind) || IsTemplatedVariable(cursor)) && Declare(cursor, file, line, column) is var declared and >= 0)
             {
                 _within = declared;
+                _member = Callable.Contains(cursor.Kind) ? cursor : _member;
+                Tell(Framed(cursor), file, line, column, declared);
                 Span(cursor, declared);
 
                 if (cursor.Kind == Kinds.EnumConstant)
@@ -1329,9 +1394,21 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
                 Name(cursor, parent, leads, file, line, column);
             }
 
-            if (cursor.Kind == Kinds.Call || _within != outer || _span != span)
+            if (cursor.Kind == Kinds.NameUse)
             {
-                _steps.Add(new(cursor, parent, new(outer, span, around, cursor.Kind == Kinds.Call ? _call : null, file, line, column)));
+                Tell(Captured(cursor, _copying), file, line, column, _within);
+            }
+            else if (cursor.Kind == Kinds.Lambda)
+            {
+                var (copies, holder) = Holding(cursor, _member);
+                _copying = copies ? Written(cursor) : _copying;
+                Tell(holder is { } held ? RunBy(held, Ran.Copy) : [], file, line, column, _within);
+                Tell(Framed(cursor), file, line, column, _within);
+            }
+
+            if (cursor.Kind == Kinds.Call || _within != outer || _span != span || _copying != copying)
+            {
+                _steps.Add(new(cursor, parent, new(outer, span, around, cursor.Kind == Kinds.Call ? _call : null, file, line, column, member, copying)));
             }
 
             if (IsHeaded(cursor))
@@ -1525,7 +1602,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         /// <summary>Takes back what stood around a cursor, all below it looked at.</summary>
         private void Leave(Left left)
         {
-            (_within, _span, _call) = (left.Within, left.Span, left.Around);
+            (_within, _span, _call, _member, _copying) = (left.Within, left.Span, left.Around, left.Member, left.Copying);
 
             // Called by no word of its own: a constructor, a conversion.
             if (left.Call is { Named: false, Symbol: >= 0 } call)
@@ -1662,7 +1739,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
                 _call = Callable.Contains(named.Kind)
                     ? new(symbol, made is not null && named.Kind != Kinds.Constructor ? ClangLinkKind.Use : _library.IsDispatched(cursor) != 0 ? ClangLinkKind.DispatchedCall : ClangLinkKind.Call)
                     : null;
-                Runs(named, made, file, line, column);
+                Runs(named, made, file, line, column, _within);
                 return;
             }
 
@@ -1963,7 +2040,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         /// for the type <paramref name="made"/>, the members of its bases and fields it calls, any number of them down; of a value
         /// made, what ends it.
         /// </summary>
-        private void Runs(ClangLibrary.Cursor called, ClangLibrary.Cursor? made, int file, int line, int column)
+        private void Runs(ClangLibrary.Cursor called, ClangLibrary.Cursor? made, int file, int line, int column, int within)
         {
             if (called.Kind is not (Kinds.Constructor or Kinds.Method) || (called.Kind == Kinds.Method && made is null))
             {
@@ -1984,13 +2061,13 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
             }
             else if (Inherited(called, type) is var inherited and >= 0)
             {
-                _links.Add(new(file, line, column, ClangLinkKind.Call, inherited, _within));
+                _links.Add(new(file, line, column, ClangLinkKind.Call, inherited, within));
                 Link(Ran.Default);
             }
 
             Link(Ran.End);
 
-            void Link(Ran what) => Tell(RunBy(type, what), file, line, column, _within);
+            void Link(Ran what) => Tell(RunBy(type, what), file, line, column, within);
         }
 
         /// <summary>Links the place to each of <paramref name="runs"/> that is the tree's, and to the instances each leads to.</summary>
@@ -2271,8 +2348,8 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
 
         /// <summary>
         /// Links the braces <paramref name="cursor"/>, which stand in <paramref name="parent"/> and make a value of a class with no
-        /// constructor of its own or an array of them, to what ends it. Which constructors make its parts is clang's index's to say (<see cref="Index"/>), and
-        /// what a field's own initializer runs is said once, where its class is declared.
+        /// constructor of its own or an array of them, to what ends it. Which constructors code writes make its parts is clang's index's to say (<see cref="Index"/>), what copies a value
+        /// into one of them by a constructor the compiler makes is told by the value (<see cref="Copied"/>), and what a field's own initializer runs is said once, where its class is declared.
         /// </summary>
         private void Listed(ClangLibrary.Cursor cursor, ClangLibrary.Cursor parent, int file, int line, int column)
         {
@@ -2282,6 +2359,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
             }
 
             _used.Add((Born(made), file, line, column, _within));
+            Tell(Copied(cursor), file, line, column, _within);
 
             if (parent.Kind == Kinds.InitializerList)
             {
@@ -2289,6 +2367,100 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
             }
 
             Tell(RunBy(made, Ran.End), file, line, column, _within);
+        }
+
+        /// <summary>What takes over each value the coroutine <paramref name="function"/>, a lambda or a function, is given, which it keeps as long as it runs: no word of it says so, nor does clang's library. Nothing of any other function.</summary>
+        private IEnumerable<(ClangLibrary.Cursor Called, ClangLinkKind Kind)> Framed(ClangLibrary.Cursor function)
+        {
+            // Clang's library tells of no parameter of a lambda but where it stands.
+            var parameters = function.Kind == Kinds.Lambda ? Children(function).Where(child => child.Kind == Kinds.Parameter)
+                : Callable.Contains(function.Kind) && _library.IsDefinition(function) != 0 ? Enumerable.Range(0, Math.Max(0, _library.Arguments(function))).Select(at => _library.Argument(function, (uint)at)) : [];
+
+            if (parameters.Select(parameter => ClassOf(_library.Type(parameter))).OfType<ClangLibrary.Cursor>().ToList() is not { Count: > 0 } given)
+            {
+                return [];
+            }
+
+            var extent = _library.Extent(function);
+            _library.Expansion(_library.Start(extent), out var handle, out _, out _, out var start);
+            _library.Expansion(_library.End(extent), out var ends, out _, out _, out var end);
+
+            return handle == ends && start < end && TextOf(handle) is { } text && text.Length >= end && Coroutine.IsMatch(System.Text.Encoding.Latin1.GetString(text, (int)start, (int)(end - start)))
+                ? given.SelectMany(made => RunBy(made, Ran.Move)) : [];
+        }
+
+        private static readonly Regex Coroutine = LinearRegex.Compile(@"\bco_(?:await|return|yield)\b");
+
+        /// <summary>
+        /// Whether the lambda <paramref name="lambda"/> holds a copy of each variable it names that it says nothing else of, <c>[=]</c>, and the class it holds a copy of the object of, <c>[*this]</c>, that of
+        /// <paramref name="member"/>, whose code it stands in: neither of which clang's library tells of, as it does what the brackets name. One a macro writes, whose brackets have no place of their own, may do both.
+        /// </summary>
+        private (bool Copies, ClangLibrary.Cursor? Holder) Holding(ClangLibrary.Cursor lambda, ClangLibrary.Cursor? member)
+        {
+            var (handle, start) = Written(lambda);
+            var held = TextOf(handle) is { } text && text.Length > start && text[start] == (byte)'[' ? text.AsSpan((int)start + 1) : default;
+            var depth = 1;
+            var ends = 0;
+
+            for (; ends < held.Length && depth > 0; ends++)
+            {
+                Work.Step();
+                depth += held[ends] switch { (byte)'[' => 1, (byte)']' => -1, _ => 0 };
+            }
+
+            var said = held[..ends];
+            var isUntold = said.Length == 0;
+            return (isUntold || said.TrimStart(Between).StartsWith("="u8), (isUntold || said.IndexOf("*this"u8) >= 0) && member is { Kind: Kinds.Method or Kinds.Constructor or Kinds.Destructor or Kinds.Conversion } of ? _library.ParentOf(of) : null);
+        }
+
+        /// <summary>What copies the variable, or the part of a value taken apart, that <paramref name="name"/> names into the lambda that begins at <paramref name="lambda"/> and holds copies: nothing where it is none, nor of a variable declared in it, or that no function holds.</summary>
+        private IEnumerable<(ClangLibrary.Cursor Called, ClangLinkKind Kind)> Captured(ClangLibrary.Cursor name, (IntPtr File, uint At)? lambda)
+            => lambda is { } from && _library.Referenced(name) is { Kind: Kinds.Variable or Kinds.Parameter or Kinds.Unexposed } variable && _library.Linkage(variable) == 1
+                && Written(variable) is var at && (at.File != from.File || at.At < from.At) && ClassOf(_library.Type(name)) is { } made ? RunBy(made, Ran.Copy) : [];
+
+        /// <summary>Whether <paramref name="value"/> is a variable's name, or a member, any number of them down, of one or of the object the code is of: what stands on, and is never taken over. A call's own value may be.</summary>
+        private bool IsNamed(ClangLibrary.Cursor value)
+        {
+            while (value.Kind == Kinds.MemberUse && Children(value).Where(IsExpression).ToList() is [var of, ..])
+            {
+                value = of;
+            }
+
+            return value.Kind is Kinds.NameUse or Kinds.MemberUse;
+        }
+
+        /// <summary>
+        /// What makes an item of the braces <paramref name="list"/> of a value of a class they are given: what copies it where a name stands for it or a call gives it by reference, what takes it over
+        /// where a call gives it so, and nothing where a call makes it there. Of any other expression, whose value clang's library does not say to be one or the other, both.
+        /// </summary>
+        private IEnumerable<(ClangLibrary.Cursor Called, ClangLinkKind Kind)> Copied(ClangLibrary.Cursor list)
+        {
+            foreach (var item in Children(list).Where(child => IsExpression(child) && child.Kind != Kinds.InitializerList))
+            {
+                var type = _library.Type(item);
+
+                if (IsArray(_library.CanonicalType(type)) || ClassOf(type) is not { } made)
+                {
+                    continue;
+                }
+
+                IEnumerable<Ran> runs = item.Kind switch
+                {
+                    Kinds.NameUse or Kinds.MemberUse when IsNamed(item) => [Ran.Copy],
+                    Kinds.Call => _library.Referenced(item) is var called && _library.IsNull(called) == 0 ? _library.CanonicalType(_library.ResultType(called)).Kind switch
+                    {
+                        ClangLibrary.TypeKinds.Reference => [Ran.Copy],
+                        ClangLibrary.TypeKinds.MovedReference => [Ran.Move],
+                        _ => [],
+                    } : [Ran.Copy, Ran.Move],
+                    _ => [Ran.Copy, Ran.Move],
+                };
+
+                foreach (var run in runs.SelectMany(what => RunBy(made, what)))
+                {
+                    yield return run;
+                }
+            }
         }
 
         /// <summary>
@@ -2654,7 +2826,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         }
 
         /// <summary>What stood around a declaration or a call as it was looked at, and the call it is, with where it stands.</summary>
-        private sealed record Left(int Within, ClangSpan? Span, Called? Around, Called? Call, int File, int Line, int Column);
+        private sealed record Left(int Within, ClangSpan? Span, Called? Around, Called? Call, int File, int Line, int Column, ClangLibrary.Cursor? Member, (IntPtr File, uint At)? Copying);
 
         /// <summary>A call, and whether the name of what it calls was met.</summary>
         private sealed class Called(int symbol, ClangLinkKind kind)

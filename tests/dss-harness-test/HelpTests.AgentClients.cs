@@ -208,13 +208,27 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
 
+        // The handoff asked before the context is full, on every client alike.
+        const string Handed = "An agent is asked for a handoff before its conversation is full. After each answer the runner tells, "
+                + "in the step's stream (ContextFill), what the conversation holds by the provider's own count and the "
+                + "most one answer has added to it; once the room left is less than two such answers - what the client "
+                + "keeps back of the context counted off, 28,000 tokens on claude-code - the question goes to the agent "
+                + "with its last calls' answers. Nothing is cut: the answer after the question may still run calls, to finish what it is in; each "
+                + "call after it is refused, and where three more answers give no handoff the run ends without one, on every client alike. The step ends ContextHandedOff on what the agent left, which asks its "
+                + "limit's question as a full context does. A conversation of one answer, and one that fills before the "
+                + "handoff is given, end ContextExhausted. A side-task's one shot is handed off the same way: it prints what its "
+                + "agent left, and says that a message with --resume goes on with it. A chat is not, for its person waits for the answer.";
+        Assert.Contains(Handed, prose, StringComparison.Ordinal);
+        Assert.Contains(Handed, Prose.Document("README.md").Replace("`", string.Empty, StringComparison.Ordinal), StringComparison.Ordinal);
+
         // The compaction: made where a full context is answered compact - a side-task its own by itself - the
         // engine's own reduction of the attempt's every run, its bounds said, a new conversation on every client.
         Assert.Contains(
             "A step whose conversation has filled its model's context ends ContextExhausted, and where its limit's question "
                 + "is answered compact the engine compacts the conversation - a side-task compacts its own by itself - "
                 + "and no model does: a reduction worked out from the stored stream of the attempt, every run of it, the same "
-                + "input always the same record - the run context and the task whole as they were first sent, the last "
+                + "input always the same record - the run context and the task whole as they were first sent, the "
+                + "handoff the agent left as the conversation ended, where its work stands as the agent last kept it (keep_standing) and the files the tree of one that writes says it changed, the last "
                 + $"{DssHarness.Core.Agents.AgentCompactionBounds.LastIterations} iterations word for word, every earlier message of the agent its text whole "
                 + "with its thinking left out, every earlier call one line (the tool, its input cut at callInputChars, how it "
                 + "ended and, to a step that reads files, the path where its input names one), every earlier result left out, and every message the engine sent "

@@ -1071,7 +1071,7 @@ public sealed class FlowPauseTests
         // recommendation owed: the answer between sessions is taken, as an answer to an open question is.
         var session = coordinator.RunAsync(cancel);
         await runner.StartedAsync("gate");
-        await advised.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await advised.Task.WaitAsync(TestBound.Hang, cancel);
         coordinator.RequestStop();
 
         var end = await coordinator.Ends(session);
@@ -1114,7 +1114,7 @@ public sealed class FlowPauseTests
         coordinator.RequestStop();
 
         // The stop is applied - its drain's bound is armed - and the build runs on: the session waits for it.
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         Assert.False(session.IsCompleted);
         gate.Done();
 
@@ -1145,7 +1145,7 @@ public sealed class FlowPauseTests
         var session = coordinator.RunAsync(cancel);
         await runner.StartedAsync("gate");
         coordinator.RequestStop();
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromSeconds(90));
 
         var end = await coordinator.Ends(session);
@@ -1185,7 +1185,7 @@ public sealed class FlowPauseTests
         coordinator.RequestStop();
 
         // The stop is applied - its drain's bound is armed - and nothing has moved the clock.
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         var flow = harness.OrchestrationStore.ReadSpeltFlow(layout)!;
         var (events, _) = SpeltRun.ReadEvents(layout);
 
@@ -1221,10 +1221,10 @@ public sealed class FlowPauseTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock);
 
         var session = coordinator.RunAsync(ending.Token);
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         await ending.CancelAsync();
 
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session.WaitAsync(TimeSpan.FromSeconds(30), cancel));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => session.WaitAsync(TestBound.Hang, cancel));
         Assert.Equal(["gate", "gate"], runner.Started);
     }
 
@@ -1760,7 +1760,7 @@ public sealed class FlowPauseTests
         coordinator.RequestPause("interrupt");
 
         // The pause is complete - it had no agent to hand off - and the build runs on; a later request says all.
-        await complete.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await complete.Task.WaitAsync(TestBound.Hang, cancel);
         coordinator.RequestPause("command", all: true);
 
         var end = await coordinator.Ends(session);
@@ -1808,11 +1808,11 @@ public sealed class FlowPauseTests
         var session = coordinator.RunAsync(cancel);
         await runner.StartedAsync("gate");
         coordinator.RequestPause("interrupt");
-        await complete.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await complete.Task.WaitAsync(TestBound.Hang, cancel);
         coordinator.RequestPause("command", all: true);
 
         // The later request is applied - the build's drain's bound is armed - and nothing has moved the clock.
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         var flow = harness.OrchestrationStore.ReadSpeltFlow(layout)!;
 
         Assert.Equal(nameof(FlowRunStatus.Paused), flow.Status);
@@ -1851,7 +1851,7 @@ public sealed class FlowPauseTests
         coordinator.RequestPause("interrupt");
 
         // The pause is writing its handoff; the stop lands while the turn is open, and cancels it.
-        await turning.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await turning.WaitAsync(TestBound.Hang, cancel);
         coordinator.RequestStop();
 
         var end = await coordinator.Ends(session);
@@ -1937,7 +1937,7 @@ public sealed class FlowPauseTests
         await runner.StartedAsync("gate");
         await runner.StartedAsync("think");
         coordinator.RequestPause("interrupt");
-        await complete.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await complete.Task.WaitAsync(TestBound.Hang, cancel);
         coordinator.RequestStop();
 
         var end = await coordinator.Ends(session);
@@ -1984,7 +1984,7 @@ public sealed class FlowPauseTests
         var session = coordinator.RunAsync(cancel);
         await runner.StartedAsync("work.gate");
         coordinator.RequestPause("interrupt");
-        await complete.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await complete.Task.WaitAsync(TestBound.Hang, cancel);
         coordinator.RequestPause("command", all: true);
 
         var end = await coordinator.Ends(session);
@@ -2447,7 +2447,7 @@ public sealed class FlowPauseTests
 
         var session = coordinator.RunAsync(cancel);
         await runner.StartedAsync("think");
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromMinutes(27));
 
         var end = await coordinator.Ends(session);
@@ -2833,9 +2833,9 @@ public sealed class FlowPauseTests
         var session = coordinator.RunAsync(cancel);
         await runner.StartedAsync("think");
         clock.Advance(TimeSpan.FromMinutes(1));
-        await limitStopped.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await limitStopped.Task.WaitAsync(TestBound.Hang, cancel);
         coordinator.RequestPause("command");
-        await pauseCompleted.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await pauseCompleted.Task.WaitAsync(TestBound.Hang, cancel);
 
         if (runnerAnswers)
         {
@@ -2888,9 +2888,9 @@ public sealed class FlowPauseTests
         var session = coordinator.RunAsync(cancel);
         await runner.StartedAsync("gate");
         clock.Advance(TimeSpan.FromMinutes(1));
-        await limitStopped.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await limitStopped.Task.WaitAsync(TestBound.Hang, cancel);
         coordinator.RequestPause("command");
-        await pauseCompleted.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await pauseCompleted.Task.WaitAsync(TestBound.Hang, cancel);
         gate.Done();
 
         var end = await coordinator.Ends(session);
@@ -2929,7 +2929,7 @@ public sealed class FlowPauseTests
         var session = coordinator.RunAsync(cancel);
         await runner.StartedAsync("gate");
         coordinator.RequestPause("command");
-        await pauseCompleted.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await pauseCompleted.Task.WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromMinutes(1));
 
         var end = await coordinator.Ends(session);
@@ -2975,13 +2975,13 @@ public sealed class FlowPauseTests
         await runner.StartedAsync("other");
         await runner.StartedAsync("gate");
         clock.Advance(TimeSpan.FromMinutes(1));
-        await limitStopped.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await limitStopped.Task.WaitAsync(TestBound.Hang, cancel);
         coordinator.RequestPause("command");
-        await pauseCompleted.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await pauseCompleted.Task.WaitAsync(TestBound.Hang, cancel);
 
         // The later request stops 'other', arming its own drain beside the limit's; 'gate' is left as its limit left it.
         coordinator.RequestPause("frontEnd", all: true);
-        await clock.WaitingAsync(2).WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync(2).WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromSeconds(90));
 
         var end = await coordinator.Ends(session);
@@ -3031,7 +3031,7 @@ public sealed class FlowPauseTests
         // One move past the limit: the clock reads six minutes before the limit's timer fires, so wherever the loop
         // takes its message, the step's own five are all its minutes.
         clock.Advance(TimeSpan.FromMinutes(6));
-        await limitStopped.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await limitStopped.Task.WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromSeconds(60));
         thinking.Done(output: Output("""{"plan": "late"}"""));
 
@@ -3066,7 +3066,7 @@ public sealed class FlowPauseTests
         var session = coordinator.RunAsync(cancel);
         await runner.StartedAsync("gate");
         coordinator.RequestPause("frontEnd", all: true);
-        await pauseCompleted.Task.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await pauseCompleted.Task.WaitAsync(TestBound.Hang, cancel);
 
         Assert.Equal(1, clock.Waiting);
         gate.Done();
@@ -3112,7 +3112,7 @@ public sealed class FlowPauseTests
         Assert.Equal(0, clock.Waiting);
 
         session = coordinator.RunAsync(cancel);
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromSeconds(90));
         thinking.Done(output: Output("""{"plan": "done"}"""));
         end = await coordinator.Ends(session);
@@ -3335,9 +3335,9 @@ public sealed class FlowPauseTests
         coordinator.RequestPause("command");
 
         // The agent gives no answer: the turn's bound passes, then the drain's, its runner still going.
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromSeconds(180));
-        await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromSeconds(90));
 
         // The always step is drawn, and waits on the claim the old runner still holds - never started beside it.
@@ -3395,9 +3395,9 @@ public sealed class FlowPauseTests
             await runner.StartedAsync("think");
             coordinator.RequestPause("command");
 
-            await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+            await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
             clock.Advance(TimeSpan.FromSeconds(180));
-            await clock.WaitingAsync().WaitAsync(TimeSpan.FromSeconds(30), cancel);
+            await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
             clock.Advance(TimeSpan.FromSeconds(90));
 
             Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
@@ -3465,7 +3465,7 @@ public sealed class FlowPauseTests
             var session = coordinator.RunAsync(cancel);
             await runner.StartedAsync("think");
             coordinator.RequestPause("interrupt");
-            await turning.WaitAsync(TimeSpan.FromSeconds(30), cancel);
+            await turning.WaitAsync(TestBound.Hang, cancel);
             coordinator.RequestStop();
 
             Assert.Equal(FlowRunStatus.Stopped, (await coordinator.Ends(session)).Status);

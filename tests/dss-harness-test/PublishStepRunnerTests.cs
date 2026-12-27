@@ -284,6 +284,38 @@ public sealed class PublishStepRunnerTests
     }
 
     /// <summary>
+    /// A push git did not answer before its git ran is unmeasured whatever its hooks could not have done, for none ran; one it
+    /// did not answer after ends the step in its own words, with what kept the hooks from running beside them.
+    /// </summary>
+    [Fact]
+    public async Task APushGitDidNotAnswer_BeforeItRan_IsUnmeasured_WhateverItsHooksCouldNotDo()
+    {
+        using var temp = new TempDirectory();
+        using var remote = new TempDirectory();
+        var kit = await PushingToAsync(temp, remote);
+        var publisher = Substitute.For<IGitPublisher>();
+        var runs = false;
+        publisher.PushAsync(default!, default!, default!, default!, default, default, Token, null).ReturnsForAnyArgs(call =>
+        {
+            if (runs)
+            {
+                call.Arg<Action?>()!();
+            }
+
+            return Task.FromException<bool>(GitFailure.Of("git gave no answer"));
+        });
+        var steps = new FlowStepRunners([Push(kit, publisher, TestIsolation.Under(new PassThroughMechanism(), unreadied: ".NET SDK 1 has run nothing"))], kit.Harness.GraphSyncs);
+        var step = await StartedHereAsync(kit, PushStep());
+
+        var before = await Assert.ThrowsAsync<HarnessException>(() => steps.RunAsync(step, Token));
+        runs = true;
+        var after = await steps.RunAsync(step, Token);
+
+        Assert.Equal((DssHarness.Core.Execution.LegExit.InputsMoved, true, "git gave no answer. It says nothing of the work."), (before.ExitCode, before.NotAnswered, before.Message));
+        Assert.Equal((false, GitFailure.Exit, "git gave no answer. .NET SDK 1 has run nothing."), (after.Passed, after.Exit, after.Error));
+    }
+
+    /// <summary>
     /// The step's own remote is the one pushed to; one the repository does not have, none that is the one the run's
     /// branch goes to, no remote at all, a branch with no commit yet and a detached HEAD are each refused (13), and
     /// nothing is pushed.
@@ -321,6 +353,72 @@ public sealed class PublishStepRunnerTests
         Assert.Empty(publisher.ReceivedCalls());
     }
 
+    /// <summary>
+    /// A machine with no room for any one git a push starts - each question it asks first, then the push itself - costs the
+    /// step a retry: it ends unmeasured with nothing on the remote, and run again it pushes. From the moment the push runs,
+    /// what it did is not known, and the step ends by what was raised, never run again for it.
+    /// </summary>
+    [Fact]
+    public async Task APushTheMachineDidNotAnswer_IsRunAgain_UntilItsGitRuns()
+    {
+        using var temp = new TempDirectory();
+        using var remote = new TempDirectory();
+        NoRoomAt machine = null!;
+        var kit = await OrchestrationKit.PrepareAsync(temp, processes: inner => machine = new NoRoomAt(inner));
+        await kit.Harness.RunGitAsync(kit.Main, ["checkout", "--quiet", "-b", "work"], Token);
+        await kit.Harness.RunGitAsync(remote.Path, ["init", "--bare", "--quiet", "."], Token);
+        await kit.Harness.RunGitAsync(kit.Main, ["remote", "add", "origin", remote.Path], Token);
+        var step = await StartedHereAsync(kit, PushStep());
+        var steps = new FlowStepRunners([Push(kit)], kit.Harness.GraphSyncs);
+
+        machine.Fails(0);
+        Assert.True((await steps.RunAsync(step, Token)).Output!["pushed"]!.GetValue<bool>());
+        var push = machine.Asked.ToList().FindIndex(request => request.Arguments.Contains("push")) + 1;
+        Assert.True(push > 1, $"the push was start {push}");
+
+        for (var at = 1; at <= push; at++)
+        {
+            await kit.Harness.RunGitAsync(remote.Path, ["--git-dir=.", "update-ref", "-d", "refs/heads/work"], Token);
+            machine.Fails(at);
+            var unmeasured = await Assert.ThrowsAsync<HarnessException>(() => steps.RunAsync(step, Token));
+
+            Assert.Equal((DssHarness.Core.Execution.LegExit.InputsMoved, true, at), (unmeasured.ExitCode, unmeasured.NotAnswered, machine.Asked.Count));
+            Assert.Empty((await kit.Harness.RunGitAsync(remote.Path, ["--git-dir=.", "for-each-ref"], Token)).StandardOutput);
+
+            machine.Fails(0);
+            Assert.True((await steps.RunAsync(step, Token)).Output!["pushed"]!.GetValue<bool>());
+        }
+
+        machine.Fails(push, onceStarted: true);
+        Assert.True((await Assert.ThrowsAsync<ProgramStartException>(() => steps.RunAsync(step, Token))).NoRoom);
+    }
+
+    /// <summary>
+    /// A machine with no room for the forge's tool, as an open pull request is looked for or as one is opened, costs the step
+    /// a retry; from the moment the call that opens it runs, the step ends by what was raised.
+    /// </summary>
+    [Fact]
+    public async Task APullRequestTheMachineDidNotAnswer_IsRunAgain_UntilTheCallThatOpensItRuns()
+    {
+        using var temp = new TempDirectory();
+        var kit = await ForgedAsync(temp);
+        NoRoomAt machine = null!;
+        var steps = new FlowStepRunners([PullRequests(kit, [], null, inner => machine = new NoRoomAt(inner), Exited(0, "[]\n"))], kit.Harness.GraphSyncs);
+        var step = Run(kit, PullRequestStep(), body: "the body\n");
+
+        foreach (var at in new[] { 1, 2 })
+        {
+            machine.Fails(at);
+            var unmeasured = await Assert.ThrowsAsync<HarnessException>(() => steps.RunAsync(step, Token));
+
+            Assert.Equal((DssHarness.Core.Execution.LegExit.InputsMoved, true), (unmeasured.ExitCode, unmeasured.NotAnswered));
+            Assert.Equal(at == 1 ? ["list"] : ["list", "create"], machine.Asked.Select(request => request.Arguments[1]));
+        }
+
+        machine.Fails(2, onceStarted: true);
+        Assert.True((await Assert.ThrowsAsync<ProgramStartException>(() => steps.RunAsync(step, Token))).NoRoom);
+    }
+
     /// <summary>A push is given the step's time limit where it says one, and its own where it does not.</summary>
     [Fact]
     public async Task APush_IsGivenTheStepsLimit_ElseItsOwn()
@@ -334,8 +432,8 @@ public sealed class PublishStepRunnerTests
         _ = await Push(kit, publisher).RunAsync(await StartedHereAsync(kit, PushStep()), Token);
 
         var head = await HeadAsync(kit);
-        await publisher.Received(1).PushAsync(kit.Main, "origin", head, "work", TimeSpan.FromMinutes(3), null, Arg.Any<CancellationToken>());
-        await publisher.Received(1).PushAsync(kit.Main, "origin", head, "work", null, null, Arg.Any<CancellationToken>());
+        await publisher.Received(1).PushAsync(kit.Main, "origin", head, "work", TimeSpan.FromMinutes(3), null, Arg.Any<CancellationToken>(), Arg.Any<Action?>());
+        await publisher.Received(1).PushAsync(kit.Main, "origin", head, "work", null, null, Arg.Any<CancellationToken>(), Arg.Any<Action?>());
     }
 
     /// <summary>
@@ -569,6 +667,10 @@ public sealed class PublishStepRunnerTests
     /// once they run out, and whose ssh answers each with <paramref name="ssh"/> - not here where null.
     /// </summary>
     private static PullRequestStepRunner PullRequests(OrchestrationKit kit, List<ProcessRequest> requests, ProcessResult? ssh, params ProcessResult[] answers)
+        => PullRequests(kit, requests, ssh, inner => inner, answers);
+
+    /// <summary>The same, each start asked through <paramref name="through"/>.</summary>
+    private static PullRequestStepRunner PullRequests(OrchestrationKit kit, List<ProcessRequest> requests, ProcessResult? ssh, Func<IProcessRunner, IProcessRunner> through, params ProcessResult[] answers)
     {
         var processes = Substitute.For<IProcessRunner>();
         var next = 0;
@@ -578,7 +680,7 @@ public sealed class PublishStepRunnerTests
         processes.RunAsync(Arg.Do<ProcessRequest>(requests.Add), Arg.Any<CancellationToken>())
             .Returns(call => Task.FromResult(call.Arg<ProcessRequest>().FileName == "ssh" ? ssh! : answers[Math.Min(next++, answers.Length - 1)]));
 
-        var gh = new GhProcess(processes, GitLocalVariables.Fixed([]), _ => null);
+        var gh = new GhProcess(through(processes), GitLocalVariables.Fixed([]), _ => null);
 
         return new PullRequestStepRunner(
             kit.Harness.ContextLoader,

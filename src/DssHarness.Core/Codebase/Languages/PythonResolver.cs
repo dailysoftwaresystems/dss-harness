@@ -260,7 +260,15 @@ internal sealed class PythonResolver(IProcessRunner runner, IFileSystem fileSyst
     private void Keep(string place, PythonBindRecord record)
     {
         var last = KeptAt(place);
-        var writing = store.WriteGraphResolvedJournaled<PythonBindRecord, PythonBindChange>(RecordOf(place), JournalOf(place), What, record.Size, last is null ? null : journal => record.Since(last, journal), journal => record with { Journal = journal });
+        var (writing, why) = store.WriteGraphResolvedJournaledOrForget<PythonBindRecord, PythonBindChange>(RecordOf(place), JournalOf(place), What, record.Size, last is null ? null : journal => record.Since(last, journal), journal => record with { Journal = journal });
+
+        if (writing is null)
+        {
+            _kept.TryRemove(place, out _);
+            CodeGraphBind.Unkept("Python", why);
+            return;
+        }
+
         _kept[place] = (record, new(writing, null));
     }
 

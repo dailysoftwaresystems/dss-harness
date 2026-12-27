@@ -219,6 +219,59 @@ public sealed class CheckoutAffectedTests
     }
 
     /// <summary>
+    /// A submodule that moves or goes inside a project runs every test of that project, which compiles its code as it does what is below a link; one that stands in no project
+    /// runs those of each project that references one in it or takes in files of it, and is said alone where none does. Red where what moved is only said, or is looked at only by where it stands.
+    /// </summary>
+    [Theory]
+    [InlineData("App/Vendor", true, true)]
+    [InlineData("App/Vendor", false, true)]
+    [InlineData("vendor", true, false)]
+    [InlineData("vendor", true, true, "a reference")]
+    [InlineData("vendor", true, true, "an item")]
+    public async Task ASubmoduleThatMoves_RunsTheTestsOfTheProjectItStandsIn(string at, bool moved, bool runs, string? by = null)
+    {
+        using var away = new TempDirectory();
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        var initialised = await tree.Harness.InitService.InitializeAsync(tree.Tree, Token);
+        Assert.True(initialised.Succeeded, initialised.Message);
+        tree.Project("App/App.csproj", new MsbuildProject { BuildWrites = false, Packages = ["xunit.v3"], References = by == "a reference" ? ["../vendor/Lib/Lib.csproj"] : [], Included = by == "an item" ? ["../vendor/**/*.cs"] : [] });
+        tree.Project("Other/Other.csproj", new MsbuildProject { BuildWrites = false, Packages = ["xunit.v3"] });
+        tree.Write("Other/OtherTests.cs", "public class OtherTests { [Xunit.Fact] public void Others() { } }\n");
+
+        tree.Write("App/AppTests.cs", "public class AppTests { [Xunit.Fact] public void Tells() { } }\n");
+        var inside = Path.Combine([tree.Tree, .. at.Split('/')]);
+        Directory.CreateDirectory(inside);
+        await tree.Harness.InitializeGitRepositoryAsync(inside, Token);
+
+        if (by is not null)
+        {
+            tree.Project($"{at}/Lib/Lib.csproj", new MsbuildProject { BuildWrites = false });
+            tree.Write($"{at}/Lib/Rate.cs", "public static class Rate { public static int Of() => 1; }\n");
+            await tree.RunGitAsync("-C", inside, "add", ".");
+        }
+
+        await tree.RunGitAsync("-C", inside, "commit", "--quiet", "--allow-empty", "-m", "one");
+        await tree.CommitAsync();
+        Assert.StartsWith("160000 ", await tree.RunGitAsync("ls-tree", "HEAD", at), StringComparison.Ordinal);
+
+        if (moved)
+        {
+            await tree.RunGitAsync("-C", inside, "commit", "--quiet", "--allow-empty", "-m", "two");
+        }
+        else
+        {
+            await tree.RunGitAsync("rm", "--quiet", "--cached", at);
+            Directory.Move(inside, away.Combine("gone"));
+        }
+
+        var asked = await AskAsync(tree, tree.Tree, "HEAD");
+
+        Assert.Equal(runs ? ["AppTests.Tells"] : [], asked.Ask.Answer.Tests.Select(reach => reach.Test.Qualified).Distinct());
+        Assert.Contains(asked.Ask.Answer.Doubts, doubt => doubt.Path == at && doubt.Why.Contains("it is a repository of its own, whose files are none of this one's", StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// A repository of its own inside the checkout is no file of the checkout's: it is said, never read as one, and the changes
     /// beside it choose as they would without it.
     /// </summary>

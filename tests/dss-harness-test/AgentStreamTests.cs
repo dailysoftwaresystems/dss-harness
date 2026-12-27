@@ -274,7 +274,7 @@ public sealed class AgentStreamTests
             typeof(AgentEvent).Assembly.GetTypes().Where(type => type.IsSubclassOf(typeof(AgentEvent)) && !type.IsAbstract).OrderBy(type => type.Name, StringComparer.Ordinal));
         Assert.Equal(
             ["sessionStarted", "messageSent", "messageTaken", "messagesDropped", "turnStarted", "turnFinished", "textDelta", "thinkingDelta", "assistantMessage",
-                "toolCallStarted", "toolCallInputDelta", "toolCallProgressed", "toolCallFinished", "permissionDenied", "webRequested", "usageReported",
+                "toolCallStarted", "toolCallInputDelta", "toolCallProgressed", "toolCallFinished", "permissionDenied", "webRequested", "usageReported", "contextFill",
                 "waitingToRetry", "turnRestarted", "fallbackStarted", "fallbackPassedOver", "launchLeft", "outputRepair", "outputCorrection", "compacted",
                 "handoffAsked", "handoffAnswered", "personAsked", "personAnswered", "notice", "runStarted", "runFinished"],
             kinds.Select(kind => (string)kind.TypeDiscriminator!));
@@ -308,7 +308,7 @@ public sealed class AgentStreamTests
         var lines = File.ReadAllLines(StreamFile(temp));
 
         Assert.Equal(stored.Count, lines.Length);
-        Assert.Equal(31 * 3, stored.Count + shown.Count);
+        Assert.Equal(32 * 3, stored.Count + shown.Count);
 
         foreach (var (@event, fill, line) in stored.Zip(lines, (one, line) => (one.Event, one.Fill, line)).Concat(shown))
         {

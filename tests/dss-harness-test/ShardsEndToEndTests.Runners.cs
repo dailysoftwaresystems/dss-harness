@@ -3,6 +3,7 @@ using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
 
@@ -23,7 +24,7 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed partial class ShardsEndToEndTests
 {
-    /// <summary>The program a project of C++ is built into its leg's build directory (<see cref="ShardProjects.GoogleTest"/>, <see cref="ShardProjects.Catch2"/>).</summary>
+    /// <summary>The program a project of C++ is built into its leg's build directory (<see cref="ShardProjects.GoogleTest"/>, <see cref="ShardProjects.Catch2"/>, <see cref="ShardProjects.Doctest"/>, <see cref="ShardProjects.Boost"/>).</summary>
     private const string Program = "units";
 
     /// <summary>
@@ -60,6 +61,31 @@ public sealed partial class ShardsEndToEndTests
                 SuccessPattern = "passed",
             });
 
+    /// <summary>
+    /// A doctest program runs, in four shards, every test of its whole run, two whose names differ in their case alone in one, and none it skips; its failing test fails the leg as it fails the whole run, and only the
+    /// shard dealt it. It has one output, so its whole run is held by how many tests it says it ran.
+    /// </summary>
+    [Fact]
+    public Task ADoctestProgramsShards_AreItsRunThatWasNotSplit()
+        => AreTheWholeRunAsync(
+            ShardProjects.Doctest,
+            DoctestShards.ReportName,
+            (_, temp, _) => BuiltAsync(temp),
+            (_, _) => Counting(new TestInvocation { Runner = OfTheBuild(Program), WorkingDirectory = "{buildDir}", Args = ["--no-path-filenames=true"] }, @"test cases:\s+(?<total>\d+)"),
+            exit: HarnessExit.CommandFailed,
+            counted: ShardProjects.Doctest.Reports.Count);
+
+    /// <summary>A Boost.Test program does so too: a case by its path, each sample of a data test and each type of a template apart, and none that is disabled.</summary>
+    [Fact]
+    public Task ABoostTestProgramsShards_AreItsRunThatWasNotSplit()
+        => AreTheWholeRunAsync(
+            ShardProjects.Boost,
+            BoostTestShards.ReportName,
+            (_, temp, _) => BuiltAsync(temp),
+            (_, _) => Counting(new TestInvocation { Runner = OfTheBuild(Program), WorkingDirectory = "{buildDir}", Args = ["--catch_system_errors=yes"] }, @"^Running (?<total>\d+) test cases"),
+            exit: HarnessExit.CommandFailed,
+            counted: ShardProjects.Boost.Reports.Count);
+
     /// <summary>jest runs, in four shards, every file of its whole run, whatever it is named, keeping its own cache in the test's (<see cref="ToolCaches.Jest"/>).</summary>
     [Fact]
     public Task JestsShards_AreItsRunThatWasNotSplit()
@@ -93,6 +119,53 @@ public sealed partial class ShardsEndToEndTests
             whole: "whole.json",
             again: ShardProjects.NeededByOthers,
             keeps: caches => caches.Playwright);
+
+    /// <summary>
+    /// Mocha runs, in four shards, every test of its whole run, those of one full title in one of them; its failing test fails the leg as it fails the whole run, and only the shard dealt it. Its whole run writes no
+    /// report beside what it prints, so it is held by how many tests it says passed.
+    /// </summary>
+    [Fact]
+    public Task MochasShards_AreItsRunThatWasNotSplit()
+        => AreTheWholeRunAsync(
+            ShardProjects.Mocha,
+            MochaShards.ReportName,
+            InstalledAsync,
+            (harness, _) => Counting(Node(harness, "mocha/bin/mocha.js", "--recursive"), @"(?<total>\d+) passing"),
+            exit: HarnessExit.CommandFailed,
+            counted: 5);
+
+    /// <summary>Jasmine does so too, in whatever order it runs its specs, each of its shards' reports written by a reporter of the harness's; its whole run writes none, and is held by how many specs it says it has.</summary>
+    [Fact]
+    public Task JasminesShards_AreItsRunThatWasNotSplit()
+        => AreTheWholeRunAsync(
+            ShardProjects.Jasmine,
+            JasmineShards.ReportName,
+            InstalledAsync,
+            (harness, _) => Counting(Node(harness, "jasmine/bin/jasmine.js"), @"^(?<total>\d+) specs,"),
+            exit: HarnessExit.CommandFailed,
+            counted: ShardProjects.Jasmine.Reports.Count);
+
+    /// <summary>
+    /// Node's own runner runs, in four shards, every file of its whole run, one its glob would read as more than its name among them, and none it does not find by its name; its whole run writes no report a file could
+    /// hold, and is held by how many tests it says it ran. A machine whose Node is none that is split with lacks one, in the product's own words.
+    /// </summary>
+    [Fact]
+    public Task NodesOwnRunnersShards_AreItsRunThatWasNotSplit()
+        => AreTheWholeRunAsync(
+            ShardProjects.Node,
+            NodeTestShards.ReportName,
+            async (harness, temp, _) =>
+            {
+                var version = Version.Parse((await RanAsync(harness, temp, NoCache, Found(harness, "node"), "--version")).Trim().TrimStart('v'));
+
+                if (NodeTestShards.Unsplit(version) is { } unsplit)
+                {
+                    BuildTools.LacksRunner($"This machine lacks what the tests need: {unsplit}");
+                }
+            },
+            (harness, _) => new TestInvocation { Runner = Named(harness, "node"), Args = ["--test"], SuccessPattern = "^(#|ℹ) pass ", CountPattern = @"^(#|ℹ) tests (?<total>\d+)" },
+            exit: HarnessExit.CommandFailed,
+            counted: ShardProjects.Node.Reports.Count);
 
     /// <summary>
     /// <c>dart test</c> runs, in four shards, every file of its whole run but one that is another platform's, which neither
@@ -137,6 +210,53 @@ public sealed partial class ShardsEndToEndTests
             (harness, temp, _) => RanAsync(harness, temp, NoCache, Found(harness, "php"), PhpUnit(harness), "--atleast-version", "11.5"),
             (harness, _) => new TestInvocation { Runner = Named(harness, "php"), Args = [PhpUnit(harness), "--log-junit", "{resultsDir}/junit.xml"], SuccessPattern = "OK" });
 
+    /// <summary>pytest runs, in four shards, every test of its whole run, by node ids of every form an argument can give; its failing test fails the leg as it fails the whole run, and only the shard dealt it.</summary>
+    [Fact]
+    public async Task PytestsShards_AreItsRunThatWasNotSplit()
+    {
+        var python = await PythonTools.WithAsync("pytest", "a real run of its tests");
+
+        await AreTheWholeRunAsync(
+            ShardProjects.Pytest,
+            PytestShards.ReportName,
+            (_, _, _) => Task.CompletedTask,
+            (_, _) => new TestInvocation { Runner = python, Args = ["-m", "pytest"], SuccessPattern = @"\d+ (passed|skipped|xfailed)" },
+            whole: "whole.xml",
+            exit: HarnessExit.CommandFailed);
+    }
+
+    /// <summary>
+    /// unittest runs, in four shards, every test its discovery finds - one a base class of another module declares, one whose class's fixture skips it - and as many as its whole run,
+    /// which writes no report of them, says it ran beside those its fixture skipped; its failing test fails the leg as it fails the whole run, and only the shard dealt it.
+    /// </summary>
+    [Fact]
+    public async Task UnittestsShards_AreItsRunThatWasNotSplit()
+    {
+        var python = await PythonTools.WithAsync("unittest", "a real run of its tests", "--help");
+
+        await AreTheWholeRunAsync(
+            ShardProjects.Unittest,
+            UnittestShards.ReportName,
+            (_, _, _) => Task.CompletedTask,
+            (_, _) => new TestInvocation { Runner = python, Args = ["-m", "unittest"], SuccessPattern = "^OK", CountPattern = @"^Ran (?<total>\d+) tests?" },
+            exit: HarnessExit.CommandFailed,
+            counted: ShardProjects.Unittest.Reports.Count - 1);
+    }
+
+    /// <summary>
+    /// Pest runs, in four shards, every file of its whole run, those of closures and a class of PHPUnit's; its failing test fails the leg as it fails the whole run, and only the shard dealt it. Its whole run's report is
+    /// asked for by its configuration, over which each shard's own is read.
+    /// </summary>
+    [Fact]
+    public Task PestsShards_AreItsRunThatWasNotSplit()
+        => AreTheWholeRunAsync(
+            ShardProjects.Pest,
+            PestShards.ReportName,
+            ComposedAsync,
+            (harness, _) => new TestInvocation { Runner = Named(harness, "php"), Args = ["vendor/bin/pest"], SuccessPattern = "Tests:" },
+            whole: "whole.xml",
+            exit: HarnessExit.CommandFailed);
+
     /// <summary>
     /// Runs <paramref name="project"/> whole, in four shards, and in two run alone, one after the other: each runs every
     /// test the project's whole run reports, by name and as often.
@@ -151,6 +271,7 @@ public sealed partial class ShardsEndToEndTests
     /// What the whole run ends with, and so the leg in shards: <see cref="HarnessExit.CommandFailed"/> where the project has a
     /// test that fails. Of two shards run alone, the one dealt that test ends so, and the other passes.
     /// </param>
+    /// <param name="counted">How many tests the whole run says it ran, where it writes no report that names them: what holds it then; none where it writes one.</param>
     /// <param name="keeps">The directory of the test's own caches the runner keeps its own cache in, which its runs fill; none where left out.</param>
     private static async Task AreTheWholeRunAsync(
         ShardProject project,
@@ -160,6 +281,7 @@ public sealed partial class ShardsEndToEndTests
         string? whole = null,
         string? again = null,
         int exit = HarnessExit.Success,
+        int? counted = null,
         Func<ToolCaches, string>? keeps = null)
     {
         using var temp = new TempDirectory();
@@ -192,9 +314,11 @@ public sealed partial class ShardsEndToEndTests
         var split = await TestedAsync(temp, exit, report, "--shards", "4");
         var (firstExit, first) = await EndedAsync(temp, [HarnessExit.Success, exit], report, ["--shards", "2", "--shard", "1"]);
         var (secondExit, second) = await EndedAsync(temp, [HarnessExit.Success, exit], report, ["--shards", "2", "--shard", "2"]);
-        var dealt = split.Leg.GetProperty("shards");
 
-        Assert.Equal(project.Reports, reported);
+        // A leg refused its shards ends as one whose test failed does: what it says is why.
+        Assert.True(split.Leg.TryGetProperty("shards", out var dealt), split.Said + split.Leg.GetRawText());
+        Assert.Equal(counted is null ? project.Reports : [], reported);
+        Assert.Equal(counted, ran.Count);
         Assert.Equal(Once(project.Reports), Once(split.Reported));
         Assert.Equal((4, project.Units.Count), (dealt.GetProperty("ran").GetArrayLength(), dealt.GetProperty("units").GetInt32()));
 
@@ -368,29 +492,32 @@ public sealed partial class ShardsEndToEndTests
     /// <summary>
     /// A project's lock (<see cref="ShardProject.Lock"/>) names packages of the public registries alone, every entry of it
     /// read (<see cref="ToolCaches.NotOfAPublicRegistry"/>): npm's each from npm's registry, with its hash; pub's each of
-    /// pub.dev's or an SDK's - none of another registry, which the settings of the machine it was made on could have named,
+    /// pub.dev's or an SDK's; Composer's each GitHub's archive of one commit - none of another registry, which the settings of the machine it was made on could have named,
     /// and none of a git, a path, a file or a link, which would name a place of that machine.
     /// </summary>
     [Theory]
     [InlineData("jest")]
     [InlineData("vitest")]
     [InlineData("playwright")]
+    [InlineData("mocha")]
+    [InlineData("jasmine")]
     [InlineData("dart")]
     [InlineData("flutter")]
+    [InlineData("pest")]
     public void AProjectsLock_NamesThePublicRegistrysPackagesAlone(string captures)
     {
-        var (_, name) = new[] { ShardProjects.Jest, ShardProjects.Vitest, ShardProjects.Playwright, ShardProjects.Dart, ShardProjects.Flutter }
+        var (_, name) = new[] { ShardProjects.Jest, ShardProjects.Vitest, ShardProjects.Playwright, ShardProjects.Mocha, ShardProjects.Jasmine, ShardProjects.Dart, ShardProjects.Flutter, ShardProjects.Pest }
             .Select(project => project.Lock!.Value)
             .Single(locked => locked.Folder == captures);
         var lockFile = ShardFixtures.PathOf(captures, name);
 
         Assert.Empty(ToolCaches.NotOfAPublicRegistry(lockFile));
-        Assert.NotEmpty(name == "package-lock.json" ? ToolCaches.NpmLocked(lockFile) : ToolCaches.PubLocked(lockFile));
+        Assert.NotEmpty(name switch { "package-lock.json" => ToolCaches.NpmLocked(lockFile), "composer.lock" => ToolCaches.ComposerLocked(lockFile), _ => ToolCaches.PubLocked(lockFile) });
     }
 
     /// <summary>
     /// The npm of a project of Node.js reads peer dependencies as its lock was made - vitest's as npm 6 did, by its own
-    /// <c>.npmrc</c> (<see cref="ShardProjects.Vitest"/>), and jest's and Playwright's as npm reads them by default - so
+    /// <c>.npmrc</c> (<see cref="ShardProjects.Vitest"/>), and jest's, Playwright's, Mocha's and Jasmine's as npm reads them by default - so
     /// every npm command on it reads its tree alike: read where its install runs, of the project alone, no configuration
     /// of the machine's user's or of npm's install read beside it.
     /// </summary>
@@ -400,6 +527,8 @@ public sealed partial class ShardsEndToEndTests
     [InlineData("jest", false)]
     [InlineData("vitest", true)]
     [InlineData("playwright", false)]
+    [InlineData("mocha", false)]
+    [InlineData("jasmine", false)]
     public async Task AProjectsNpm_ReadsPeerDependenciesAsItsLockWasMade(string captures, bool asNpm6)
     {
         using var temp = new TempDirectory();
@@ -408,7 +537,7 @@ public sealed partial class ShardsEndToEndTests
         var user = temp.WriteFile("user.npmrc", string.Empty);
         var global = temp.WriteFile("global.npmrc", string.Empty);
 
-        new[] { ShardProjects.Jest, ShardProjects.Vitest, ShardProjects.Playwright }.Single(project => project.Lock!.Value.Folder == captures).WriteTo(temp);
+        new[] { ShardProjects.Jest, ShardProjects.Vitest, ShardProjects.Playwright, ShardProjects.Mocha, ShardProjects.Jasmine }.Single(project => project.Lock!.Value.Folder == captures).WriteTo(temp);
 
         Assert.Equal(
             asNpm6 ? "true" : "false",
@@ -429,7 +558,7 @@ public sealed partial class ShardsEndToEndTests
     /// <summary>
     /// A lock is held to the public registries by every entry it holds: a git, a <c>file:</c>, a path and a linked
     /// dependency, one of another registry and one with no hash are each named, and the project's own entry and a public
-    /// registry's are not - of npm's lock and of pub's.
+    /// registry's are not - of npm's lock, of pub's and of Composer's.
     /// </summary>
     [Fact]
     public void ALocksGitPathFileOrLinkedPackage_IsNamedAsNoPublicRegistrys()
@@ -494,8 +623,22 @@ public sealed partial class ShardsEndToEndTests
               dart: ">=3.0.0 <4.0.0"
             """);
 
+        var composer = temp.WriteFile(
+            "composer.lock",
+            """
+            { "packages": [
+              { "name": "app/a", "dist": { "type": "zip", "url": "https://api.github.com/repos/app/a/zipball/0123456789abcdef0123456789abcdef01234567", "reference": "0123456789abcdef0123456789abcdef01234567" } },
+              { "name": "app/moved", "dist": { "type": "zip", "url": "https://api.github.com/repos/app/a/zipball/main", "reference": "0123456789abcdef0123456789abcdef01234567" } },
+              { "name": "app/other", "dist": { "type": "zip", "url": "https://php.example.com/a/zipball/0123456789abcdef0123456789abcdef01234567", "reference": "0123456789abcdef0123456789abcdef01234567" } }
+            ], "packages-dev": [
+              { "name": "app/path", "dist": { "type": "path", "url": "../path", "reference": "0123456789abcdef0123456789abcdef01234567" } },
+              { "name": "app/source", "source": { "type": "git", "url": "https://example.com/a.git", "reference": "0123456789abcdef0123456789abcdef01234567" } }
+            ] }
+            """);
+
         Assert.Equal(["node_modules/g", "node_modules/f", "node_modules/l", "node_modules/o", "node_modules/u", "node_modules/p"], ToolCaches.NotOfAPublicRegistry(npm));
         Assert.Equal(["p", "g", "h"], ToolCaches.NotOfAPublicRegistry(pub));
+        Assert.Equal(["app/moved", "app/other", "app/path", "app/source"], ToolCaches.NotOfAPublicRegistry(composer));
     }
 
     /// <summary>The first of <paramref name="names"/> this machine has, whole; the test ends where it has none (<see cref="BuildTools.LacksRunner(string)"/>).</summary>
@@ -532,6 +675,10 @@ public sealed partial class ShardsEndToEndTests
     private static TestInvocation Node(HarnessFactory harness, EnvironmentVariables? env, string module, params string[] arguments)
         => new() { Runner = Named(harness, "node"), Args = [$"node_modules/{module}", .. arguments], Env = env, SuccessPattern = "passed" };
 
+    /// <summary><paramref name="invocation"/>, which says how many tests ran by <paramref name="pattern"/>, the same line that shows it ran.</summary>
+    private static TestInvocation Counting(TestInvocation invocation, string pattern)
+        => new() { Runner = invocation.Runner, Args = invocation.Args, WorkingDirectory = invocation.WorkingDirectory, SuccessPattern = pattern, CountPattern = pattern };
+
     /// <summary>No cache of the test's own: what a program is started with where it writes into none.</summary>
     private static readonly IReadOnlyDictionary<string, string?> NoCache = new Dictionary<string, string?>();
 
@@ -551,6 +698,37 @@ public sealed partial class ShardsEndToEndTests
             Path.GetFullPath((await RanAsync(harness, temp, own, npm, "config", "get", "cache", "--no-update-notifier", "--logs-max=0")).Trim()));
 
         await RanAsync(harness, temp, own, npm, [.. NpmInstall]);
+    }
+
+    /// <summary>
+    /// Installs the packages of a project of PHP's from its lock alone, by Composer, from the cache of the machine's user, which it only reads (<c>COMPOSER_CACHE_READ_ONLY</c>), and with no network
+    /// (<c>COMPOSER_DISABLE_NETWORK</c>) on any machine: the one that is meant to hold every runner fills that cache as it installs them, for each package is asked of an address that answers few who say not who they
+    /// are. No script and no plugin of a package runs, the root's version is given so that no git is asked for it, and what Composer keeps for its user is the test's own.
+    /// </summary>
+    private static async Task ComposedAsync(HarnessFactory harness, TempDirectory temp, ToolCaches caches)
+    {
+        var php = Found(harness, "php");
+        var composer = Found(harness, "composer.phar", "composer");
+        var user = (await RanAsync(harness, temp, NoCache, php, composer, "config", "--global", "cache-dir", "--no-plugins", "--no-interaction")).Trim();
+
+        await RanAsync(
+            harness,
+            temp,
+            new Dictionary<string, string?>
+            {
+                ["COMPOSER_HOME"] = caches.ComposerHome,
+                ["COMPOSER_CACHE_DIR"] = user,
+                ["COMPOSER_CACHE_READ_ONLY"] = "1",
+                ["COMPOSER_DISABLE_NETWORK"] = "1",
+                ["COMPOSER_ROOT_VERSION"] = "1.0.0",
+            },
+            php,
+            composer,
+            "install",
+            "--no-scripts",
+            "--no-plugins",
+            "--no-interaction",
+            "--no-progress");
     }
 
     /// <summary>

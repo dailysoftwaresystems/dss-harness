@@ -930,7 +930,7 @@ public sealed class CSharpCompiling
                     continue;
                 }
 
-                var (plan, why) = Writing(other, path);
+                var (plan, why) = Writing(other, path, said is { Project: not null, Otherwise: false }, said?.Framework);
                 references.Add(plan is not null ? new CSharpReferenceTo(reference, path, plan, []) : new CSharpReferenceTo(reference, path, null, [CSharpUnreferenced.Of(other, why!, _compilations)]));
             }
             else if (writing.Count > 1)
@@ -1117,24 +1117,25 @@ public sealed class CSharpCompiling
     {
         var outputs = _outputs[plan];
         IReadOnlyList<string> untold = [.. (plan.Build?.Untold ?? []).Select(_compilations.Said)];
+        IReadOnlyList<string> unmade = [.. (plan.Build?.Unmade ?? []).Select(_compilations.Said)];
         var unkept = plan.Build?.ItemTypes?.Unkept is { } never ? never with { Why = _compilations.Said(never.Why) } : null;
         var refused = plan.Build?.ItemTypes?.Refused is { } refusing ? _compilations.Said(refusing) : null;
 
         if (plan is not { Compiles: true, CommandLine: { } parsed })
         {
-            return new CSharpCompiled(plan.Project, plan.TargetFramework, null, [], [], plan.Why) { Outputs = outputs, ProjectUnread = plan.ProjectUnread, Untold = untold, Unkept = unkept, Refused = refused };
+            return new CSharpCompiled(plan.Project, plan.TargetFramework, null, [], [], plan.Why) { Outputs = outputs, ProjectUnread = plan.ProjectUnread, Untold = untold, Unmade = unmade, Unkept = unkept, Refused = refused };
         }
 
         if (plan.Elsewhere is not null)
         {
-            return new CSharpCompiled(plan.Project, plan.TargetFramework, null, plan.Sources, plan.Generated, plan.Why) { Outputs = outputs, Elsewhere = plan.Elsewhere, Untold = untold, Unkept = unkept, Refused = refused };
+            return new CSharpCompiled(plan.Project, plan.TargetFramework, null, plan.Sources, plan.Generated, plan.Why) { Outputs = outputs, Elsewhere = plan.Elsewhere, Untold = untold, Unmade = unmade, Unkept = unkept, Refused = refused };
         }
 
         var (trees, made, unread) = _compilations.TreesOf(plan, parsed, (path, options) => _early.GetValueOrDefault((path, options)));
 
         if (trees is null)
         {
-            return new CSharpCompiled(plan.Project, plan.TargetFramework, null, [], [], unread is null ? null : _compilations.Said(unread)) { Outputs = outputs, Untold = untold, Unkept = unkept, Refused = refused };
+            return new CSharpCompiled(plan.Project, plan.TargetFramework, null, [], [], unread is null ? null : _compilations.Said(unread)) { Outputs = outputs, Untold = untold, Unmade = unmade, Unkept = unkept, Refused = refused };
         }
 
         var references = new List<MetadataReference>();
@@ -1197,6 +1198,7 @@ public sealed class CSharpCompiling
             Across = across,
             Razor = CSharpRazorTrees.Of(plan.Razor, _compilations.Paths, _compilations.Read),
             Untold = untold,
+            Unmade = unmade,
             Unkept = unkept,
             Refused = refused,
         };
@@ -1206,14 +1208,18 @@ public sealed class CSharpCompiling
     /// The build of <paramref name="project"/> whose output <paramref name="path"/> is or copies, or why none stands for it: by the
     /// plans added here where it is added here; else, of a share, as the bind's one plan says it, which holds every project's.
     /// </summary>
-    private (CSharpPlanned? Build, string? Why) Writing(string project, string path)
+    /// <param name="project">The project's full path.</param>
+    /// <param name="path">The file's full path.</param>
+    /// <param name="marked">Whether the build tool marked the reference with the project (<see cref="CSharpReference.Project"/>), built as it is by itself (<see cref="CSharpReference.Otherwise"/>).</param>
+    /// <param name="framework">The framework of the project's build it says the reference is to (<see cref="CSharpReference.Framework"/>); null where it says none.</param>
+    private (CSharpPlanned? Build, string? Why) Writing(string project, string path, bool marked, string? framework)
     {
         if (_plans.TryGetValue(project, out var plans))
         {
-            return Writing(plans, path, _writers.Written(path, project) is { Count: > 0 } origins ? origins : [path]);
+            return Writing(plans, path, _writers.Written(path, project) is { Count: > 0 } origins ? origins : [path], marked, framework);
         }
 
-        var told = _bind?.WritingOf(project, path) ?? throw new InvalidOperationException($"'{project}' comes before a project that references it, and is not planned yet.");
+        var told = _bind?.WritingOf(project, path, marked, framework) ?? throw new InvalidOperationException($"'{project}' comes before a project that references it, and is not planned yet.");
 
         if (told.Folder is not { } folder)
         {
@@ -1233,9 +1239,11 @@ public sealed class CSharpCompiling
     /// <summary>The build of <paramref name="project"/>, one added here, whose output <paramref name="path"/> is or copies, or why none stands for it, as another compiler's share is told it (<see cref="ICompilerBinds.WritingOf"/>).</summary>
     /// <param name="project">The project's full path.</param>
     /// <param name="path">The file's full path.</param>
-    internal CompilerWriting WritingOf(string project, string path)
+    /// <param name="marked">Whether the build tool marked the reference with the project.</param>
+    /// <param name="framework">The framework it says the reference is to; null where it says none.</param>
+    internal CompilerWriting WritingOf(string project, string path, bool marked, string? framework)
     {
-        var (plan, why) = Writing(project, path);
+        var (plan, why) = Writing(project, path, marked, framework);
         return plan is null ? CompilerWriting.None(why!) : CompilerWriting.Of(plan.Elsewhere ?? _compilations.Folder!, plan.TargetFramework, plan.At);
     }
 
@@ -1245,11 +1253,17 @@ public sealed class CSharpCompiling
     /// (<see cref="CSharpWriters.Writes(CSharpBuild?, CSharpCommandLineArguments?, StringComparer)"/>), never one of another
     /// framework, where its plan compiles - else why none stands for it: the project is not read, none of its builds writes
     /// the file - with why of each the build tool gives no command line of, which says nothing of what it writes - several
-    /// do, or the one that does is not compiled.
+    /// do, or the one that does is not compiled. Where none writes it and the build tool named the project (<paramref name="marked"/>), it is the build of the framework it names, or the project's
+    /// only one: a project whose output's folder is made whole from the folder a build begins in writes another file in each build that references it than in its own.
     /// </summary>
-    private (CSharpPlanned? Build, string? Why) Writing(IReadOnlyList<CSharpPlanned> plans, string path, IReadOnlyList<string> origins)
+    private (CSharpPlanned? Build, string? Why) Writing(IReadOnlyList<CSharpPlanned> plans, string path, IReadOnlyList<string> origins, bool marked, string? framework)
     {
         var writing = plans.Where(plan => _outputs[plan].Any(output => origins.Contains(output, _compilations.Paths))).ToList();
+
+        if (writing.Count == 0 && marked)
+        {
+            writing = plans is [{ ProjectUnread: false }] ? [.. plans] : [.. plans.Where(plan => string.Equals(plan.TargetFramework, framework, StringComparison.OrdinalIgnoreCase))];
+        }
 
         return writing switch
         {
@@ -1488,6 +1502,9 @@ public sealed record CSharpCompiled(string Project, string TargetFramework, CSha
     /// (<see cref="CSharpBuild.Untold"/>): each file of its project bound in part (<see cref="CSharpBinder"/>). None where none is.
     /// </summary>
     public IReadOnlyList<string> Untold { get; init; } = [];
+
+    /// <summary>What its build compiles that no sync makes, each with why (<see cref="CSharpBuild.Unmade"/>): each file of its project bound in part. None where all is made.</summary>
+    public IReadOnlyList<string> Unmade { get; init; } = [];
 
     /// <summary>
     /// Why what its build's evaluation read to decide what it imports cannot be watched, with its kind - a path, a call no

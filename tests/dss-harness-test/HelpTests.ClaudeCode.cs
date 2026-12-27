@@ -51,7 +51,7 @@ public sealed partial class HelpTests
                 + "mcp__dssharness__replace_in_file, mcp__dssharness__insert_in_file, mcp__dssharness__create_directory, mcp__dssharness__delete_file, "
                 + "mcp__dssharness__delete_directory, mcp__dssharness__move_path; web: mcp__dssharness__web_fetch, "
                 + "mcp__dssharness__web_download, mcp__dssharness__web_search; where the run gives them, by their capability, run: mcp__dssharness__measure, mcp__dssharness__list_tests, "
-                + "mcp__dssharness__build_leg, mcp__dssharness__run_runner, mcp__dssharness__run_program, mcp__dssharness__run_programs; read: mcp__dssharness__list_slices; write: mcp__dssharness__note_slice, mcp__dssharness__file_issue, mcp__dssharness__amend_issue, mcp__dssharness__close_issue; the run's mcp__dssharness__graph and mcp__dssharness__search_issues wherever the run "
+                + "mcp__dssharness__build_leg, mcp__dssharness__run_runner, mcp__dssharness__run_program, mcp__dssharness__run_programs; read: mcp__dssharness__list_slices; write: mcp__dssharness__note_slice, mcp__dssharness__file_issue, mcp__dssharness__amend_issue, mcp__dssharness__close_issue; the run's mcp__dssharness__graph, mcp__dssharness__request_test_tree, mcp__dssharness__search_issues and mcp__dssharness__keep_standing wherever the run "
                 + "gives them, whatever the step's capabilities; and mcp__dssharness__read_result to every step, whatever its capabilities and whether it takes "
                 + "any other tool, which reads the step's own conversation's records alone, each by its id "
                 + "- and never Agent, Task, Skill, AskUserQuestion, EnterPlanMode, ExitPlanMode.",
@@ -115,7 +115,7 @@ public sealed partial class HelpTests
         Assert.Contains("(CLAUDECODE, CLAUDE_PID and CLAUDE_EFFORT, and every name beginning CLAUDE_CODE_, CLAUDE_AGENT_SDK_, CLAUDE_PREVIEW_ or MCP_ but CLAUDE_CODE_GIT_BASH_PATH, which says only where a program is, and a name agentPolicy.keepEnvironment gives back), none of what every child of an agent loses (the tool runtime below)", prose, StringComparison.Ordinal);
         Assert.Contains(
             "and the names the engine sets: DISABLE_COMPACT=1, DISABLE_AUTOUPDATER=1, CLAUDE_CODE_SUBPROCESS_ENV_SCRUB=1, CLAUDE_CODE_RETRY_WATCHDOG=0, "
-                + "MAX_MCP_OUTPUT_TOKENS=98304, FORCE_PROMPT_CACHING_5M=0, DISABLE_PROMPT_CACHING=0, DISABLE_PROMPT_CACHING_HAIKU=0, "
+                + "MAX_MCP_OUTPUT_TOKENS=98304, CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS=0, FORCE_PROMPT_CACHING_5M=0, DISABLE_PROMPT_CACHING=0, DISABLE_PROMPT_CACHING_HAIKU=0, "
                 + "DISABLE_PROMPT_CACHING_SONNET=0, DISABLE_PROMPT_CACHING_OPUS=0, DISABLE_PROMPT_CACHING_FABLE=0, DISABLE_PROMPT_CACHING_MYTHOS=0, "
                 + "and CLAUDE_CODE_PROMPT_CACHE_TTL and CLAUDE_CODE_SUBAGENT_PROMPT_CACHE_TTL at agentClients.claude-code.cacheTtl "
                 + "(5m where nothing is said), so cacheTtl alone says how a launch caches whatever the person's environment or settings hold. "
@@ -210,7 +210,7 @@ public sealed partial class HelpTests
                 + "`mcp__dssharness__replace_in_file`, `mcp__dssharness__insert_in_file`, `mcp__dssharness__create_directory`, `mcp__dssharness__delete_file`, "
                 + "`mcp__dssharness__delete_directory`, `mcp__dssharness__move_path`; `web`: `mcp__dssharness__web_fetch`, "
                 + "`mcp__dssharness__web_download`, `mcp__dssharness__web_search`; where the run gives them, by their capability, `run`: `mcp__dssharness__measure`, `mcp__dssharness__list_tests`, "
-                + "`mcp__dssharness__build_leg`, `mcp__dssharness__run_runner`, `mcp__dssharness__run_program`, `mcp__dssharness__run_programs`; `read`: `mcp__dssharness__list_slices`; `write`: `mcp__dssharness__note_slice`, `mcp__dssharness__file_issue`, `mcp__dssharness__amend_issue`, `mcp__dssharness__close_issue`; the run's `mcp__dssharness__graph` and `mcp__dssharness__search_issues` wherever the run "
+                + "`mcp__dssharness__build_leg`, `mcp__dssharness__run_runner`, `mcp__dssharness__run_program`, `mcp__dssharness__run_programs`; `read`: `mcp__dssharness__list_slices`; `write`: `mcp__dssharness__note_slice`, `mcp__dssharness__file_issue`, `mcp__dssharness__amend_issue`, `mcp__dssharness__close_issue`; the run's `mcp__dssharness__graph`, `mcp__dssharness__request_test_tree`, `mcp__dssharness__search_issues` and `mcp__dssharness__keep_standing` wherever the run "
                 + "gives them, whatever the step's capabilities; and `mcp__dssharness__read_result` to every step, whatever its capabilities and whether it takes "
                 + "any other tool, which reads the step's own conversation's records alone, each by its id), never one that starts agents, loads skills, asks a person or plans.",
             readme,

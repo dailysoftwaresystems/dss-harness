@@ -424,6 +424,7 @@ public sealed class AffectedTestsTests
             new TestListing([first, other, second]));
 
         Assert.Equal(["cart adds changes One,Two src/One.cs,src/Two.cs", "cart sums changes Two src/Two.cs"], leg.Units.Select(Said));
+        Assert.Equal([2, null], leg.Units.Select(unit => unit.Alike));
         Assert.Null(leg.Problem());
     }
 
@@ -685,7 +686,7 @@ public sealed class AffectedTestsTests
         var ask = new AffectedAsk(
             "item-1",
             "cart",
-            [new AffectedNamed("Shop.CartTests", AffectedNamers.Plan), new AffectedNamed("Shop.BoxTests", AffectedNamers.Check)],
+            [new AffectedNamed("Shop.CartTests", AffectedNamers.Plan), new AffectedNamed("Shop.BoxTests", AffectedNamers.Review)],
             AffectedAnswer.None with
             {
                 Tests = [Reached(test, "src/Cart.cpp")],
@@ -721,6 +722,7 @@ public sealed class AffectedTestsTests
             $"a doubt is of the kind 'form', which is none of {string.Join(", ", AffectedDoubtKinds.All)}",
             new AffectedDoubt("form", Cart, "why") { Unbounded = true }.Problem());
         Assert.Equal("leg 'unit' says it runs whole and not why, or why and not that it does", new AffectedLeg("unit", 1, [], [], true).Problem());
+        Assert.Equal("leg 'unit' says its newest visit was given -1 units", new AffectedLeg("unit", 1, [a], [], false) { Newest = -1 }.Problem());
         Assert.Equal("leg 'unit' chooses the unit 'A' twice", new AffectedLeg("unit", 1, [a, a], [], false).Problem());
         Assert.Equal("leg 'unit' chooses a unit it says nothing of", new AffectedLeg("unit", 1, [null!], [], false).Problem());
         Assert.Equal("the unit 'A' says it was chosen and not every list of what chose it", new AffectedLeg("unit", 1, [a with { Changes = null! }], [], false).Problem());
@@ -728,6 +730,8 @@ public sealed class AffectedTestsTests
             "the doubt untold says not where it is",
             new AffectedLeg("unit", 1, [], [new AffectedDoubt(GraphAffectedDoubts.Untold, null!, "why")], false).Problem());
         Assert.Equal("the unit 'A' comes from 'plan', which is none of changes, named, kept, again, asked, filter", (a with { Source = "plan" }).Problem());
+        Assert.Equal("the unit 'A' says 1 units are of its name, and it says so of two or more alone", (a with { Alike = 1 }).Problem());
+        Assert.Null((a with { Alike = 2 }).Problem());
         Assert.Equal("leg 'unit' says of a name named for its item that is empty", new AffectedLeg("unit", 1, [], [], false) { Untold = [new(" ", "why")] }.Problem());
         Assert.Equal(
             "leg 'unit' says of a name named for its item that it is not known whether its runner lists it, and not why",
@@ -735,7 +739,7 @@ public sealed class AffectedTestsTests
         Assert.Equal(
             "leg 'unit' says both that its runner lists nothing for 'A' and that it is not known",
             new AffectedLeg("unit", 1, [], [], false) { Unlisted = ["A"], Untold = [new("A", "why")] }.Problem());
-        Assert.Equal("it names the unit 'A' twice", (Ask() with { Named = [new("A", AffectedNamers.Plan), new("A", AffectedNamers.Check)] }).Problem());
+        Assert.Equal("it names the unit 'A' twice", (Ask() with { Named = [new("A", AffectedNamers.Plan), new("A", AffectedNamers.Review)] }).Problem());
         Assert.Equal("it gives a filter as written that is empty, or spaces alone, or not its list of them", (Ask() with { Filters = [" "] }).Problem());
         Assert.Equal("it gives a filter as written that is empty, or spaces alone, or not its list of them", (Ask() with { Filters = null! }).Problem());
         Assert.Null((Ask() with { Filters = ["Smoke*"] }).Problem());
@@ -803,7 +807,7 @@ public sealed class AffectedTestsTests
             several.Describe());
 
         // Whole before it is listed, by its ask alone: each name is found in what its whole run runs, or in nothing listed.
-        var whole = AffectedAsk.NoGraph("item-1", "cart", [new AffectedNamed("B", AffectedNamers.Plan), new AffectedNamed("Gone", AffectedNamers.Check)], "the run graphs no codebase");
+        var whole = AffectedAsk.NoGraph("item-1", "cart", [new AffectedNamed("B", AffectedNamers.Plan), new AffectedNamed("Gone", AffectedNamers.Review)], "the run graphs no codebase");
         var listed = AffectedTests.Units("unit", whole, strategy, listing);
         var unlisted = AffectedTests.Units("unit", whole, strategy, listing: null);
 

@@ -42,6 +42,10 @@ public sealed class CSharpReachSearchTests
     [Fact]
     public void AFileAConstantOfAnotherReachesThroughOthers_IsAsked_HoweverManyStandBetween() => Searched(LookAtChains);
 
+    /// <summary>Of calls made at random of methods whose constraint asks for a constructor, given values had in every way the maker below knows - by a call, a member, a function, a part, a local, in a function, a query or a loop -, no file is left as it was that takes another method once a type's constructor is another.</summary>
+    [Fact]
+    public void AFileThatInfersATypeWhoseConstructorMoved_IsAsked_HoweverTheValueIsHad() => Searched(LookAtInferred);
+
     private static void Searched(Func<int, (string? Miss, int Moved)> look)
     {
         var seed = Seed ?? Random.Shared.Next(1, 1_000_000_000);
@@ -241,6 +245,202 @@ public sealed class CSharpReachSearchTests
                 $"C{at}.cs", $"{heads[at]} {{ {string.Concat(held[at].Select(name => $"public new const int {name} = {values[(at, name)]}; "))}}} public enum E{at} {{ One = C{at}.{held[at][0]} }}")))
             .Append(KeyValuePair.Create("Over.cs", "public static class Over { public static int Take(byte one) => 1; public static object Take(long one) => null; public static object Take(System.Enum one) => null; public static object Given<T>(System.Func<T, object> one) => null; }"))
             .ToDictionary(StringComparer.Ordinal);
+    }
+
+    /// <summary>As <see cref="Look"/>, of a project of types, one of which is made with another constructor or requires a member, of what gives values of them, and of files that call methods of such a constraint with those.</summary>
+    internal static (string? Miss, int Moved) LookAtInferred(int seed)
+    {
+        const string Takes = """
+            using System; using System.Collections; using System.Collections.Generic; using System.Linq;
+            public class Bag : IEnumerable { public IEnumerator GetEnumerator() => null; }
+            public class Rows<T> { public IEnumerator<T> GetEnumerator() => null; }
+            public class Heap<T> : IEnumerable<int> { public IEnumerator<int> GetEnumerator() => null; IEnumerator IEnumerable.GetEnumerator() => null; }
+            public class Own : IEnumerable<object> { public IEnumerator<object> GetEnumerator() => null; IEnumerator IEnumerable.GetEnumerator() => null; public int Add<T>(T one) where T : new() => 1; public object Add(object one) => null; }
+            public class Box<T> { public T Value; public T Give() => Value; public Box<U> To<U>(Func<T, U> by) => null; }
+            public static class Takes
+            {
+                public static T Same<T>(T one) => one;
+                public static T Run<T>(Func<T> one) => default;
+                public static T Run<T>(Func<T> one, string more) => default;
+                public static void Loop<T>(List<T> all, Action<T> each) { }
+                public static void Loop<T>(List<T> all, Func<T, int> each) { }
+                public static int Take<T>(T one) where T : new() => 1; public static object Take<T>(T one, int more = 0) => null;
+                public static int Each<T>(List<T> one) where T : new() => 1; public static object Each<T>(List<T> one, int more = 0) => null;
+                public static int Some<T>(IEnumerable<T> one) where T : new() => 1; public static object Some<T>(IEnumerable<T> one, int more = 0) => null;
+                public static int Many<T>(params T[] one) where T : new() => 1; public static object Many(params object[] one) => null;
+                public static int Pair<T>((T, T) one) where T : new() => 1; public static object Pair<T>((T, T) one, int more = 0) => null;
+                public static int Both<T, U>(U one, T two) where T : new() => 1; public static object Both<T, U>(U one, T two, int more = 0) => null;
+                public static int By<T>(Func<T> one) where T : new() => 1; public static object By<T>(Func<T> one, int more = 0) => null;
+                public static int From<U, T>(U of, Func<U, T> one) where T : new() => 1; public static object From<U, T>(U of, Func<U, T> one, int more = 0) => null;
+                public static int To<T>(Action<T> one) where T : new() => 1; public static object To<T>(Action<T> one, int more = 0) => null;
+                public static int Boxed<T>(Box<T> one) where T : new() => 1; public static object Boxed<T>(Box<T> one, int more = 0) => null;
+                public static int Keyed<T>(Dictionary<string, T> one) where T : new() => 1; public static object Keyed<T>(Dictionary<string, T> one, int more = 0) => null;
+                public static int Read<T>(in T one) where T : new() => 1; public static object Read<T>(in T one, int more = 0) => null;
+                public static int Lists<T>(List<T> one) where T : new() => 1; public static object Lists(List<object> one) => null;
+                public static int Group<T>(Func<int, T> one) where T : new() => 1; public static object Group<T>(Func<T> one, int more = 0) => null;
+                public static void Gone<T>(T one) where T : new() { } public static void Gone(object one) { }
+                public static int Heaped<T>(T of, Heap<T> one) => 1; public static object Heaped<T>(T of, Bag one, int more = 0) => null;
+                public static int Obj<T>(Func<T> one) where T : new() => 1; public static object Obj(Func<object> one) => null;
+                public static int Add<T>(this Heap<T> heap, int one) where T : new() => 1;
+                extension<T>(T one) where T : new() { public int Fresh => 1; }
+                extension(object one) { public string Fresh => ""; }
+                extension<T>(T one) where T : new() { public static int Still() => 1; }
+                extension(object one) { public static string Still() => ""; }
+                extension<T>(List<T> one) where T : new() { public static int Kin() => 1; }
+                extension(object one) { public static string Kin() => ""; }
+                public static int Put<T>(this T one) where T : new() => 1; public static object Put(this object one) => null;
+                public static int PutAll<T>(this IEnumerable<T> one) where T : new() => 1; public static object PutAll(this IEnumerable one) => null;
+                public static int Add<T>(this Bag bag, T one) where T : new() => 1; public static object Add(this Bag bag, object one) => null;
+                public static int Add<T>(this Bag bag, T one, int more) where T : new() => 1; public static object Add(this Bag bag, object one, int more) => null;
+            }
+            """;
+
+        var random = new Random(seed);
+        var count = 3 + random.Next(3);
+        var on = Enumerable.Range(0, count).Select(at => at > 0 && random.Next(3) == 0 ? random.Next(at) : -1).ToArray();
+        var made = Enumerable.Range(0, count).Select(_ => random.Next(4)).ToArray();
+        var kinds = Enumerable.Range(0, count).Select(at => $"T{at}").Append("int").Append("string").ToArray();
+        var local = 0;
+
+        var gives = "using System; using System.Collections.Generic; using System.Threading.Tasks; public static class Gives { " + string.Concat(kinds.Select((kind, at) =>
+            $"public static {kind} Of{at}() => default; public static {kind} At{at} {{ get; set; }} public static {kind} Any(H{at} one) => default; public static List<{kind}> All{at}() => null; public static {kind}[] Row{at}; public static Box<{kind}> Box{at}() => null; "
+            + $"public static ({kind} One, int Two) Pair{at}() => default; public static Func<{kind}> By{at}; public static Action<{kind}> To{at}; public static Dictionary<string, {kind}> Map{at}; public static Task<{kind}> Later{at}() => null; public static bool Try{at}(out {kind} one) {{ one = default; return true; }} public static H{at} Has{at}() => null; public static Rows<{kind}> Rows{at}() => null; public static {kind} Get{at}() => default; public static {kind} Get{at}(int one) => default; public static int Acts{at}(Action<{kind}> one) => 1; ")) + "} "
+            + string.Concat(kinds.Select((kind, at) => $"public class K{at} : List<{kind}> {{ }} public class H{at} {{ public {kind} Kept; public {kind} Kin {{ get; }} public List<{kind}> Nodes; public {kind} this[int at] => default; public void Deconstruct(out {kind} one, out int two) {{ one = default; two = 0; }} public delegate {kind} Asks(); }} "));
+        var uses = Enumerable.Range(0, 4).Select(at => (Path: $"Uses{at}.cs", Text: Use(at))).ToList();
+
+        var before = Texts();
+        var moved = random.Next(count);
+        made[moved] = (made[moved] + 1 + random.Next(3)) % 4;
+        var after = Texts();
+        var path = $"T{moved}.cs";
+        var (otherwise, asked) = Judged(before, after, path, out var was, out var now);
+
+        return asked is null || otherwise.Find(file => !asked.Contains(file)) is not { } missed ? (null, otherwise.Count)
+            : ($"'{missed}' is bound otherwise and is not asked, seed {seed.ToString(CultureInfo.InvariantCulture)}\nit was: {string.Join(" | ", was[missed].Said.Except(now[missed].Said, StringComparer.Ordinal))}\nit is: {string.Join(" | ", now[missed].Said.Except(was[missed].Said, StringComparer.Ordinal))}\n"
+                + $"{path} was: {before[path]}\n{string.Join('\n', after.Where(file => file.Key != "Takes.cs").Select(file => $"{file.Key}: {file.Value}"))}", otherwise.Count);
+
+        Dictionary<string, string> Texts() => uses.Append((Path: "Takes.cs", Text: Takes)).Append((Path: "Gives.cs", Text: gives))
+            .Concat(Enumerable.Range(0, count).Select(at => (Path: $"T{at}.cs", Text: $"public class T{at}{(on[at] < 0 ? "" : $" : T{on[at]}")} {{ {made[at] switch { 0 => "", 1 => $"public T{at}(int one = 0) {{ }}", 2 => $"public required int Size{at} {{ get; set; }}", _ => $"public T{at}() {{ }} public T{at}(string one) {{ }}" }} }}")))
+            .ToDictionary(file => file.Path, file => file.Text, StringComparer.Ordinal);
+
+        // A class that has some of its values by a member of its own, by what it is given, or by what it is built on.
+        string Use(int at)
+        {
+            var kept = random.Next(kinds.Length);
+            var (head, ways) = random.Next(5) switch
+            {
+                0 => ($"class Uses{at}(H{kept} its) {{ ", "its.Kept"),
+                1 => ($"class Uses{at} : H{kept} {{ ", "this[1]"),
+                2 => ($"class Uses{at} {{ private readonly H{kept} _its = null; ", "_its.Kin"),
+                3 => ($"class Uses{at} {{ private static H{kept} Its() => null; ", "Its()[0]"),
+                _ => ($"class Uses{at} {{ ", ""),
+            };
+            var body = string.Concat(Enumerable.Range(0, 1 + random.Next(4)).Select(_ => State(random.Next(kinds.Length), 0)));
+
+            return $"using System; using System.Collections.Generic; using System.Linq; {(random.Next(4) == 0 ? "using static Gives; using static Takes; " : "")}{head}{(random.Next(2) == 0 ? "async System.Threading.Tasks.Task" : "async void")} Go() {{ await System.Threading.Tasks.Task.Yield(); {body}{(ways.Length > 0 ? $"Takes.Take({ways}); " : "")}}} }}";
+        }
+
+        // A statement that may infer the kind at that place of a constraint.
+        string State(int kind, int deep)
+        {
+            var name = $"one{local++}";
+            string One() => Value(kind, deep);
+            string List() => Listed(kind, deep);
+
+            return random.Next(45) switch
+            {
+                0 or 1 => $"Takes.Take({One()}); ",
+                2 => $"Takes.Each({List()}); ",
+                3 => $"Takes.Some({List()}); ",
+                4 => $"Takes.Some(Gives.Row{kind}); ",
+                5 => $"Takes.Some([{One()}, {One()}]); ",
+                6 => $"Takes.Many({One()}, {One()}); ",
+                7 => $"Takes.Pair(({One()}, {One()})); ",
+                8 => $"Takes.Both({Value(random.Next(kinds.Length), deep)}, {One()}); ",
+                9 => $"Takes.By(() => {One()}); ",
+                10 => $"Takes.By(() => {{ {(deep < 2 ? State(random.Next(kinds.Length), deep + 1).Replace("await ", "", StringComparison.Ordinal).Replace("async void", "void", StringComparison.Ordinal).Replace("System.Threading.Tasks.Task.Yield(); ", "", StringComparison.Ordinal) : "")}return {One()}; }}); ",
+                11 => $"Takes.By(Gives.Of{kind}); ",
+                12 => $"Takes.By(Gives.By{kind}); ",
+                13 => $"Takes.From({Value(random.Next(kinds.Length), deep)}, {name} => {(random.Next(2) == 0 ? One() : name)}); ",
+                14 => $"Takes.To(Gives.To{kind}); ",
+                15 => $"Takes.Boxed(Gives.Box{kind}()); ",
+                16 => $"Takes.Keyed(Gives.Map{kind}); ",
+                17 => $"var {name} = {One()}; Takes.Read(in {name}); ",
+                18 => $"{One()}.Put(); ",
+                19 => $"Gives.Has{kind}()?.Nodes?.PutAll(); ",
+                20 => $"{List()}.PutAll(); ",
+                21 => $"_ = new Bag {{ {One()}, {One()} }}; ",
+                22 => $"_ = new Bag {{ {{ {One()}, 1 }} }}; ",
+                23 => $"var {name} = {One()}; Takes.Take({name}); ",
+                24 => $"foreach (var {name} in {List()}) {{ Takes.Take({name}); }} ",
+                25 => $"Takes.Loop({List()}, {name} => {{ Takes.Take({name}); }}); ",
+                26 => $"_ = (from {name} in {List()} select Takes.Take({name})).ToList(); ",
+                27 => $"if ({One()} is {{ }} {name}) {{ Takes.Take({name}); }} ",
+                28 => $"if (Gives.Try{kind}(out var {name})) {{ Takes.Take({name}); }} ",
+                29 => $"var {name} = () => {One()}; Takes.By({name}); ",
+                30 => $"var ({name}, _) = {(random.Next(2) == 0 ? $"Gives.Has{kind}()" : $"Gives.Pair{kind}()")}; Takes.Take({name}); ",
+                42 => $"_ = K{kind}.Still(); ",
+                43 => $"_ = K{kind}.Kin(); ",
+                44 => $"_ = new Own {{ {One()}, {One()} }}; ",
+                34 => $"Takes.Take<{kinds[kind]}>(default); ",
+                35 => $"Takes.Lists([.. Gives.Rows{kind}()]); ",
+                36 => $"_ = {One()} is {{ Fresh: {{ }} }}; ",
+                37 => $"_ = {One()}.Fresh; ",
+                38 => $"Takes.Group(Gives.Get{kind}); ",
+                39 => $"Gives.Acts{kind}(Takes.Gone); ",
+                40 => $"Takes.Heaped({One()}, [1]); ",
+                41 => $"Takes.Obj({(kind > count ? "int" : kinds[kind])} () => default); ",
+                31 => $"Takes.Take(await Gives.Later{kind}()); ",
+                32 => $"async void {name}() {{ await System.Threading.Tasks.Task.Yield(); {(deep < 2 ? State(random.Next(kinds.Length), deep + 1) : "")}}} {name}(); ",
+                _ => $"_ = {List()}.Select({name} => Takes.Take({name})).ToList(); ",
+            };
+        }
+
+        string Listed(int kind, int deep) => random.Next(5) switch
+        {
+            0 => $"Gives.Has{kind}().Nodes",
+            1 when deep < 3 => $"new[] {{ {Value(kind, deep + 1)} }}.ToList()",
+            2 when deep < 3 => $"{Listed(kind, deep + 1)}.Where(one{local++} => true).ToList()",
+            3 => $"Gives.Map{kind}.Values.ToList()",
+            _ => $"Gives.All{kind}()",
+        };
+
+        // A value of the kind at that place, had in one of the ways.
+        string Value(int kind, int deep)
+        {
+            var name = $"one{local++}";
+            string Again() => Value(kind, deep + 1);
+
+            return random.Next(deep < 3 ? 26 : 12) switch
+            {
+                0 => $"Gives.Of{kind}()",
+                1 => $"Gives.At{kind}",
+                2 => $"Gives.Any(Gives.Has{kind}())",
+                3 => $"Gives.All{kind}()[0]",
+                4 => $"Gives.Row{kind}[0]",
+                5 => $"Gives.Box{kind}().Give()",
+                6 => $"Gives.Pair{kind}().One",
+                7 => $"Gives.By{kind}()",
+                8 => $"Gives.Map{kind}[\"a\"]",
+                9 => $"Gives.Has{kind}().Kept",
+                10 => $"Gives.Has{kind}()[0]",
+                11 => $"new H{kind}().Kin",
+                12 => $"Takes.Same({Again()})",
+                13 => $"(DateTime.Now.Year > 1 ? {Again()} : {Again()})",
+                14 => $"Takes.Run(() => {Again()})",
+                15 => $"Takes.Run(() => {{ var {name} = {Again()}; return {name}; }}, \"\")",
+                16 => $"({Again()}, 1).Item1",
+                17 => $"new {{ Of = {Again()} }}.Of",
+                18 => $"(1 switch {{ 1 => {Again()}, _ => {Again()} }})",
+                19 => $"{Listed(kind, deep + 1)}.First()",
+                20 => $"{Listed(kind, deep + 1)}.Select({name} => {name}).Last()",
+                21 => $"Gives.Box{random.Next(kinds.Length)}().To({name} => {Again()}).Value",
+                22 => $"({Again()})",
+                23 => $"new List<int>().Select({name} => {Again()}).First()",
+                24 => $"Gives.Later{kind}().Result",
+                _ => $"Enumerable.Repeat({Again()}, 1).Single()",
+            };
+        }
     }
 
     /// <summary>
@@ -1003,6 +1203,151 @@ public sealed class CSharpReachSearchTests
     }
 
     /// <summary>
+    /// Whether a type inferred has a constructor is asked of the compiler at each call that may put it: a file that infers the type whose constructor moved is asked, by whatever a type is inferred from, and one that names what
+    /// gives a value of it, and a method that puts the question, but infers another is not - but by what is of no type by itself: a function, a method, a list for a call that may make it one of its own. Red where the names alone say it: a library's <c>Add</c> asks it, and most files write that name.
+    /// </summary>
+    [Theory]
+    [InlineData("what an argument is", "Takes.Take(Makes.Make());", "_ = Makes.Make(); Takes.Take(1);")]
+    [InlineData("what an argument is made of", "Takes.Each(Makes.All());", "_ = Makes.All(); Takes.Each(new System.Collections.Generic.List<int>());")]
+    [InlineData("a part of a tuple", "Takes.Pair((Makes.Make(), null));", "_ = Makes.Make(); Takes.Pair((1, string.Empty));")]
+    [InlineData("what a function answers", "Takes.By(() => Makes.Make());", null)]
+    [InlineData("what a function returns", "Takes.By(() => { return Makes.Make(); });", null)]
+    [InlineData("what a method given as a value answers", "Takes.By(Makes.Make);", null)]
+    [InlineData("the function a method is made", "Makes.Act = Takes.Gone;", null)]
+    [InlineData("what a member is asked of", "Makes.Make().Put();", "_ = Makes.Make(); 1.Put();")]
+    [InlineData("the same, where there may be none", "Makes.Make()?.Put();", "_ = Makes.Make(); string.Empty?.Put();")]
+    [InlineData("an element of an initializer", "_ = new Bag { Makes.Make() };", "_ = Makes.Make(); _ = new Bag { 1 };")]
+    [InlineData("one of two of an element", "_ = new Bag { { Makes.Make(), 1 } };", "_ = Makes.Make(); _ = new Bag { { 1, 1 } };")]
+    [InlineData("what a call within answers", "Takes.Take(Takes.Same(Makes.Make()));", "_ = Makes.Make(); Takes.Take(Takes.Same(1));")]
+    [InlineData("a value a private member of the type has", "", "", "private Built _kept; void Has() { Takes.Take(_kept); }")]
+    [InlineData("a value the type is given", "", "", "class In(Built kept) { void Has() { Takes.Take(kept); } }")]
+    [InlineData("a value of the type itself", "", "", "class In : Built { void Has() { Takes.Take(this); } }")]
+    [InlineData("what is no element of a list", "Takes.Take(Makes.Make());", "_ = Makes.Make(); _ = (int[])[1]; System.ReadOnlySpan<int> one = [1]; System.Collections.Generic.IReadOnlyList<int> two = [1]; two = two ?? [];")]
+    [InlineData("an anonymous type's part", "Takes.Part(new { Of = Makes.Make() }, one => one.Of);", null)]
+    [InlineData("a type argument written", "Takes.Take<Built>(null);", null)]
+    [InlineData("the same by another name of it", "Takes.Take<Cfg>(null);", null)]
+    [InlineData("what a spread is counted out by", "Takes.Lists([.. Makes.Rows()]);", "_ = Makes.Rows(); Takes.Lists(new System.Collections.Generic.List<int>());")]
+    [InlineData("a property of an extension's matched", "_ = Makes.Make() is { Fresh: 1 };", null)]
+    [InlineData("the type a function writes that it answers", "Takes.Obj(Built () => null);", null, "", false)]
+    [InlineData("one of two methods given as a value", "Takes.Group(Makes.Get);", null)]
+    [InlineData("the function a call around it takes a method for", "Takes.To(Takes.Gone);", null)]
+    [InlineData("the list a call around it takes a list for", "Takes.Fill([1]);", null)]
+    [InlineData("the same, one of a choice of two", "Takes.Fill(System.DateTime.Now.Year > 1 ? [1] : [2]);", "_ = Makes.Make(); System.Collections.Generic.List<int> one = System.DateTime.Now.Year > 1 ? [1] : [2]; one = one ?? [];")]
+    [InlineData("the type a static member of an extension's is asked of", "Cfg.Still();", "_ = Makes.Make(); int.Still();")]
+    [InlineData("a type built on a list of the type", "Kid.Kin();", "_ = Makes.Make(); System.Collections.Generic.List<int>.Kin();")]
+    public void ACallThatInfersTheTypeWhoseConstructorMoved_IsAsked_AndOneThatInfersAnotherIsNot(string by, string infers, string? another, string more = "", bool both = true)
+    {
+        SortedDictionary<string, string> Texts(string moved) => new(StringComparer.Ordinal)
+        {
+            ["Moved.cs"] = moved,
+            ["Rest.cs"] = """
+                using System; using System.Collections; using System.Collections.Generic;
+                public static class Makes { public static One Make() => null; public static List<One> All() => null; public static int Count() => 1; public static Action<One> Act; public static Rows Rows() => null; public static Built Get() => null; public static Built Get(int one) => null; }
+                public class Built : One { public Built() : base(default) { } }
+                public class Kid : List<One> { }
+                public class Rows { public IEnumerator<Built> GetEnumerator() => null; }
+                public class Box<T> : IEnumerable { public IEnumerator GetEnumerator() => null; }
+                public class Bag : IEnumerable { public void Add(string one) { } public IEnumerator GetEnumerator() => null; }
+                public static class Takes
+                {
+                    public static T Same<T>(T one) => one;
+                    public static void Take<T>(T one) where T : new() { }
+                    public static void Take<T>(T one, int more = 0) { }
+                    public static void Each<T>(List<T> one) where T : new() { }
+                    public static void Each<T>(List<T> one, int more = 0) { }
+                    public static void Pair<T>((T One, string Two) one) where T : new() { }
+                    public static void Pair<T>((T One, string Two) one, int more = 0) { }
+                    public static void By<T>(Func<T> one) where T : new() { }
+                    public static void By<T>(Func<T> one, int more = 0) { }
+                    public static void Part<TOf, T>(TOf of, Func<TOf, T> one) where T : new() { }
+                    public static void Part<TOf, T>(TOf of, Func<TOf, T> one, int more = 0) { }
+                    public static void Lists<T>(List<T> one) where T : new() { }
+                    public static void Lists(List<object> one) { }
+                    public static void Lists<T>(List<T> one, int more = 0) { }
+                    public static void Group<T>(Func<int, T> one) where T : new() { }
+                    public static void Group<T>(Func<T> one, int more = 0) { }
+                    public static void To(Action<Built> one) { }
+                    public static void To(Action<int> one, int more = 0) { }
+                    public static void Fill(Box<Built> one) { }
+                    public static void Fill(Bag one, int more = 0) { }
+                    public static void Add<T>(this Box<T> box, int one) where T : new() { }
+                    extension<T>(T one) where T : new() { public int Fresh { get => 1; set { } } }
+                    extension(object one) { public int Fresh { get => 1; set { } } }
+                    public static void Obj<T>(Func<T> one) where T : new() { }
+                    public static void Obj(Func<object> one) { }
+                    extension<T>(T one) where T : new() { public static void Still() { } }
+                    extension(object one) { public static void Still() { } }
+                    extension<T>(List<T> one) where T : new() { public static void Kin() { } }
+                    extension(object one) { public static void Kin() { } }
+                    public static void Gone<T>(T one) where T : new() { }
+                    public static void Gone(object one) { }
+                    public static void Put<T>(this T one) where T : new() { }
+                    public static void Put(this object one) { }
+                    public static void Add<T>(this Bag bag, T one) where T : new() { }
+                    public static void Add(this Bag bag, object one) { }
+                    public static void Add<T>(this Bag bag, T one, int more) where T : new() { }
+                    public static void Add(this Bag bag, object one, int more) { }
+                }
+                """,
+            ["Names.cs"] = "global using Cfg = Built;",
+            ["Uses.cs"] = $"class Uses {{ {more} void Go() {{ {infers} }} }}",
+            ["Others.cs"] = $"class Others {{ void Go() {{ {another} }} }}",
+        };
+
+        // Not both ways where the call is in error with the type held back.
+        foreach (var (before, after) in new[] { ("public required int Size { get; set; }", ""), ("", "public required int Size { get; set; }") }.Take(both ? 2 : 1).Select(size => ($"public class One {{ public One(int one = 0) {{ }} public One() {{ }} {size.Item1} }}", $"public class One {{ public One(int one = 0) {{ }} public One() {{ }} {size.Item2} }}")))
+        {
+            Assert.Empty(Compiled(Texts(after)).GetDiagnostics(TestContext.Current.CancellationToken).Where(each => each.Severity == DiagnosticSeverity.Error));
+
+            var (otherwise, asked) = Judged(Texts(before), Texts(after), "Moved.cs", out _, out _);
+
+            Assert.True(otherwise.Contains("Uses.cs", StringComparer.Ordinal), $"the compiler takes the same method: {by}");
+            Assert.NotNull(asked);
+            Assert.True(asked.Contains("Uses.cs"), $"the file is not asked: {by}");
+            Assert.DoesNotContain("Others.cs", otherwise);
+            Assert.True(another is null || !asked.Contains("Others.cs"), $"the file that infers another is asked: {by}");
+        }
+    }
+
+    /// <summary>
+    /// Which Add a collection expression gives an element to is said by no answer of the compiler's, so a list is no proof but where it is made into what asks for none another could be. That
+    /// the compiler takes another is told here by its warning of the one marked obsolete. Red where a list made one of a type's own is taken for one that adds nothing, where a type of two of its own is, and where a choice is taken for what it is
+    /// now alone: it was of a type by itself while that was had.
+    /// </summary>
+    [Theory]
+    [InlineData("an extension's", "Bag bag = [Makes.Make()];")]
+    [InlineData("one of two of the type's own", "Own own = [Makes.Make()];")]
+    [InlineData("the same, spread", "Own own = [.. Makes.All()];")]
+    [InlineData("the same, given to a call", "Makes.Take([Makes.Make()]);")]
+    [InlineData("a choice's that has no type now", "System.Collections.Generic.IEnumerable<int> all = System.DateTime.Now.Year > 1 ? [1] : Makes.Heap();")]
+    [InlineData("the same, of a switch", "System.Collections.Generic.IEnumerable<int> all = System.DateTime.Now.Year switch { 1 => [1], _ => Makes.Heap() };")]
+    public void ACollectionExpressionWhoseAddMoves_IsAsked(string by, string lists)
+    {
+        SortedDictionary<string, string> Texts(string size) => new(StringComparer.Ordinal)
+        {
+            ["Moved.cs"] = $"public class One {{ {size} }}",
+            ["Rest.cs"] = "using System; using System.Collections; using System.Collections.Generic; public static class Makes { public static One Make() => null; public static List<One> All() => null; public static Heap<One> Heap() => null; public static void Take(Own own) { } } "
+                + "public class Bag : IEnumerable { public IEnumerator GetEnumerator() => null; } public class Heap<T> : IEnumerable<int> { public IEnumerator<int> GetEnumerator() => null; IEnumerator IEnumerable.GetEnumerator() => null; } "
+                + "public class Own : IEnumerable<object> { public IEnumerator<object> GetEnumerator() => null; IEnumerator IEnumerable.GetEnumerator() => null; public void Add<T>(T one) where T : new() { } [Obsolete(\"it\")] public void Add(object one) { } } "
+                + "public static class Adds { public static void Add<T>(this Bag bag, T one) where T : new() { } [Obsolete(\"it\")] public static void Add(this Bag bag, object one) { } [Obsolete(\"it\")] public static void Add<T>(this Heap<T> heap, int one) where T : new() { } }",
+            ["Uses.cs"] = $"class Uses {{ void Go() {{ {lists} }} }}",
+            ["Others.cs"] = "class Others { void Go() { _ = Makes.Make(); System.Collections.Generic.List<int> one = [1]; one = one ?? []; int[] two = [1]; } }",
+        };
+
+        var (before, after) = (Compiled(Texts(string.Empty)), Compiled(Texts("public required int Size { get; set; }")));
+        Assert.True(Obsolete(before) != Obsolete(after), $"the compiler takes the same method: {by}");
+
+        var held = before.SyntaxTrees.ToDictionary(tree => tree.FilePath, tree => Bound(before, tree).Extract, StringComparer.Ordinal);
+        var asked = Asked(after, held, held.Keys, "Moved.cs");
+
+        Assert.NotNull(asked);
+        Assert.Contains("Uses.cs", asked);
+        Assert.DoesNotContain("Others.cs", asked);
+
+        static int Obsolete(CSharpCompilation compilation) => compilation.GetDiagnostics(TestContext.Current.CancellationToken).Count(each => each.Id == "CS1062");
+    }
+
+    /// <summary>
     /// A library's method puts a question where code of the build may call it: one any may, and one internal to a library that lets the build see its own. No private one does, nor one of a private type; and one no parameter
     /// gives the type of asks it of a type written.
     /// </summary>
@@ -1053,6 +1398,9 @@ public sealed class CSharpReachSearchTests
     private static CSharpCompilation Compiled(IReadOnlyDictionary<string, string> texts)
         => CSharpCompilation.Create("Made", texts.Select(file => CSharpSyntaxTree.ParseText(file.Value, Preview, file.Key)), References, Library);
 
+    /// <summary>Whether <paramref name="node"/> is an element a collection's initializer adds.</summary>
+    private static bool IsAdded(SyntaxNode node) => node is ExpressionSyntax && node.Parent.IsKind(SyntaxKind.CollectionInitializerExpression);
+
     /// <summary>What <paramref name="tree"/> is bound to: each name, call and making of it, and the extract a graph holds of that - what each is bound to, and that one is bound to nothing.</summary>
     private static Binding Bound(CSharpCompilation compilation, SyntaxTree tree)
     {
@@ -1061,8 +1409,21 @@ public sealed class CSharpReachSearchTests
         var targets = new HashSet<(string From, string Name, string To)>();
         var unbound = false;
 
-        foreach (var node in tree.GetRoot().DescendantNodes().Where(node => node is SimpleNameSyntax { IsVar: false } or InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax or QueryClauseSyntax or SelectClauseSyntax))
+        foreach (var node in tree.GetRoot().DescendantNodes().Where(node => IsAdded(node) || node is SimpleNameSyntax { IsVar: false } or InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax or QueryClauseSyntax or SelectClauseSyntax))
         {
+            // The method an initializer adds an element by is written nowhere.
+            if (IsAdded(node))
+            {
+                var by = model.GetCollectionInitializerSymbolInfo((ExpressionSyntax)node).Symbol;
+                unbound |= by is null;
+                said.Add($"{node.SpanStart} added by {by?.OriginalDefinition.ToDisplayString() ?? "none"}");
+            }
+
+            if (IsAdded(node) && node is not (SimpleNameSyntax or InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax))
+            {
+                continue;
+            }
+
             var symbol = node is QueryClauseSyntax clause ? model.GetQueryClauseInfo(clause).OperationInfo.Symbol : model.GetSymbolInfo(node).Symbol;
 
             if (symbol is null)

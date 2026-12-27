@@ -1,3 +1,4 @@
+using DssHarness.Core.Projects;
 using DssHarness.Core.Yaml;
 using YamlDotNet.RepresentationModel;
 
@@ -17,9 +18,6 @@ public sealed class PubspecExtractor : ICodeGraphExtractor
 {
     /// <summary>What a pubspec is held to before it is read into nodes: no alias; it is read however deep it nests.</summary>
     private static readonly YamlRules Rules = new(NoAlias: "a pubspec writes each entry out, so what it says is what it reads");
-
-    /// <summary>The sections that name a package's dependencies.</summary>
-    private static readonly string[] Sections = ["dependencies", "dev_dependencies", "dependency_overrides"];
 
     /// <summary>
     /// What Dart's and Flutter's own tools look for in a package's directory alone, as their documentation says: the
@@ -48,7 +46,7 @@ public sealed class PubspecExtractor : ICodeGraphExtractor
     public int Version => 4;
 
     /// <inheritdoc/>
-    public CodeGraphClaims Claims { get; } = new([new("pubspec.yaml")], []);
+    public CodeGraphClaims Claims { get; } = new([new(Pubspec.FileName)], []);
 
     /// <inheritdoc/>
     public bool Outlines => true;
@@ -79,8 +77,8 @@ public sealed class PubspecExtractor : ICodeGraphExtractor
 
         var lines = input.Lines;
         var id = $"{Language}:{input.Path}";
-        var root = YamlReading.Load(input.Text.Reader(), "a pubspec is one document", Rules, out var stop);
-        var name = root is not null ? ProjectFiles.Name(Value(root, "name")) : null;
+        var root = Pubspec.Load(input.Text.Reader(), Rules, out var stop);
+        var name = root is not null ? ProjectFiles.Name(Pubspec.Value(root, "name")) : null;
         var references = new List<ExtractReference>();
         var files = new ProjectFiles(input.Path, lines.Count);
 
@@ -89,14 +87,14 @@ public sealed class PubspecExtractor : ICodeGraphExtractor
         var own = name is null || name.Contains('{', StringComparison.Ordinal) ? null : ProjectFiles.Join(Packages, name);
         var found = own is null ? null : ProjectFiles.Join(own, "{path}");
 
-        foreach (var asset in Bundled(Child(root, "flutter")))
+        foreach (var asset in Bundled(Pubspec.Child(root, Pubspec.Flutter)))
         {
             Bundle(asset, own, found, Line(asset, lines.Count), files);
         }
 
         files.Find(Beside, Above);
 
-        foreach (var section in Sections)
+        foreach (var section in Pubspec.Sections)
         {
             if (root is null || !root.Children.TryGetValue(new YamlScalarNode(section), out var listed) || listed is not YamlMappingNode dependencies)
             {
@@ -105,7 +103,7 @@ public sealed class PubspecExtractor : ICodeGraphExtractor
 
             foreach (var (key, value) in dependencies.Children)
             {
-                if (ProjectFiles.Name(YamlReading.ScalarOf(key)) is { } package && value is YamlMappingNode source && Value(source, "path") is not null)
+                if (ProjectFiles.Name(YamlReading.ScalarOf(key)) is { } package && value is YamlMappingNode source && Pubspec.Value(source, "path") is not null)
                 {
                     references.Add(new ExtractReference(id, CodeEdgeKinds.ProjectReference, package, Line(key, lines.Count)));
                 }
@@ -118,7 +116,7 @@ public sealed class PubspecExtractor : ICodeGraphExtractor
 
         var node = new ExtractNode(id, CodeNodeKinds.Project, name ?? CodeGraphIds.FileName(input.Path), input.Path, 1, Math.Max(lines.Count, 1), header.Length > 0 ? header : CodeGraphIds.FileName(input.Path))
         {
-            Summary = root is not null && Value(root, "description") is { } description && ExtractText.Flat(description) is { Length: > 0 } flat ? ExtractText.Summary(flat) : null,
+            Summary = root is not null && Pubspec.Value(root, "description") is { } description && ExtractText.Flat(description) is { Length: > 0 } flat ? ExtractText.Summary(flat) : null,
         };
 
         return new FileExtract([node])
@@ -137,11 +135,11 @@ public sealed class PubspecExtractor : ICodeGraphExtractor
     /// <c>asset</c> of each font of a family.
     /// </summary>
     private static IEnumerable<YamlNode> Bundled(YamlNode? flutter)
-        => Listed(Child(flutter, "assets"))
-            .Concat(Listed(Child(flutter, "deferred-components")).SelectMany(component => Listed(Child(component, "assets"))))
-            .Concat(Listed(Child(flutter, "shaders")))
-            .Select(entry => entry is YamlMappingNode ? Child(entry, "path") : entry)
-            .Concat(Listed(Child(flutter, "fonts")).SelectMany(family => Listed(Child(family, "fonts"))).Select(font => Child(font, "asset")))
+        => Listed(Pubspec.Child(flutter, "assets"))
+            .Concat(Listed(Pubspec.Child(flutter, "deferred-components")).SelectMany(component => Listed(Pubspec.Child(component, "assets"))))
+            .Concat(Listed(Pubspec.Child(flutter, "shaders")))
+            .Select(entry => entry is YamlMappingNode ? Pubspec.Child(entry, "path") : entry)
+            .Concat(Listed(Pubspec.Child(flutter, "fonts")).SelectMany(family => Listed(Pubspec.Child(family, "fonts"))).Select(font => Pubspec.Child(font, "asset")))
             .OfType<YamlNode>();
 
     /// <summary>
@@ -170,16 +168,8 @@ public sealed class PubspecExtractor : ICodeGraphExtractor
         }
     }
 
-    /// <summary>What <paramref name="node"/> holds under <paramref name="key"/>; <see langword="null"/> where it is no mapping that has it.</summary>
-    private static YamlNode? Child(YamlNode? node, string key)
-        => node is YamlMappingNode mapping && mapping.Children.TryGetValue(new YamlScalarNode(key), out var value) ? value : null;
-
     /// <summary>The entries of <paramref name="node"/>; none where it is no list.</summary>
     private static IEnumerable<YamlNode> Listed(YamlNode? node) => node is YamlSequenceNode list ? list.Children : [];
-
-    /// <summary>The scalar <paramref name="mapping"/> holds under <paramref name="key"/>, where it holds one that is not empty.</summary>
-    private static string? Value(YamlMappingNode mapping, string key)
-        => Child(mapping, key) is { } value && YamlReading.ScalarOf(value) is { Length: > 0 } scalar ? scalar : null;
 
     /// <summary>The line <paramref name="node"/> begins on, within the file's <paramref name="lineCount"/> lines.</summary>
     private static int Line(YamlNode node, int lineCount) => FileExtract.LineWithin((int)Math.Min(node.Start.Line, int.MaxValue), lineCount);

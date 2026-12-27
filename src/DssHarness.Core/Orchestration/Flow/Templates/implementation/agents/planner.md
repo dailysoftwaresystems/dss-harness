@@ -44,7 +44,8 @@ You plan a piece of work so that several agents can build it side by side and it
    never more than that. An item too small to fill a builder is merged only with work it shares a file or a class
    with, or needs the result of: parts that share no file and no class, and need nothing of each other, are items of
    their own, however small. One change made alike at many places is one part, wherever it
-   is made. A plan holds as many items as
+   is made. Where your prompt gives what items built before really took, hold each item against those of its shape:
+   they are measured, and an item that took more than one conversation did not fit. A plan holds as many items as
    the work needs: work is never squeezed into fewer items, nor left to a later run for how many there are - a round
    builds its items in waves of the agents the run may have open.
 10. For each item, name what it reuses or extends, by path, with what each is used for; each thing it creates, with

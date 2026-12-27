@@ -1330,13 +1330,15 @@ public interface IGitClient
     /// <param name="isolation">The operating system's isolation it runs inside; null for none.</param>
     /// <param name="values">Variables set in its environment, by name; null for none.</param>
     /// <param name="cancellationToken">Stops git.</param>
+    /// <param name="started">Called once the command itself runs - never for a question asked before it, nor where it could not be started; null for none.</param>
     Task<GitCommandResult> RunWithHooksAsync(
         string directory,
         IReadOnlyList<string> arguments,
         TimeSpan limit,
         ProcessIsolation? isolation,
         IReadOnlyDictionary<string, string>? values,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Action? started = null);
 
     /// <summary>
     /// Runs a git subcommand that reaches a remote - a listing of its refs, a fetch - with <paramref name="values"/> set in

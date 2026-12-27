@@ -9,7 +9,7 @@ namespace DssHarness.Core.Codebase.Languages;
 /// Where two ways to a place give it otherwise - a branch, a loop's turn before, a <c>try</c> left half-way - it is of none; so is
 /// one another name may change: taken by reference, <c>global</c> or <c>static</c>, or in code that may write any variable by a
 /// name it computes (<c>extract</c>, <c>$$name</c>, <c>eval</c>, an inclusion) or jumps (<c>goto</c>). Where a test
-/// <c>$x instanceof T</c> is proved to hold, it is a <c>T</c> too.
+/// <c>$x instanceof T</c> is proved to hold, it is a <c>T</c> too; and past a test's <c>assertInstanceOf(T::class, $x)</c>, where what is called is PHPUnit's.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -79,10 +79,17 @@ internal sealed class PhpVariables
     /// <summary>The words a reference's <c>&amp;</c> may follow, which are no value it would join as an operator.</summary>
     private static readonly HashSet<string> BeforeReference = new(StringComparer.OrdinalIgnoreCase) { "as", "return", "yield", "echo", "print", "and", "or", "xor", "case" };
 
+    /// <summary>The method of PHPUnit's that asserts what class a value is of.</summary>
+    private const string InstanceAssertion = "assertInstanceOf";
+
     private readonly InterpolatedText _text;
     private readonly ScannedText _scan;
     private readonly Func<int, int, ExtractQualifier?> _value;
     private readonly Func<int, int, ExtractQualifier?> _type;
+    private readonly Func<int, QualifiedName?> _class;
+
+    /// <summary>For each class a test's assertion is called on, the condition that what is called is PHPUnit's (<see cref="Asserting"/>).</summary>
+    private readonly Dictionary<QualifiedName, int> _asserting = [];
     private readonly List<Event> _events = [];
     private readonly List<Loop> _loops = [];
     private readonly Stack<Scope> _scopes = new();
@@ -115,12 +122,14 @@ internal sealed class PhpVariables
     /// <param name="text">A file's own text.</param>
     /// <param name="value">What the expression from one token up to another gives, where the code says: asked once the reader has read it.</param>
     /// <param name="type">The class the type written from one token up to another is, where it is one alone.</param>
-    public PhpVariables(InterpolatedText text, Func<int, int, ExtractQualifier?> value, Func<int, int, ExtractQualifier?> type)
+    /// <param name="called">The class whose method a call calls by the word at a token before its arrow or colons: the one a name names, and the one the code stands in of <c>$this</c>, <c>self</c> and <c>static</c>.</param>
+    public PhpVariables(InterpolatedText text, Func<int, int, ExtractQualifier?> value, Func<int, int, ExtractQualifier?> type, Func<int, QualifiedName?> called)
     {
         _text = text;
         _scan = text.Scan;
         _value = value;
         _type = type;
+        _class = called;
         _file = new Scope(null, 0, new Block(null));
         _scopes.Push(_file);
         FindRebound();
@@ -404,8 +413,12 @@ internal sealed class PhpVariables
                 Give(taken.Scope, taken.Name!, _type(taken.From, taken.To), taken.Sure, taken.Block!, taken.At);
                 break;
 
-            case EventKind.Proof:
+            case EventKind.Proof when taken.On < 0:
                 Prove(taken.Scope, taken.Name!, _type(taken.From, taken.To), taken.Block!, taken.At);
+                break;
+
+            case EventKind.Proof when Asserting(taken.Scope, taken.On) is { } proven:
+                Prove(taken.Scope, taken.Name!, _type(taken.From, taken.To), taken.Block!, taken.At, proven);
                 break;
 
             case EventKind.Pass:
@@ -554,9 +567,9 @@ internal sealed class PhpVariables
     /// <summary>
     /// The variable <paramref name="name"/> of <paramref name="scope"/> is a <paramref name="type"/> up to the end of <paramref name="block"/>,
     /// or until it is given another value: that beside what it was given (<see cref="ExtractQualifier.Or"/>), of all the classes it is
-    /// proved to be the last. It is given nothing by it, and past the block is what it was.
+    /// proved to be the last; but one proved on the condition <paramref name="proven"/> stands beside the one the code alone proves. It is given nothing by it, and past the block is what it was.
     /// </summary>
-    private void Prove(Scope scope, string name, ExtractQualifier? type, Block block, int at)
+    private void Prove(Scope scope, string name, ExtractQualifier? type, Block block, int at, int? proven = null)
     {
         if (type is null)
         {
@@ -564,9 +577,14 @@ internal sealed class PhpVariables
         }
 
         var before = Of(scope, name, at);
-        var given = before?.Or is { } held ? Under(held, before.Unless) : before;
 
-        if (given is { Kind: CodeQualifierKinds.Type } && given.Name == type.Name)
+        // What the code alone proves is kept beside what is proved on a condition, for where that does not hold.
+        var given = before?.Or is not { } held ? before
+            : proven is null || before.Proven is not null ? Under(held, before.Unless)
+            : before with { Or = null };
+
+        // One that is of it on a condition is, past one that proves it on none.
+        if (given is { Kind: CodeQualifierKinds.Type } && given.Name == type.Name && (given.Proven is null || given.Proven == proven))
         {
             return;
         }
@@ -574,7 +592,7 @@ internal sealed class PhpVariables
         var variable = scope.Of(name);
         Settle(scope, variable);
         var under = variable.Known.TryPeek(out var top) ? top : null;
-        var proved = type with { Or = given };
+        var proved = type with { Or = given, Proven = proven };
 
         if (under is not null && ReferenceEquals(under.Block, block))
         {
@@ -583,6 +601,28 @@ internal sealed class PhpVariables
         }
 
         variable.Known.Push(new Known(block) { Now = proved, Proves = true, Given = under?.Given, Ever = under?.Given, Since = at, Passed = variable.Passed, Depth = _loops.Count });
+    }
+
+    /// <summary>
+    /// The condition that <c>assertInstanceOf</c>, called on the word at <paramref name="on"/> in <paramref name="scope"/>, is PHPUnit's, by whichever class it is called on -
+    /// other files say what that one is built on -, said once for each class; <see langword="null"/> where the code does not say which class it is.
+    /// </summary>
+    private int? Asserting(Scope scope, int on)
+    {
+        var bound = IsNamed(on, "$this") || IsNamed(on, "self") || IsNamed(on, "static") ? scope.Bound : null;
+
+        if (bound is { This: not null } or { Class: not null } || _class(on) is not { } type)
+        {
+            return null;
+        }
+
+        if (!_asserting.TryGetValue(type, out var condition))
+        {
+            _changes.Add(new ExtractChange(CodeChangeKinds.Assertion, InstanceAssertion) { On = type.Whole(), Of = "PHPUnit.Framework.Assert", Through = "PHPUnit.Framework.TestCase" });
+            _asserting[type] = condition = Added(new ExtractUnless(_changes.Count - 1, _changes.Count));
+        }
+
+        return Both(condition, bound?.Unless);
     }
 
     /// <summary>
@@ -667,6 +707,9 @@ internal sealed class PhpVariables
         public int From { get; init; } = -1;
 
         public int To { get; init; } = -1;
+
+        /// <summary>Of what a test's assertion proves, the word it is called on; -1 of what PHP itself does.</summary>
+        public int On { get; init; } = -1;
 
         public bool Sure { get; init; }
     }
@@ -1397,6 +1440,28 @@ internal sealed class PhpVariables
             }
         }
 
+        /// <summary>
+        /// The call of a method <c>assertInstanceOf</c>, named at <paramref name="name"/>, whose parenthesis opens at <paramref name="open"/>, closes at <paramref name="at"/>:
+        /// given a class the code writes, <c>T::class</c>, and a variable, on <c>$this</c>, or a class before <c>::</c>, it proves that the variable is a <c>T</c>, as an
+        /// <c>assert</c> does and where one would, if what it calls is PHPUnit's (<see cref="Asserting"/>).
+        /// </summary>
+        private void InstanceAsserted(int name, int open, int at)
+        {
+            var on = _scan.Previous(_scan.Previous(name));
+            var type = _scan.Next(open);
+            var colons = _scan.Next(type);
+            var comma = _scan.Next(_scan.Next(colons));
+            var held = _scan.Next(comma);
+            var past = _scan.Next(held);
+
+            if (_scan.IsName(on) && (IsWord(on, "$this") || (!IsVariable(on) && Is(_scan.Next(on), "::"))) && Top.IsStatements && StartsStatement(on) && _scan.EndsStatement(_scan.Next(at))
+                && _scan.IsName(type) && !IsVariable(type) && Is(colons, "::") && IsWord(_scan.Next(colons), "class") && Is(comma, ",")
+                && IsVariable(held) && !IsWord(held, "$this") && !_scan.Text(held).StartsWith("$$", StringComparison.Ordinal) && (past == at || Is(past, ",")))
+            {
+                Add(new Event(EventKind.Proof, at, Top.Scope) { Block = Top.Block, Name = _scan.Text(held), From = type, To = colons, On = on });
+            }
+        }
+
         /// <summary>The token before the <c>!</c>s that end at <paramref name="before"/>, and whether they deny.</summary>
         private int Denials(int before, out bool denied)
         {
@@ -1642,6 +1707,10 @@ internal sealed class PhpVariables
                     if (IsAssert(closed))
                     {
                         Asserted(closed, proved, at);
+                    }
+                    else if (closed.Call is { Kind: CodeChangeKinds.Method, Name: var method, At: var name } && string.Equals(method, InstanceAssertion, StringComparison.OrdinalIgnoreCase))
+                    {
+                        InstanceAsserted(name, open, at);
                     }
 
                     if (Is(at, ")") && _scan.Previous(open) is var head && (IsWord(head, "if") || IsWord(head, "elseif")))

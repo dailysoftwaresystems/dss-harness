@@ -350,6 +350,9 @@ internal sealed record ClangQuestion(string File, string Directory, bool Cl, IRe
     /// <summary>The word of its compile that is not let through (<see cref="ClangOptions.Refused"/>), for which the file is never read; null where every one is.</summary>
     public string? Refused { get; init; }
 
+    /// <summary>The character set its files are written in (<see cref="ClangOptions.Charset"/>); null of UTF-8.</summary>
+    public string? Charset { get; init; }
+
     /// <summary>What clang reads in place of what stands on the disk, by each file's whole path; null where it reads the disk alone.</summary>
     public IReadOnlyDictionary<string, string>? Texts { get; init; }
 

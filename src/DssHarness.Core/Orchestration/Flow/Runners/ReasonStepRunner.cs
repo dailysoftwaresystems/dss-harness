@@ -136,11 +136,11 @@ public sealed class ReasonStepRunner(
     /// <summary>
     /// What is found wrong with the step's answer for its agent to put right in its own conversation: what the checks that read
     /// it find (<paramref name="found"/>), and, of a triage that asks a person about its issue, why the issue could not be filed
-    /// were the person to answer so (<see cref="FlowStepRun.MayFile"/>), by the registries' own door. Null where nothing judges it.
+    /// were the person to answer so (<see cref="FlowStepRun.MayFile"/>), by the registries' own door - of an answer that reads alone. Null where nothing judges it.
     /// </summary>
-    private static Func<System.Text.Json.Nodes.JsonNode, Task<IReadOnlyList<string>>>? CorrectionsOf(
+    private static Func<AgentOutputJudged, Task<IReadOnlyList<string>>>? CorrectionsOf(
         FlowStepRun run,
-        Func<System.Text.Json.Nodes.JsonNode, Task<IReadOnlyList<string>>>? found,
+        Func<AgentOutputJudged, Task<IReadOnlyList<string>>>? found,
         IAgentIssues? registries,
         CancellationToken cancellationToken)
         => run.MayFile is not { } mayFile || registries is null
@@ -148,7 +148,7 @@ public sealed class ReasonStepRunner(
             : async answer =>
             [
                 .. found is null ? [] : await found(answer).ConfigureAwait(false),
-                .. await RefusedOf(mayFile(answer), registries, cancellationToken).ConfigureAwait(false),
+                .. answer.Unread.Count > 0 ? [] : await RefusedOf(mayFile(answer.Output), registries, cancellationToken).ConfigureAwait(false),
             ];
 
     /// <summary>Why each of <paramref name="issues"/> could not be filed, naming the member of the answer it stands under where that answers for several.</summary>
@@ -488,7 +488,13 @@ public sealed class ReasonStepRunner(
                 return FlowStepResult.Refused(unread);
             }
 
-            compaction = CompactedFrom(stream, run.Attempt, context, ground, Agents.Runtime.KeptResults.Of(fileSystem, layout.InstanceDirectory(fileSystem, run.Instance, agent)));
+            compaction = CompactedFrom(
+                stream,
+                run.Attempt,
+                context,
+                ground,
+                Agents.Runtime.KeptResults.Of(fileSystem, layout.InstanceDirectory(fileSystem, run.Instance, agent)),
+                workspace is { Worktree: not null, OnlyReads: false } ? await ChangedPathsOfAsync(layout, agent, context, cancellationToken).ConfigureAwait(false) : null);
         }
 
         // The red entries the prompt hands, told as this step may be told them - which its policy, read here, decides: each log
@@ -695,6 +701,9 @@ public sealed class ReasonStepRunner(
         // The issues the repository keeps for later, given where the step the work began with files them.
         var kept = root.FilesIssues is true && workspace.Worktree is { } filesFrom ? issues?.Of(context, layout, agent, filesFrom) : null;
 
+        // What the tree holds as a conversation begins: what that conversation's progress is measured from, once its context ends it.
+        var mark = goingOn is null || compaction is not null ? await TreeMarkAsync(workspace, layout, agent, context, cancellationToken).ConfigureAwait(false) : null;
+
         var request = new AgentStepRequest(
             place.Run,
             agent,
@@ -769,6 +778,9 @@ public sealed class ReasonStepRunner(
 
             // The notes to them, for a step that writes its own slice's code: a reviewer sends none, and is given none.
             Notes = run.WritesItsItem && workspace.Worktree is { } sendsFrom ? notes.Of(place, context, run.Instance, sendsFrom) : null,
+            KeepsStanding = true,
+            TreeMark = mark,
+            HandsOffFull = true,
             Calls = calls,
 
             // The leg tools, where the repository declares legs and the step's agent runs: measure, list_tests, build_leg and run_runner,
@@ -817,10 +829,7 @@ public sealed class ReasonStepRunner(
             await using var start = await _sharedTasks.StartAsync(place.Run, run.Spelling, request, counter, told => harnessOutput.Info("reason", $"'{run.Spelling}' {told.Line()}"), cancellationToken).ConfigureAwait(false);
             result = await runner.RunAsync(request, start.Events, cancellationToken).ConfigureAwait(false);
 
-            // A limit's question says whether a stored conversation of the attempt can be handed, which is where the
-            // answer `more` is offered; no other ending reads it.
-            stored = result.Status is AgentRunStatus.MaxTurns or AgentRunStatus.BudgetSpent or AgentRunStatus.ContextExhausted
-                && SessionIn(SeenOf(layout, agent, run).Session, layout, agent) is not null;
+            stored = await ReadItsEndAsync(result, run, layout, agent, workspace, context, counter, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
@@ -875,7 +884,11 @@ public sealed class ReasonStepRunner(
             _ => Answered(),
         };
 
-        FlowStepResult Answered() => Ended(result!, run.Spelling, stored, FlowRunBudget.RunsShareBinds(definition?.MaxBudgetUsd, run.BudgetLeftUsd));
+        FlowStepResult Answered()
+            => Ended(result!, run.Spelling, stored, FlowRunBudget.RunsShareBinds(definition?.MaxBudgetUsd, run.BudgetLeftUsd)) with
+            {
+                LimitHandoff = result is { Status: AgentRunStatus.ContextHandedOff, Handoff.Answer: { } left } ? WithCalls(left, layout, agent, layout.InstanceDirectory(fileSystem, run.Instance, agent)) : null,
+            };
 
         // A step done whose work no later step's conversation goes on with puts away the pages its conversation kept - its
         // graph answers' and its call results': none is asked again.
@@ -921,26 +934,33 @@ public sealed class ReasonStepRunner(
 
         var result = JsonStateFile.Read<AgentRunResult>(fileSystem, resultFile);
 
-        return Task.FromResult(result?.Handoff is { Answered: true, Answer: { } answered } ? WithCalls(answered) : null);
+        return Task.FromResult(result?.Handoff is { Answered: true, Answer: { } answered } ? WithCalls(answered, layout, agent, directory) : null);
+    }
 
-        // The agent says where its work stands; what its calls came to that it does not name, the engine adds, said as its own.
-        string WithCalls(string handoff)
+    /// <summary>
+    /// A step's handoff as whoever goes on with its work is given it: the agent says where its work stands, and what its calls
+    /// came to that it does not name the engine adds, said as its own.
+    /// </summary>
+    /// <param name="handoff">What the agent answered.</param>
+    /// <param name="layout">The run's own paths.</param>
+    /// <param name="agent">The agent.</param>
+    /// <param name="directory">The step's own directory.</param>
+    private string WithCalls(string handoff, OrchestratorLayout layout, string agent, string directory)
+    {
+        try
         {
-            try
-            {
-                var calls = AgentWorkCalls.Of(store.ReadStepStream(directory), NumbersOf(layout, agent, directory));
-                var untold = calls.Untold(told: null, handoff);
-                AgentWorkCalls.Keep(untold, KeptResults.Of(fileSystem, directory));
+            var calls = AgentWorkCalls.Of(store.ReadStepStream(directory), NumbersOf(layout, agent, directory));
+            var untold = calls.Untold(told: null, handoff);
+            AgentWorkCalls.Keep(untold, KeptResults.Of(fileSystem, directory));
 
-                var added = new[] { AgentWorkCalls.Said(untold, kept: true, calls.Wrote), calls.BegunSaid(handoff) }.OfType<string>().ToList();
+            var added = new[] { AgentWorkCalls.Said(untold, kept: true, calls.Wrote), calls.BegunSaid(handoff) }.OfType<string>().ToList();
 
-                return added.Count > 0 ? $"{handoff.TrimEnd()}\n\nAdded by the engine:\n{string.Join("\n", added)}" : handoff;
-            }
-            catch (Exception unread) when (KnownCauses.Unplaced(unread))
-            {
-                // The agent's own words stand alone where its records could not be read, or its answers not kept.
-                return handoff;
-            }
+            return added.Count > 0 ? $"{handoff.TrimEnd()}\n\nAdded by the engine:\n{string.Join("\n", added)}" : handoff;
+        }
+        catch (Exception unread) when (KnownCauses.Unplaced(unread))
+        {
+            // The agent's own words stand alone where its records could not be read, or its answers not kept.
+            return handoff;
         }
     }
 
@@ -1230,7 +1250,7 @@ public sealed class ReasonStepRunner(
             AgentRunStatus.MaxTurns => AtLimit(result, "turns", instance, storedConversation),
             AgentRunStatus.BudgetSpent when runsShare => FlowStepResult.AtTheRunsReserve($"'{instance}' spent what was left of the run's budget before its reserve{(result.Error is { } spent ? $" ({spent})" : string.Empty)}"),
             AgentRunStatus.BudgetSpent => AtLimit(result, "budget", instance, storedConversation),
-            AgentRunStatus.ContextExhausted => AtLimit(result, "context", instance, storedConversation),
+            AgentRunStatus.ContextExhausted or AgentRunStatus.ContextHandedOff => AtLimit(result, "context", instance, storedConversation),
             _ => FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, result.Error ?? $"'{instance}'s agent failed") with { Assumptions = result.Assumptions },
         };
 
@@ -1379,7 +1399,7 @@ public sealed class ReasonStepRunner(
     /// <param name="layout">The repository's layout.</param>
     /// <param name="workflow">The workflow's name.</param>
     /// <param name="agent">The agent definition's name; null where the step names none.</param>
-    private static AgentDefinition? DefinitionOf(WorkflowNamedFiles files, HarnessLayout layout, string workflow, string? agent)
+    internal static AgentDefinition? DefinitionOf(WorkflowNamedFiles files, HarnessLayout layout, string workflow, string? agent)
     {
         if (agent is null)
         {
@@ -1784,6 +1804,57 @@ public sealed class ReasonStepRunner(
     }
 
     /// <summary>
+    /// Reads what the question of a limit a run ended at goes on by: whether a stored conversation of the attempt can be handed,
+    /// which is where the answer <c>more</c> is offered, and, of a conversation its context ended, what it came to
+    /// (<see cref="StepProgress"/>), told to <paramref name="counter"/>. The run ended with what its agent left, and a read that
+    /// fails - git that does not start, a file held, a stop - takes none of that from it: said, and nothing goes on by what was
+    /// not read, so the question is a person's.
+    /// </summary>
+    /// <param name="ended">How the run ended.</param>
+    /// <param name="run">The step.</param>
+    /// <param name="layout">The run's own paths.</param>
+    /// <param name="agent">The agent the step works as.</param>
+    /// <param name="workspace">Where it works.</param>
+    /// <param name="context">The repository's context.</param>
+    /// <param name="counter">The attempt's account.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    private async Task<bool> ReadItsEndAsync(AgentRunResult ended, FlowStepRun run, OrchestratorLayout layout, string agent, AgentWorkspace workspace, HarnessContext context, AgentRunSpend counter, CancellationToken cancellationToken)
+    {
+        var full = ended.Status is AgentRunStatus.ContextExhausted or AgentRunStatus.ContextHandedOff;
+
+        if (!full && ended.Status is not (AgentRunStatus.MaxTurns or AgentRunStatus.BudgetSpent))
+        {
+            return false;
+        }
+
+        var stored = false;
+
+        try
+        {
+            stored = SessionIn(SeenOf(layout, agent, run).Session, layout, agent) is not null;
+
+            if (full)
+            {
+                counter.CameTo(StepProgress.Of(
+                    AgentAttempt.Of(StreamOf(layout, agent, run.Instance), run.Attempt),
+                    await TreeMarkAsync(workspace, layout, agent, context, cancellationToken).ConfigureAwait(false)));
+            }
+        }
+        catch (Exception unread) when (!KnownCauses.EndsTheWork(unread))
+        {
+            harnessOutput.Warn(Type, $"'{run.Spelling}': what its records say of the conversation that ended could not be read, so nothing goes on by it: {KnownCauses.Words(unread)}");
+        }
+
+        return stored;
+    }
+
+    /// <summary>One mark of what the step's agent changed holds now (<see cref="StepProgress.MarkOf"/>); null for a step that writes in no tree.</summary>
+    private async Task<string?> TreeMarkAsync(AgentWorkspace workspace, OrchestratorLayout layout, string agent, HarnessContext context, CancellationToken cancellationToken)
+        => workspace is { Worktree: { } worktree, OnlyReads: false }
+            ? await StepProgress.MarkOf(fileSystem, worktree, await ChangedPathsOfAsync(layout, agent, context, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false)
+            : null;
+
+    /// <summary>
     /// The events the step's own stream holds, masked as it holds them, read by the store's one reader of it: the step's
     /// transcript, from which the engine reads what no agent can say any more - the session a conversation goes on as,
     /// and the conversation a compaction reduces. A torn last line a killed writer left is set aside; a whole line that
@@ -1844,11 +1915,12 @@ public sealed class ReasonStepRunner(
     /// <param name="context">The repository's context, whose configuration bounds the record and the reduction.</param>
     /// <param name="ground">The step's ground: how the step is told where each kept thing is (<see cref="Agents.Runtime.KeptPlaces"/>).</param>
     /// <param name="kept">The results of the step's conversation, where each message the record gives by reference is kept.</param>
-    private static AgentCompacted? CompactedFrom(IReadOnlyList<AgentEvent> stream, int attempt, HarnessContext context, AgentPolicyGround ground, Agents.Runtime.KeptResults kept)
+    /// <param name="changed">The files the agent's work has changed so far; null for one that only reads.</param>
+    private static AgentCompacted? CompactedFrom(IReadOnlyList<AgentEvent> stream, int attempt, HarnessContext context, AgentPolicyGround ground, Agents.Runtime.KeptResults kept, IReadOnlyList<string>? changed)
     {
         var window = AgentAttempt.Of(stream, attempt);
 
-        return window.Count == 0 ? null : AgentCompaction.Reduce(window, AgentCompactionBounds.Of(context.Config.AgentContext?.Compaction), ground, kept);
+        return window.Count == 0 ? null : AgentCompaction.Reduce(window, AgentCompactionBounds.Of(context.Config.AgentContext?.Compaction), ground, kept, changed);
     }
 
     /// <summary>

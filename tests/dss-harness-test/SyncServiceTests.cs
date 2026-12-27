@@ -10,6 +10,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
+using DssHarness.Core.Orchestration;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
@@ -8417,7 +8418,7 @@ public sealed class SyncServiceTests
         var (harness, service) = await PrepareAsync(temp, cancellationToken);
         var worktree = Path.GetFullPath(Path.Combine(temp.Path, "..", "wt-" + Guid.NewGuid().ToString("N")[..8]));
         var mainCopy = Path.GetFullPath(SyncKit.CopyPath(temp));
-        var name = HostCopies.NameOf(temp.Combine(".harness-config", "worktrees"), worktree, StringComparison.OrdinalIgnoreCase);
+        var name = HostCopies.NameOf(new HarnessLayout(temp.Path, temp.Path), temp.Combine(".harness-config", "worktrees"), worktree, StringComparison.OrdinalIgnoreCase);
         var worktreeCopy = HostCopies.ForWorktree(mainCopy, name);
         var stoppedCopy = HostCopies.ForWorktree(mainCopy + "-stopped", name);
         var dryCopy = HostCopies.ForWorktree(mainCopy + "-dry", name);
@@ -8449,7 +8450,7 @@ public sealed class SyncServiceTests
             Assert.True(Directory.Exists(stoppedCopy));
             Assert.Equal([("ssh pi", worktreeCopy), ("ssh pi-legs", keptCopy), ("ssh vps", stoppedCopy)], recorded.Select(entry => (entry.Host, entry.Path)));
             Assert.All(recorded, entry => Assert.True(record.SameTree(worktree, entry.Tree), entry.Tree));
-            Assert.Empty(record.Of(context.Layout, HostCopies.NameOf(temp.Combine(".harness-config", "worktrees"), temp.Path, StringComparison.OrdinalIgnoreCase)));
+            Assert.Empty(record.Of(context.Layout, HostCopies.NameOf(new HarnessLayout(temp.Path, temp.Path), temp.Combine(".harness-config", "worktrees"), temp.Path, StringComparison.OrdinalIgnoreCase)));
         }
         finally
         {
@@ -8475,7 +8476,7 @@ public sealed class SyncServiceTests
         var cancellationToken = TestContext.Current.CancellationToken;
         var (harness, service) = await PrepareAsync(temp, cancellationToken);
         var worktree = Path.GetFullPath(Path.Combine(temp.Path, "..", "wt-" + Guid.NewGuid().ToString("N")[..8]));
-        var copy = HostCopies.ForWorktree(Path.GetFullPath(SyncKit.CopyPath(temp)), HostCopies.NameOf(temp.Combine(".harness-config", "worktrees"), worktree, StringComparison.OrdinalIgnoreCase));
+        var copy = HostCopies.ForWorktree(Path.GetFullPath(SyncKit.CopyPath(temp)), HostCopies.NameOf(new HarnessLayout(temp.Path, temp.Path), temp.Combine(".harness-config", "worktrees"), worktree, StringComparison.OrdinalIgnoreCase));
         var other = temp.Combine("elsewhere", Path.GetFileName(worktree));
         Directory.CreateDirectory(other);
 
@@ -8484,7 +8485,7 @@ public sealed class SyncServiceTests
             await harness.RunGitAsync(temp.Path, ["worktree", "add", "--detach", worktree], cancellationToken);
             var context = await harness.ContextLoader.LoadAsync(temp.Path, cancellationToken);
             new HostCopyRecord(harness.FileSystem, harness.Platform.PathComparison)
-                .Claim(context.Layout, new HostCopyEntry(HostCopies.NameOf(temp.Combine(".harness-config", "worktrees"), worktree, StringComparison.OrdinalIgnoreCase), "ssh pi", copy, other));
+                .Claim(context.Layout, new HostCopyEntry(HostCopies.NameOf(new HarnessLayout(temp.Path, temp.Path), temp.Combine(".harness-config", "worktrees"), worktree, StringComparison.OrdinalIgnoreCase), "ssh pi", copy, other));
             var recorded = Path.Combine(context.Layout.HostCopiesDirectory, HostCopyRecord.FileName);
             var before = await File.ReadAllBytesAsync(recorded, cancellationToken);
 
@@ -8504,6 +8505,41 @@ public sealed class SyncServiceTests
     }
 
     /// <summary>
+    /// Two runs under way, each with the copy its red tests are run again in - named alike in each - sync it to one host, and
+    /// neither is refused: each has a copy of its own there, holding its own tree.
+    /// </summary>
+    [Fact]
+    public async Task TheRerunCopiesOfTwoRuns_AreSyncedToOneHost_EachToACopyOfItsOwn()
+    {
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var (harness, service) = await PrepareAsync(temp, cancellationToken);
+        var context = await harness.ContextLoader.LoadAsync(temp.Path, cancellationToken);
+        var main = Path.GetFullPath(SyncKit.CopyPath(temp));
+        var made = new List<string>();
+
+        try
+        {
+            foreach (var run in new[] { "o1", "o2" })
+            {
+                var tree = OrchestratorLayout.Of(context.Layout, run).RerunCopy(null);
+                await harness.RunGitAsync(temp.Path, ["worktree", "add", "--quiet", "--detach", tree], cancellationToken);
+                await File.WriteAllTextAsync(Path.Combine(tree, "whose.txt"), run, cancellationToken);
+
+                var copy = HostCopies.For(main, context.Layout, tree, context.Layout.WorktreesDirectoryUnder(context.Config.Worktrees.Root), harness.Platform.PathComparison);
+                made.Add(copy);
+                await service.SyncAsync(tree, new RecordingTransport(SyncKit.Transport(harness), reports: HostId.Ssh("pi")), copy, new SyncOptions(), cancellationToken);
+            }
+
+            Assert.Equal(["o1", "o2"], made.Select(copy => File.ReadAllText(Path.Combine(copy, "whose.txt"))));
+        }
+        finally
+        {
+            made.ForEach(SyncKit.DeleteIfPresent);
+        }
+    }
+
+    /// <summary>
     /// A copy a worktree of the same name held, where that worktree is gone, holds nothing back: the sync takes it, and
     /// records it as this worktree's; a dry run says what the sync would do, refuses nothing, and records nothing.
     /// </summary>
@@ -8516,7 +8552,7 @@ public sealed class SyncServiceTests
         var cancellationToken = TestContext.Current.CancellationToken;
         var (harness, service) = await PrepareAsync(temp, cancellationToken);
         var worktree = Path.GetFullPath(Path.Combine(temp.Path, "..", "wt-" + Guid.NewGuid().ToString("N")[..8]));
-        var name = HostCopies.NameOf(temp.Combine(".harness-config", "worktrees"), worktree, StringComparison.OrdinalIgnoreCase);
+        var name = HostCopies.NameOf(new HarnessLayout(temp.Path, temp.Path), temp.Combine(".harness-config", "worktrees"), worktree, StringComparison.OrdinalIgnoreCase);
         var copy = HostCopies.ForWorktree(Path.GetFullPath(SyncKit.CopyPath(temp)), name);
 
         // Never made, in a directory that is there to look in: the worktree that kept the copy under this name is seen gone.
@@ -8567,7 +8603,7 @@ public sealed class SyncServiceTests
         var cancellationToken = TestContext.Current.CancellationToken;
         var (harness, service) = await PrepareAsync(temp, cancellationToken);
         var worktree = Path.GetFullPath(Path.Combine(temp.Path, "..", "wt-" + Guid.NewGuid().ToString("N")[..8]));
-        var name = HostCopies.NameOf(temp.Combine(".harness-config", "worktrees"), worktree, StringComparison.OrdinalIgnoreCase);
+        var name = HostCopies.NameOf(new HarnessLayout(temp.Path, temp.Path), temp.Combine(".harness-config", "worktrees"), worktree, StringComparison.OrdinalIgnoreCase);
         var copy = HostCopies.ForWorktree(Path.GetFullPath(SyncKit.CopyPath(temp)), name);
         var unmounted = temp.Combine("unmounted");
         var unseen = Path.Combine(unmounted, Path.GetFileName(worktree));
@@ -8617,7 +8653,7 @@ public sealed class SyncServiceTests
         var cancellationToken = TestContext.Current.CancellationToken;
         var (harness, service) = await PrepareAsync(temp, cancellationToken);
         var worktree = Path.GetFullPath(Path.Combine(temp.Path, "..", "wt-" + Guid.NewGuid().ToString("N")[..8]));
-        var name = HostCopies.NameOf(temp.Combine(".harness-config", "worktrees"), worktree, StringComparison.OrdinalIgnoreCase);
+        var name = HostCopies.NameOf(new HarnessLayout(temp.Path, temp.Path), temp.Combine(".harness-config", "worktrees"), worktree, StringComparison.OrdinalIgnoreCase);
         var copy = HostCopies.ForWorktree(Path.GetFullPath(SyncKit.CopyPath(temp)), name);
         var otherSystems = OperatingSystem.IsWindows() ? $"/mnt/d/src/repo/{Path.GetFileName(worktree)}" : $@"D:\src\repo\{Path.GetFileName(worktree)}";
 
@@ -8666,7 +8702,7 @@ public sealed class SyncServiceTests
         var cancellationToken = TestContext.Current.CancellationToken;
         var (harness, _) = await PrepareAsync(temp, cancellationToken);
         var worktree = Path.GetFullPath(Path.Combine(temp.Path, "..", "wt-" + Guid.NewGuid().ToString("N")[..8]));
-        var name = HostCopies.NameOf(temp.Combine(".harness-config", "worktrees"), worktree, StringComparison.OrdinalIgnoreCase);
+        var name = HostCopies.NameOf(new HarnessLayout(temp.Path, temp.Path), temp.Combine(".harness-config", "worktrees"), worktree, StringComparison.OrdinalIgnoreCase);
         var copy = HostCopies.ForWorktree(Path.GetFullPath(SyncKit.CopyPath(temp)), name);
 
         try

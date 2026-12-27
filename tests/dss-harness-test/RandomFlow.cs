@@ -348,7 +348,7 @@ internal sealed class RandomFlow
     /// Two steps that only read, and once both are done: a commit, which holds the main tree for writing; two steps that claim
     /// nothing, so that most passes end one of them while the commit still runs and the next walk begins with the main tree
     /// written; a step that goes on with each one's work in its agent's tree, which then waits on the main tree, read by an
-    /// agent that only reads, and keeps its own. Drawn of no chance, so the rest of the workflow is drawn as it would be; none
+    /// agent that only reads, and keeps its own, and a second one that goes on with the second's, which waits behind the first. Drawn of no chance, so the rest of the workflow is drawn as it would be; none
     /// of it is a step another waits for.
     /// </summary>
     private void Crowd(StringBuilder text, string facts)
@@ -360,7 +360,7 @@ internal sealed class RandomFlow
         Asked(text, 2);
         Header(text, 2, Named("step-"), "commit", [first, second], "message: what was done");
 
-        foreach (var resumed in new[] { null, null, first, second })
+        foreach (var resumed in new[] { null, null, first, second, second })
         {
             Header(text, 2, Named("step-"), resumed is null ? "ci-read" : "reason", [first, second]);
 

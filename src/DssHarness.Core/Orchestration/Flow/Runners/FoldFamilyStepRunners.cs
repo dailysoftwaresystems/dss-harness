@@ -176,7 +176,9 @@ public static class FoldStandings
 /// fold whose trees go round - or stand still under a refusal - fails with what its apply said and how its trees came
 /// round. What a fold settled in the main tree - and what a crash left settled by the next attempt - syncs the run's
 /// graph's base by those paths; a refresh or a rebase that applied syncs its target's view; a deletion that applied drops
-/// its agent's view, and one run again once its agent is deleted is done (<see cref="DoneAlreadyAsync"/>).
+/// its agent's view, and one run again once its agent is deleted is done (<see cref="DoneAlreadyAsync"/>). It begins to
+/// write as its verb is asked to apply (<see cref="IFlowStepTypeRunner.TellsItsWrite"/>): a git that did not answer before
+/// runs the step again, which settles what this one intended.
 /// </summary>
 /// <param name="contextLoader">Finds the repository and its configuration.</param>
 /// <param name="platform">This machine.</param>
@@ -188,6 +190,9 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
 {
     /// <inheritdoc/>
     public abstract string Type { get; }
+
+    /// <inheritdoc/>
+    public bool TellsItsWrite => true;
 
     /// <summary>The verb's words for its keys' spelling, where one is wrong; null where the keys, with the consents given, spell a request.</summary>
     /// <param name="call">The call.</param>
@@ -224,7 +229,8 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
 
     /// <summary>The step's output, from what its apply answered; null for a step that writes none.</summary>
     /// <param name="applied">The apply's facts.</param>
-    protected virtual JsonObject? OutputOf(AgentVerbFacts applied) => null;
+    /// <param name="lines">The lines a fold's own change added and took out; null where they could not be counted.</param>
+    protected virtual JsonObject? OutputOf(AgentVerbFacts applied, FlowChangedLines? lines) => null;
 
     /// <summary>
     /// What an apply that answered <paramref name="applied"/> moves of the run's codebase graph beside what it folded into the
@@ -312,6 +318,10 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
         {
             FixpointStep<FoldPass> Ended(FlowStepResult result) => new(before with { Ended = result }, Done: true);
 
+            // A dry run that ends the step wrote nothing: it is run again where git did not answer it, unless a pass before asked
+            // for an apply, whose refusal is no answer of how far it came.
+            FlowStepResult Unapplied(CommandOutcome dryRun) => run.Write.Begun ? FlowStepResult.Failed(dryRun) : FlowStepRunners.Ended(dryRun);
+
             var bare = call with { Grants = [], AlsoExcept = [], Apply = false };
 
             if (ProblemOf(bare) is { } spelt)
@@ -327,7 +337,7 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
                 // Not weighed - nothing it named can be held to the question - so an answer that came back waits on, where
                 // it stands, for the attempt that can weigh it.
                 store.WriteFoldRecord(directory, record with { Asked = asked, Shown = ShownOf(first, []), Applied = null });
-                return Ended(FlowStepResult.Failed(first.Outcome));
+                return Ended(Unapplied(first.Outcome));
             }
 
             var firstOutside = OutsideOf(first.Facts, call, folds);
@@ -375,7 +385,7 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
             {
                 case FoldStanding.Ends:
                     store.WriteFoldRecord(directory, record);
-                    return Ended(FlowStepResult.Failed(dry.Outcome));
+                    return Ended(Unapplied(dry.Outcome));
 
                 case FoldStanding.Asks:
                 {
@@ -397,6 +407,9 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
             var expected = folds ? dry.Facts!.Planned : null;
             string? intent = null;
 
+            // A fold that takes nothing changes no line.
+            var lines = folds ? new FlowChangedLines(0, 0) : null;
+
             // What a fold takes of its agent's own change is told from its dry run and recorded with its intent - of one
             // that writes nothing too, for what the main tree holds already is shared from then on, and told from nothing
             // after. Told here, so no file is read and no graph linked under the main tree's lock: the apply is held to
@@ -405,6 +418,7 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
             {
                 var told = await changes.TellAsync(place, context, run.Instance, run.Items, agent, planned, token).ConfigureAwait(false);
                 intent = await ledger!.IntendAsync(layout, place.Repository, run.Instance, run.Attempt, Type, agent, planned, told, run.Ids, token).ConfigureAwait(false);
+                lines = told.Lines;
             }
 
             // What a refresh or a rebase takes in is told from what its dry run names too, and recorded by it, as it begins
@@ -413,6 +427,7 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
 
             var applying = given with { Apply = true, Expected = expected, Intent = intent is null ? null : new FoldIntent(ledger!, layout, intent), Told = moving };
             UseCaseResult<AgentVerbFacts> applied;
+            run.Write.Begins();
 
             try
             {
@@ -461,7 +476,7 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
             // the apply recorded, and what the graph was not given stays owed in the ledger. The settle is by what the
             // fold recorded it left under its own hold of the tree, never by the tree now, which a side-task that waited
             // on that hold may have written since.
-            record = record with { Applied = AppliedOf(applied, intent) };
+            record = record with { Applied = AppliedOf(applied, intent) with { Lines = lines } };
             store.WriteFoldRecord(directory, record);
 
             if (intent is not null)
@@ -487,7 +502,7 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
                         Agent = agent,
                         Target = run.Target,
                     })
-                    : FlowStepResult.Ended(passed: true, HarnessExit.Success, output: applied.Facts is { } facts ? MainTreeWriteLock.WaitedFor(facts.Waited, OutputOf(facts)) : null));
+                    : FlowStepResult.Ended(passed: true, HarnessExit.Success, output: applied.Facts is { } facts ? MainTreeWriteLock.WaitedFor(facts.Waited, OutputOf(facts, record.Applied?.Lines)) : null));
             }
 
             // Refused under its hold for what it was not refused for a moment before - its trees moved between the two -
@@ -653,15 +668,17 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
     protected static IReadOnlyList<string> Union(IReadOnlyList<string>? first, IReadOnlyList<string> second)
         => [.. (first ?? []).Concat(second).Distinct(StringComparer.Ordinal)];
 
-    /// <summary>What a fold or a deletion's fold did, as the step's output: the paths written - those merged among them - removed, the registry files its rows changed and the rows it applied.</summary>
+    /// <summary>What a fold or a deletion's fold did, as the step's output: the paths written - those merged among them - removed, the registry files its rows changed, the rows it applied and the lines of its agent's own change.</summary>
     /// <param name="folded">What it did; null where it did nothing.</param>
-    protected static JsonObject FoldOutputOf(AgentFolded? folded)
+    /// <param name="lines">The lines its agent's own change added and took out; null where they could not be counted.</param>
+    protected static JsonObject FoldOutputOf(AgentFolded? folded, FlowChangedLines? lines)
         => new()
         {
             ["written"] = Texts([.. (folded?.Written ?? []).Concat(folded?.Merged ?? []).Concat(folded?.ArmRegistry is { } arms ? [arms] : []).Distinct(StringComparer.Ordinal)]),
             ["deleted"] = Texts(folded?.Deleted ?? []),
             ["registries"] = Texts(folded?.Registries ?? []),
             ["rows"] = Texts(folded?.Rows ?? []),
+            ["lines"] = lines is null ? null : new JsonObject { ["added"] = lines.Added, ["removed"] = lines.Removed },
         };
 
     private static JsonArray Texts(IEnumerable<string> texts) => [.. texts.Select(text => (JsonNode?)text)];
@@ -698,14 +715,14 @@ public sealed class FoldStepRunner(IHarnessContextLoader contextLoader, IHostPla
     }
 
     /// <inheritdoc/>
-    protected override JsonObject? OutputOf(AgentVerbFacts applied) => FoldOutputOf(applied?.Folded);
+    protected override JsonObject? OutputOf(AgentVerbFacts applied, FlowChangedLines? lines) => FoldOutputOf(applied?.Folded, lines);
 }
 
 /// <summary>
 /// The <c>delete-agent</c> step: <see cref="IAgentService.DeleteAsync(DeleteAgentRequest, CancellationToken)"/>, the fold
 /// it makes held to its dry run through the run's ledger of its folds and to its <c>within</c> - or, discarding, or of an
 /// agent whose deletion began, folding nothing and taking no allowance. Once the agent is deleted, the copy its red tests
-/// were run again in goes as its worktree went (<see cref="RerunTree.TakeAwayAsync"/>): one that cannot is said, never a
+/// were run again in goes as its worktree went (<see cref="RerunTree.TakeAwayAsync(OrchestratorLayout, HarnessContext, string?, CancellationToken)"/>): one that cannot is said, never a
 /// deletion left unfinished, and the run's deletion takes it away.
 /// </summary>
 /// <param name="contextLoader">Finds the repository and its configuration.</param>
@@ -746,7 +763,7 @@ public sealed class DeleteAgentStepRunner(IHarnessContextLoader contextLoader, I
     }
 
     /// <inheritdoc/>
-    protected override JsonObject? OutputOf(AgentVerbFacts applied) => FoldOutputOf(applied?.Folded);
+    protected override JsonObject? OutputOf(AgentVerbFacts applied, FlowChangedLines? lines) => FoldOutputOf(applied?.Folded, lines);
 
     /// <inheritdoc/>
     /// <remarks>
@@ -764,7 +781,7 @@ public sealed class DeleteAgentStepRunner(IHarnessContextLoader contextLoader, I
 
         if (applied.Outcome.Succeeded)
         {
-            _ = await rerun.TakeAwayAsync(OrchestratorLayout.Of(context.Layout, call.Place.Run), context.Layout.MainCheckoutRoot, call.Agent, cancellationToken).ConfigureAwait(false);
+            _ = await rerun.TakeAwayAsync(OrchestratorLayout.Of(context.Layout, call.Place.Run), context, call.Agent, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -788,8 +805,8 @@ public sealed class DeleteAgentStepRunner(IHarnessContextLoader contextLoader, I
         }
 
         await graph.AfterDeleteAsync(call.Run, call.Place, context, cancellationToken).ConfigureAwait(false);
-        _ = await rerun.TakeAwayAsync(OrchestratorLayout.Of(context.Layout, call.Place.Run), context.Layout.MainCheckoutRoot, call.Agent, cancellationToken).ConfigureAwait(false);
-        return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: record.Applied is { } applied ? MainTreeWriteLock.WaitedFor(applied.Waited, FoldOutputOf(applied.Folded)) : null);
+        _ = await rerun.TakeAwayAsync(OrchestratorLayout.Of(context.Layout, call.Place.Run), context, call.Agent, cancellationToken).ConfigureAwait(false);
+        return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: record.Applied is { } applied ? MainTreeWriteLock.WaitedFor(applied.Waited, FoldOutputOf(applied.Folded, applied.Lines)) : null);
     }
 
     private static bool Discards(FoldCall call) => call.Run.Step.DiscardUncommitted is true;

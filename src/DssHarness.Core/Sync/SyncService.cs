@@ -1130,6 +1130,7 @@ public sealed partial class SyncService(
         if (context.Layout.IsWorktree(_platform) && transport.Host.Kind != Hosts.HostKind.Local)
         {
             var name = HostCopies.NameOf(
+                context.Layout,
                 context.Layout.WorktreesDirectoryUnder(context.Config.Worktrees.Root),
                 context.Layout.RepositoryRoot,
                 _platform.PathComparison);

@@ -118,6 +118,41 @@ public sealed class AgentAttemptTests
     }
 
     /// <summary>
+    /// The engine's own handoff says where the agent last kept that its work stands, with the attempt it was kept in: the
+    /// newest call answered as kept of the attempts since the last handoff - an older attempt's where the newest kept none -
+    /// and none kept before that handoff, which says itself where the work stands.
+    /// </summary>
+    [Fact]
+    public void TheEnginesHandoff_SaysWhereTheAgentLastKeptItsWorkStands()
+    {
+        static AgentEvent[] Keeping(string id, int turn, string done, bool ok = true) =>
+        [
+            new TurnStarted(turn),
+            new AssistantMessage(string.Empty, [new AgentToolCall(id, "mcp__dssharness__keep_standing")]),
+            new ToolCallFinished(id, ok, TimeSpan.Zero, $$"""{"done":"{{done}}","left":"the printer","next":"print one line"}""", ok ? "kept" : "'done' is blank"),
+        ];
+        AgentEvent[] cut = [new RunStarted(1), .. Keeping("k-1", 1, "the scanner"), .. Keeping("k-2", 2, "the parser"), .. Keeping("k-3", 3, "nothing", ok: false)];
+        AgentEvent[] retried = [.. cut, new RunStarted(2), new TurnStarted(1), new AssistantMessage("I look", [])];
+
+        Assert.Equal(
+            string.Join(
+                Environment.NewLine,
+                "Where the work stood, as the agent kept it at iteration 2 of attempt 1:",
+                "- Done: the parser",
+                "- Left: the printer",
+                "- Next: print one line",
+                "The files the attempt wrote: none.",
+                "What it ran: none.",
+                "The agent's last messages: the attempt wrote none."),
+            AccountOf(cut));
+        Assert.StartsWith($"Where the work stood, as the agent kept it at iteration 2 of attempt 1:{Environment.NewLine}- Done: the parser{Environment.NewLine}", AccountOf(retried), StringComparison.Ordinal);
+
+        AgentEvent[] handed = [.. cut, new HandoffAnswered(Answered: true, WhyNot: null, "the parser stands")];
+        Assert.DoesNotContain("Where the work stood", AccountOf(handed), StringComparison.Ordinal);
+        Assert.Contains("as the agent kept it at iteration 4 of attempt 1:", AccountOf([.. handed, .. Keeping("k-4", 4, "the printer")]), StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The calls in flight are those started or named by the model's message with no answer yet - several of one message
     /// among them, each since it started - and none of a launch that was left, a turn thrown away or a run that ended,
     /// whose answers never come.

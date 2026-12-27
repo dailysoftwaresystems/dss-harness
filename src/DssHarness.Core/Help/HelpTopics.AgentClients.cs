@@ -116,7 +116,8 @@ public static partial class HelpTopics
         builder.AppendLine("and never refuses a run, a declined request, an account at its limit and a key the provider");
         builder.AppendLine("refused move the step to its next entry by the cause's rule - inside the one conversation");
         builder.AppendLine("where the provider and client are the same (the loop's own walk, below), a new conversation");
-        builder.AppendLine("with the step's prompt everywhere else - a limit the run met is remembered until its end, an");
+        builder.AppendLine("with the step's prompt, told where the work stood as the one before it last kept it");
+        builder.AppendLine("(keep_standing), as a failed agent's retry is, everywhere else - a limit the run met is remembered until its end, an");
         builder.AppendLine("entry a move reaches that cannot be started, and a failed agent's retry that cannot, is said");
         builder.AppendLine("and passed over as one the machine cannot use is - the next entry asked, and where none is");
         builder.AppendLine("left the ending it went on from standing, each entry passed over said there too - and where");
@@ -204,10 +205,23 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
+            "An agent is asked for a handoff before its conversation is full. After each answer the runner tells, "
+            + "in the step's stream (ContextFill), what the conversation holds by the provider's own count and the "
+            + "most one answer has added to it; once the room left is less than two such answers - what the client "
+            + $"keeps back of the context counted off, {Agents.ClaudeCode.ClaudeCodeClient.Descriptor.ContextKeptBack.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)} tokens on claude-code - the question goes to the agent "
+            + "with its last calls' answers. Nothing is cut: the answer after the question may still run calls, to finish what it is in; each "
+            + "call after it is refused, and where three more answers give no handoff the run ends without one, on every client alike. The step ends ContextHandedOff on what the agent left, which asks its "
+            + "limit's question as a full context does. A conversation of one answer, and one that fills before the "
+            + "handoff is given, end ContextExhausted. A side-task's one shot is handed off the same way: it prints what its "
+            + "agent left, and says that a message with --resume goes on with it. A chat is not, for its person waits for the answer.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
             "A step whose conversation has filled its model's context ends ContextExhausted, and where its limit's question "
             + "is answered compact the engine compacts the conversation - a side-task compacts its own by itself - "
             + "and no model does: a reduction worked out from the stored stream of the attempt, every run of it, the same "
-            + "input always the same record - the run context and the task whole as they were first sent, the last "
+            + "input always the same record - the run context and the task whole as they were first sent, the "
+            + "handoff the agent left as the conversation ended, where its work stands as the agent last kept it (keep_standing) and the files the tree of one that writes says it changed, the last "
             + $"{Agents.AgentCompactionBounds.LastIterations} iterations word for word, every earlier message of the agent its text whole "
             + "with its thinking left out, every earlier call one line (the tool, its input cut at callInputChars, how it "
             + "ended and, to a step that reads files, the path where its input names one), every earlier result left out, and every message the engine sent "

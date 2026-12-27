@@ -310,7 +310,7 @@ public sealed partial class LegStepRunnerTests
             WhileItRuns = watch =>
             {
                 watch.Placed([new LegPlace("native", InACopy: false)]);
-                Assert.True(seen.Wait(TimeSpan.FromSeconds(30), Token));
+                Assert.True(seen.Wait(TestBound.Hang.Span, Token));
             },
         };
         var step = repository.Combine("step");

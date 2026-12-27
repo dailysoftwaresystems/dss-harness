@@ -64,12 +64,12 @@ public sealed partial class BuildService
 
         if (asked.Count == 0)
         {
-            return Ninja.Generates(configured.Generator) ? await OfItsOwnStepsAsync(config, request, configured, root, paths, others, runs, cancellationToken).ConfigureAwait(false) : new(null);
+            return IsSaid(configured.Generator) ? await OfItsOwnStepsAsync(config, request, configured, root, paths, others, runs, cancellationToken).ConfigureAwait(false) : new(null);
         }
 
-        if (!Ninja.Generates(configured.Generator))
+        if (!IsSaid(configured.Generator))
         {
-            return BuildChanges.Untold($"only what ninja builds by says each command of a build, and generator '{configured.Generator}' writes none such");
+            return BuildChanges.Untold($"only what ninja and make build by says each command of a build, and generator '{configured.Generator}' writes none such");
         }
 
         if (asked.FirstOrDefault(file => file.Why is not null) is { } unknown)
@@ -101,13 +101,16 @@ public sealed partial class BuildService
                 asked.ToDictionary(file => file.Path, file => read.Contains(file.Path), StringComparer.Ordinal),
                 steps,
                 others,
-                Running(new(_fileSystem, NinjaManifest.Read(_fileSystem, request.BuildDirectory, _platform.Current), (Path.TrimEndingDirectorySeparator(Path.GetFullPath(request.BuildDirectory)), root), _platform.Current, paths), runs));
+                Running(new(_fileSystem, NinjaManifest.Of(_fileSystem, request.BuildDirectory, _platform.Current), (Path.TrimEndingDirectorySeparator(Path.GetFullPath(request.BuildDirectory)), root), _platform.Current, paths), runs));
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
             return BuildChanges.Untold($"what the build was before the change could not be read: {ex.Message.TrimEnd('.')}");
         }
     }
+
+    /// <summary>Whether what <paramref name="generator"/> writes to build by says each step's command (<see cref="NinjaManifest.Of"/>).</summary>
+    private static bool IsSaid(string? generator) => Ninja.Generates(generator) || MakeCompiles.Generates(generator);
 
     /// <summary>Those of the programs <paramref name="own"/> take in that run what changed.</summary>
     private static IReadOnlyList<string> Running(OwnSteps own, Func<IReadOnlyList<string>, IReadOnlyList<string>> runs) => own.Programs().ToList() is { Count: > 0 } programs ? runs(programs) : [];
@@ -127,7 +130,7 @@ public sealed partial class BuildService
 
         try
         {
-            var made = NinjaManifest.Read(_fileSystem, directory, _platform.Current);
+            var made = NinjaManifest.Of(_fileSystem, directory, _platform.Current);
 
             var own = new OwnSteps(_fileSystem, made, (directory, root), _platform.Current, paths);
             var programs = Running(own, runs);
@@ -146,7 +149,7 @@ public sealed partial class BuildService
         }
     }
 
-    /// <summary>What each step of the leg's build by ninja read, and of those each that compiles a source.</summary>
+    /// <summary>What each step of the leg's build read, and of those each that compiles a source.</summary>
     private async Task<(IReadOnlyList<CompileRead> Steps, IReadOnlyList<CompiledSource> Compiles)> ReadBySteps(HarnessConfig config, BuildRequest request, BuildDirectoryRecord configured, CancellationToken cancellationToken)
     {
         var build = new CMakeBuild(Path.TrimEndingDirectorySeparator(Path.GetFullPath(request.BuildDirectory)), configured.Generator, configured.MakeProgram);

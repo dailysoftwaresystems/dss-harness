@@ -120,12 +120,13 @@ internal sealed class Conversation(Func<Question, Utf8JsonWriter, string?> answe
 /// <param name="Target">The target built, of a build.</param>
 /// <param name="Into">The file a preprocessed project is written to.</param>
 /// <param name="Arguments">The compiler's command line.</param>
-internal sealed record Question(string Method, string Project, string From, Dictionary<string, string> Given, Dictionary<string, string> Environment, List<string> Properties, List<string> Items, string? Target, string? Into, List<string> Arguments)
+/// <param name="Unfiled">The text of each project it is of that is no file, by the path it is known by: a file-based app's.</param>
+internal sealed record Question(string Method, string Project, string From, Dictionary<string, string> Given, Dictionary<string, string> Environment, List<string> Properties, List<string> Items, string? Target, string? Into, List<string> Arguments, Dictionary<string, string> Unfiled)
 {
     /// <summary>The question <paramref name="method"/> of <paramref name="asked"/>.</summary>
     public static Question Of(string method, JsonPart asked)
     {
-        return new Question(method, Text("project")!, Text("from")!, Values("given", StringComparer.OrdinalIgnoreCase), Values("environment", StringComparer.Ordinal), Names("properties"), Names("items"), Text("target"), Text("into"), Names("arguments"));
+        return new Question(method, Text("project")!, Text("from")!, Values("given", StringComparer.OrdinalIgnoreCase), Values("environment", StringComparer.Ordinal), Names("properties"), Names("items"), Text("target"), Text("into"), Names("arguments"), Values("unfiled", StringComparer.Ordinal));
 
         string? Text(string name) => asked.TryGetProperty(name, out var value) ? value.GetString() : null;
 

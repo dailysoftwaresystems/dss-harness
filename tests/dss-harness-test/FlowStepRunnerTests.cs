@@ -163,8 +163,9 @@ public sealed class FlowStepRunnerTests : IDisposable
         Assert.Equal("""["loose.txt"]""", output["dirtyPaths"]!.ToJsonString());
         Assert.Equal("[]", output["openAgents"]!.ToJsonString());
         Assert.Equal("[]", output["inFlight"]!.ToJsonString());
-        Assert.Equal(output.Select(member => member.Key).Order(StringComparer.Ordinal), new[] { "anchors", "baseBranch", "branch", "ciConfigured", "dirtyPaths", "hasLegs", "hasMutations", "hasRemote", "inFlight", "issueTools", "legCount", "legs", "onForge", "openAgents", "startCommit", "tests", "unsharded" });
+        Assert.Equal(output.Select(member => member.Key).Order(StringComparer.Ordinal), new[] { "anchors", "baseBranch", "branch", "ciConfigured", "dirtyPaths", "hasLegs", "hasMutations", "hasRemote", "inFlight", "issueTools", "itemSizes", "legCount", "legs", "onForge", "openAgents", "startCommit", "tests", "unsharded" });
         Assert.Equal("[]", output["unsharded"]!.ToJsonString());
+        Assert.Equal("[]", output["itemSizes"]!.ToJsonString());
     }
 
     /// <summary>
@@ -250,6 +251,22 @@ public sealed class FlowStepRunnerTests : IDisposable
         harness.OrchestrationStore.WriteAgent(other, new AgentRecord { Kind = AgentRecord.KindName, Name = "a4", Orchestrator = "r9", Model = "m", CreatedAt = DateTimeOffset.UnixEpoch, Worktree = WorktreeAddress.Nested("r9", "a4").Name, Tree = AgentRecord.TreeRepository, WorktreesRoot = context.Config.Worktrees.Root, State = AgentStates.Live });
         harness.OrchestrationStore.WriteAgent(other, new AgentRecord { Kind = AgentRecord.KindName, Name = "a5", Orchestrator = "r9", Model = "m", CreatedAt = DateTimeOffset.UnixEpoch, Access = AgentRecord.AccessRead, Worktree = WorktreeAddress.Nested("r9", "a5").Name, Tree = AgentRecord.TreeRepository, WorktreesRoot = context.Config.Worktrees.Root, State = AgentStates.Live });
 
+        // Three runs before this one: the newest built nothing, so what the one before it built is told, and never the oldest's.
+        foreach (var (name, day, wrote) in new[] { ("r6", 1, "older.cs"), ("r7", 2, "newer.cs"), ("r8", 3, null) })
+        {
+            var earlier = OrchestratorLayout.Of(context.Layout, name);
+            harness.FileSystem.CreateDirectory(earlier.Directory);
+            harness.OrchestrationStore.WriteOrchestrator(earlier, new OrchestratorRecord { Kind = OrchestratorRecord.KindName, Name = name, Model = "flow-engine", Parallel = 2, CreatedAt = DateTimeOffset.UnixEpoch });
+            FlowStepRecord[] steps =
+            [
+                ItemSteps.Group("items", "items") with { Item = null, Index = null },
+                ItemSteps.Group("items[0]", "parser", carriesOn: "items[0]"),
+                FlowItemSizesTests.Step("items[0].fold", "fold", FlowItemSizesTests.Folded(wrote is null ? [] : [wrote], [], day, 0)),
+            ];
+            var flow = FlowItemSizesTests.Flow(steps, name, DateTimeOffset.UnixEpoch.AddDays(day)) with { Schema = FlowFile.CurrentSchema };
+            harness.OrchestrationStore.WriteFlow(earlier, SpeltRun.Keyed(flow, flow));
+        }
+
         var held = await harness.RunLock.TryAcquireAsync(
             context.Layout,
             new LockRequest { Host = HostId.Local.ToString(), Tree = harness.RunLock.Key(HostId.Local.ToString(), repository.Path), Scope = LockScope.TreeExclusive, RunId = RunId.New(), Command = "build" },
@@ -276,6 +293,7 @@ public sealed class FlowStepRunnerTests : IDisposable
         Assert.Contains("no step of this run is given the tools that change them", (string?)output["issueTools"], StringComparison.Ordinal);
         Assert.True((bool)output["hasMutations"]!);
         Assert.Equal("""[{"run":"r9","agent":"a4"}]""", output["openAgents"]!.ToJsonString());
+        Assert.Equal("""["'parser': 1 file(s), 2 line(s) added and 0 taken out, 0 test(s) named"]""", output["itemSizes"]!.ToJsonString().Replace("\\u0027", "'", StringComparison.Ordinal));
         Assert.Contains("running 'build'", (string?)output["inFlight"]![0], StringComparison.Ordinal);
         Assert.Equal("release", (string?)fromPullRequest.Output!["baseBranch"]);
     }
@@ -556,6 +574,45 @@ public sealed class FlowStepRunnerTests : IDisposable
                 .RunAsync(Run(new WorkflowStep { Name = "s", Type = type }, "/repo") with { Place = null }, Token));
     }
 
+    /// <summary>
+    /// A step whose runner says where it begins to write is unmeasured where the machine did not answer it before, and ends
+    /// by what was raised after - each attempt from its own beginning, whatever one before it wrote.
+    /// </summary>
+    [Fact]
+    public async Task AStepThatSaysWhereItWrites_IsUnmeasuredUntilItDoes()
+    {
+        var stop = NoRoom.For("git");
+        var writing = new Writing(stop);
+        var steps = new FlowStepRunners([writing], new HarnessFactory().GraphSyncs);
+        var run = Run(new WorkflowStep { Name = "s", Type = writing.Type }, "/repo") with { Place = null };
+
+        writing.Begins = true;
+        Assert.Same(stop, await Assert.ThrowsAnyAsync<Exception>(() => steps.RunAsync(run, Token)));
+        writing.Begins = false;
+        var unmeasured = await Assert.ThrowsAsync<HarnessException>(() => steps.RunAsync(run, Token));
+        Assert.Equal((DssHarness.Core.Execution.LegExit.InputsMoved, true, (Exception)stop), (unmeasured.ExitCode, unmeasured.NotAnswered, unmeasured.InnerException!));
+    }
+
+    /// <summary>Runs a step that says where it writes, and is stopped there or before.</summary>
+    private sealed class Writing(Exception stop) : IFlowStepTypeRunner
+    {
+        public string Type => "push";
+
+        public bool TellsItsWrite => true;
+
+        public bool Begins { get; set; }
+
+        public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
+        {
+            if (Begins)
+            {
+                run.Write.Begins();
+            }
+
+            return Task.FromException<FlowStepResult>(stop);
+        }
+    }
+
     /// <summary>Runs a step of a type by raising what stopped it.</summary>
     private sealed class Stopped(string type, Exception stop) : IFlowStepTypeRunner
     {
@@ -574,11 +631,11 @@ public sealed class FlowStepRunnerTests : IDisposable
     {
         var harness = new HarnessFactory();
         var judge = new Judge();
-        Func<JsonNode, Task<IReadOnlyList<string>>>? corrections = null;
+        Func<DssHarness.Core.Agents.AgentOutputJudged, Task<IReadOnlyList<string>>>? corrections = null;
         var runners = new FlowStepRunners([new Reasoner(run => corrections = run.AnswerCorrections), judge], harness.GraphSyncs);
 
         FlowAnswerCheck Check(string name, Func<JsonNode, FlowValue?> items)
-            => new(Run(new WorkflowStep { Name = name, Type = "validate-plan" }, "/repo") with { Place = null }, [new FlowAnswerRead("items", items)]);
+            => new(Run(new WorkflowStep { Name = name, Type = "validate-plan" }, "/repo") with { Place = null }, [new FlowAnswerRead("items", (output, unread) => unread.Contains("items") ? null : items(output))]);
 
         var asked = Run(new WorkflowStep { Name = "plan", Type = "reason" }, "/repo") with
         {
@@ -588,8 +645,17 @@ public sealed class FlowStepRunnerTests : IDisposable
 
         Assert.True((await runners.RunAsync(asked, Token)).Passed);
         Assert.NotNull(corrections);
-        Assert.Equal(["decided is wrong"], await corrections(JsonNode.Parse("""{"items":[]}""")!));
+        Assert.Equal(["decided is wrong"], await corrections(new(JsonNode.Parse("""{"items":[]}""")!)));
         Assert.Equal(["decided"], judge.Asked);
+
+        // Nor by a member of an answer that does not read.
+        Assert.Empty(await corrections(new(JsonNode.Parse("""{}""")!) { Unread = new HashSet<string> { "items" } }));
+        Assert.Equal(["decided is wrong"], await corrections(new(JsonNode.Parse("""{"items":[]}""")!) { Unread = new HashSet<string> { "scope" } }));
+
+        // Whether an answer turns the idea down is not told by one that does not read whole, so no plan of it is judged.
+        Assert.True((await runners.RunAsync(asked with { AnswerTurnsDown = _ => false }, Token)).Passed);
+        Assert.Empty(await corrections(new(JsonNode.Parse("""{"items":[]}""")!) { Unread = new HashSet<string> { "scope" } }));
+        Assert.Equal(["decided is wrong"], await corrections(new(JsonNode.Parse("""{"items":[]}""")!)));
     }
 
     /// <summary>Runs a reason step by handing its run to the test.</summary>

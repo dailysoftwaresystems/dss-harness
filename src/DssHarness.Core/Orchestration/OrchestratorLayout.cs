@@ -734,6 +734,23 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// <param name="agent">The agent whose tree it is a copy of; null for the main tree.</param>
     public string RerunCopy(string? agent) => Path.Combine(TempDirectory, agent is null ? RerunCopyName : $"{RerunCopyName}-{agent}");
 
+    /// <summary>The name of the copy the run's advisor reads (<see cref="AdvisorCopy"/>), in the run's temp.</summary>
+    public const string AdvisorCopyName = "advisor";
+
+    /// <summary>
+    /// Where a copy of the main tree's HEAD stands that the run's advisor reads for a step that works in no agent's tree
+    /// (<see cref="Flow.AdvisorCopies"/>): the first kept for the run, another there only while an asking reads it.
+    /// </summary>
+    /// <param name="number">Which one, from 1.</param>
+    public string AdvisorCopy(int number) => Path.Combine(TempDirectory, number == 1 ? AdvisorCopyName : $"{AdvisorCopyName}-{number}");
+
+    /// <summary>The name of the worktree an advisor tests in (<see cref="AdvisorTests"/>), in the run's temp.</summary>
+    public const string AdvisorTestsName = "advisor-tests";
+
+    /// <summary>Where an advisor's worktree to run tests in stands (<see cref="Flow.AdvisorTests"/>), there while it asks: one for each that asks at once.</summary>
+    /// <param name="number">Which one, from 1.</param>
+    public string AdvisorTests(int number) => Path.Combine(TempDirectory, number == 1 ? AdvisorTestsName : $"{AdvisorTestsName}-{number}");
+
     /// <summary>Where a launch of the run at <paramref name="runDirectory"/> keeps its temporary directory: the name the
     /// launch is known by, in the run's temp.</summary>
     /// <param name="runDirectory">The run's own directory.</param>
