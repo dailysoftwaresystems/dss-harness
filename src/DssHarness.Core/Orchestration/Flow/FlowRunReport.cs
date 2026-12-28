@@ -1841,6 +1841,16 @@ public static partial class FlowRunReport
             yield return new("hotspot", [ids.Spelt(hotspot.Instance)], $"{ids.Spelt(hotspot.Instance)} named {hotspot.Output!["hotspots"]!.AsArray().Count.ToString(CultureInfo.InvariantCulture)} hotspot(s)");
         }
 
+        foreach (var owed in steps.SelectMany(step => (step.Measure?.Attempts ?? []).Where(attempt => attempt.SpendOwed == true).Select(attempt => (step, attempt)))
+                     .OrderBy(owed => ids.Spelt(owed.step.Instance), StringComparer.Ordinal)
+                     .ThenBy(owed => owed.attempt.N))
+        {
+            yield return new(
+                "spendOwed",
+                [ids.Spelt(owed.step.Instance)],
+                $"{ids.Spelt(owed.step.Instance)} attempt {owed.attempt.N.ToString(CultureInfo.InvariantCulture)}: what it spent after its stop may be missing: it is counted as its runner ends, or as the run is resumed");
+        }
+
         if (source.Flow.Spent.Uncounted is { } uncounted)
         {
             yield return new("uncountedSpend", [], $"the run's dollars are not known past {UsdOf(source.Flow.Spent.Usd)}: {uncounted}");

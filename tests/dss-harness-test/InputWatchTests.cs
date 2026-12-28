@@ -687,6 +687,518 @@ public sealed class InputWatchTests
         Assert.Null(watch.Failure);
     }
 
+    /// <summary>What a row does to a tree while its watch hears nothing, or loses what it heard.</summary>
+    public enum Done
+    {
+        /// <summary>Nothing.</summary>
+        Nothing,
+
+        /// <summary>A file no input is made beside one.</summary>
+        MadeBeside,
+
+        /// <summary>An input rewritten, and its old bytes written back.</summary>
+        Restored,
+
+        /// <summary>That, its old time of last write put back with them.</summary>
+        RestoredWithItsTime,
+
+        /// <summary>An input moved aside, another in its place, and moved back.</summary>
+        MovedAsideAndBack,
+
+        /// <summary>The directory of an input moved aside and back.</summary>
+        DirectoryMovedAsideAndBack,
+
+        /// <summary>That, and a file made in it once it was back.</summary>
+        DirectoryMovedAsideAndBackThenWrittenTo,
+
+        /// <summary>The directory above that one moved aside and back.</summary>
+        DirectoryAboveMovedAsideAndBack,
+
+        /// <summary>An input that was not there made and removed again.</summary>
+        AbsentMadeAndRemoved,
+    }
+
+    /// <summary>
+    /// What was done while events were dropped, and undone before the work ended, is never believed in silence: an input's
+    /// times that are others count it, a change time that alone is another leaves the span unanswered for, naming what was
+    /// touched, and where nothing was touched - a file made beside the inputs among it - the span stays answered for. Red
+    /// where an input that stands as it was found is taken for one that held still.
+    /// </summary>
+    /// <param name="done">What is done.</param>
+    /// <param name="change">What the span ends as.</param>
+    /// <param name="said">What it says after what was dropped, or whole where an input moved.</param>
+    [Theory]
+    [InlineData(Done.Nothing, InputChange.Unchanged, "")]
+    [InlineData(Done.MadeBeside, InputChange.Unchanged, "")]
+    [InlineData(Done.Restored, InputChange.Moved, "1 input changed: src/a/x.cpp")]
+    [InlineData(Done.RestoredWithItsTime, InputChange.Unmeasured, Touched)]
+    [InlineData(Done.MovedAsideAndBack, InputChange.Unmeasured, Touched)]
+    [InlineData(Done.DirectoryMovedAsideAndBack, InputChange.Unmeasured, MovedA)]
+    [InlineData(Done.DirectoryMovedAsideAndBackThenWrittenTo, InputChange.Unmeasured, MovedA)]
+    [InlineData(Done.DirectoryAboveMovedAsideAndBack, InputChange.Unmeasured, MovedSrc)]
+    [InlineData(Done.AbsentMadeAndRemoved, InputChange.Unmeasured, "'src/b/absent.cpp', which was not there as the work began, can have been there meanwhile")]
+    public async Task WhatIsDoneAndUndoneWhileEventsAreDropped_IsNeverBelievedInSilence(Done done, InputChange change, string said)
+    {
+        var comparison = await AfterAsync(done, PlatformId.Linux, (kind, _) => kind.Sink!.Overflowed("Too many changes at once in directory."));
+
+        Assert.Equal(
+            (change, change == InputChange.Unmeasured ? $"{WhileItRan}Too many changes at once in directory, and {said}" : said),
+            (comparison.Change, comparison.Detail));
+    }
+
+    /// <summary>
+    /// A watch on macOS that told nothing of what was done is not believed either, though it says nothing was dropped: what
+    /// was touched is told by its times as the work ends. What was not there and is not has none, and a directory written to
+    /// since it was moved tells no more than that, the watch having told nothing. Red where a silent watch is taken at its
+    /// word.
+    /// </summary>
+    /// <param name="done">What is done.</param>
+    /// <param name="change">What the span ends as.</param>
+    /// <param name="said">What it says of what was touched, or whole where an input moved.</param>
+    [Theory]
+    [InlineData(Done.Nothing, InputChange.Unchanged, "")]
+    [InlineData(Done.MadeBeside, InputChange.Unchanged, "")]
+    [InlineData(Done.Restored, InputChange.Moved, "1 input changed: src/a/x.cpp")]
+    [InlineData(Done.RestoredWithItsTime, InputChange.Unmeasured, Touched)]
+    [InlineData(Done.MovedAsideAndBack, InputChange.Unmeasured, Touched)]
+    [InlineData(Done.DirectoryMovedAsideAndBack, InputChange.Unmeasured, MovedA)]
+    [InlineData(Done.DirectoryMovedAsideAndBackThenWrittenTo, InputChange.Unmeasured, MovedA)]
+    [InlineData(Done.DirectoryAboveMovedAsideAndBack, InputChange.Unmeasured, MovedSrc)]
+    public async Task WhatAWatchOnMacOsToldNothingOf_IsToldByItsTimesAsTheWorkEnds(Done done, InputChange change, string said)
+    {
+        var comparison = await AfterAsync(done, PlatformId.MacOs, (_, _) => { });
+
+        Assert.Equal(
+            (change, change == InputChange.Unmeasured ? $"{WhileItRan}{said}: the watch told nothing that says what" : said),
+            (comparison.Change, comparison.Detail));
+    }
+
+    /// <summary>
+    /// Elsewhere a watch that dropped nothing is taken at its word: nothing is held to its times there, where no watch
+    /// falls silent without a word.
+    /// </summary>
+    [Fact]
+    public async Task ElsewhereAWatchThatDroppedNothing_IsTakenAtItsWord()
+    {
+        var comparison = await AfterAsync(Done.RestoredWithItsTime, PlatformId.Linux, (_, _) => { });
+
+        Assert.Equal((InputChange.Unchanged, string.Empty), (comparison.Change, comparison.Detail));
+    }
+
+    /// <summary>
+    /// What a watch on macOS told of counts as it did when it told it: an input whose change time alone is another - made
+    /// runnable, or linked into a build's output - leaves the span answered for where the watch told of that input, for it
+    /// was not deaf there. Told of another alone, it was, as far as can be told. After a drop no word is enough.
+    /// </summary>
+    /// <param name="toldOf">What the watch tells of.</param>
+    /// <param name="dropped">Whether it says events were dropped too.</param>
+    /// <param name="change">What the span ends as.</param>
+    [Theory]
+    [InlineData("src/a/x.cpp", false, InputChange.Unchanged)]
+    [InlineData("src/b/z.cpp", false, InputChange.Unmeasured)]
+    [InlineData("src/a/x.cpp", true, InputChange.Unmeasured)]
+    public async Task AnInputTouchedAndToldOf_OnMacOs_CountsAsItsWordDid(string toldOf, bool dropped, InputChange change)
+    {
+        var comparison = await AfterAsync(
+            Done.RestoredWithItsTime,
+            PlatformId.MacOs,
+            (kind, temp) =>
+            {
+                kind.Sink!.Written(temp.Combine(toldOf.Split('/')));
+
+                if (dropped)
+                {
+                    kind.Sink.Overflowed("Too many changes at once in directory.");
+                }
+            });
+
+        Assert.Equal(change, comparison.Change);
+    }
+
+    /// <summary>
+    /// Word on macOS excuses only what it tells of: late word of the writes before the run, looked at before anything is
+    /// done, excuses no edit after it that the watch did not tell of, and word of a directory's or an input's name going or
+    /// coming excuses no change time, for each held something else below its name meanwhile. Red where a name told of at all
+    /// is taken for one told of what is found at the end.
+    /// </summary>
+    /// <param name="done">What is done.</param>
+    /// <param name="named">What is told of, as its name.</param>
+    /// <param name="late">What is told of as written, before anything is done.</param>
+    /// <param name="said">What the span says.</param>
+    [Theory]
+    [InlineData(Done.RestoredWithItsTime, null, "src/a/x.cpp", Touched)]
+    [InlineData(Done.MovedAsideAndBack, "src/a/x.cpp", null, Touched)]
+    [InlineData(Done.DirectoryMovedAsideAndBack, "src/a", null, MovedA)]
+    public async Task WordOnMacOs_ExcusesOnlyWhatItTellsOf(Done done, string? named, string? late, string said)
+    {
+        var comparison = await AfterAsync(
+            done,
+            PlatformId.MacOs,
+            (kind, temp) =>
+            {
+                if (named is not null)
+                {
+                    kind.Sink!.Named(temp.Combine(named.Split('/')));
+                }
+            },
+            (kind, temp) =>
+            {
+                if (late is not null)
+                {
+                    kind.Sink!.Written(temp.Combine(late.Split('/')));
+                }
+            });
+
+        Assert.Equal((InputChange.Unmeasured, $"{WhileItRan}{said}: the watch told nothing that says what"), (comparison.Change, comparison.Detail));
+    }
+
+    /// <summary>
+    /// An input whose mode or whose number of hard links is another as the work ends was made runnable or linked, which its
+    /// change time tells and nothing it holds: on macOS, whose watch tells of no write of a file a link is made of, that leaves
+    /// the span answered for where nothing was told since the watch began. It excuses no write and no swap: one written meanwhile counts, one the watch told a
+    /// write or a name of before leaves the span in doubt, as does one with neither another, and any after a drop. Red where only what
+    /// the watch told excuses a change time, or where another mode or link excuses whatever was done.
+    /// </summary>
+    /// <param name="mode">Its mode as the work ends; 420 as it began.</param>
+    /// <param name="links">How many links it has as the work ends; one as it began.</param>
+    /// <param name="done">What else was done: nothing, its bytes written, a write told of whose old time was put back, its name told of as it is moved aside and back, or as it was made before the watch began, or events dropped.</param>
+    /// <param name="change">What the span ends as.</param>
+    [Theory]
+    [InlineData(420, 2, "", InputChange.Unchanged)]
+    [InlineData(493, 1, "", InputChange.Unchanged)]
+    [InlineData(420, 1, "", InputChange.Unmeasured)]
+    [InlineData(420, 2, "written", InputChange.Moved)]
+    [InlineData(493, 1, "written", InputChange.Moved)]
+    [InlineData(493, 1, "told", InputChange.Unmeasured)]
+    [InlineData(420, 2, "told", InputChange.Unmeasured)]
+    [InlineData(420, 2, "named", InputChange.Unmeasured)]
+    [InlineData(420, 2, "named late", InputChange.Unchanged)]
+    [InlineData(493, 2, "dropped", InputChange.Unmeasured)]
+    public async Task OnMacOs_AnInputMadeRunnableOrLinked_IsToldByItsModeAndItsLinks_WhichExcuseNoWrite(int mode, int links, string done, InputChange change)
+    {
+        using var temp = Tree();
+        var native = new Marking();
+        var kind = new ScriptedWatchKind();
+        var fingerprint = new InputFingerprint(new HeldThrough(new HarnessFactory().FileSystem, native), HostDoubles.Platform(PlatformId.MacOs), kind);
+        var before = await fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
+        using var watch = fingerprint.Watch(temp.Path, Inputs, before);
+
+        if (done is "told" or "named" or "named late")
+        {
+            native.Changed = done == "named late" ? TimeSpan.Zero : TimeSpan.FromSeconds(1);
+
+            if (done == "told")
+            {
+                kind.Sink!.Written(temp.Combine("src", "a", "x.cpp"));
+            }
+            else
+            {
+                kind.Sink!.Named(temp.Combine("src", "a", "x.cpp"));
+            }
+
+            // Looked at as it stands now, which asking waits for.
+            Assert.Empty(watch.Changed);
+        }
+
+        if (done == "written")
+        {
+            await File.WriteAllTextAsync(temp.Combine("src", "a", "x.cpp"), "another", TestContext.Current.CancellationToken);
+        }
+
+        (native.Marks, native.Changed) = ((mode, links), TimeSpan.FromSeconds(2));
+
+        if (done == "dropped")
+        {
+            kind.Sink!.Overflowed("Too many changes at once in directory.");
+        }
+
+        var comparison = InputFingerprint.Compare(before, before, watch);
+
+        Assert.Equal(change, comparison.Change);
+        Assert.Equal(change == InputChange.Moved ? ["src/a/x.cpp"] : [], comparison.Changed);
+    }
+
+    /// <summary>This system's way of acting on held directories, but that <c>x.cpp</c> has, by each look at it, the mode, the links and the change time a row gives it, as macOS's look says them.</summary>
+    private sealed class Marking : PassThroughNative
+    {
+        /// <summary>Its mode and its number of links now.</summary>
+        public (int Mode, int Links) Marks { get; set; } = (420, 1);
+
+        /// <summary>How long after its own change time it is said to have last changed.</summary>
+        public TimeSpan Changed { get; set; }
+
+        public override bool ListsStandings => false;
+
+        public override HeldStanding? StandingAt(SafeFileHandle parent, string name, string path)
+            => base.StandingAt(parent, name, path) is not { } standing ? null
+                : name != "x.cpp" ? standing
+                : standing with { Marks = Marks, Changed = standing.Changed + Changed };
+    }
+
+    /// <summary>
+    /// The thread that tells a watch of something is never kept by a look at a file: it takes the name down and goes on, and
+    /// the look is taken on another. Every watch of a process on macOS hears on one thread, and a look there makes each of
+    /// them late, and has events dropped. Red where the look is taken as the watch is told.
+    /// </summary>
+    [Fact]
+    public async Task TheThreadThatTells_IsNeverKeptByALook()
+    {
+        using var temp = Tree();
+        using var looked = new ManualResetEventSlim();
+        using var go = new ManualResetEventSlim();
+        var kind = new ScriptedWatchKind();
+        using var watch = new InputWatch(new KeptAsHiddenIsAsked(looked, go), temp.Path, Inputs, StringComparer.Ordinal, kind);
+
+        // Returns with the look not let go; the timeout is for the row that is red alone.
+        await Task.Run(
+                () =>
+                {
+                    kind.Sink!.Written(temp.Combine("src", "a", "x.cpp"));
+                    kind.Sink.Named(temp.Combine("src", "b"));
+                    kind.Sink.Overflowed("Too many changes at once in directory.");
+                },
+                TestContext.Current.CancellationToken)
+            .WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
+
+        looked.Wait(TestContext.Current.CancellationToken);
+        go.Set();
+
+        Assert.Equal(["src/a/x.cpp", "src/b/z.cpp"], watch.Changed);
+    }
+
+    private const string WhileItRan = "the inputs could not be watched while the phase ran: ";
+    private const string Touched = "'src/a/x.cpp' was touched - its change time is another, its size and its other times are not - and what it held meanwhile cannot be told";
+    private const string MovedA = "the directory 'src/a' was touched - moved aside and back, or its mode changed - and what was below it meanwhile cannot be told";
+    private const string MovedSrc = "the directory 'src' was touched - moved aside and back, or its mode changed - and what was below it meanwhile cannot be told";
+
+    /// <summary>
+    /// What a span ends as whose tree has <paramref name="done"/> done to it, watched as <paramref name="platform"/> watches
+    /// it by a kind that hears nothing but what <paramref name="tell"/> tells once it is done, and <paramref name="first"/>
+    /// before; its directories held through <paramref name="native"/>, this system's own way where none is given.
+    /// </summary>
+    private static async Task<InputComparison> AfterAsync(
+        Done done,
+        PlatformId platform,
+        Action<ScriptedWatchKind, TempDirectory> tell,
+        Action<ScriptedWatchKind, TempDirectory>? first = null,
+        IHeldNative? native = null)
+    {
+        using var temp = Tree();
+        var kind = new ScriptedWatchKind();
+        var fingerprint = new InputFingerprint(new HeldThrough(new HarnessFactory().FileSystem, native ?? HeldDirectory.SystemNative), HostDoubles.Platform(platform), kind);
+        string[] inputs = [.. Inputs, "src/b/absent.cpp"];
+        var input = temp.Combine("src", "a", "x.cpp");
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var before = await fingerprint.TakeAsync(temp.Path, inputs, cancellationToken);
+        using var watch = fingerprint.Watch(temp.Path, inputs, before);
+
+        first?.Invoke(kind, temp);
+
+        // Looked at before anything is done, as what is asked of the watch waits for.
+        Assert.Empty(watch.Changed);
+
+        // Past the tick of the clock that the file system stamps files by.
+        await Task.Delay(TimeSpan.FromMilliseconds(100), cancellationToken);
+
+        switch (done)
+        {
+            case Done.MadeBeside:
+                temp.WriteFile(Path.Combine("src", "a", "made.o"), "made");
+                break;
+
+            case Done.Restored:
+            case Done.RestoredWithItsTime:
+                var (bytes, written) = (await File.ReadAllBytesAsync(input, cancellationToken), File.GetLastWriteTimeUtc(input));
+
+                await File.WriteAllTextAsync(input, "another", cancellationToken);
+                await File.WriteAllBytesAsync(input, bytes, cancellationToken);
+
+                if (done == Done.RestoredWithItsTime)
+                {
+                    File.SetLastWriteTimeUtc(input, written);
+                }
+
+                break;
+
+            case Done.MovedAsideAndBack:
+                File.Move(input, input + ".aside");
+                await File.WriteAllTextAsync(input, "another", cancellationToken);
+                File.Move(input + ".aside", input, overwrite: true);
+                break;
+
+            case Done.DirectoryMovedAsideAndBack:
+            case Done.DirectoryMovedAsideAndBackThenWrittenTo:
+            case Done.DirectoryAboveMovedAsideAndBack:
+                var directory = done == Done.DirectoryAboveMovedAsideAndBack ? temp.Combine("src") : temp.Combine("src", "a");
+
+                Directory.Move(directory, directory + ".aside");
+                Directory.Move(directory + ".aside", directory);
+
+                if (done == Done.DirectoryMovedAsideAndBackThenWrittenTo)
+                {
+                    temp.WriteFile(Path.Combine("src", "a", "made.o"), "made");
+                }
+
+                break;
+
+            case Done.AbsentMadeAndRemoved:
+                temp.WriteFile(Path.Combine("src", "b", "absent.cpp"), "made");
+                File.Delete(temp.Combine("src", "b", "absent.cpp"));
+                break;
+        }
+
+        tell(kind, temp);
+
+        return InputFingerprint.Compare(before, await fingerprint.TakeAsync(temp.Path, inputs, cancellationToken), watch);
+    }
+
+    /// <summary>This machine's file system, on which asking whether something is hidden waits until <paramref name="go"/> is set, once <paramref name="looked"/> says it was asked.</summary>
+    private sealed class KeptAsHiddenIsAsked(ManualResetEventSlim looked, ManualResetEventSlim go) : PassThroughFileSystem(new HarnessFactory().FileSystem)
+    {
+        public override bool IsHidden(string path)
+        {
+            looked.Set();
+            go.Wait(TestContext.Current.CancellationToken);
+
+            return base.IsHidden(path);
+        }
+    }
+
+    /// <summary>
+    /// As a watch begins, an input that its directory's listing has as the work found it is taken so, and never opened: only
+    /// what no listing says so of is asked itself - each directory, and an input that is not there. Red where the first look
+    /// asks each input, which over 100,000 of them on Windows was most of what a watch cost to begin.
+    /// </summary>
+    [Fact]
+    public async Task AsAWatchBegins_AnInputListedAsTheWorkFoundIt_IsNeverOpened()
+    {
+        using var temp = Tree();
+        var listing = new Listing();
+
+        await SpanAsync(temp, listing);
+
+        Assert.Equal(["a", "absent.cpp", "b", "deep", "src"], listing.AskedAsItBegan.Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A listing that lags behind an input spoils no belief and makes none: one that has it otherwise than the work found it
+    /// is not taken, so the input counts for nothing it did not do; one whose change time alone lags leaves the span in
+    /// doubt after a drop, never answered for. A directory that cannot be listed has each input asked itself. Red where a
+    /// listing is taken unseen: the input then counts as written to meanwhile.
+    /// </summary>
+    /// <param name="lag">What the listing has otherwise.</param>
+    /// <param name="change">What the span ends as.</param>
+    /// <param name="said">What it says of it.</param>
+    [Theory]
+    [InlineData(Lag.None, InputChange.Unchanged, "")]
+    [InlineData(Lag.Length, InputChange.Unchanged, "")]
+    [InlineData(Lag.Written, InputChange.Unchanged, "")]
+    [InlineData(Lag.Created, InputChange.Unchanged, "")]
+    [InlineData(Lag.Changed, InputChange.Unmeasured, Touched)]
+    [InlineData(Lag.Refused, InputChange.Unchanged, "")]
+    public async Task AListingThatLagsAsAWatchBegins_IsNeverBelievedForIt(Lag lag, InputChange change, string said)
+    {
+        using var temp = Tree();
+
+        var comparison = await SpanAsync(temp, new Listing { Lag = lag });
+
+        Assert.Equal(
+            (change, change == InputChange.Unmeasured ? $"{WhileItRan}events were dropped, and {said}" : said),
+            (comparison.Change, comparison.Detail));
+    }
+
+    /// <summary>
+    /// An input taken as listed is held to that as the work ends: rewritten and put back with its old time while events were
+    /// dropped, it leaves the span in doubt.
+    /// </summary>
+    [Fact]
+    public async Task AnInputTakenAsListed_TouchedWhileEventsWereDropped_LeavesTheSpanInDoubt()
+    {
+        var comparison = await AfterAsync(
+            Done.RestoredWithItsTime,
+            PlatformId.Linux,
+            (kind, _) => kind.Sink!.Overflowed("events were dropped"),
+            native: new Listing());
+
+        Assert.Equal((InputChange.Unmeasured, $"{WhileItRan}events were dropped, and {Touched}"), (comparison.Change, comparison.Detail));
+    }
+
+    /// <summary>What a span of work that does nothing over <paramref name="temp"/> ends as, events dropped in it, where <paramref name="listing"/> lists.</summary>
+    private static async Task<InputComparison> SpanAsync(TempDirectory temp, Listing listing)
+    {
+        var kind = new ScriptedWatchKind();
+        var files = new HeldThrough(new HarnessFactory().FileSystem, listing);
+        var fingerprint = new InputFingerprint(files, HostDoubles.Platform(PlatformId.Linux), kind);
+        string[] inputs = [.. Inputs, "src/b/absent.cpp"];
+        var before = await fingerprint.TakeAsync(temp.Path, inputs, TestContext.Current.CancellationToken);
+
+        listing.Asked.Clear();
+        using var watch = fingerprint.Watch(temp.Path, inputs, before);
+        listing.AskedAsItBegan = [.. listing.Asked];
+
+        kind.Sink!.Overflowed("events were dropped");
+
+        return InputFingerprint.Compare(before, await fingerprint.TakeAsync(temp.Path, inputs, TestContext.Current.CancellationToken), watch);
+    }
+
+    /// <summary>What a listing has of <c>x.cpp</c> otherwise than the file.</summary>
+    public enum Lag
+    {
+        /// <summary>Nothing.</summary>
+        None,
+
+        /// <summary>How many bytes it holds.</summary>
+        Length,
+
+        /// <summary>When it was last written.</summary>
+        Written,
+
+        /// <summary>When it was created.</summary>
+        Created,
+
+        /// <summary>When it last changed.</summary>
+        Changed,
+
+        /// <summary>All of it: its directory cannot be listed.</summary>
+        Refused,
+    }
+
+    /// <summary>This system's way of acting on held directories, but that a listing says how each entry stands, as Windows' does, on every system.</summary>
+    private sealed class Listing : PassThroughNative
+    {
+        /// <summary>What the listing has of <c>x.cpp</c> otherwise.</summary>
+        public Lag Lag { get; init; }
+
+        /// <summary>The name of each entry asked how it stands.</summary>
+        public List<string> Asked { get; } = [];
+
+        /// <summary>Those asked as the watch began.</summary>
+        public IReadOnlyList<string> AskedAsItBegan { get; set; } = [];
+
+        public override bool ListsStandings => true;
+
+        public override HeldStanding? StandingAt(SafeFileHandle parent, string name, string path)
+        {
+            Asked.Add(name);
+
+            return base.StandingAt(parent, name, path);
+        }
+
+        public override IReadOnlyList<HeldName> Entries(SafeFileHandle directory, string path)
+            => [.. base.Entries(directory, path).Select(entry => entry with { Standing = Lagging(entry.Name, base.StandingAt(directory, entry.Name, path)!) })];
+
+        private HeldStanding Lagging(string name, HeldStanding standing)
+            => name != "x.cpp" ? standing : Lag switch
+            {
+                Lag.Length => standing with { Length = standing.Length + 1 },
+                Lag.Written => standing with { Written = standing.Written.AddSeconds(-1) },
+                Lag.Created => standing with { Created = standing.Created.AddSeconds(-1) },
+                Lag.Changed => standing with { Changed = standing.Changed.AddSeconds(-1) },
+                Lag.Refused => throw new IOException("listed no more"),
+                _ => standing,
+            };
+    }
+
     /// <summary>This system's way of acting on held directories, but that it refuses the name <paramref name="name"/> as no name an entry can have.</summary>
     private sealed class Unnameable(string name) : PassThroughNative
     {

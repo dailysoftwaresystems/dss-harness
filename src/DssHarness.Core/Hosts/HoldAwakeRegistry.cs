@@ -92,9 +92,11 @@ public sealed class HoldAwakeRegistry(IHostCommandRunner hostCommands, IHarnessO
                     cancellationToken)
                 .ConfigureAwait(false);
 
-            return finished == HarnessExit.Success ? null : Unfinished(finished, said, result, connection);
+            return finished == HarnessExit.Success ? null
+                : finished is null && HostOutages.LostUnder(result, connection) is { } lost ? throw HostOutages.LostAsking(lost)
+                : Unfinished(finished, said, result, connection);
         }
-        catch (HarnessException caught) when (KnownCauses.Answerable(caught))
+        catch (HarnessException caught) when (KnownCauses.Answerable(caught) && HostOutages.UnreportedIn(caught) is null)
         {
             return caught.Message.TrimEnd('.');
         }

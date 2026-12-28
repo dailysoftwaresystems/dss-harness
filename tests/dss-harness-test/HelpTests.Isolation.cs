@@ -54,7 +54,7 @@ public sealed partial class HelpTests
         Assert.Contains("Declared under agentPolicy.restrictions in config.json", prose, StringComparison.Ordinal);
         Assert.Contains("agentPolicy.webDomains is the allow list beside them", prose, StringComparison.Ordinal);
         Assert.Contains(
-            "Refused always, not configurable: writes in a submodule of its worktree, which no fold takes a change of, writes outside an agent's "
+            "Refused always, not configurable: writes in a submodule its work names no path of, which no fold takes a change of, writes outside an agent's "
                 + "writable roots, and every read and write of a credential slot or a "
                 + "Claude Code directory of the run's, or of a place the user keeps credentials in (the isolation's list, below), and every search "
                 + "over one.",
@@ -144,7 +144,7 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             "Beneath the policy, the operating system isolates what runs the agents' work - a leg's build, tests and runs, a program an agent runs, a "
-                + "commit's and a push's hooks, each said below - and a claude-code launch's own process, so the repository's code, "
+                + "commit's and a push's hooks, each said below - and a claude-code launch's own process, but on Windows, so the repository's code, "
                 + "whatever an agent wrote into it, still reads no credential slot, and writes none of git's code-running files, none "
                 + "of its pointers to another repository and none of the tool's state; what it leaves that git outside would go on "
                 + "with as it lies - an operation's state, a replacement - fails what ran once it has, and the rest it writes is the "
@@ -179,7 +179,7 @@ public sealed partial class HelpTests
             "each pointed by its variable into the cache directory of the child's write scope - the places it writes and the "
                 + $"Unix sockets outside it reaches - under the isolation's own ({UserState.IsolationDirectoryName}/caches under the "
                 + $"directory {UserState.Variable} names, where it names one, else under XDG_CACHE_HOME, else ~/.cache - "
-                + "~/Library/Caches on macOS - and under LOCALAPPDATA on Windows; each scope's directory beside a "
+                + "~/Library/Caches on macOS - and ~/.dssharness-isolation/caches on Windows, whose container writes nothing below AppData - what an older version kept there goes as its places do; each scope's directory beside a "
                 + ".scope file naming its places), so a package one child plants is run only by a child that writes everything it "
                 + "writes - the next launch of the agent, the next run of the leg - never by one that writes another tree or the "
                 + "main checkout, a commit's or a push's hooks among them, or reaches the user's SSH agent, and a scope's caches are "
@@ -223,7 +223,7 @@ public sealed partial class HelpTests
                 + "system keeps it, that holds the lock every git of the tool's over a mirror holds, whatever tree the launch works "
                 + "over and whichever process launched it, which a process that could open it could hold for ever - and on Windows "
                 + "a claude-code launch's own read, below. Hidden too, from every execution of the agents' work and a claude-code "
-                + "launch's own process alike,",
+                + "launch's own process alike where one holds it,",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -254,7 +254,7 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "Hidden too, from every execution of the agents' work and a claude-code launch's own process alike, are the places the user keeps "
+            "Hidden too, from every execution of the agents' work and a claude-code launch's own process alike where one holds it, are the places the user keeps "
                 + "credentials in: ssh's keys (~/.ssh but its known_hosts and config), AWS's credentials and sign-in caches (~/.aws, "
                 + "$AWS_SHARED_CREDENTIALS_FILE, $AWS_CONFIG_FILE), Azure's sign-in tokens (~/.azure, $AZURE_CONFIG_DIR), gh's login "
                 + "($XDG_CONFIG_HOME/gh, $GH_CONFIG_DIR, %APPDATA%/GitHub CLI on Windows), Kubernetes' cluster credentials (~/.kube, "
@@ -423,7 +423,7 @@ public sealed partial class HelpTests
                 + "cat-file -p, ls-files -s and the like - over the mirror of the git directories alone; in a submodule's or a "
                 + "linked worktree's directory over that one's own mirror. A git directory is sealed only where every launch that "
                 + "runs seals it, of every process of the tool's on the machine: each records, before its work starts, the git "
-                + "directories it seals and the places its work writes - every place, for work run without the isolation - in "
+                + "directories it seals and the places its work writes - every place, for work run without the isolation, but Claude Code's own directories alone for a launch given no tool of its own but the web's, until it says it runs a hook (Claude Code says none of a session's end, a compaction or a notification) - in "
                 + "one file of the isolation's own directory, changed and read under the machine's lock, a record read no more "
                 + "once its process has ended; one no running launch seals, or a file that cannot be read, is the work's, and a "
                 + "launch whose record cannot be kept starts no work. Each records the trees it pins too, so a git of every "
@@ -567,8 +567,8 @@ public sealed partial class HelpTests
                 + "alone, so each directory above a guarded place whose own holder is written is read alone, every entry it holds "
                 + "written again as the profile has it - nothing is made or removed directly inside it, so git makes no lock file in a "
                 + ".git, or a linked worktree's directory under it, that holds a sealed place: git add, commit, fetch and push fail "
-                + "there - in a worktree, over a side-task's main tree, and in a run's commit and push steps - which each record says "
-                + "as the anchors' cost.",
+                + "there - in a worktree, over a side-task's main tree - which each record says as the anchors' cost; a run's own "
+                + "commit and push never go in.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -581,8 +581,8 @@ public sealed partial class HelpTests
                 + "deleted relative to its directory held from the writable root it was decided in with no link on the way, so a "
                 + "link put on a path between the decision and the act - by work left running in the background, another agent's "
                 + "among it - reaches nothing. Claude Code's own process runs apart from the agents' work, reading its login and the "
-                + "key it is handed there, inside one profile on every mechanism - a layer of bubblewrap's on Linux, macOS's sandbox, "
-                + "MXC's container on Windows - which holds its process alone: the machine read-only, every credential slot hidden, "
+                + "key it is handed there, inside one profile on each mechanism that takes it - a layer of bubblewrap's on Linux and macOS's sandbox, "
+                + "but not MXC's container on Windows, outside which it runs - which holds its process alone: the machine read-only, every credential slot hidden, "
                 + "git's code-running files and the tool's state sealed as for the agents' work, and written but its writable roots, "
                 + "its own temporary directory - in the run's temp under .orchestrators/<run>/temp/, one directory a launch, held for "
                 + "the run's life and taken away with the run's directory, where the launch is a step's of a run, in the launch's "
@@ -604,10 +604,25 @@ public sealed partial class HelpTests
             "on the tree's own file system under its runs directory: a canary in a hidden place unread, by its name and by another "
                 + "case of it, a place written by nobody unwritten by either, a place outside every open one unwritten, an open place "
                 + "written - on Windows after MXC's library says this Windows has the container (Windows 11 24H2 build 26100.9278 or "
-                + "later, or 26H2 build 26300.9550 or later; Windows Server has none), and followed by each of node, git and Git Bash's sh found on this machine "
-                + "started inside it and asked to answer, one that does not making none, said with how it ended. MXC 1.3.0 ends every "
-                + "program of Git Bash's with 0xC0000142, a library that would not start, so where Git Bash is installed Windows has "
-                + "none yet; from WSL 2, bubblewrap isolates. In a session with no desktop - over ssh, or of a service - Windows ends each "
+                + "later, or 26H2 build 26300.9550 or later; Windows Server has none). The container is judged by what the "
+                + "work at hand starts, never by what other work would: node, git and a program of Git Bash's are asked to "
+                + "answer inside it, once per process, only for work that starts one, and work that starts none runs there. "
+                + "A leg starts the programs its configuration names, a commit or a push a shell only for a hook "
+                + "of its own that is there or configured. "
+                + "Claude Code's own process is not held there: it answers in the container, but may keep the person's "
+                + "sign-in in Windows' Credential Manager, which no program inside reaches, and a renewal it could not keep "
+                + "may sign them out. So on Windows it runs outside, given this tool's tools alone - a side-task's its own two web tools beside them - its "
+                + "hooks off, but an administrator's, and ended where its first message names any other; what those tools build, test and run is "
+                + "held inside. "
+                + "Where work of the agents' ran without the isolation under preferred, a leg after it runs so too while that command "
+                + "runs, if the main checkout has linked worktrees, whose records it may have written; required refuses it. "
+                + "MXC 1.3.0 ends "
+                + "every program of Git Bash's with 0xC0000142, for Windows loads each program in the container at a new address, where their library does not start, so what needs one is refused"
+                + " alone, naming what starts it, and a build that starts one by itself fails saying so; from WSL 2, bubblewrap isolates. No program in the container opens a named"
+                + " pipe that is kept to its user, so a leg that builds with MSVC and keeps a program database, or runs "
+                + "'dotnet test' on Microsoft.Testing.Platform, is refused before it starts, with what would let it run; nor"
+                + " does Flutter's start script end there, which waits for a lock in its own folder. In a session with no "
+                + "desktop - over ssh, or of a service - Windows ends each "
                 + "program that loads its user interface library so inside the container, node and git among them, so it has none there: "
                 + "the reason names the session, and one signed in at the machine's desktop mends it.",
             prose,
@@ -810,6 +825,19 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
+            "Under MXC, where git makes no lock file directly inside .git and no shell starts to reach a remote by, "
+                + "git alone makes a commit, or a push, that no hook stands for - none git would run in the hooks' "
+                + "directory, none configured: outside the isolation, under required as well, with every hook and filter "
+                + "off, so one made meanwhile never runs; the step's isolation record says so. Any hook that stands there "
+                + "is refused under required, naming it. So is a commit or a push where what git reads its settings from, "
+                + "what it starts - to sign, to reach the remote, to hand a credential - or where it pushes is not told to "
+                + "be outside what agents write: a program is told by its name alone or its whole path, with no words of "
+                + "its own but those of ssh, ssh-add, gh, glab and git's own credential helpers. "
+                + "A directory of the PATH this user may not look into, or that is not there, gives git no program and stands in no way. "
+                + "A ProxyCommand in the person's own ssh configuration is not read for it.",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
             "one over ssh signs through the user's SSH agent alone, for their keys under ~/.ssh are hidden, its known_hosts and "
                 + "config read. Under bubblewrap and macOS's sandbox a push to "
                 + "a remote over ssh (ssh://, git+ssh:// or host:path, as git reads its push address), and a commit the repository "
@@ -817,12 +845,9 @@ public sealed partial class HelpTests
                 + $"agent's ({DssHarness.Core.Agents.Isolation.AgentIsolation.SshAgentSocketVariable}), wherever it stands - inside "
                 + "ssh's hidden directory among it, named to them at its real spelling, so a link there leads nowhere hidden - their "
                 + "hooks with them - and no other; every other commit and push, and every leg, reaches none, so a hook reaches the "
-                + "user's SSH agent only where git's own work does; MXC's container is handed none, and as it hides ~/.ssh whole a "
-                + "push over ssh inside it finds neither key nor known_hosts and fails - a push over https, whose credential this "
-                + "tool hands in as values, works there. A commit the repository signs with "
+                + "user's SSH agent only where git's own work does; MXC's container is handed none. A commit the repository signs with "
                 + "gpg or x509 reaches no agent of the user's where its socket is hidden - in the user's runtime directory under "
-                + "bubblewrap, and every one under macOS's sandbox and MXC's container - and fails there, as does one signed with an "
-                + "ssh key under MXC. One signed with an ssh key whose user.signingKey names a file under ~/.ssh fails as well, for "
+                + "bubblewrap, and every one under macOS's sandbox - and fails there. One signed with an ssh key whose user.signingKey names a file under ~/.ssh fails as well, for "
                 + "the file is hidden: name the public key itself (key:: and its line) and keep the private key in the agent. Every "
                 + "other git command of this tool's runs none "
                 + "of the repository's hooks - core.hooksPath pointed at the null device, set as every git of the tool's sets its own "

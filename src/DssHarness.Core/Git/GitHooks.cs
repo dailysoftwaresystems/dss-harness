@@ -40,6 +40,21 @@ public static class GitHooks
     public static IReadOnlyList<string> Runners { get; } =
         ["am", "commit", "merge", "pull", "rebase", "cherry-pick", "revert", "checkout", "switch", "clone", "worktree add", "push", "receive-pack", "send-email", "gc", "p4 submit"];
 
+    /// <summary>
+    /// The hooks a <c>git commit</c> runs, by the names git finds them by (githooks(5)), with the two any command that moves a
+    /// ref or writes the index runs, and the one its own upkeep does once it is made.
+    /// </summary>
+    public static IReadOnlyList<string> OfCommit { get; } =
+        ["pre-commit", "prepare-commit-msg", "commit-msg", "post-commit", "reference-transaction", "post-index-change", "pre-auto-gc"];
+
+    /// <summary>The files git looks for each of <paramref name="hooks"/> by, in its order: the name, and on Windows, where that is not there, the name with <c>.exe</c>.</summary>
+    /// <param name="hooks">The hooks, by their names.</param>
+    /// <param name="windows">Whether git runs on Windows.</param>
+    public static IEnumerable<string> FilesOf(IEnumerable<string> hooks, bool windows) => hooks.SelectMany(name => windows ? new[] { name, name + ".exe" } : [name]);
+
+    /// <summary>The hooks a <c>git push</c> runs in the repository it pushes from, by the names git finds them by, with the one any command that moves a ref runs.</summary>
+    public static IReadOnlyList<string> OfPush { get; } = ["pre-push", "reference-transaction"];
+
     /// <summary>Whether <paramref name="arguments"/> run a command git runs a repository's hooks for (<see cref="Runners"/>).</summary>
     /// <param name="arguments">The command's arguments, its subcommand after any of git's own options.</param>
     public static bool MayRun(IReadOnlyList<string> arguments)

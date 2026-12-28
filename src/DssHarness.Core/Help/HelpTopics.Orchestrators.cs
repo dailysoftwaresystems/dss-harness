@@ -143,7 +143,7 @@ public static partial class HelpTopics
                 ($"  {OrchestratorLayout.NotesFileName}", "every note sent to the agent at work on a work item, by another item's agent or by a person: who sent it, for whom, about what place, and what it says; that it was given stands in the step's told.jsonl"),
                 ($"  {OrchestratorLayout.FoldsFileName}", "the ledger of the run's folds: each path a fold means to write, what the main tree held there before it and what it left, and each commit a commit step staged of them and what became of it; and each time an agent's own change left it otherwise: by a refresh or a rebase that takes in what both trees changed, or by a command run by hand - a fold, a deletion, a refresh, a rebase or a seed; a line for each change, which holds each entry it makes or changes whole, the newest of an entry standing; the .json of its name that a release up to 0.7.2 kept it whole in, and every record of a run kept so, is refused, naming it"),
                 ($"  {OrchestratorLayout.OwnChangesDirectoryName}/<id>.json", "what one entry of that ledger - a fold, or a refresh or a rebase - took of its agent's own change, never of what the agent was handed: each declaration it added, changed or took out, each file no declaration tells with what of it changed, both sides of each file by their digests, what led from what it changed before it, as the graph told it or why it could not, and each thing that could not be told, with why; written before the entry that names it, and kept for the run's life"),
-                ($"  {OrchestratorLayout.OwnChangesDirectoryName}/<id>.jsonl", "what one fold's write wrote into the main tree, written down as it goes: a line for each path with what it left there, and one more before it records what both trees hold as shared; so, where it is cut off, what it wrote is told from what another did"),
+                ($"  {OrchestratorLayout.OwnChangesDirectoryName}/<id>.jsonl", "what one fold's write wrote into the main tree, written down as it goes: a line for each path with what it left there, one before each merge and each registry with what it is to leave, and one more before it records what both trees hold as shared; so, where it is cut off, what it wrote is told from what another did"),
                 ($"  {OrchestratorLayout.OwnChangesDirectoryName}/{OrchestratorLayout.OwnContentsDirectoryName}/<sha256>", "the bytes of one side of a file an agent changed itself - what both trees held, or the agent's own, never what a fold merged them to, so its change can be taken out and everyone else's left - and, of an anchor registry its rows change, the file before and after them; one file for each content, whatever names it, written before any record that names it, and kept for the run's life"),
                 ($"  <step>/{OrchestratorLayout.StepRecordFileName}", "in either kind of step: the step's own record"),
                 ($"  <step>/{OrchestratorLayout.StepOutputFileName}", "the step's output, as its schema took it, on one line"),
@@ -233,11 +233,29 @@ public static partial class HelpTopics
             + "agent again. Which commit counts is what the worktree's commit records, "
             + "never where a submodule stands in the main checkout: commit a submodule's new commit in the main tree, and "
             + $"{AgentService.RebaseCommand} brings it to a live agent. {AgentService.RefreshCommand} and {AgentService.SeedCommand} hand over nothing of one. An agent "
-            + "reads a submodule and builds with it, and does not change it: its file tools refuse a write there, no fold takes one, and "
+            + "reads a submodule and builds with it, and changes one only where its work names a path in it: in any other its file tools refuse a write, no fold takes one, and "
             + $"what a program changed there {AgentService.FoldCommand} names, file by file, and leaves; {AgentService.RebaseCommand} names what it discards "
-            + "where a submodule moves or goes. To change a submodule, commit and push in its own repository, then commit the new commit in the main tree. A find or a search over the worktree does not look into a submodule, and its "
+            + "where a submodule moves or goes. A find or a search over the worktree does not look into a submodule, and its "
             + "answer names each it left out: an agent searches one by giving its directory. The codebase graph holds none of a submodule's code. A worktree create-worktree makes holds each "
             + "as an empty directory, as git leaves it, until you run that git command in it.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A run that changes a submodule. A run may change any submodule its approved plan names - a work item owns a path that spells the submodule's own; "
+            + "**/*.c names none - or, where config.json says submodules.mayChange, those it lists alone. The question that approves the plan shows each "
+            + "repository it changes, by its remote, and your answer approves those alone. Where work made later - a further round's, the recovery's, a plan update's - names another, "
+            + "the run asks you before anything is written there (submodule): yes, no, which fails that step, or abort. An approval given beforehand, by the run's input or its configuration, approves no submodule, "
+            + "for nobody saw which repository it is: an unattended run stops and asks at the first step that names one. No step commits, pushes or opens a pull request in a submodule "
+            + "nobody approved, or whose remote is another since. The plan's check asks first that the submodule stands in the main checkout at the commit recorded "
+            + "and that its remote would take a push, by one that sends nothing; what is in the way of that you are asked at once (submoduleKept), and no planner is paid for it. A fold brings the agent's change to the main checkout's own checkout of the submodule. "
+            + "The commit step commits there first, on a branch named dssharness-<run>, numbered where the submodule has such a branch, and the "
+            + "main tree's commit records it. The push step pushes the submodule's branch first, and nothing of the main repository where that is refused; no push is "
+            + "forced, and no branch somebody else made is moved, there or on the remote, nor the one the remote says is its default: where it says none, nothing is pushed. "
+            + "What the harness writes there names nothing of the main repository - no name, branch, path or address - for others may read it; the pull request's title and the commit messages go there as they are written. The pull-request step opens the submodule's first, and the main one lists "
+            + "them in the order to merge them. The run merges neither. A squash or a rebase of a submodule's pull request makes its commit another one: run "
+            + $"'{command} {FollowSubmodulesService.CommandName}' then, in a checkout of the main pull request's branch, before you merge that. It records the commit each was merged as, in "
+            + "one commit, and pushes the branch; it says so where there is nothing to do or one is not merged yet, and writes no default branch. The submodule's "
+            + "own tests run only where a leg runs them.");
         builder.AppendLine();
         builder.AppendLine("Commands");
         builder.AppendLine($"  {command} {OrchestratorService.CreateCommand} <o> --model <id> [--parallel <n>] [--session <id>]");
@@ -819,7 +837,7 @@ public static partial class HelpTopics
             + "directory it turned into a file, is handed as git holds it: what goes is removed first, then what comes is copied. "
             + "A path in a submodule the agent's worktree records - where the main tree turned one into files of its own - refuses "
             + "create-agent before its worktree is made, and seed-agent and refresh-agent, writing nothing: a hand-over never "
-            + "writes into another repository, and rebase-agent brings in what the main tree committed there. "
+            + "writes into another repository, save the files of a submodule the agent's work names, and rebase-agent brings in what the main tree committed there. "
             + "A refresh refused over the agent's changes names every path it changed, and the arguments that leave them: "
             + $"{RefreshRequest.ExceptOption} <path>, once for each, hands it every other path and leaves that one as the agent "
             + "changed it, its own work for its fold to weigh against what the main tree holds - said in the report, never "

@@ -636,6 +636,89 @@ public sealed partial class CSharpBuildToolTests : IDisposable
     }
 
     /// <summary>
+    /// A generator the repository holds, whose project no build of a worktree made yet, runs as the main checkout's build made it, said once, while its symbols say it was made of the very sources the worktree
+    /// holds and what says how it is made is the same in both. Red where any of those is otherwise and it runs all the same: what it would write here is then another thing.
+    /// </summary>
+    [Theory]
+    [InlineData(null, null, null)]
+    [InlineData("Gen/Making.cs", "// edited\n", "it was made of another 'Gen/Making.cs'")]
+    [InlineData("Gen/Gen.csproj", "<!-- edited -->\n", "'Gen/Gen.csproj' is otherwise here")]
+    [InlineData("Gen/More.cs", "[assembly: System.CLSCompliant(false)]\n", "'Gen/More.cs' is otherwise here")]
+    [InlineData("Directory.Build.props", "<!-- edited -->\n", "'Directory.Build.props' is otherwise here")]
+    [InlineData(null, "one more there", "'Gen/more.txt' stands there, which is not here")]
+    public async Task AGeneratorOfTheRepositorysOwn_RunsAsTheMainCheckoutsBuildMadeIt_WhereItIsOfTheSameSources(string? edited, string? text, string? why)
+    {
+        const string Making = """
+            [Microsoft.CodeAnalysis.Generator] public sealed class Making : Microsoft.CodeAnalysis.IIncrementalGenerator
+            {
+                public void Initialize(Microsoft.CodeAnalysis.IncrementalGeneratorInitializationContext context)
+                    => context.RegisterPostInitializationOutput(made => made.AddSource("Made.g.cs", "public static class Made { public static int One() => 1; }"));
+            }
+
+            """;
+        const string Own = "Gen/bin/Gen.dll";
+        using var main = new TempDirectory();
+        Write(null, Framework, app: $"<ItemGroup><Analyzer Include='../{Own}' /></ItemGroup>", near: false);
+        (string Path, string Text)[] generator =
+        [
+            ("App/Uses.cs", "public class Uses { public int Of() => Made.One(); }\n"), ("Gen/Making.cs", Making),
+            ("Gen/Gen.csproj", $"<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>{Framework}</TargetFramework></PropertyGroup></Project>\n"),
+        ];
+        _ = CSharpTrees.Write(_temp, generator);
+
+        foreach (var file in Directory.EnumerateFiles(_temp.Path, "*", SearchOption.AllDirectories).Select(file => Path.GetRelativePath(_temp.Path, file)).Where(file => !file.Split('/', '\\').Contains("obj")))
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(main.Combine(file))!);
+            File.Copy(_temp.Combine(file), main.Combine(file));
+        }
+
+        // As a build there makes it, by the compiler that runs it here.
+        var (read, _) = await AskedAsync(Asker(through: null), [_temp.Combine("App", "App.csproj")]);
+        Directory.CreateDirectory(main.Combine("Gen", "bin"));
+        var source = main.Combine("Gen", "Making.cs");
+
+        using (var dll = File.Create(main.Combine("Gen", "bin", "Gen.dll")))
+        using (var pdb = File.Create(main.Combine("Gen", "bin", "Gen.pdb")))
+        {
+            var made = Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(
+                "Gen",
+                [Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText(Microsoft.CodeAnalysis.Text.SourceText.From(await File.ReadAllBytesAsync(source, Token), length: (int)new FileInfo(source).Length, checksumAlgorithm: Microsoft.CodeAnalysis.Text.SourceHashAlgorithm.Sha256), path: source, cancellationToken: Token)],
+                CSharpTrees.Framework.Append(Path.Combine(Path.GetDirectoryName(read[0].Compiler)!, "Microsoft.CodeAnalysis.dll")).Select(path => Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(path)),
+                new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary))
+                .Emit(dll, pdb, options: new Microsoft.CodeAnalysis.Emit.EmitOptions(debugInformationFormat: Microsoft.CodeAnalysis.Emit.DebugInformationFormat.PortablePdb, pdbFilePath: main.Combine("Gen", "bin", "Gen.pdb")), cancellationToken: Token);
+            Assert.True(made.Success, string.Join("; ", made.Diagnostics));
+        }
+
+        if (edited is not null)
+        {
+            File.AppendAllText(_temp.Combine(edited), text);
+        }
+        else if (text is not null)
+        {
+            File.WriteAllText(main.Combine("Gen", "more.txt"), text);
+        }
+
+        var bound = await BoundAsync(main.Path);
+        var said = string.Join('\n', bound.Files["App/Uses.cs"].Extract.Dynamic.Select(mark => mark.Why));
+
+        Assert.False(File.Exists(_temp.Combine("Gen", "bin", "Gen.dll")));
+
+        if (why is null)
+        {
+            Assert.DoesNotContain("is no file", said, StringComparison.Ordinal);
+            Assert.Equal([$"'{Own}' ran as the main checkout's build made it, of the same sources, as no build of this tree made it yet"], bound.Anew);
+
+            // The main checkout may write its own again while this runs.
+            File.Delete(main.Combine("Gen", "bin", "Gen.dll"));
+        }
+        else
+        {
+            Assert.Contains($"its analyzer '{Own}' is no file, for no sync builds a generator of the repository's: a build of its project does, and the next sync takes it up; the main checkout's is not taken for it, as {why}", said, StringComparison.Ordinal);
+            Assert.Empty(bound.Anew);
+        }
+    }
+
+    /// <summary>
     /// Why a project is not bound whole is said by paths from the tree's root, in English whatever language the machine names: an analyzer that is not there, a file its evaluation needs that is not. Red where a reason is the tool's own words as they came, which name where this one tree stands.
     /// </summary>
     [Theory]
@@ -799,18 +882,18 @@ public sealed partial class CSharpBuildToolTests : IDisposable
     private static void NothingSaid(IReadOnlyList<string> said) => Assert.True(said.Count == 0, string.Join('\n', said));
 
     /// <summary>The tree bound as a sync binds it, by the front that chooses each project's SDK.</summary>
-    private Task<CodeGraphBinding> BoundAsync() => BoundAsync(Resolvers(), _temp, Token);
+    private Task<CodeGraphBinding> BoundAsync(string? main = null) => BoundAsync(Resolvers(), _temp, Token, main);
 
     private CodeGraphResolvers Resolvers() => new([new CSharpSdkResolver(_machine, CSharpTrees.Files, new HarnessFactory().OrchestrationStore, TestHost.System)], _machine);
 
-    private Task<CodeGraphBinding> BoundAsync(CodeGraphResolvers resolvers, TempDirectory tree, CancellationToken token)
+    private Task<CodeGraphBinding> BoundAsync(CodeGraphResolvers resolvers, TempDirectory tree, CancellationToken token, string? main = null)
     {
         var entries = CSharpTrees.Write(tree, [.. Directory.EnumerateFiles(tree.Path, "*", SearchOption.AllDirectories)
             .Select(file => (Path: Path.GetRelativePath(tree.Path, file).Replace('\\', '/'), Text: File.ReadAllText(file)))
             .Where(file => !file.Path.Contains("/obj/", StringComparison.Ordinal) && !file.Path.StartsWith('.'))]);
         return resolvers.BindAsync(
             resolvers.All[0],
-            new CodeGraphTree(tree.Path, tree.Combine(".resolved"), entries),
+            new CodeGraphTree(tree.Path, tree.Combine(".resolved"), entries) { Main = main },
             path => path.EndsWith(".csproj", StringComparison.Ordinal) ? new FileExtract([]) : null,
             new ResolverPreparation(_machine, CSharpTrees.RowEnvironment()),
             token);

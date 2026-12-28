@@ -278,6 +278,24 @@ public sealed class AdvisorTestsTests
         Assert.StartsWith("the main checkout changed while it advised, ", changed.Reading, StringComparison.Ordinal);
         JsonStateFile.Write(kit.Harness.FileSystem, Path.Combine(changed.Directory!, AgentRunner.ResultFileName), new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: Recommends), Token);
         Assert.Equal(changed.Reading, (await kit.AdviseAsync(Token, commitStep: true, question: "q2")).Reading);
+
+        // Its session ended between the answer and the look at the checkout: the advice read back says it all the same.
+        kit.Agents.Works = (step, _) =>
+        {
+            OrchestrationKit.Write(kit.Main, "read.txt", "folded again\n");
+            JsonStateFile.Write(kit.Harness.FileSystem, Path.Combine(step.RecordDirectory!, AgentRunner.ResultFileName), new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: Recommends), Token);
+            throw new OperationCanceledException("the session ended");
+        };
+        Assert.Null((await kit.AdviseAsync(Token, commitStep: true, question: "q3")).Answer);
+        kit.Agents.Works = null;
+        Assert.Equal(changed.Reading, (await kit.AdviseAsync(Token, commitStep: true, question: "q3")).Reading);
+
+        // One whose checkout was looked at and had not changed says nothing of what changes later.
+        var same = await kit.AdviseAsync(Token, commitStep: true, question: "q4");
+        Assert.Null(same.Reading);
+        JsonStateFile.Write(kit.Harness.FileSystem, Path.Combine(same.Directory!, AgentRunner.ResultFileName), new AgentRunResult(AgentRunStatus.Completed, StructuredOutput: Recommends), Token);
+        OrchestrationKit.Write(kit.Main, "read.txt", "folded later\n");
+        Assert.Null((await kit.AdviseAsync(Token, commitStep: true, question: "q4")).Reading);
     }
 
     private static AgentMeasureCall Measure(AgentStepRequest step, string id)
@@ -328,19 +346,7 @@ public sealed class AdvisorTestsTests
             return answer;
         }
 
-        public AgentTreeRooms RoomsOf(out ScriptedRoom disk, out long bytes)
-        {
-            bytes = Harness.GitClient.SizeOfCheckOutAsync(Main, Head, Token).GetAwaiter().GetResult().Bytes;
-            disk = new ScriptedRoom(Harness.FileSystem, bytes);
-            var locator = Substitute.For<IRepositoryLocator>();
-            _ = locator.LocateAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Task.FromResult<HarnessLayout?>(new HarnessLayout(Main, Main)));
-
-            return new AgentTreeRooms(
-                new MachineDispatchQueue(disk, Harness.Output, Harness.Identity, _temp.Combine("state", "admission.json")),
-                disk,
-                Harness.GitClient,
-                new TreeAdmission(HostDoubles.MachineSettings(Harness.FileSystem), locator, Harness.ContextLoader));
-        }
+        public AgentTreeRooms RoomsOf(out ScriptedRoom disk, out long bytes) => CopyRoomKit.Of(_kit, _temp, Head, out disk, out bytes);
 
         public Task<FlowAdvice> AdviseAsync(CancellationToken cancellationToken, AgentTreeRooms? rooms = null, Action<string?>? waits = null, bool commitStep = false, string question = "q1")
         {

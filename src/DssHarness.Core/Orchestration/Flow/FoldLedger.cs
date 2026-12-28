@@ -1,8 +1,10 @@
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -306,6 +308,128 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         return settled;
     }
 
+    /// <summary>
+    /// The first fold of a run the main tree holds in part: one that ended part way through its write
+    /// (<see cref="FlowFoldLedgerFile.FoldsPartWay"/>), some of whose paths the main tree holds as it did before the fold and
+    /// others as the fold left them. One whose rest was written since, or whose paths were all put back, is none. Asked where the main
+    /// tree is held whole, so no fold is at work. Each run's ledger is read, and of it only the folds that may be such.
+    /// </summary>
+    /// <param name="git">Reads what HEAD holds of the paths written.</param>
+    /// <param name="layout">The repository.</param>
+    /// <param name="mended">Whether a fold is the work of who asks, which is told of none it is to put right; null for nobody's.</param>
+    /// <param name="unread">Told of each run whose ledger does not read, which cannot be told to hold none.</param>
+    /// <param name="cancellationToken">Stops the reads.</param>
+    /// <returns>The fold; null where the main tree holds none in part.</returns>
+    public async Task<FlowFoldPartWay?> PartWayAsync(
+        IGitClient git,
+        HarnessLayout layout,
+        Func<FlowFoldPartWay, bool>? mended,
+        Action<OrchestratorLayout, HarnessException> unread,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        ArgumentNullException.ThrowIfNull(unread);
+
+        foreach (var run in store.Orchestrators(layout))
+        {
+            try
+            {
+                if ((await PartWayAsync(git, run, layout.MainCheckoutRoot, cancellationToken).ConfigureAwait(false)).FirstOrDefault(part => mended?.Invoke(part) != true) is { } fold)
+                {
+                    return fold;
+                }
+            }
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex))
+            {
+                unread(run, ex);
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Every fold of <paramref name="run"/> the main tree holds in part, as <see cref="PartWayAsync(IGitClient, HarnessLayout, Func{FlowFoldPartWay, bool}, Action{OrchestratorLayout, HarnessException}, CancellationToken)"/>
+    /// says, in the order intended - whatever settled it since: what its step read of the tree makes no whole of a part. One
+    /// taken as it is by a person is none: its step left out by the answer to its question, or all it wrote committed by hand.
+    /// Only what the fold itself left counts as written by it (<see cref="WroteThere"/>): a file taken back, or committed, and
+    /// changed again since by a person or another fold is theirs, and makes no part of this one.
+    /// </summary>
+    /// <param name="git">Reads what HEAD holds of the paths written.</param>
+    /// <param name="run">The run's orchestrator.</param>
+    /// <param name="main">The main tree's root.</param>
+    /// <param name="cancellationToken">Stops the reads.</param>
+    /// <returns>Each such fold.</returns>
+    public async Task<IReadOnlyList<FlowFoldPartWay>> PartWayAsync(IGitClient git, OrchestratorLayout run, string main, CancellationToken cancellationToken)
+    {
+        var part = new List<FlowFoldPartWay>();
+
+        foreach (var fold in store.ReadFolds(run)?.FoldsPartWay ?? [])
+        {
+            var unwritten = new List<string>();
+            var written = new List<string>();
+            var wrote = WroteThere(run, fold);
+
+            foreach (var path in fold.Paths)
+            {
+                var holds = await FileContentHash.OfFileAsync(fileSystem, Path.Combine(main, path.Path), cancellationToken).ConfigureAwait(false);
+
+                if (string.Equals(holds, path.Before, StringComparison.Ordinal))
+                {
+                    unwritten.Add(path.Path);
+                }
+                else if (wrote(path, holds))
+                {
+                    written.Add(path.Path);
+                }
+            }
+
+            if (unwritten.Count > 0
+                && written.Count > 0
+                && store.ReadStepRecord(Path.Combine(run.InstanceDirectory(fileSystem, fold.Instance, fold.Agent), OrchestratorLayout.StepRecordFileName))?.State != nameof(FlowInstanceState.Skipped)
+                && (await DifferingAsync(git, fileSystem, main, written, cancellationToken).ConfigureAwait(false)).Count > 0)
+            {
+                part.Add(new FlowFoldPartWay(run, fold, written, unwritten));
+            }
+        }
+
+        return part;
+    }
+
+    /// <summary>
+    /// Whether what the main tree holds at a path of <paramref name="fold"/>, which is not what it held before it, is what
+    /// that fold left there. One whose verb recorded what it left is asked that. Of one cut off, what its write wrote down as
+    /// it went says it, of each path it was done with and of each merge and each registry it was about to write
+    /// (<see cref="FlowFoldWrite"/>): one of those it says nothing of was never written. Of a file it copies or removes, and died
+    /// before it wrote down, what its agent held there says it (<see cref="FlowOwnPath.After"/>), or else what its step read there
+    /// once it was cut off. Where neither tells, or the log does not read, what is there is taken for the fold's.
+    /// </summary>
+    /// <param name="run">The run's orchestrator.</param>
+    /// <param name="fold">A fold whose write may have ended part way.</param>
+    /// <returns>Asked with a path of the fold's and what the main tree holds there.</returns>
+    private Func<FlowFoldPath, string?, bool> WroteThere(OrchestratorLayout run, FlowFoldEntry fold)
+    {
+        if (!fold.WrittenUnrecorded && fold.ReadFromTree != true)
+        {
+            return static (path, holds) => path.Changed == true && Same(holds, path.Left);
+        }
+
+        var writes = ToldAgain.Read(() => store.ReadFoldWrites(run, fold.Id));
+        var down = ToldAgain.LeftBy(writes ?? []);
+        var told = ToldAgain.ToldBy(store, run, fold.Id);
+        var coming = (writes ?? []).Where(write => write.Coming == true).Select(write => (write.Path, write.Digest)).ToHashSet();
+
+        return (path, holds) => coming.Contains((path.Path, holds))
+            || (down.TryGetValue(path.Path, out var left) ? Same(holds, left)
+                : !Copied(path) && writes is not null ? false
+                : Copied(path) && told.TryGetValue(path.Path, out var own) ? Same(holds, own.After?.Content)
+                : fold.ReadFromTree != true || Same(holds, path.Left));
+
+        static bool Copied(FlowFoldPath path) => path.What is "written" or "deleted";
+
+        static bool Same(string? one, string? other) => string.Equals(one, other, StringComparison.Ordinal);
+    }
+
     /// <summary>Every path <paramref name="entries"/> changed in the main tree, each once: what a fold left otherwise than it found.</summary>
     /// <param name="entries">Settled entries of the ledger.</param>
     public static IReadOnlyList<string> Changed(IEnumerable<FlowFoldEntry> entries)
@@ -314,7 +438,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     /// <summary>
     /// Each commit <paramref name="ledger"/> holds that was made and took a fold of a step of the work item
     /// <paramref name="instance"/> is a step of - of <paramref name="instance"/> itself, for a step of none - oldest first. A
-    /// staged set, or one git refused, names none: a commit entry names its commit exactly where it is committed
+    /// staged set, or one git refused, names none, and one made in a submodule is not said: the tree's own that records it took the same folds. A commit entry names its commit exactly where it is committed
     /// (<see cref="FlowCommitEntry.Problem"/>), which is all that is read here.
     /// </summary>
     /// <param name="ledger">The run's ledger; null where it holds none.</param>
@@ -333,7 +457,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
 
         var folds = ledger.FoldsOfWork(items.Ids, items.CarriersOf(instance, known), []);
 
-        return [.. ledger.CommitsThatTook(folds.Select(fold => fold.Id)).Select(commit => commit.Sha).OfType<string>()];
+        return [.. ledger.CommitsThatTook(folds.Select(fold => fold.Id)).Where(commit => commit.Repository is null).Select(commit => commit.Sha).OfType<string>()];
     }
 
     /// <summary>
@@ -475,13 +599,23 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     /// <param name="head">The commit HEAD names; null where the branch has none yet.</param>
     /// <param name="paths">Each path it stages, with what the main tree holds there.</param>
     /// <param name="folds">The folds those paths settle, by id.</param>
+    /// <param name="submodule">The submodule it is a commit of, and the branch it is made on there; null for the tree's own repository.</param>
+    /// <param name="within">The commits made in submodules that it records, by id; null for none.</param>
     /// <returns>The id of the entry written.</returns>
-    public string Staging(OrchestratorLayout layout, string instance, int attempt, string? head, IReadOnlyList<FlowCommitPath> paths, IReadOnlyList<string> folds)
+    public string Staging(
+        OrchestratorLayout layout,
+        string instance,
+        int attempt,
+        string? head,
+        IReadOnlyList<FlowCommitPath> paths,
+        IReadOnlyList<string> folds,
+        (string Path, string Branch)? submodule = null,
+        IReadOnlyList<string>? within = null)
     {
         ArgumentNullException.ThrowIfNull(layout);
 
         var written = store.UpdateFolds(layout, ledger => new FlowFoldChange(
-            Commits: [new FlowCommitEntry(FlowCommitEntry.IdOf(ledger.Commits.Count + 1), instance, attempt, FlowCommitEntry.Staged, head, paths, folds, clock.GetUtcNow())]));
+            Commits: [new FlowCommitEntry(FlowCommitEntry.IdOf(ledger.Commits.Count + 1), instance, attempt, FlowCommitEntry.Staged, head, paths, folds, clock.GetUtcNow(), Repository: submodule?.Path, Branch: submodule?.Branch, Within: within is { Count: > 0 } ? within : null)]));
 
         return written.Commits[^1].Id;
     }
@@ -491,7 +625,9 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     /// and each of its paths is marked taken by it in every fold it names that owes it - one change of the ledger, so a
     /// crash never leaves a commit made with a fold it took still owed. A set staged before a commit the ledger holds made is
     /// kept as unstaged, and what took it as an entry of its own after that one, for the ledger's commits stand in the order
-    /// git's history holds them (<see cref="NewestCommit"/>) and HEAD, which took it, stands on every one before.
+    /// git's history holds them (<see cref="NewestCommit"/>) and HEAD, which took it, stands on every one before. A commit made
+    /// in a submodule marks no path: the tree holds what it took only once a commit of the tree's own records it, and that one
+    /// marks them (<see cref="FlowCommitEntry.Within"/>), so a crash between the two leaves them owed.
     /// </summary>
     /// <param name="layout">The run's orchestrator.</param>
     /// <param name="id">The staged set's id, as <see cref="Staging"/> gave it.</param>
@@ -504,12 +640,12 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         store.UpdateFolds(layout, ledger =>
         {
             var entry = StagedOf(ledger, id);
-            var paths = entry.Paths.Select(path => path.Path).ToHashSet(StringComparer.Ordinal);
-            var late = ledger.NewestCommits().FirstOrDefault() is { } newest
+            var paths = entry.Paths.Concat((entry.Within ?? []).Select(ledger.CommitOf).OfType<FlowCommitEntry>().SelectMany(within => within.Paths)).Select(path => path.Path).ToHashSet(StringComparer.Ordinal);
+            var late = ledger.NewestCommits(repository: entry.Repository).FirstOrDefault() is { } newest
                 && OrchestrationRules.PlaceOf(newest.Id, FlowCommitEntry.IdPrefix) > OrchestrationRules.PlaceOf(id, FlowCommitEntry.IdPrefix);
             var by = late ? FlowCommitEntry.IdOf(ledger.Commits.Count + 1) : id;
             var now = clock.GetUtcNow();
-            var taken = entry.Folds.Select(ledger.Of).OfType<FlowFoldEntry>().Where(fold => fold.Paths.Any(Takes)).ToList();
+            var taken = entry.Repository is not null ? [] : entry.Folds.Select(ledger.Of).OfType<FlowFoldEntry>().Where(fold => fold.Paths.Any(Takes)).ToList();
 
             return new FlowFoldChange(
                 taken.Count == 0 ? null : [.. taken.Select(fold => fold with { Paths = [.. fold.Paths.Select(path => Takes(path) ? path with { Committed = by } : path)] })],
@@ -523,7 +659,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     }
 
     /// <summary>
-    /// The newest commit the run made, whatever made it - a commit step, or a step that wrote config.json (<see cref="OwnAsync"/>);
+    /// The newest commit the run made in the tree's own repository, whatever made it - a commit step, or a step that wrote config.json (<see cref="OwnAsync"/>);
     /// null where it made none. The one owner of it, for a push and for what a template is told of the run's commits. Newest
     /// by git's history, never by when it was written down: each is held to the newest before it as it is written
     /// (<see cref="Committed"/>, <see cref="OwnAsync"/>), so the last one held is the one, and asking costs no walk of the history.
@@ -668,9 +804,10 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         }
 
         var head = atHead ?? await git.ResolveCommitAsync(main, "HEAD", cancellationToken).ConfigureAwait(false);
-        var held = head is null ? null : await git.HeldAtAsync(main, head, asked, cancellationToken).ConfigureAwait(false);
+        var tree = await TreeOfAsync(git, fileSystem, main, asked, head, cancellationToken).ConfigureAwait(false);
+        var held = head is null ? null : await tree.HeldAtAsync(main, head, asked, cancellationToken).ConfigureAwait(false);
         var files = asked.Where(path => !UnfollowedFiles.IsBelowLink(fileSystem, main, path) && fileSystem.KindOf(Path.Combine(main, path)) == PathKind.File).ToList();
-        var stored = await git.ListStagedIdsAsync(main, files, cancellationToken).ConfigureAwait(false);
+        var stored = await tree.ListStagedIdsAsync(main, files, cancellationToken).ConfigureAwait(false);
         var now = files.Select((path, at) => (path, at)).ToDictionary(file => file.path, file => stored[file.at], StringComparer.Ordinal);
 
         foreach (var path in asked)
@@ -684,6 +821,33 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         }
 
         return differing;
+    }
+
+    /// <summary>git's questions of the tree at <paramref name="main"/>, each asked of the submodule its paths lie in: those of <paramref name="paths"/> that name one HEAD records.</summary>
+    private static async Task<TreeGit> TreeOfAsync(IGitClient git, IFileSystem fileSystem, string main, IReadOnlyList<string> paths, string? head, CancellationToken cancellationToken)
+        => new(git, await SubmodulesOfAsync(git, fileSystem, main, paths, head, cancellationToken).ConfigureAwait(false));
+
+    /// <summary>Each submodule <paramref name="head"/> records, HEAD where it is null, that one of <paramref name="paths"/> lies in, and each it lies in itself: git is asked nothing where the tree names none.</summary>
+    internal static async Task<IReadOnlyList<string>> SubmodulesOfAsync(IGitClient git, IFileSystem fileSystem, string main, IReadOnlyList<string> paths, string? head, CancellationToken cancellationToken)
+    {
+        var submodules = new AgentSubmodules(git, fileSystem);
+
+        if (paths.Count == 0 || !submodules.NamesAny(main) || (head ?? await git.ResolveCommitAsync(main, "HEAD", cancellationToken).ConfigureAwait(false)) is not { } at)
+        {
+            return [];
+        }
+
+        var recorded = new TreeGit(git, [.. (await submodules.RecordedAsync(main, at, cancellationToken).ConfigureAwait(false)).Where(one => one.Missing is null).Select(one => one.Path)]);
+        var named = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var path in paths)
+        {
+            for (var within = recorded.RepositoryOf(path); within is not null && named.Add(within); within = recorded.RepositoryOf(within))
+            {
+            }
+        }
+
+        return [.. named.Order(StringComparer.Ordinal)];
     }
 
     /// <summary>
@@ -701,7 +865,8 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         ArgumentNullException.ThrowIfNull(git);
 
         var asked = owed.Distinct(StringComparer.Ordinal).ToList();
-        var ignored = await git.FindIgnoredAsync(main, [.. asked.Where(path => !UnfollowedFiles.IsBelowLink(fileSystem, main, path))], cancellationToken).ConfigureAwait(false);
+        var tree = await TreeOfAsync(git, fileSystem, main, asked, null, cancellationToken).ConfigureAwait(false);
+        var ignored = await tree.FindIgnoredAsync(main, [.. asked.Where(path => !UnfollowedFiles.IsBelowLink(fileSystem, main, path))], cancellationToken).ConfigureAwait(false);
 
         return await DifferingAsync(git, fileSystem, main, [.. asked.Where(path => !ignored.Contains(path))], cancellationToken).ConfigureAwait(false);
     }
@@ -768,4 +933,20 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
 
     /// <summary>Writes <paramref name="entry"/> over the one of its id, inside the run's own section.</summary>
     private void Replace(OrchestratorLayout layout, FlowFoldEntry entry) => store.UpdateFolds(layout, _ => new FlowFoldChange(Folds: [entry]));
+}
+
+/// <summary>A fold of a run the main tree holds in part, its write ended part way (<see cref="FoldLedger.PartWayAsync(IGitClient, OrchestratorLayout, string, CancellationToken)"/>).</summary>
+/// <param name="Run">The run.</param>
+/// <param name="Fold">The fold.</param>
+/// <param name="Written">Each of its paths the main tree holds as it left it, otherwise than before it.</param>
+/// <param name="Unwritten">Each it holds as before it.</param>
+public sealed record FlowFoldPartWay(OrchestratorLayout Run, FlowFoldEntry Fold, IReadOnlyList<string> Written, IReadOnlyList<string> Unwritten)
+{
+    /// <summary>The fold, and what of it is not there, as a refusal names it.</summary>
+    public string Said
+        => $"fold '{Fold.Id}' of agent '{Fold.Agent}' of run '{Run.Name}', whose write ended part way: {Names.All(Unwritten)} {(Unwritten.Count == 1 ? "stands" : "stand")} as before it";
+
+    /// <summary>How it is made whole, or taken back.</summary>
+    public string Ends
+        => $"resume-orchestrator {Run.Name} goes on with the run, which folds the rest; to take the fold back instead, put {Names.All(Written)} back as before it";
 }

@@ -334,6 +334,12 @@ internal sealed class ClangShares(Func<string, FileExtract?> held)
                 continue;
             }
 
+            if (place.Kind == ClangUnboundKind.Charset)
+            {
+                _ = marks.Add((place.Line, "the graph reads this file as UTF-8, which its bytes are, and clang in the character set its build names: what is not ASCII in its texts, its comments and its names may be other characters there", CodeGraphResolverMarks.OtherCharset, string.Empty));
+                continue;
+            }
+
             _ = marks.Add((
                 place.Line,
                 place.Kind == ClangUnboundKind.Specialized

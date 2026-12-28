@@ -6,6 +6,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
 
@@ -449,8 +450,8 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
     private sealed class StepLegIsolation(IAgentIsolation isolation, HarnessConfig config, string mainCheckout, string tree, Func<string, IReadOnlyList<string>> besides) : ILegIsolation
     {
         /// <inheritdoc/>
-        public Task<ExecutionIsolation> ForLegAsync(string legTree, IReadOnlyList<string> writes, CancellationToken cancellationToken)
-            => isolation.ForExecutionAsync(config, ExecutionGrounds.OfLeg(config, mainCheckout, tree, legTree, [.. besides(legTree), .. writes]), mainCheckout, cancellationToken);
+        public Task<ExecutionIsolation> ForLegAsync(string legTree, IReadOnlyList<string> writes, IReadOnlyList<IsolatedStart> starts, CancellationToken cancellationToken)
+            => isolation.ForExecutionAsync(config, ExecutionGrounds.OfLeg(config, mainCheckout, tree, legTree, [.. besides(legTree), .. writes], starts), mainCheckout, cancellationToken);
 
         /// <inheritdoc/>
         public ExecutionIsolation ForDistribution(string distribution) => ExecutionIsolation.InDistribution(AgentIsolationMode.Of(config), distribution);

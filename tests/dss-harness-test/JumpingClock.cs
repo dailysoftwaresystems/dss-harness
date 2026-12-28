@@ -26,7 +26,10 @@ internal sealed class JumpingClock : ManualClock
     {
     }
 
-    /// <summary>Every wait asked of it, in order.</summary>
+    /// <summary>The waits that pass at once, by their length, where only some do: every other runs on the system's own timer. Every one, where null.</summary>
+    public IReadOnlyCollection<TimeSpan>? Only { get; init; }
+
+    /// <summary>Every wait it passed, in order.</summary>
     public IReadOnlyList<TimeSpan> Waits
     {
         get
@@ -65,6 +68,11 @@ internal sealed class JumpingClock : ManualClock
     public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
     {
         ArgumentNullException.ThrowIfNull(callback);
+
+        if (Only is not null && !Only.Contains(dueTime))
+        {
+            return base.CreateTimer(callback, state, dueTime, period);
+        }
 
         if (dueTime != Timeout.InfiniteTimeSpan)
         {

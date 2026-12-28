@@ -1,3 +1,4 @@
+using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Git;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
@@ -34,12 +35,13 @@ internal sealed class MainTreeCommits(IGitClient git, IGitPublisher publisher)
     /// <param name="limit">How long each command may take; null for its own.</param>
     /// <param name="isolation">What the commit's hooks run inside; null for none.</param>
     /// <param name="cancellationToken">Stops git.</param>
-    public async Task<Made> MadeAsync(string main, IReadOnlyList<string> present, IReadOnlyList<string> deleted, string messageFile, bool signOff, TimeSpan? limit, Processes.ProcessIsolation? isolation, CancellationToken cancellationToken)
+    /// <param name="hooksOff">Whether git runs no hook of the repository's (<see cref="ExecutionIsolation.GitAlone"/>).</param>
+    public async Task<Made> MadeAsync(string main, IReadOnlyList<string> present, IReadOnlyList<string> deleted, string messageFile, bool signOff, TimeSpan? limit, Processes.ProcessIsolation? isolation, CancellationToken cancellationToken, bool hooksOff = false)
     {
         try
         {
             await publisher.StageAsync(main, present, deleted, limit, cancellationToken).ConfigureAwait(false);
-            return new(await publisher.CommitAsync(main, messageFile, signOff, limit, isolation, cancellationToken).ConfigureAwait(false));
+            return new(await publisher.CommitAsync(main, messageFile, signOff, limit, isolation, cancellationToken, hooksOff).ConfigureAwait(false));
         }
         catch (HarnessException refused) when (KnownCauses.Answerable(refused) && (refused.ExitCode == HarnessExit.CommandFailed || refused.GitFailed))
         {

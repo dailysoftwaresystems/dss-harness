@@ -211,8 +211,8 @@ public sealed record FlowEvent(
 /// </param>
 /// <param name="Cause">
 /// What its code alone cannot say of its ending, one of <see cref="OutcomeCause"/>'s names exactly: <c>LockHeld</c> for a
-/// refusal whose only obstacle was a lock another run held and <c>FilesHeld</c> for one whose only obstacle was files
-/// another program held open, which the retry table runs again and a run that ended on it
+/// refusal whose only obstacle was a lock another run held, <c>FilesHeld</c> for one whose only obstacle was files
+/// another program held open and <c>FoldUnfinished</c> for one whose only obstacle was part of a fold in the main tree, which the retry table runs again and a run that ended on it
 /// counts as incomplete (21). Null for every other ending.
 /// </param>
 /// <param name="Model">The model the agent a create-agent step makes is made for, written with <paramref name="Made"/>; null where that is.</param>

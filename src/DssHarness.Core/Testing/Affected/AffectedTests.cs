@@ -81,7 +81,7 @@ public static class AffectedTests
     }
 
     /// <summary>What is said of a changed file that may say how CMake makes a build, before any leg is built.</summary>
-    internal const string ToldByTheBuild = "it may say how CMake makes a build, which the graph does not read: each leg whose tests ctest runs says by its build, before the change and after it, what that changes, and runs the tests of that; a leg of another runner runs none for it";
+    internal const string ToldByTheBuild = "it may say how CMake makes a build, which the graph does not read: each leg whose tests ctest runs, or a program of its build that runs its own, says by its build, before the change and after it, what that changes, and runs the tests of that; a leg of another runner runs none for it";
 
     /// <summary>
     /// What leaves every test of a leg to run for <paramref name="ask"/> alone, before

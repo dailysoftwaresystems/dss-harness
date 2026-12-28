@@ -987,6 +987,7 @@ public sealed partial class HelpTests
         }
 
         Assert.Contains($"{LegsExit.Unavailable,3}  legs, sync:", result.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains($"{HarnessExit.Incomplete,3}  legs, sync: so, and a host of such a leg was lost", result.StandardOutput, StringComparison.Ordinal);
         Assert.Contains(
             $"{LegExit.InputsMoved,3}  sync: a file of the tree or of a copy could not be read, written or removed, here or at a host",
             result.StandardOutput,
@@ -1225,7 +1226,11 @@ public sealed partial class HelpTests
             + "work finished - is tried again 5s after the try that lost it, and again 10s after that one, and again 30s after that, each wait "
             + "said as it begins, as a warning naming the "
             + "legs that wait: the leg's run there - a build and its tests, a clean, a sweep - its check before this machine takes its slot, "
-            + "the sync of its copy and of the copy its own copy is kept in, and the read of a log brought back. A run is taken up where it "
+            + "the sync of its copy and of the copy its own copy is kept in, and the read of a log brought back; and so is what a host is "
+            + "asked before any leg's work there - which shell answers, where its programs are, what its DssHarness says - asked again from its "
+            + "start, the wait naming the host, and hosts lost at once waiting beside each other. A host that never answers at first is not: "
+            + "only its wakeWaitSeconds waits for it. Nor is one lost while DssHarness was being installed or updated there, which may go on "
+            + "there still: it is lost for the command. A run is taken up where it "
             + "was - reattached where it went on, its result read where it ended meanwhile, started again from its start where nothing of it "
             + "runs - each said, and a try that found it going on or ended and handed on lines of it, or its end, starts the waits over, so a "
             + "connection that comes and goes is followed for as long as the run lasts; one that handed on nothing, or started the run again, "
@@ -1248,9 +1253,9 @@ public sealed partial class HelpTests
             + "as a time the host was lost. A command stopped while a leg waits to try its host again ends the wait at once, "
             + "with no try after it, the stop the leg's last try; its run there stays held until its hold ends, or until this machine next "
             + "asks that host a run of the same leg in the same copy, or one into the same room (below). Lost on every try, "
-            + $"the leg is skipped-unavailable, every try said, and the run exits {HarnessExit.Incomplete} where nothing failed. Each try is on "
+            + $"the leg is skipped-unavailable, every try said, and the run exits {HarnessExit.Incomplete} where nothing failed, though no other leg ran. Each try is on "
             + "the leg's line - 'lost the host twice (sync started-again, run reattached), its tries in ...' - beneath it in --json, as "
-            + "outages: its stage (sync, holder-sync, run, check, bring-back), its try, the wait before it (waitedSeconds), how it lost the "
+            + "outages: its stage (ask, sync, holder-sync, run, check, bring-back), its try, the wait before it (waitedSeconds), how it lost the "
             + "host, or what ended the work where it came to final (cause) and what it came to (lost, started, reattached, ended-meanwhile, started-again, started-again-after-restart, "
             + "gone-again, lost-again, final, spent, stopped) - and in the run's records as it is made, one line of JSON to a try, in "
             + "<run>/<leg>/outages.jsonl, which the run's closing lines ('outages of <leg>: ...') and --json (outageRecords) name on every "
@@ -1413,7 +1418,10 @@ public sealed partial class HelpTests
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
-            "A sync and a log brought back are made again whole the same way. A build or a test that failed on its own is a result and is "
+            "A sync and a log brought back are made again whole the same way. So is what a host is asked before any leg's work there - which "
+            + "shell answers, where its programs are, what its DssHarness says - with hosts lost at once waiting beside each other; but not a "
+            + "host that never answers at first, which only its `wakeWaitSeconds` waits for, nor one lost while DssHarness was being installed "
+            + "or updated there, which may go on there still. A build or a test that failed on its own is a result and is "
             + "never tried again; nor is the host's own DssHarness failing as a defect with no report - the runtime saying an exception "
             + "ended it after the agent's own started line, whatever the code, or, where the program there gave a code of its own (over "
             + $"ssh none above 128), anywhere, or exit {HarnessExit.InternalError} - which is said at once, in its words; nor `host-exec`.",
@@ -1425,7 +1433,7 @@ public sealed partial class HelpTests
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
-            $"Lost on every try, the leg is `skipped-unavailable` and the run exits {HarnessExit.Incomplete}. Stopping the command still stops "
+            $"Lost on every try, the leg is `skipped-unavailable` and the run exits {HarnessExit.Incomplete}, though no other leg ran. Stopping the command still stops "
             + "the run at once - the stop is written to the run, then its input ended, so nothing waits on the host's answer and no try "
             + "follows - and a stop while the leg waits to try the host again ends that wait at once, leaving the run held there; a "
             + "run whose dispatcher was killed, or left so, stays held until the hold ends, or until this machine next asks that host a run "

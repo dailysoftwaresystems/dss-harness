@@ -40,7 +40,7 @@ namespace DssHarness.Tests;
 /// <c>permission_denied</c> line and that result both (<c>deniedByRuleTold</c>), run though the host denied it (<c>ranThoughDenied</c>), or be cut by the interrupt while
 /// it is asked, whatever the host answered (<c>cutWhileAsked</c>: the ask withdrawn, the call stamped
 /// <c>user-rejected</c>, as 2.1.296 was seen to do). A turn can be <c>declined</c> (the category, or empty for none;
-/// said where <c>declinedBy</c> names, or everywhere), and can carry a <c>rateLimit</c> event's info first, a
+/// said where <c>declinedBy</c> names, or everywhere), and can carry a <c>rateLimit</c> event's info first, a <c>hook</c>'s line by its subtype, a
 /// <c>controlRequest</c> of its own that it does not wait on, and, given <c>playOnceFile</c>, play only once that file is there - or, told
 /// <c>slowUntilHeld</c>, end only once the next user line was read and held as one it never takes, so no load on the
 /// machine moves the one before the other. A turn's <c>answers</c> are responses of the model's it writes before its text,
@@ -555,6 +555,15 @@ internal static class FakeClaude
 
             JsonNode? answer = null;
 
+            // An answer Claude Code refuses by the schema is given back to the model, which answers again.
+            foreach (var refused in entry["refusedAnswers"] as JsonArray ?? [])
+            {
+                var given = Id("toolu_");
+                Begins(entry);
+                Assistant(entry, [new JsonObject { ["type"] = "tool_use", ["id"] = given, ["name"] = "StructuredOutput", ["input"] = refused?.DeepClone() }]);
+                ToolResult(given, ok: false, "Output does not match required schema: root: must have required property 'output'", null);
+            }
+
             if (schema)
             {
                 answer = entry.ContainsKey("answer") ? entry["answer"]?.DeepClone() : Envelopes.Of(new JsonObject { ["answer"] = "alpha" });
@@ -663,6 +672,11 @@ internal static class FakeClaude
             {
                 // A request of its own the host may answer no kind of: it is written, and not waited on.
                 Say(new JsonObject { ["type"] = "control_request", ["request_id"] = Id("req-"), ["request"] = asked.DeepClone() });
+            }
+
+            if (playing["hook"] is JsonValue hook)
+            {
+                Say(new JsonObject { ["type"] = "system", ["subtype"] = hook.DeepClone(), ["hook_id"] = "h1", ["hook_name"] = "UserPromptSubmit", ["hook_event"] = "UserPromptSubmit", ["session_id"] = session });
             }
 
             if (playing["rateLimit"] is JsonObject limit)

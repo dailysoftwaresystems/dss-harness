@@ -17,7 +17,7 @@ namespace DssHarness.Core.Codebase.Pytest;
 /// option - is read whole, arrays and tables nested however deep held on a stack of the reading's own; a string's value is
 /// TOML's, a multi-line one's among them, and an INI file's options are configparser's. A value whose bracket or string never
 /// closes is read to the file's end - a one-line string to its line's - and the line it begins on is marked dynamic
-/// (<see cref="Unclosed"/>).
+/// (<see cref="Unclosed"/>, <see cref="UnclosedOnItsLine"/>).
 /// </remarks>
 internal static class PytestConfiguration
 {
@@ -26,6 +26,9 @@ internal static class PytestConfiguration
     /// in the help of a reading of the graph that reads through it (<see cref="CodeGraphLimit.Signs"/>).
     /// </summary>
     internal const string Unclosed = "unclosed";
+
+    /// <summary>The kind of the mark of a string of one line that never closes on it: what is not read for what it is ends with the line.</summary>
+    internal const string UnclosedOnItsLine = "unclosed-on-its-line";
 
     /// <summary>
     /// One string a file sets: the keys it stands under, its value, the line it is written on, whether it is an element of
@@ -538,7 +541,7 @@ internal static class PytestConfiguration
                     else
                     {
                         // A one-line string that never closes on its line, which TOML refuses: the rest of its line read as it.
-                        dynamic.Add(new ExtractDynamic(line + 1, "a string that never closes on its line: the rest of the line is read as it", Unclosed) { Unread = true });
+                        dynamic.Add(new ExtractDynamic(line + 1, "a string that never closes on its line: the rest of the line is read as it", UnclosedOnItsLine) { Unread = true });
                         at = text.Length;
                     }
 

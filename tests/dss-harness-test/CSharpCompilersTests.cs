@@ -826,6 +826,13 @@ public sealed class CSharpCompilersTests
         Assert.Contains("the .NET SDK, which binds it, is not installed here", Assert.Single(await registered.LackingAsync("/tree", ["App/App.csproj"], TestContext.Current.CancellationToken)).Why, StringComparison.Ordinal);
         Assert.Empty(await registered.LackingAsync("/tree", ["App/App.md"], TestContext.Current.CancellationToken));
 
+        // A file-based app is a project no name tells: a C# file that is none, or that is not there, lacks nothing.
+        using var temp = new TempDirectory();
+        temp.WriteFile("app.cs", "#:property LangVersion=latest\nSystem.Console.WriteLine(1);\n");
+        temp.WriteFile("loose.cs", "public static class Loose;\n");
+        Assert.Contains("the .NET SDK, which binds it, is not installed here", Assert.Single(await registered.LackingAsync(temp.Path, ["gone.cs", "loose.cs", "app.cs"], TestContext.Current.CancellationToken)).Why, StringComparison.Ordinal);
+        Assert.Empty(await registered.LackingAsync(temp.Path, ["gone.cs", "loose.cs"], TestContext.Current.CancellationToken));
+
         static IEnumerable<string> Answered(Type type)
         {
             var map = type.GetInterfaceMap(typeof(ICodeGraphResolver));

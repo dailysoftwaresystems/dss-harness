@@ -174,6 +174,14 @@ public static class FileContentHash
     public static string PrefixPattern { get; } = $"[{Digits}]{{1,{Length.ToString(System.Globalization.CultureInfo.InvariantCulture)}}}";
 
     /// <summary>
+    /// The first <paramref name="digits"/> characters of a hash this gives as a pattern of file names spells them, which knows no count: one
+    /// class of the characters <see cref="SpellsPrefix"/> takes for each - what a <c>.gitignore</c>'s rule of names made of a
+    /// digest's first digits is built on (<see cref="TemporaryBeside.IgnoreRule"/>).
+    /// </summary>
+    /// <param name="digits">How many characters.</param>
+    public static string NamePattern(int digits) => string.Concat(Enumerable.Repeat("[0-9a-f]", digits));
+
+    /// <summary>
     /// The same hash, of what <paramref name="stream"/> holds from where it stands to its end: read a block at a time and
     /// taken into the hash as it is read, never held whole, so a stream of any length is hashed in the memory of one block.
     /// </summary>

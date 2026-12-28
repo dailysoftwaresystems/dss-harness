@@ -1,0 +1,1 @@
+{"nodes":[{"id":"cpp:mpp()","kind":"member","name":"mpp","qualified":"mpp","start":2,"end":2,"signature":"export int mpp()","subKind":"function","bodyStart":2,"modifiers":[],"minArity":0,"maxArity":0}],"scopes":[],"imports":[],"addressRoots":[],"references":[],"dynamic":[]}

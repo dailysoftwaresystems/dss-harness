@@ -178,8 +178,8 @@ public static partial class HelpTopics
             + $"before the entry of {OrchestratorLayout.FoldsFileName} that names it and kept for the run's life"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.OwnChangesDirectoryName}/<id>.jsonl",
             "ignored; what the write of one fold of a run wrote into the main tree, written down as it goes: a line for "
-            + "each path with what it left there, and one more before it records what both trees hold as shared - so, "
-            + "where it is cut off, what it wrote is told from what another did; kept for the run's life"),
+            + "each path with what it left there, one before each merge and each registry with what it is to leave, and one "
+            + "more before it records what both trees hold as shared - so, where it is cut off, what it wrote is told from what another did; kept for the run's life"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.OwnChangesDirectoryName}/{OrchestratorLayout.OwnContentsDirectoryName}/<sha256>",
             "ignored; the bytes of one side of a file an agent of a run changed itself, or of an anchor registry its rows "
             + "change, each content once: what both trees held or the agent's own, never what a fold merged them to; "
@@ -305,6 +305,9 @@ public static partial class HelpTopics
             $"ignores itself; the checkout's own codebase graph, which '{ToolPackage.Command} {Codebase.CodebaseGraphQueryService.CommandName}' with no run and its "
             + $"{Codebase.CodebaseGraphServer.Option} make and sync, in the tree they are typed in, never sent to a host by sync ('{ToolPackage.Command} help codebase-graph'); "
             + "gone with the tree, or when you delete it"),
+        ("**/<file>.tmp-<8 hexadecimal digits>",
+            "ignored by init's block, wherever in the tree; what a file is written to whole before it takes the file's name, there "
+            + "for a moment, or left by a process that was killed: remove such a one"),
         (AnchorSettings.DefaultPendingAnchorsPath, "tracked; live anchors (anchors.pendingAnchorsPath)"),
         (AnchorSettings.DefaultDoneAnchorsPath, "tracked; closed anchors (anchors.doneAnchorsPath)"),
     ];

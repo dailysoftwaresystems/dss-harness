@@ -195,10 +195,10 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
         {
             // Its worktree is there and its base recorded: its seeding is what did not finish, and is finished now -
             // over whatever of it the cut-off making wrote.
-            var seeded = await agents.SeedAsync(new AgentSeedRequest(place.Repository, place.Run, made.Name, empty, Force: true), cancellationToken).ConfigureAwait(false);
+            var seeded = await agents.SeedAsync(new AgentSeedRequest(place.Repository, place.Run, made.Name, empty, Force: true) { Mends = run.Mends }, cancellationToken).ConfigureAwait(false);
 
             return seeded.Outcome.Succeeded
-                ? Made(made.Name)
+                ? Made(made.Name, seeded.Facts?.Waited)
                 : FlowStepRunners.Ended(seeded.Outcome, $"agent '{made.Name}' of '{place.Run}' was made part way, and finishing its seeding did not succeed: {seeded.Outcome.Message}");
         }
 
@@ -233,11 +233,12 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
                 ReadiedFor = readsOnly ? ReadiedFor(run) : null,
                 Commit = readsOnly ? run.Step.Commit : null,
                 ByRun = true,
+                Mends = run.Mends,
             },
             cancellationToken).ConfigureAwait(false);
 
         return created.Outcome.Succeeded
-            ? Made(made.Name)
+            ? Made(made.Name, created.Facts?.Waited)
             : FlowStepRunners.Ended(created.Outcome, created.Outcome.Message);
     }
 
@@ -252,7 +253,7 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
             NameSpent = true,
         };
 
-    /// <summary>The step's ending where its agent is made: its output names it.</summary>
-    private static FlowStepResult Made(string agent)
-        => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["agent"] = agent });
+    /// <summary>The step's ending where its agent is made: its output names it, and says how long it waited for the main tree's lock where it did.</summary>
+    private static FlowStepResult Made(string agent, TimeSpan? waited)
+        => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: MainTreeWriteLock.WaitedFor(waited ?? TimeSpan.Zero, new JsonObject { ["agent"] = agent }));
 }

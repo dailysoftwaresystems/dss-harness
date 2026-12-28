@@ -493,7 +493,7 @@ public sealed class ToolLoop(
 
         // The handoff asked as the conversation is nearly full, and whether the turn before the next one ran calls: turns of the
         // run like any other, held to the same bounds, so nothing of them is the pause's handoff turn.
-        private readonly AgentFullHandoff _full = new(run.Fill, run.Handoff.MaxAnswers);
+        private readonly AgentFullHandoff _full = new(run.Fill, run.Handoff.MaxAnswers, run.Output);
         private bool _callsAnswered;
 
         // The provider's own searches a turn's calls ask together are counted one at a time; one whose cost could not be
@@ -848,7 +848,7 @@ public sealed class ToolLoop(
             await Emit(new HandoffAsked(asked.Why, run.Handoff.Bound)).ConfigureAwait(false);
 
             using var bound = new ClockLimit(run.Handoff.Bound, loop._clock);
-            var question = AgentHandoffSignal.Question(asked.Lead);
+            var question = AgentHandoffSignal.Question(asked.Lead, run.Output);
             var answers = 0;
 
             await SayAsync(question, AgentMessageKind.HandoffQuestion).ConfigureAwait(false);
@@ -956,10 +956,10 @@ public sealed class ToolLoop(
             Store([turn.Message, .. provider.Answers(turn, refused, [])]);
         }
 
-        /// <summary>Asks the agent whose conversation is nearly full for its handoff, with the next request (<see cref="AgentHandoffSignal.FullPrompt"/>).</summary>
+        /// <summary>Asks the agent whose conversation is nearly full for its handoff, with the next request (<see cref="AgentHandoffSignal.FullQuestion"/>).</summary>
         private async Task AskFullAsync()
         {
-            await SayAsync(AgentHandoffSignal.FullPrompt, AgentMessageKind.HandoffQuestion).ConfigureAwait(false);
+            await SayAsync(_full.Question, AgentMessageKind.HandoffQuestion).ConfigureAwait(false);
             _full.Taken();
         }
 
@@ -1130,6 +1130,7 @@ public sealed class ToolLoop(
                 await RefusedEarlierAsync().ConfigureAwait(false);
 
                 _carried = _taking.Count;
+                run.Fill?.AnswerRoom = _maxTokens;
                 var request = new ChatRequest(Now.Model, Now.Effort, Conversation.SystemPrompt, Conversation.Tools, Messages(), _maxTokens, Now.Key, _schemaRefused ? null : _gate?.Envelope, Credit: _goesOn, ContextTokens: Now.Terms!.Model.ContextTokens, JsonAlone: _jsonAlone, FirstEffort: _firstEffort);
                 _credit = Redeemable(_credit);
                 request = request with { CreditToken = _credit?.Credit };
@@ -1933,7 +1934,7 @@ public sealed class ToolLoop(
         {
             if (_gate is not { } gate)
             {
-                return new AgentRunResult(AgentRunStatus.Completed, FinalText: Masked(text));
+                return new AgentRunResult(AgentRunStatus.Completed, FinalText: StoredStream.MaskedJson(text, run.Mask));
             }
 
             var answer = Parsed(text);
@@ -2219,7 +2220,7 @@ public sealed class ToolLoop(
         }
 
         private AssistantMessage Assistant(ChatTurn turn)
-            => new(Masked(turn.Text), [.. turn.Calls.Select(call => new AgentToolCall(call.Id, call.Name))], turn.Thinking is null ? null : Masked(turn.Thinking));
+            => new(StoredStream.MaskedJson(turn.Text, run.Mask), [.. turn.Calls.Select(call => new AgentToolCall(call.Id, call.Name))], turn.Thinking is null ? null : Masked(turn.Thinking));
 
         /// <summary>Stores what was sent with <paramref name="messages"/> - the point where the history is whole again - where there is anything.</summary>
         private void Store(IReadOnlyList<string> messages)

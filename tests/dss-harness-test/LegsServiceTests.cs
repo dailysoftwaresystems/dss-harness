@@ -359,6 +359,33 @@ public sealed class LegsServiceTests
     }
 
     /// <summary>
+    /// A leg none can run is 1, as a machine that is off makes it; where a host of its was left lost as it was asked, whether that one
+    /// takes it was never established, so the survey is incomplete, whatever another host says of the leg.
+    /// </summary>
+    [Theory]
+    [InlineData(HostOutageCame.LostAgain, HarnessExit.Incomplete)]
+    [InlineData(HostOutageCame.StartedAgain, LegsExit.Unavailable)]
+    public void ALegWhoseHostWasLeftLost_LeavesTheSurveyIncomplete(HostOutageCame came, int exitCode)
+    {
+        var lost = new HostReport
+        {
+            Host = HostId.Ssh("pi"),
+            Reason = "the host was lost",
+            Outages = [new(HostOutageStage.Ask, 1, null, "reset", HostOutageCame.Lost), new(HostOutageStage.Ask, 2, 5, came == HostOutageCame.StartedAgain ? null : "reset", came)],
+        };
+        var here = new HostReport { Host = HostId.Local, Os = "windows", Processor = "x86_64" };
+        var config = new HarnessConfig { Hosts = new HostsConfig { Ssh = { ["pi"] = new SshHostConfig { RepositoryPath = "/home/pi/repo" } } } };
+        var placed = LegPlacement.Place(
+            config,
+            new SelectedLeg("a", HostDoubles.Leg("linux", "x86_64")),
+            LegWorkload.Copy,
+            new Dictionary<HostId, HostReport> { [HostId.Local] = here, [lost.Host] = lost });
+
+        Assert.Equal((false, exitCode == HarnessExit.Incomplete), (placed.Runnable, placed.LeftLost));
+        Assert.Equal(exitCode, LegsReports.Render(new LegsReport([placed], [here, lost], Named: true), json: false).ExitCode);
+    }
+
+    /// <summary>
     /// A host that answered and turned out unable to run legs is named with what it answered, and
     /// never said to have been silent. One verb for every host with a reason is how a host busy
     /// with a run read as unreachable in the one line a log reader sees, while the reason that

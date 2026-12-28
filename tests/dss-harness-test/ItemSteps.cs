@@ -103,9 +103,25 @@ internal sealed class ItemSteps(OrchestrationKit kit)
     /// Creates agent <paramref name="agent"/>, handed the main tree's uncommitted work as every agent is, as the step of
     /// <paramref name="item"/> that makes its agent, and returns its worktree.
     /// </summary>
-    public async Task<string> AgentAsync(string item, string agent)
+    /// <param name="item">The work item.</param>
+    /// <param name="agent">The agent.</param>
+    /// <param name="mends">The step whose failure it is made to put right, which hands it part of that step's fold cut off as well; null for none.</param>
+    public async Task<string> AgentAsync(string item, string agent, string? mends = null)
     {
-        var worktree = await kit.CreateAgentAsync(agent);
+        var worktree = kit.Worktree(agent);
+
+        if (mends is null)
+        {
+            worktree = await kit.CreateAgentAsync(agent);
+        }
+        else
+        {
+            var made = await kit.Harness.AgentService.CreateAsync(
+                new AgentCreateRequest(kit.Main, OrchestrationKit.Orchestrator, agent, "model-b", Empty: false, Session: null, ReadsOnly: false) { ByRun = true, Mends = [mends] },
+                Token);
+            Assert.True(made.Outcome.Succeeded, OrchestrationKit.Describe(made.Outcome));
+        }
+
         Record(Making($"{item}.agent", agent));
         return worktree;
     }

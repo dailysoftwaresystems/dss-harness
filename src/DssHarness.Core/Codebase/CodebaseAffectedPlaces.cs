@@ -188,6 +188,12 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>It runs it with itself, though nothing calls it.</summary>
     private const string RunsIt = "runs";
 
+    /// <summary>It is a test that runs again, which a mark taken off it had silenced (<see cref="ExtractNode.Only"/>).</summary>
+    private const string Silenced = "silenced";
+
+    /// <summary>It reads a variable that loading its file leaves another value in than it did (<see cref="ExtractNode.AtLoad"/>).</summary>
+    private const string ReadsLoaded = "readsLoaded";
+
     /// <summary>It is run by it.</summary>
     private const string RunBy = "runBy";
 
@@ -419,6 +425,8 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         Held => $"is in {from}",
         RunsIt => $"runs {from} with it",
         RunBy => $"is run by {from}",
+        ReadsLoaded => $"reads a variable that loading the file leaves another value in, by what {from} did there or does",
+        Silenced => $"runs again: a mark to run alone, taken off {from} or what holds it, had silenced it",
         BuildsOn => $"is built on {from}",
         MayBuildOn => $"may be built on {from}, as its project files do not tell the whole of what it is built on",
         Lacks => $"is bound to nothing here, so what of it reaches {from} is not known",
@@ -1434,6 +1442,14 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
                 ? _index.Definitions.FilesMaking(step.To, [.. lines.Value[(step.To, step.Side, step.Kind)]], id, SimpleNameOf(id)).Select(path => DoesIn(path, step.To)).OfType<string>()
                 : [at];
     }
+
+    /// <summary>The step a change that took a mark off (<see cref="ExtractNode.Only"/>) begins with to a test the mark had silenced.</summary>
+    /// <param name="test">The test, by id.</param>
+    internal static GraphStep OfSilenced(string test) => Step(Key(Declaration, test), Silenced);
+
+    /// <summary>The step a change of what loading a file does (<see cref="ExtractNode.AtLoad"/>) begins with to what reads a variable it leaves another value in.</summary>
+    /// <param name="reader">What reads it, by id.</param>
+    internal static GraphStep OfReading(string reader) => Step(Key(Declaration, reader), ReadsLoaded);
 
     private static GraphStep Step(string to, string kind) => new(to, GraphSide.In, kind, CodeConfidences.Exact);
 

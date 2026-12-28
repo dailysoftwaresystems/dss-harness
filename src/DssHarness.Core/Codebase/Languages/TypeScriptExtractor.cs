@@ -24,7 +24,7 @@ public sealed class TypeScriptExtractor : ICodeGraphExtractor
     /// JavaScript (<see cref="JsReading"/>, typescript on) and carries what it reads in its extracts holds in its own - Vue's
     /// (<see cref="VueExtractor.Version"/>), as <see cref="ReadingVersions"/> holds it - so a raise of it reaches theirs.
     /// </summary>
-    internal const int Current = 13;
+    internal const int Current = 14;
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SharesNamesWith { get; } = ["javascript", "vue", "html"];
@@ -40,6 +40,9 @@ public sealed class TypeScriptExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public IReadOnlyList<string>? BuiltBy { get; } = ["npm", "tsconfig"];
+
+    /// <inheritdoc/>
+    public string? FrameworkOf(string package) => JsTests.OfPackage(package);
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(

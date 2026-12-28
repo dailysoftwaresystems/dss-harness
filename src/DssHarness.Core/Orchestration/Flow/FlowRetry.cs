@@ -70,7 +70,7 @@ public static class FlowRetry
             // A build directory another process used, or a leg not admitted: after 30 s, 60 s, 120 s.
             LegExit.Contended or LegExit.NotAdmitted => [TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(120)],
 
-            // A refusal whose only obstacle ends by itself - a held lock, files held open: after 5 s and up to 60 s, doubling.
+            // A refusal whose only obstacle ends by itself - a held lock, files held open, half a fold: after 5 s and up to 60 s, doubling.
             HarnessExit.Refused when cause.IsWaited()
                 => [TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(20), TimeSpan.FromSeconds(40), TimeSpan.FromSeconds(60)],
 

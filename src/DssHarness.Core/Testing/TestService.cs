@@ -1692,8 +1692,11 @@ public sealed class TestService(
 
         var serving = TestShardStrategies.Serving(_strategies, tests);
 
+        // The leg is a program of its build's, which says what of it the changes make otherwise.
+        var asksItsBuild = tests.Changed is not null && AffectedRunners.AsksItsBuild(request.Project?.Type, serving);
+
         // Nothing selected, nothing runs: the one owner of it beneath every caller with an ask.
-        if (ask is not null && ask.SelectsNothingOf(serving))
+        if (ask is not null && !asksItsBuild && ask.SelectsNothingOf(serving))
         {
             return (AffectedTests.Nothing(request.Leg, ask), null, AffectedAsk.SelectsNone, null);
         }
@@ -1750,6 +1753,11 @@ public sealed class TestService(
                 var written = await sharding.ListAsync(leg, under, "to find the units its filter as a person wrote it selects", cancellationToken).ConfigureAwait(false);
                 listing = listing!.Joined(written);
                 filtered = [.. written.Units.Select(unit => unit.Name).Distinct(StringComparer.Ordinal)];
+            }
+
+            if (asksItsBuild && !whole)
+            {
+                listing = await CtestShards.OfItsBuildAsync(tests, listing!, cancellationToken).ConfigureAwait(false);
             }
 
             var narrowed = request.Excludes.Count > 0 || request.Labels.Count > 0 || (request.InCopy && tests.Invocation.RemoteExcludes is { Count: > 0 });

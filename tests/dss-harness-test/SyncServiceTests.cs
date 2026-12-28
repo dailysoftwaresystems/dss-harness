@@ -7051,12 +7051,14 @@ public sealed class SyncServiceTests
     /// A leg named with --legs that no host could take fails the sync, as it fails 'legs', though another
     /// host was reached and done: the leg was asked for, and its copy was not made. Such a sync said how
     /// many hosts it had done, and exited 0. A leg merely declared on a machine that is off is normal, and
-    /// fails nothing.
+    /// fails nothing. Where the leg's host was left lost as it was asked, whether it takes the leg is not known, and the sync is
+    /// incomplete, as every command that places legs is.
     /// </summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ALegNamedWithLegsThatNoHostCouldTake_FailsTheSync_ThoughAnotherHostWasReached(bool named)
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task ALegNamedWithLegsThatNoHostCouldTake_FailsTheSync_ThoughAnotherHostWasReached(bool named, bool lost)
     {
         var harness = new HarnessFactory();
         var here = TestHost.TemporaryRoot;
@@ -7079,7 +7081,12 @@ public sealed class SyncServiceTests
         var inspector = new RecordingInspector(host => host.Kind == HostKind.Local
             ? new HostReport { Host = host, Os = "linux", Processor = "x86_64" }
             : host == HostId.Ssh("pi")
-                ? new HostReport { Host = host, Reason = "the host could not be reached" }
+                ? new HostReport
+                {
+                    Host = host,
+                    Reason = "the host could not be reached",
+                    Outages = lost ? [new HostOutage(HostOutageStage.Ask, 1, null, "the connection ended", HostOutageCame.Lost)] : [],
+                }
                 : new HostReport { Host = host, Os = "macos", Processor = "arm64" });
 
         var service = SyncKit.Service(harness, loader: loader, inspector: inspector);
@@ -7092,7 +7099,7 @@ public sealed class SyncServiceTests
 
         if (named)
         {
-            Assert.Equal(LegsExit.Unavailable, outcome.ExitCode);
+            Assert.Equal(lost ? HarnessExit.Incomplete : LegsExit.Unavailable, outcome.ExitCode);
             Assert.Contains("1 leg(s) could not be placed on any host, so no copy was made for them: arm", outcome.Message, StringComparison.Ordinal);
         }
         else

@@ -395,8 +395,9 @@ public interface ILegIsolation
     /// What the leg's work writes inside its tree's configuration directory, written there and nothing else of it
     /// (<see cref="LegWorkload.WritesIn"/>): each action's build directory for the run and the leg.
     /// </param>
+    /// <param name="starts">What the leg's work starts that this machine's isolation may not serve, for which the leg alone is refused.</param>
     /// <param name="cancellationToken">Stops the questions of the trees.</param>
-    Task<Agents.Isolation.ExecutionIsolation> ForLegAsync(string legTree, IReadOnlyList<string> writes, CancellationToken cancellationToken);
+    Task<Agents.Isolation.ExecutionIsolation> ForLegAsync(string legTree, IReadOnlyList<string> writes, IReadOnlyList<IsolatedStart> starts, CancellationToken cancellationToken);
 
     /// <summary>
     /// The isolation of the work of a leg placed in the WSL distribution <paramref name="distribution"/>: none, which the
@@ -884,6 +885,8 @@ public sealed class LegRunService(
         {
             ledger.Record(entry);
         }
+
+        LegRunPlan.KeepAsked(ledger, placed);
 
         // Said before anything syncs, whether the command named its legs or not: where a leg reaches a host, which tree each
         // leg works in and which copy on which host each is synced to - so a reader sees whose copy its legs will write into
@@ -2665,7 +2668,7 @@ public sealed class LegRunService(
         // leg's line says what runs outside it. Its temporary directory goes with the leg. What its work writes in the tree's
         // configuration directory - an action's build directory for this run - is written there, and nothing else of it.
         var held = request.Isolation is { } isolation
-            ? await isolation.ForLegAsync(leg.HostTreeRoot, request.Workload.WritesIn(leg.HostTreeRoot, runId.Value, leg.Name), cancellationToken).ConfigureAwait(false)
+            ? await isolation.ForLegAsync(leg.HostTreeRoot, request.Workload.WritesIn(leg.HostTreeRoot, runId.Value, leg.Name), ContainedLeg.Starts(context.Config, leg.Leg, request.Workload, context.Config.Hosts.Local, _fileSystem, leg.HostTreeRoot), cancellationToken).ConfigureAwait(false)
             : null;
         var start = new LegStart(leg) { DeveloperEnvironment = setUp, Held = held };
 

@@ -223,6 +223,35 @@ public sealed class TypeScriptFollowedTests
         Assert.Contains("which other tsconfig does is not told", tree.Held["two/old.test.ts"].Lack?.Why, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A file that does not parse leaves each other file led to the configuration that includes it bound by that one: the error is of the file, and none of the
+    /// configuration's. One of the configuration's own beside it, an option no compiler knows, leaves them lacking as one alone does.
+    /// </summary>
+    [Theory]
+    [InlineData("6")]
+    [InlineData("7")]
+    public async Task AFileThatDoesNotParse_LeavesTheOthersOfItsConfigurationBound(string major)
+    {
+        using var tree = new TypeScriptTrees();
+        const string Specified = """{ "compilerOptions": { "module": "nodenext", "types": []OPTION }, "include": ["test"] }""";
+        tree.Install(major).Write("package.json", Module)
+            .Write("tsconfig.json", """{ "compilerOptions": { "module": "nodenext", "types": [], "composite": true }, "include": ["src"] }""")
+            .Write("tsconfig.spec.json", Specified.Replace("OPTION", string.Empty, StringComparison.Ordinal))
+            .Write("src/size.ts", "export function size() { return 1; }\n")
+            .Write("test/size.test.ts", "import { size } from '../src/size.js';\nexport function used() { return size(); }\ntest('one', () => { used(); });\n")
+            .Write("test/broken.test.ts", "export function half( {\ntest('two', () => { });\n");
+
+        await tree.BindAsync();
+
+        Assert.Null(tree.Held["test/size.test.ts"].Lack);
+        Assert.Contains("test/size.test.ts.used calls src/size.ts.size", tree.LinksOf("test/size.test.ts"));
+
+        tree.Write("tsconfig.spec.json", Specified.Replace("OPTION", ", \"noSuchOption\": true", StringComparison.Ordinal));
+        await tree.BindAsync();
+
+        Assert.Contains("which other tsconfig does is not told", tree.Held["test/size.test.ts"].Lack?.Why, StringComparison.Ordinal);
+    }
+
     /// <summary>A package of the repository that finds no file leaves lacking the project of the file that imports it, and every other bound, one that imports that file among them.</summary>
     [Fact]
     public async Task APackageNobodyBuilt_LeavesTheProjectThatImportsIt_AndNoOther()

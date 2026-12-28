@@ -277,36 +277,32 @@ internal sealed class AdvisorTests : IAsyncDisposable
         }
 
         var began = _clock.GetTimestamp();
-        IReadOnlyList<string>? holders = null;
 
         using (_at.Held.Begin())
         {
-            try
-            {
-                while (lacks is not null)
-                {
-                    claim.Dispose();
+            // The asking's own end ends it, whatever holds the room: its question stays open.
+            using var waits = new RoomWait(_clock, Said, othersAtWork: null);
 
-                    if (holders is null || !holders.SequenceEqual(lacks.Holders, StringComparer.Ordinal))
-                    {
-                        holders = lacks.Holders;
-                        // Who holds it is told to the person alone: a question's words are read by models too.
-                        var wait = FlowWaits.Disk(lacks);
-                        _at.Waits?.Invoke($"the advisor waits to run tests, for {FlowWaits.ForAModel(wait)}");
-                        _warn($"the advisor of '{_at.Run}' waits to run tests, for {wait}");
-                    }
-
-                    await Task.Delay(RoomFloorWatch.Every, _clock, cancellationToken).ConfigureAwait(false);
-                    (lacks, claim) = room.Take();
-                }
-            }
-            finally
+            while (lacks is not null)
             {
-                _at.Waits?.Invoke(null);
+                claim.Dispose();
+                _ = await waits.AgainAsync(lacks, cancellationToken).ConfigureAwait(false);
+                (lacks, claim) = room.Take();
             }
         }
 
         return (claim, _clock.GetElapsedTime(began));
+
+        // Who holds it is told to the person alone: a question's words are read by models too.
+        void Said(string? wait)
+        {
+            _at.Waits?.Invoke(wait is null ? null : $"the advisor waits to run tests, for {FlowWaits.ForAModel(wait)}");
+
+            if (wait is not null)
+            {
+                _warn($"the advisor of '{_at.Run}' waits to run tests, for {wait}");
+            }
+        }
     }
 
     /// <summary>The claim where no room is asked for.</summary>

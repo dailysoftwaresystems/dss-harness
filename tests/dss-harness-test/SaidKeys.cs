@@ -629,5 +629,9 @@ internal sealed class HeldFlowService(FlowService service) : IFlowService
 internal sealed class SaysNoKeyAttribute : BeforeAfterTestAttribute
 {
     /// <inheritdoc/>
-    public override void After(MethodInfo methodUnderTest, IXunitTest test) => SaidKeys.Ended(test.UniqueID);
+    public override void After(MethodInfo methodUnderTest, IXunitTest test)
+    {
+        TestStands.Ended(test.UniqueID);
+        SaidKeys.Ended(test.UniqueID);
+    }
 }

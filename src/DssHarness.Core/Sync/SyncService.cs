@@ -995,7 +995,7 @@ public sealed partial class SyncService(
     /// <param name="context">The tree the sync was typed in.</param>
     /// <param name="details">What it did, host by host.</param>
     /// <remarks>
-    /// Failed as <c>legs</c> fails, and for its reason: a leg asked for by name is a copy the command was
+    /// Failed as <c>legs</c> fails (<see cref="Legs.LegsReport.FailedExitCode"/>), and for its reason: a leg asked for by name is a copy the command was
     /// asked to make, and a host put in step does not answer for one nothing could reach. Such a sync said
     /// how many hosts it had put in step, and exited 0, with the leg's warning the only word of what it
     /// did not do. A leg merely declared on a machine that is switched off is normal, and fails nothing.
@@ -1015,7 +1015,7 @@ public sealed partial class SyncService(
             return null;
         }
         return CommandOutcome.Failed(
-            report.Defect is not null ? Verdicts.ExitCodeFor(LegVerdict.Poisoned) : Legs.LegsExit.Unavailable,
+            report.FailedExitCode,
             $"{done}; {ReportText.Counted(unplaced.Count, "leg")} could not be placed on any host, so no copy was made for "
                 + $"them: {string.Join(", ", unplaced)}",
             details);

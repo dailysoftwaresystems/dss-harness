@@ -41,8 +41,8 @@ public sealed class EditedText
         return new EditedText(found);
     }
 
-    /// <summary>The file's bytes as it now stands, in the encoding it was found in, with its mark where it had one.</summary>
-    public byte[] Bytes() => _found.Encode(Text);
+    /// <summary>The file's bytes as it now stands, in the encoding it was found in, with its mark where it had one; or why that encoding does not hold it.</summary>
+    public (byte[]? Bytes, string? Why) Written() => _found.Written(Text);
 
     /// <summary>
     /// <paramref name="given"/> written with the file's own line ending, where the file holds one kind alone: every CR LF,

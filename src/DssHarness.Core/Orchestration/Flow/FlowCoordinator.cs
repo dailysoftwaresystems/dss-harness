@@ -1861,6 +1861,9 @@ public sealed partial class FlowCoordinator
     private readonly FlowRounds _rounds = new();
     private readonly List<FlowQuestion> _questions = [];
 
+    /// <summary>Those of <see cref="_questions"/> an answer to which lets the run change a submodule (<see cref="FlowQuestion.Approves"/>).</summary>
+    private readonly List<FlowQuestion> _approving = [];
+
     /// <summary>The run's questions as its records are told them, with every answer handed over through the inbox that the run refused (<see cref="WriteQuestions"/>).</summary>
     private readonly FlowQuestionsSaid _questionsSaid = new();
     private readonly HashSet<string> _open = new(StringComparer.Ordinal);
@@ -2470,6 +2473,7 @@ public sealed partial class FlowCoordinator
         if (resume is { } state)
         {
             _resume = state;
+            _foldsPartWay = state.FoldsPartWay;
             Replay(state);
         }
         else
@@ -2536,6 +2540,11 @@ public sealed partial class FlowCoordinator
         {
             _questions.Add(asked);
             Hold(asked);
+        }
+
+        if (asked.Approves is not null)
+        {
+            _approving.Add(asked);
         }
 
         _questionsSaid.Hold(asked);
@@ -3790,7 +3799,7 @@ public sealed partial class FlowCoordinator
                 // still unread.
                 if (AnyStillRunning || started > 0 || _advising.Count > 0)
                 {
-                    FreesAgain();
+                    TellWhatFreesTheDisk();
                     await WaitNextAsync(cancellationToken).ConfigureAwait(false);
                     continue;
                 }
@@ -5066,9 +5075,13 @@ public sealed partial class FlowCoordinator
     {
         try
         {
-            using (Parks(work, DueIn(PointOfNoReturn.SafePauseDrain)))
+            // Armed first and told after: a test told of a bound not armed yet moves its clock past it, and it then stands for ever.
+            var due = DueIn(PointOfNoReturn.SafePauseDrain);
+            var ended = work.WaitAsync(PointOfNoReturn.SafePauseDrain, _clock);
+
+            using (Parks(work, due))
             {
-                await work.WaitAsync(PointOfNoReturn.SafePauseDrain, _clock).ConfigureAwait(false);
+                await ended.ConfigureAwait(false);
             }
 
             return true;
@@ -5586,7 +5599,7 @@ public sealed partial class FlowCoordinator
 
     /// <summary>
     /// Charges what each attempt of <paramref name="instance"/> spent past its record that ended by asking before that record
-    /// said so (<see cref="FlowStepAttempt.SpendOwed"/>), from its stored stream, once: each turn kept as it is charged, so a
+    /// said so, or whose runner outlived its stop and the session (<see cref="FlowStepAttempt.SpendOwed"/>), from its stored stream, once: each turn kept as it is charged, so a
     /// crash among them leaves the rest owed. The attempt's entry is given its account, its ending left as it stands - paused
     /// on its question, or as the answer ended it.
     /// </summary>
@@ -5600,7 +5613,15 @@ public sealed partial class FlowCoordinator
             ChargePastItsRecord(instance, entry, cut);
             var own = OwnAccountOf(entry, cut);
             instance.Measure = instance.Measure!.SpendCharged(entry.N, ended => own is { } recorded ? ended.Accounted(recorded.Account, whole: true) : ended);
-            SpendTheHandoffItWasGiven(instance, entry, cut);
+
+            // One whose runner outlived its handoff turn ended stopped, with the handoff that turn left, which no prompt has held:
+            // only one that asked, however its answer has ended it since, or that passed its time limit may still hold what it was
+            // given - and only until a later attempt begins, whose own the step's handoff is from then on.
+            if (entry.Outcome != nameof(FlowInstanceState.Stopped) && instance.Measure.Attempts![^1].N == entry.N)
+            {
+                SpendTheHandoffItWasGiven(instance, entry, cut);
+            }
+
             WriteStepRecordOf(instance);
         }
     }
@@ -8313,7 +8334,7 @@ public sealed partial class FlowCoordinator
 
     /// <summary>Each step that waits on <paramref name="asked"/> and did not ask it (<see cref="FlowStepResult.AskedBy"/>).</summary>
     private List<FlowInstance> BesideOn(FlowQuestion asked)
-        => asked.Kind == FlowQuestions.BuildOutputs
+        => FlowQuestions.Shared(asked.Kind)
             ? [.. _kept.Questioned.Newest.Where(waiting => waiting.WaitingQuestion == asked.Id && !string.Equals(waiting.Id, asked.Instance, StringComparison.Ordinal))]
             : [];
 
@@ -8696,7 +8717,13 @@ public sealed partial class FlowCoordinator
         {
             case "retry":
             case FlowQuestions.No when asked.Kind == FlowQuestions.CompilerId:
+            case FlowQuestions.Yes when asked.Kind == FlowQuestions.Submodule:
                 Retry(instance);
+                break;
+            case FlowQuestions.No when asked.Kind == FlowQuestions.Submodule:
+                instance.EndedByQuestion = asked.Kind;
+                End(instance, FlowInstanceState.Failed, FlowQuestions.FailCodeOf(asked.Kind), $"a person answered that this run is not to change submodule {string.Join("; ", asked.Approves!.Submodules.Select(one => one.Said))}, whose files '{_ids.Said(instance.Id)}' is to write");
+                HandleFailure(instance);
                 break;
             case "skip":
                 instance.SkippedBecause = "skipped by the answer to its question";
@@ -16145,6 +16172,13 @@ public sealed partial class FlowCoordinator
             return fixes;
         }
 
+        // Before a seat, as below: it would take the part of a fold the main tree holds for the whole.
+        if (_foldToEnd is { } fold && TakesTheMainTree(instance))
+        {
+            cause = FoldsPartWayHold;
+            return [FlowWaits.RestOfFold(fold.Spelling)];
+        }
+
         // Before a seat, which it would hold for nothing while it waits.
         if (_diskShort is { } shortOf && MakesATree(instance))
         {
@@ -16483,6 +16517,15 @@ public sealed partial class FlowCoordinator
                 return false;
             }
 
+            var approves = ApprovesOf(instance, out var unlisted);
+
+            if (unlisted is not null)
+            {
+                End(instance, FlowInstanceState.Failed, HarnessExit.ConfigInvalid, Unreadable("submodules", instance.Id, unlisted));
+                HandleFailure(instance);
+                return false;
+            }
+
             var template = instance.Step.Question ?? string.Empty;
             var reads = new FlowReads(ReaderIn(instance.DeclaredScope!, reader: instance));
 
@@ -16492,7 +16535,10 @@ public sealed partial class FlowCoordinator
                 // question was filled with.
                 instance.QuestionFrom = OriginOf(FlowOriginKind.Text, template, reads);
 
-                var id = Ask(instance, "pause", question, FlowQuestions.OptionsOf("pause", instance.Step), agentQuestions: shown, seekAdvice: false);
+                // What an answer lets the run change is always shown with it, in the words of the one owner.
+                question = approves is null ? question : $"{question.TrimEnd()}\n{PlanSubmodules.Said(approves.Submodules)}";
+
+                var id = Ask(instance, "pause", question, FlowQuestions.OptionsOf("pause", instance.Step), agentQuestions: shown, seekAdvice: false, made: approves is null ? null : raised => raised.Approves = approves);
                 var asked = QuestionOf(id)!;
 
                 // What the person gave the run answers first, where they gave it: the entry whose when holds answers
@@ -16997,7 +17043,10 @@ public sealed partial class FlowCoordinator
             // admitted again, against the limits and the claims as they then are, when it is answered.
             Release(instance);
 
-            if (result.AskedBy.Count > 0 && OpenQuestions.FirstOrDefault(open => open.Kind == asking.Kind && result.AskedBy.Contains(open.Instance, StringComparer.Ordinal)) is { } theirs)
+            if (OpenQuestions.FirstOrDefault(open => open.Kind == asking.Kind
+                && (asking.Approves is { } wanted
+                    ? open.Approves is { } shown && wanted.Submodules.All(shown.Submodules.Contains)
+                    : result.AskedBy.Contains(open.Instance, StringComparer.Ordinal))) is { } theirs)
             {
                 // One question for one thing: another step asked it already, and this one waits on the same answer.
                 var stood = instance.State;
@@ -17007,7 +17056,7 @@ public sealed partial class FlowCoordinator
                 return;
             }
 
-            _ = Ask(instance, asking.Kind, asking.Problem, asking.Options, agentQuestions: asking.AgentQuestions, agent: WorksInOf(instance) ?? instance.Made);
+            _ = Ask(instance, asking.Kind, asking.Problem, asking.Options, agentQuestions: asking.AgentQuestions, agent: WorksInOf(instance) ?? instance.Made, made: asking.Approves is null ? null : asked => asked.Approves = asking.Approves);
             return;
         }
 
@@ -22276,6 +22325,44 @@ public sealed partial class FlowCoordinator
     }
 
     /// <summary>
+    /// Which submodules the options a <c>pause</c> step's <c>approves</c> names let the run change: those its <c>submodules</c> yields, as a plan's check answers
+    /// them. Null where the step names no such options.
+    /// </summary>
+    /// <param name="instance">The pause step.</param>
+    /// <param name="problem">Why they could not be read; null where they were, and where the step names none.</param>
+    private FlowApproves? ApprovesOf(FlowInstance instance, out string? problem)
+    {
+        problem = null;
+
+        if (instance.Step is not { Approves: { Count: > 0 } answers, Submodules: { } expression })
+        {
+            return null;
+        }
+
+        var items = EvaluateList(expression, ReaderIn(instance.DeclaredScope!), out problem);
+
+        if (problem is not null)
+        {
+            return null;
+        }
+
+        var submodules = new List<FlowSubmodule>();
+
+        foreach (var item in items)
+        {
+            if (item.ToNode() is not JsonObject held || held["path"] is not System.Text.Json.Nodes.JsonValue path || !path.TryGetValue<string>(out var at))
+            {
+                problem = $"'{expression}' yields an element that is no submodule of a plan's check: {{path, repository}}";
+                return null;
+            }
+
+            submodules.Add(new(at, held["repository"] is System.Text.Json.Nodes.JsonValue named && named.TryGetValue<string>(out var repository) ? repository : null));
+        }
+
+        return new(answers, submodules);
+    }
+
+    /// <summary>
     /// One element of a <c>pause</c> step's <c>questions</c> list, as the question it holds: every member of the
     /// envelope's own shape, an element that lacks one refused whole. A recommendation outside its own choices is kept
     /// as it stands with a line under it saying so; its type, its days and its quick win are kept where they are one, and
@@ -24255,10 +24342,17 @@ public sealed partial class FlowCoordinator
 
     /// <summary>
     /// Keeps what <paramref name="instance"/>'s attempt claimed held beyond the attempt's end, until its runner - which did
-    /// not end within the drain's bound of its stop - answers (<see cref="FlowInstance.Lingering"/>).
+    /// not end within the drain's bound of its stop - answers (<see cref="FlowInstance.Lingering"/>). What a reason step's
+    /// spends from here on is told to nobody once the session has ended, so its entry says it owed
+    /// (<see cref="FlowStepAttempt.SpendOwed"/>) until that runner answers: a session that takes the run up charges it.
     /// </summary>
     private static void Linger(FlowInstance instance)
     {
+        if (instance is { Step.Type: "reason", Measure: { } measure } && measure.EntryOf(instance.Attempt) is not null)
+        {
+            instance.Measure = measure.SpendStillOwed(instance.Attempt);
+        }
+
         if (instance.HeldClaims.Count > 0)
         {
             instance.Lingering = [.. instance.Lingering, (instance.Attempt, instance.HeldClaims)];
@@ -24281,6 +24375,13 @@ public sealed partial class FlowCoordinator
         }
 
         var instance = AttemptsHolderOf(answered);
+
+        // Every turn it spent was told before its answer, and is charged: nothing of it is owed any more.
+        if (instance.Measure?.EntryOf(message.Attempt) is { SpendOwed: true })
+        {
+            instance.Measure = instance.Measure.SpendCharged(message.Attempt, static entry => entry);
+            WriteStepRecordOf(instance);
+        }
 
         if (!instance.Lingering.Any(lingering => lingering.Attempt == message.Attempt))
         {
@@ -24913,7 +25014,8 @@ public sealed partial class FlowCoordinator
 
         if (message is { AdviceWaits: true, Advice: { } waiting })
         {
-            LetFoldsGoOnWhileTheAdviceWaits(waiting, message.AdviceWaitsFor is not null);
+            waiting.WaitsForTheDisk = message.AdviceWaitsFor is not null;
+            LetFoldsGoOnWhileTheAdviceWaits(waiting, waiting.WaitsForTheDisk);
             SayWhatTheAdviceWaitsFor(waiting, message.AdviceWaitsFor);
             return;
         }
@@ -24960,8 +25062,9 @@ public sealed partial class FlowCoordinator
         {
             // What a reason step's conversation spent as it ran, charged the moment it is reported - an attempt that is
             // over among them, for what it spent was spent - into its attempt's own measure entry and the run's total
-            // at once: the one place a token is counted, so the run's spend is the sum of its instances'.
-            Charge(message.Instance, message.Attempt, turn);
+            // at once: the one place a token is counted, so the run's spend is the sum of its instances'. One a stop took back
+            // and the run drew again is charged by the visit that holds its attempts now, whose record is the step's.
+            Charge(AttemptsHolderOf(message.Instance), message.Attempt, turn);
             return;
         }
 
@@ -29861,6 +29964,7 @@ public sealed partial class FlowCoordinator
             Declared: instance.Place)
         {
             Held = _stepsHeld,
+            OthersFreeTheDisk = () => Volatile.Read(ref _somethingFreesTheDisk),
             WritesConfig = WritesConfig(instance),
             GoesOnWith = GoesOnWithOf(instance, earlier),
             Earlier = earlier,
@@ -29868,7 +29972,9 @@ public sealed partial class FlowCoordinator
             ToFile = instance.Step.TakesIssues is true ? IssuesToFile() : [],
             ReviewBefore = ReviewBeforeOf(instance),
             WritesItsItem = WritesItsItem(instance),
+            Mends = MendsOf(instance),
             NotesBefore = NotesBefore(instance),
+            Approved = FlowApproves.By(_approving),
         };
     }
 
@@ -30823,7 +30929,7 @@ public sealed partial class FlowCoordinator
                 {
                     _carryAtStart.Add(waiting, asked, named: true);
                 }
-                else if (asked is { Kind: FlowQuestions.BuildOutputs } && waiting.State is FlowInstanceState.Paused)
+                else if (asked is not null && FlowQuestions.Shared(asked.Kind) && waiting.State is FlowInstanceState.Paused)
                 {
                     // Withdrawn from the step that asked it, while this one waited on it beside: it goes on, and asks itself.
                     waiting.State = FlowInstanceState.NotStarted;
@@ -31507,6 +31613,9 @@ public sealed partial class FlowCoordinator
 
         /// <summary>Whether it waits for room on the disk, and holds nothing of the main tree it reads meanwhile (<see cref="LetFoldsGoOnWhileTheAdviceWaits"/>).</summary>
         public bool LetsFoldsGoOn { get; set; }
+
+        /// <summary>Whether it waits for room on the disk itself, so frees none meanwhile (<see cref="TellWhatFreesTheDisk"/>).</summary>
+        public bool WaitsForTheDisk { get; set; }
 
         /// <summary>
         /// Whether the asking was ended - an answer was given, the run stopped, or its session ended - and its advice is not

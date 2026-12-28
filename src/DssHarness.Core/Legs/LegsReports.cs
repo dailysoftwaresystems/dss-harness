@@ -30,13 +30,11 @@ public static class LegsReports
         // everything reported.
         var silent = report.Hosts.Where(host => !host.Available).ToList();
 
-        var exitCode = report.Defect is not null
-            ? Verdicts.ExitCodeFor(LegVerdict.Poisoned)
-            : !report.Passed
-                ? LegsExit.Unavailable
-                : silent.Count > 0
-                    ? HarnessExit.Incomplete
-                    : HarnessExit.Success;
+        var exitCode = !report.Passed
+            ? report.FailedExitCode
+            : silent.Count > 0
+                ? HarnessExit.Incomplete
+                : HarnessExit.Success;
 
         var message = Summary(report, silent);
 

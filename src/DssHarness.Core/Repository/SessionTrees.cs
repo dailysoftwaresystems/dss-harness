@@ -14,7 +14,8 @@ namespace DssHarness.Core.Repository;
 /// Where an engine session's trees are, as git placed them: each tree's layout - the tree and the main checkout it belongs
 /// to (<see cref="RepositoryLocator"/>) - its git directory (<see cref="LocationAsync"/>), the directory its repository
 /// keeps its objects in (<see cref="ObjectsAsync"/>) and, for an agent's repository, the mark it carries where its main
-/// checkout lends it its objects (<see cref="LentMarkOf"/>), each found once in the session and kept for the rest of it
+/// checkout lends it its objects (<see cref="LentMarkOf"/>), whether its configuration has git ignore case
+/// (<see cref="IgnoresCaseAsync"/>) and what its index holds (<see cref="IndexAsync"/>), each found once in the session and kept for the rest of it
 /// (<see cref="EngineSession"/>), for the run's main checkout and each agent's tree cannot move while the engine holds the
 /// run. What a context's every load asks of git - the tree's top, the repository's worktrees, the main checkout's git
 /// directory, an agent's repository's mark - and what the worktree services ask of where a tree keeps its things is then
@@ -51,6 +52,11 @@ public sealed class SessionTrees
     private readonly ConcurrentDictionary<string, Kept<GitLocation>> _locations;
     private readonly ConcurrentDictionary<string, Kept<string>> _objects;
     private readonly ConcurrentDictionary<string, Kept<AgentRepositoryMark>> _agents;
+    private readonly ConcurrentDictionary<string, Kept<(bool Ignores, string By)>> _ignoreCase;
+    private readonly ConcurrentDictionary<string, Kept<KeptIndex>> _indexes;
+
+    /// <summary>What git listed of a tree's index, as bytes, and the digest of the index file it listed.</summary>
+    private sealed record KeptIndex(string Digest, byte[] Listed);
 
     /// <summary>A fact git told of a tree, and what the files it was read from held before it was asked.</summary>
     private sealed record Kept<T>(T Fact, TreeStamp Stamp);
@@ -62,6 +68,8 @@ public sealed class SessionTrees
         _locations = new ConcurrentDictionary<string, Kept<GitLocation>>(byRoot);
         _objects = new ConcurrentDictionary<string, Kept<string>>(byRoot);
         _agents = new ConcurrentDictionary<string, Kept<AgentRepositoryMark>>(byRoot);
+        _ignoreCase = new ConcurrentDictionary<string, Kept<(bool Ignores, string By)>>(byRoot);
+        _indexes = new ConcurrentDictionary<string, Kept<KeptIndex>>(byRoot);
     }
 
     private static readonly AsyncLocal<CommandScope?> Command = new();
@@ -115,6 +123,8 @@ public sealed class SessionTrees
             known.Drop(known._locations, path);
             known.Drop(known._objects, path);
             known.Drop(known._agents, path);
+            known.Drop(known._ignoreCase, path);
+            known.Drop(known._indexes, path);
         }
     }
 
@@ -316,6 +326,151 @@ public sealed class SessionTrees
         if (stamp is not null)
         {
             _objects[Whole(mainCheckout)] = new Kept<string>(objects, stamp);
+        }
+    }
+
+    /// <summary>
+    /// Whether git ignores case in the tree at <paramref name="tree"/>, as <paramref name="ask"/> asks it: the session's where
+    /// it asked before and the tree's own configuration files hold what they held, else asked now. Kept only where those say it
+    /// themselves (<see cref="Saying"/>), so no file but them can have git answer otherwise. Asked each time outside a session.
+    /// </summary>
+    /// <param name="tree">The tree's root.</param>
+    /// <param name="fileSystem">Reads the tree's configuration.</param>
+    /// <param name="ask">Asks git (<see cref="IGitClient.IgnoresCaseAsync"/>).</param>
+    public static async Task<bool> IgnoresCaseAsync(string tree, IFileSystem fileSystem, Func<Task<bool>> ask)
+    {
+        ArgumentNullException.ThrowIfNull(ask);
+
+        var known = OfSession();
+        var by = known is null ? null : Saying(tree, fileSystem, "core.ignorecase");
+
+        if (by is not null && Served(known!._ignoreCase, tree, fileSystem, out var held) && held.By == by)
+        {
+            return held.Ignores;
+        }
+
+        var stamp = by is null ? null : StampOf(tree, fileSystem);
+        var ignores = await ask().ConfigureAwait(false);
+
+        if (stamp is not null && Saying(tree, fileSystem, "core.ignorecase") == by)
+        {
+            known!._ignoreCase[Whole(tree)] = new Kept<(bool Ignores, string By)>((ignores, by!), stamp);
+        }
+
+        return ignores;
+    }
+
+    /// <summary>
+    /// What git lists of the whole index of the tree at <paramref name="tree"/>, as <paramref name="ask"/> asks it: the session's
+    /// where the index file holds, byte for byte, what it held as git listed it, else asked now. An index says all git lists
+    /// of it - each entry, its marks, and by their own digests the objects - so the same
+    /// file has the same answer whoever wrote it, and a change of one entry has it asked again. Asked each time outside a session,
+    /// of a linked worktree, whose index is not its own <c>.git</c>'s, of one that may leave files out of a sparse checkout
+    /// (<see cref="IndexDigest"/>), and where the file changed as git was asked.
+    /// </summary>
+    /// <param name="tree">The tree's root.</param>
+    /// <param name="fileSystem">Reads the index.</param>
+    /// <param name="ask">Asks git: each byte it writes a character of its own.</param>
+    internal static async Task<string> IndexAsync(string tree, IFileSystem fileSystem, Func<Task<string>> ask)
+    {
+        ArgumentNullException.ThrowIfNull(ask);
+
+        var known = OfSession();
+        var digest = known is null ? null : IndexDigest(tree, fileSystem);
+
+        if (digest is not null && Served(known!._indexes, tree, fileSystem, out var held) && held.Digest == digest)
+        {
+            return Encoding.Latin1.GetString(held.Listed);
+        }
+
+        var stamp = digest is null ? null : StampOf(tree, fileSystem);
+        var listed = await ask().ConfigureAwait(false);
+
+        if (stamp is not null && IndexDigest(tree, fileSystem) == digest)
+        {
+            known!._indexes[Whole(tree)] = new Kept<KeptIndex>(new KeptIndex(digest!, Encoding.Latin1.GetBytes(listed)), stamp);
+        }
+
+        return listed;
+    }
+
+    /// <summary>
+    /// The digest of the index file in the <c>.git</c> directory of the tree at <paramref name="tree"/>, where that file alone says what git lists; null where there is
+    /// none, it cannot be read, or it may mark an entry as left out of a sparse checkout: of such an entry git lists the mark only while no file stands at its path.
+    /// An index of version 2 has no room for that mark, but may be split from a part that has: a <c>link</c>, then its size, whose first byte is zero.
+    /// </summary>
+    private static string? IndexDigest(string tree, IFileSystem fileSystem)
+        => OfItsOwn(tree, fileSystem, "index") is { } bytes && bytes.AsSpan().StartsWith("DIRC\0\0\0\u0002"u8) && bytes.AsSpan().IndexOf("link\0"u8) < 0 ? FileContentHash.Of(bytes) : null;
+
+    /// <summary>
+    /// The digest of the configuration files of the tree at <paramref name="tree"/> that say <paramref name="name"/>: its own, and each that one includes
+    /// by a whole path, as an agent's repository includes the main checkout's. Null where they do not say it themselves, so another file may; or where which files git
+    /// reads cannot be told so - an include on a condition, by a relative path or within an included file, a configuration of the worktree's own, a file that does not read.
+    /// </summary>
+    private static string? Saying(string tree, IFileSystem fileSystem, string name)
+    {
+        var read = new StringBuilder();
+        var said = false;
+
+        if (OfItsOwn(tree, fileSystem, "config") is not { } own || EntriesOf(own) is not { } entries || entries.Any(entry => entry.Name == "extensions.worktreeconfig"))
+        {
+            return null;
+        }
+
+        foreach (var entry in entries.Where(entry => entry.Section == "include"))
+        {
+            if (entry is not { Key: "path", Value: { } path } || !Path.IsPathFullyQualified(path) || Included(path) is not { } included || EntriesOf(included) is not { } its || its.Any(one => one.Section == "include"))
+            {
+                return null;
+            }
+        }
+
+        return said ? FileContentHash.OfText(read.ToString()) : null;
+
+        IReadOnlyList<GitConfigEntry>? EntriesOf(byte[] bytes)
+        {
+            try
+            {
+                var entries = GitConfigText.Read(Encoding.UTF8.GetString(bytes));
+                said |= entries.Any(entry => entry.Name == name);
+                _ = read.Append(FileContentHash.Of(bytes)).Append('\n');
+                return entries.Any(entry => entry.Section == "includeif") ? null : entries;
+            }
+            catch (FormatException)
+            {
+                return null;
+            }
+        }
+
+        byte[]? Included(string path)
+        {
+            try
+            {
+                using var file = fileSystem.OpenRead(path);
+                using var bytes = new MemoryStream();
+                file.CopyTo(bytes);
+                return bytes.ToArray();
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>What <paramref name="file"/> in the <c>.git</c> directory of the tree at <paramref name="tree"/> holds; null where the tree has none, or it cannot be read.</summary>
+    private static byte[]? OfItsOwn(string tree, IFileSystem fileSystem, string file)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tree);
+        ArgumentNullException.ThrowIfNull(fileSystem);
+
+        try
+        {
+            return GitDirectoryFiles.Read(fileSystem, Whole(tree), Path.Combine(Whole(tree), GitFile.Name, file), workWrites: _ => false);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return null;
         }
     }
 

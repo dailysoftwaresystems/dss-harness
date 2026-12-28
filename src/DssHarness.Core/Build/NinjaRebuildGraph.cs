@@ -801,6 +801,49 @@ internal sealed class NinjaRebuildGraph(
     private NinjaEdge? ProducerOf(string file) => manifest.EdgeFor(FromTheBuild(file));
 
     /// <summary>
+    /// Whether the object <paramref name="edge"/> makes is surely assembled of <paramref name="source"/> alone: a <c>.s</c>, which the command hands to the assembler of gcc or clang as it is, and in which nothing can say that another file is taken
+    /// in. Ninja makes it again for its source, which is all there is. False wherever that is not sure, and where the source cannot be read.
+    /// </summary>
+    /// <param name="edge">The build line.</param>
+    /// <param name="source">Its source, as the line names it.</param>
+    /// <remarks>
+    /// Measured with gcc 13.2 and its assembler: a <c>.s</c> has no dependency file written, whatever it takes in; <c>.include</c> takes a file in, in any case, with a comment within its name (<c>.incl/**/ude</c>), and put together of what a macro, an
+    /// <c>.irp</c> or an <c>.irpc</c> is given; over a line's end, or with a backslash outside those, it is no directive. A source that is preprocessed says <c>include</c> too.
+    /// </remarks>
+    public bool ReadsItsSourceAlone(NinjaEdge edge, string source)
+    {
+        ArgumentNullException.ThrowIfNull(edge);
+        ArgumentNullException.ThrowIfNull(source);
+
+        // .S and .sx are preprocessed: the case tells them apart on every system.
+        if (!source.EndsWith(".s", StringComparison.Ordinal) || edge.Command is not { } command || !AsksForDependencies.IsMatch(command) || SaysMore.IsMatch(command) || Resolved(source) is not { } file)
+        {
+            return false;
+        }
+
+        try
+        {
+            return fileSystem.IsFileOrUnlooked(file) && !MayTakeInAnother.IsMatch(fileSystem.ReadAllText(file));
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            // Fails closed: a file that cannot be read excuses nothing.
+            return false;
+        }
+    }
+
+    /// <summary>What a command of gcc's or clang's own form has, by which CMake asks for the dependency file: another assembler's takes in files by other words.</summary>
+    private static readonly Regex AsksForDependencies = LinearRegex.Compile(@"\s-MM?D\s");
+
+    /// <summary>
+    /// What may have the source read as another language than the assembler's own, or not alone: an option for that, a file of options, and a word handed to the assembler that is no option of its, which it takes for one more source.
+    /// </summary>
+    private static readonly Regex SaysMore = LinearRegex.Compile(@"\s[""']?(?:-x|--language|-masm=ar|-masm=au|@)|-Wa,(?:[^\s""']*,)?[^-\s]|-Xassembler\s+[""']?[^-\s""']");
+
+    /// <summary>What an assembler's source that takes another file in has: the directive's name, what it can be put together by, or a comment that joins on to a name.</summary>
+    private static readonly Regex MayTakeInAnother = LinearRegex.Compile(@"include|incbin|macro|\bire?pc?\b|[\w.]/\*", RegexOptions.IgnoreCase);
+
+    /// <summary>
     /// The headers ninja keeps that <paramref name="file"/> surely includes in <paramref name="language"/>,
     /// or <see langword="null"/> where it is not there or cannot be read.
     /// </summary>

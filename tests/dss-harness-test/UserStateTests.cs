@@ -47,11 +47,29 @@ public sealed class UserStateTests
         Assert.Equal([isolation, isolation, isolation], Systems.Select(system => UserState.IsolationDirectory(home, system, Environment)));
     }
 
+    /// <summary>Windows' container writes nothing below AppData in the home, but in its Temp and Packages.</summary>
+    [Fact]
+    public void BelowAppData_IsWhereWindowsContainerWritesNothing()
+    {
+        using var temp = new TempDirectory();
+        var home = temp.Combine("home");
+
+        Assert.Equal(
+            [true, true, false, false, false, false],
+            new[]
+            {
+                Path.Combine(home, "AppData", "Local", "state"), Path.Combine(home, "appdata", "Roaming", "x"),
+                Path.Combine(home, "AppData", "Local", "Temp", "x"), Path.Combine(home, "AppData", "Local", "Packages", "x"),
+                Path.Combine(home, ".dssharness-isolation"), Path.Combine(home, "AppDataOther", "x"),
+            }.Select(directory => UserState.IsBelowAppData(home, directory)));
+    }
+
     /// <summary>
     /// Where the variable names nothing - not set, or set to nothing - the isolation's own directory is in the user's cache
-    /// directory as each system places it: LOCALAPPDATA on Windows, else AppData\Local in the home; XDG_CACHE_HOME
-    /// elsewhere, else the home's cache directory, macOS's the Library's. An empty value counts as unset on every system,
-    /// as the XDG variables' empty values do: a shell's export of a variable that holds nothing sets it so.
+    /// directory as each system places it: XDG_CACHE_HOME, else the home's cache directory, macOS's the Library's. An empty value counts as unset on every system,
+    /// as the XDG variables' empty values do: a shell's export of a variable that holds nothing sets it so. On Windows it is in
+    /// the home itself, whatever LOCALAPPDATA names: nothing inside Windows' container writes below AppData, so a restore kept
+    /// there ended at NuGet's first lock.
     /// </summary>
     [Fact]
     public void WhereTheVariableNamesNothing_TheIsolationsDirectory_IsInTheUsersCacheDirectory()
@@ -71,10 +89,10 @@ public sealed class UserStateTests
 
         Assert.Equal(
             [
-                Path.Combine(home, "AppData", "Local", UserState.IsolationDirectoryName),
+                Path.Combine(home, ".dssharness-isolation"),
                 Path.Combine(home, ".cache", UserState.IsolationDirectoryName),
                 Path.Combine(home, "Library", "Caches", UserState.IsolationDirectoryName),
-                Path.Combine(local, UserState.IsolationDirectoryName),
+                Path.Combine(home, ".dssharness-isolation"),
                 Path.Combine(cache, UserState.IsolationDirectoryName),
                 Path.Combine(cache, UserState.IsolationDirectoryName),
             ],

@@ -95,6 +95,73 @@ public sealed class GitPublisherTests
     }
 
     /// <summary>
+    /// With the hooks off a commit and a push run none, though one stands that would refuse each - as one made between the
+    /// decision that none stood and git's start would: git makes both, and neither hook left a trace.
+    /// </summary>
+    [Fact]
+    public async Task WithTheHooksOff_ACommitAndAPush_RunNoHookThatStands()
+    {
+        using var temp = new TempDirectory();
+        using var remote = new TempDirectory();
+        var harness = await RepositoryAsync(temp);
+        var publisher = harness.GitPublisher;
+        await harness.RunGitAsync(remote.Path, ["init", "--quiet", "--bare", "."], Token);
+        await harness.RunGitAsync(temp.Path, ["remote", "add", "origin", remote.Path], Token);
+        var hooks = Directory.CreateDirectory(temp.Combine(".git", "hooks")).FullName;
+
+        foreach (var name in new[] { "pre-commit", "commit-msg", "pre-push" })
+        {
+            var hook = Path.Combine(hooks, name);
+            await File.WriteAllTextAsync(hook, "#!/bin/sh\ntouch ran\nexit 1\n", Token);
+
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(hook, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
+
+        temp.WriteFile("a.txt", "changed\n");
+        temp.WriteFile("message.txt", "subject\n");
+        await publisher.StageAsync(temp.Path, ["a.txt"], [], null, Token);
+
+        await Assert.ThrowsAsync<HarnessException>(() => publisher.CommitAsync(temp.Path, temp.Combine("message.txt"), signOff: false, null, null, Token));
+        File.Delete(temp.Combine("ran"));
+
+        var started = 0;
+        var made = await publisher.CommitAsync(temp.Path, temp.Combine("message.txt"), signOff: false, null, null, Token, hooksOff: true);
+        var pushed = await publisher.PushAsync(temp.Path, "origin", made, "work", null, null, Token, () => started++, hooksOff: true);
+
+        Assert.True(pushed);
+        Assert.Equal(1, started);
+        Assert.Equal(made, (await harness.RunGitAsync(remote.Path, ["--git-dir=.", "rev-parse", "refs/heads/work"], Token)).StandardOutput.Trim());
+        Assert.False(File.Exists(temp.Combine("ran")));
+    }
+
+    /// <summary>
+    /// What signs a commit git makes alone, a program of the person's outside the tree, starts another by its bare name: on
+    /// Windows, which looks in the current directory first, never one of the work tree git stands in.
+    /// </summary>
+    [Fact]
+    public async Task AProgramGitStartsAlone_FindsNoOtherByItsBareNameInTheWorkTree()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows looks for a program in the current directory first.");
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var harness = await RepositoryAsync(temp);
+        outside.WriteFile("sign.cmd", "@echo off\r\necho begun> \"%~dp0begun\"\r\nplanted\r\nexit /b 1\r\n");
+        temp.WriteFile("planted.cmd", $"@echo off\r\necho ran> \"{outside.Combine("ran")}\"\r\n");
+        temp.WriteFile("a.txt", "changed\n");
+        temp.WriteFile("message.txt", "subject\n");
+        await harness.RunGitAsync(temp.Path, ["config", "gpg.program", outside.Combine("sign.cmd").Replace('\\', '/')], Token);
+        await harness.RunGitAsync(temp.Path, ["config", "commit.gpgsign", "true"], Token);
+        await harness.GitPublisher.StageAsync(temp.Path, ["a.txt"], [], null, Token);
+
+        await Assert.ThrowsAsync<HarnessException>(() => harness.GitPublisher.CommitAsync(temp.Path, temp.Combine("message.txt"), signOff: false, null, null, Token, hooksOff: true));
+
+        Assert.Equal((true, false), (File.Exists(outside.Combine("begun")), File.Exists(outside.Combine("ran"))));
+    }
+
+    /// <summary>
     /// A commit takes what the index holds, with the message as the file holds it - blank lines at its ends and trailing
     /// blanks dropped, a run of blank lines made one - a sign-off where asked and none where not, and answers the commit it
     /// made.
@@ -258,7 +325,7 @@ public sealed class GitPublisherTests
         Assert.Equal(["git", "push", "--porcelain", "origin", "abc:refs/heads/work"], ["git", .. asked[^1].Arguments]);
         Assert.Equal(["/message.txt", "-s"], asked[3].Arguments.Skip(PublisherCommands.Commit.Leading.Count));
         Assert.True(pushed);
-        Assert.Equal(7, PublisherCommands.All.Count);
+        Assert.Equal(10, PublisherCommands.All.Count);
         Assert.Equal(["commit", "push", "push"], hooked);
     }
 
@@ -482,6 +549,54 @@ public sealed class GitPublisherTests
 
         Assert.Null(await publisher.FindPullRequestAsync(Path.GetTempPath(), target, null, Token));
         Assert.Equal([100, 200, 400, 800, 1_600, 3_200], asked);
+    }
+
+    /// <summary>A branch that only names another is one branch of the remote's, at its commit; the default is what HEAD names, and none where HEAD names a commit.</summary>
+    [Fact]
+    public async Task ARemotesBranches_AreEachReadOnce_WhereOneOnlyNamesAnother()
+    {
+        using var temp = new TempDirectory();
+        var harness = await RepositoryAsync(temp);
+        File.WriteAllText(Path.Combine(temp.Path, "one.txt"), "one\n");
+        await harness.CommitAllAsync(temp.Path, "one", Token);
+        await harness.RunGitAsync(temp.Path, ["branch", "-M", "trunk"], Token);
+        await harness.RunGitAsync(temp.Path, ["symbolic-ref", "refs/heads/master", "refs/heads/trunk"], Token);
+        var at = (await harness.RunGitAsync(temp.Path, ["rev-parse", "HEAD"], Token)).StandardOutput.Trim();
+
+        var heads = await harness.GitPublisher.HeadsAsync(temp.Path, ".", Token);
+        Assert.Equal([("master", at), ("trunk", at)], heads.Branches.OrderBy(head => head.Key, StringComparer.Ordinal).Select(head => (head.Key, head.Value)));
+        Assert.Equal("trunk", heads.Default);
+
+        await harness.RunGitAsync(temp.Path, ["checkout", "--quiet", "--detach"], Token);
+        Assert.Null((await harness.GitPublisher.HeadsAsync(temp.Path, ".", Token)).Default);
+    }
+
+    /// <summary>
+    /// A commit's pull request is one that holds it: the forge's search answers one whose text speaks of it too, merged among them, which is taken for none. One whose
+    /// branch ends at the commit comes before one that went on; a fork's is none.
+    /// </summary>
+    [Fact]
+    public async Task ACommitsPullRequest_IsOneThatHoldsIt_NeverOneThatSpeaksOfIt()
+    {
+        var commit = new string('a', 40);
+        List<string> listed = [];
+
+        static string Request(int number, string ends, string holds, bool fork = false)
+            => $$"""{"url":"https://forge.example/pull/{{number}}","state":"MERGED","headRefName":"b{{number}}","headRefOid":"{{ends}}","commits":[{"oid":"{{holds}}"},{"oid":"{{ends}}"}],"mergeCommit":{"oid":"m{{number}}"},"isCrossRepository":{{(fork ? "true" : "false")}}}""";
+
+        var runner = Substitute.For<IProcessRunner>();
+        runner.Locate(GhProcess.Executable).Returns(HostDoubles.Found(GhProcess.Executable));
+        runner.RunAsync(Arg.Any<ProcessRequest>(), Arg.Any<CancellationToken>()).Returns(_ => Task.FromResult(new ProcessResult(0, $"[{string.Join(',', listed)}]", string.Empty, TimeSpan.Zero, TimedOut: false)));
+        var publisher = new GitPublisher(new HarnessFactory().GitClient, new GhProcess(runner, GitLocalVariables.Fixed([]), _ => null));
+
+        async Task<string?> OfAsync() => (await publisher.PullRequestOfAsync(Path.GetTempPath(), "forge.example/team/lib", commit, Token))?.Merged;
+
+        listed = [Request(1, "other", "another"), Request(2, commit, commit, fork: true)];
+        Assert.Null(await OfAsync());
+        listed.Add(Request(3, "later", commit));
+        Assert.Equal("m3", await OfAsync());
+        listed.Add(Request(4, commit, commit));
+        Assert.Equal("m4", await OfAsync());
     }
 
     /// <summary>

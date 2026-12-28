@@ -1,3 +1,4 @@
+using System.Text;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
 using DssHarness.Core.Agents.Isolation;
@@ -1908,6 +1909,35 @@ public sealed partial class BuildServiceTests
 
         Assert.Equal(rebuilds, rebuilt?.StartsWith("a change a build system could miss: 'src/app.cpp' differs from what ", StringComparison.Ordinal) == true);
         Assert.Equal(rebuilds, rebuilt is not null);
+    }
+
+    /// <summary>
+    /// A .NET build that a package feed refused for want of a sign-in says, inside the isolation, that the feed's credentials
+    /// are hidden there and what lets it restore; outside it, where nothing is hidden, its failure is what it was.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARestoreAFeedRefused_SaysInsideTheIsolation_ThatItsSignInIsHidden(bool isolated)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = "dotnet", Path = "App.slnx", BuildOutputs = tracked.Project.BuildOutputs } };
+        var refused = new Printing(
+            1,
+            "App.csproj : error NU1301: Unable to load the service index for source https://one:secret@feed.example/v3/index.json.\n"
+                + "App.csproj : error NU1301:   Response status code does not indicate success: 401 (Unauthorized).\n"
+                + "Time Elapsed 00:00:01.00\n");
+        const string Hidden = "; the package feed 'https://feed.example/v3/index.json' asked for a sign-in, and no credential of the user's for a feed is given to what the agents write: ";
+
+        using var held = isolated ? PhaseIsolation.Enter(new ProcessIsolation(new PassThroughMechanism(), IsolationProfile.Nothing), WindowsDouble.Disks()) : null;
+
+        var result = await BuildOnceAsync(factory, request, token, Service(factory, exitCode: 1, phases: refused));
+
+        Assert.Equal(LegVerdict.Failed, result.Verdict.Verdict);
+        Assert.Equal(isolated, result.Verdict.Detail.Contains(Hidden, StringComparison.Ordinal));
+        Assert.StartsWith("build exited 1", result.Verdict.Detail, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -9340,6 +9370,214 @@ public sealed partial class BuildServiceTests
         Assert.NotEmpty(waited);
         Assert.All(waited, wait => Assert.Equal(TimeSpan.FromSeconds(15), wait));
         Assert.True(File.Exists(RecordOf(request, temp)));
+    }
+
+    /// <summary>
+    /// A file that a command of the project's own takes in is never passed over where the build's steps are not read: a leg Visual Studio builds says it of each file such a command lists, names, or finds in
+    /// a directory it names, of a program of the build it runs that the change reaches, and of one that may be read only as a command runs; and of no other. CMake's own step, by which each project
+    /// configures again, is none of them.
+    /// </summary>
+    /// <param name="changed">The changed file.</param>
+    /// <param name="command">What the command runs, after its first lines.</param>
+    /// <param name="said">How why nothing is told begins; null where the change is told to come to none.</param>
+    /// <param name="notRead">How what is said to be unread begins, where that leaves no test to run.</param>
+    /// <param name="targets">The targets CMake names.</param>
+    /// <param name="after">What runs after the link, beside what copies.</param>
+    /// <param name="depends">What of the build the command depends on beside the schema, and does not name.</param>
+    [Theory]
+    [InlineData("schema/table.schema", "tool -o table.h", "a command of the build takes in 'schema/table.schema', and what it makes of it is not read where generator 'Visual Studio 18 2026' builds the leg - MSBuild's records of 'calc.exe' are not beside its objects: with generator Ninja the tests of it alone run")]
+    [InlineData("tools/rules.txt", "tool ROOT/tools/rules.txt", "a command of the build takes in 'tools/rules.txt', ")]
+    [InlineData("tools/deep/rules.txt", "tool -DFROM=ROOT/tools", "a command of the build takes in 'tools/deep/rules.txt', ")]
+    [InlineData("src/own.c", "BUILD/Debug/writer.exe table.h", "a command of the build runs 'writer.exe', which the change reaches, ")]
+    [InlineData("notes.txt", "cmake -E cmake_transform_depfile VisualStudio table.d", "whether a command of the build, one of which says only as it runs what it read, takes in 'notes.txt' is not read ")]
+    [InlineData("src/own.c", "cmake -E cmake_transform_depfile VisualStudio table.d", null, "whether a command of the build, one of which says only as it runs what it read, takes in a changed source, ")]
+    [InlineData("src/own.c", "tool -o table.h", "a command of the build runs 'given.exe', which the change reaches, ", null, "calc", "Debug/given.exe")]
+    [InlineData("notes.txt", "tool -o table.h", "whether a command of the build's target 'sharp', whose project is none of C or C++ that CMake names by it, takes in 'notes.txt' is not read ", null, "calc sharp")]
+    [InlineData("src/other.c", "tool -o table.h", null, "whether a command of the build's target 'sharp', whose project is none of C or C++ that CMake names by it, takes in a changed source, ", "calc sharp")]
+    [InlineData("data/limit.txt", "tool -o table.h", "a command of the build takes in 'data/limit.txt', ")]
+    [InlineData("assets/deep/one.png", "tool -o table.h", "a command of the build takes in 'assets/deep/one.png', ")]
+    [InlineData("src/one.cpp", "tool -o table.h", null, null, "calc", "table.txt", "cmake -D TEST_EXECUTABLE=BUILD/Debug/calc.exe -D TEST_WORKING_DIR=ROOT -P C:/cmake/GoogleTestAddTests.cmake")]
+    [InlineData("README.md", "tool -o table.h", null, null, "calc", "table.txt", "cmake -D TEST_EXECUTABLE=BUILD/Debug/calc.exe -D TEST_WORKING_DIR=ROOT -P C:/cmake/GoogleTestAddTests.cmake")]
+    [InlineData("README.md", "tool -o table.h", "a command of the build takes in 'README.md', ", null, "calc", "table.txt", "check ROOT")]
+    [InlineData("libs/given.lib", "tool -o table.h", "a command of the build takes in 'libs/given.lib', ")]
+    [InlineData("deep/rules.txt", "cd /D ROOT/deep\ntool rules.txt", "a command of the build takes in 'deep/rules.txt', ")]
+    [InlineData("notes.txt", "BUILD/Debug/writer.exe table.h", null)]
+    [InlineData("tools/cmake.txt", "tool -o table.h", null)]
+    public async Task WhatACommandTakesIn_OfALegVisualStudioBuilds_IsSaidNotTold(string changed, string command, string? said, string? notRead = null, string targets = "calc", string depends = "table.txt", string after = "sign BUILD/Debug/calc.exe")
+    {
+        using var temp = new TempDirectory();
+        var request = Request(temp, outputs: []) with { Project = new ProjectConfig { Name = "app", Type = "cmake", Path = "." } };
+        var (root, build) = (temp.Path.Replace('\\', '/'), request.BuildDirectory.Replace('\\', '/'));
+        Directory.CreateDirectory(Path.Combine(request.BuildDirectory, "CMakeFiles"));
+        LeaveCache(request, "Visual Studio 18 2026");
+
+        // Built, and nothing says of what.
+        Directory.CreateDirectory(Path.Combine(request.BuildDirectory, "Debug"));
+        await File.WriteAllTextAsync(Path.Combine(request.BuildDirectory, "Debug", "calc.exe"), "a program", TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(Path.Combine(request.BuildDirectory, "CMakeFiles", "TargetDirectories.txt"), string.Concat(targets.Split(' ').Select(target => $"{build}/CMakeFiles/{target}.dir\n")), TestContext.Current.CancellationToken);
+
+        // As CMake 4.3.2 writes it for Visual Studio 18, but for what no step is told by.
+        await File.WriteAllTextAsync(
+            Path.Combine(request.BuildDirectory, "calc.vcxproj"),
+            $"""
+            <?xml version="1.0" encoding="utf-8"?>
+            <Project DefaultTargets="Build" ToolsVersion="17.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+              <PropertyGroup>
+                <OutDir Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">{Path.Combine(request.BuildDirectory, "Debug") + Path.DirectorySeparatorChar}</OutDir>
+                <TargetName Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">calc</TargetName>
+                <TargetExt Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">.exe</TargetExt>
+              </PropertyGroup>
+              <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+                <Link><AdditionalDependencies>{temp.Combine("libs", "given.lib")};kernel32.lib</AdditionalDependencies></Link>
+                <PostBuildEvent>
+                  <Command>setlocal
+            cmake -E copy {root}/data/limit.txt {build}/limit.txt
+            if %errorlevel% neq 0 goto :cmEnd
+            cmake -E copy_directory {root}/assets {build}/assets
+            {after.Replace("ROOT", root, StringComparison.Ordinal).Replace("BUILD", build, StringComparison.Ordinal)}
+            if %errorlevel% neq 0 goto :cmEnd</Command>
+                </PostBuildEvent>
+              </ItemDefinitionGroup>
+              <ItemGroup>
+                <CustomBuild Include="{request.BuildDirectory}\CMakeFiles\ed2388\table.h.rule">
+                  <Command Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">setlocal
+            {command.Replace("ROOT", root, StringComparison.Ordinal).Replace("BUILD", build, StringComparison.Ordinal)}
+            if %errorlevel% neq 0 goto :cmEnd</Command>
+                  <AdditionalInputs Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">{temp.Combine("schema", "table.schema")};{Path.Combine(request.BuildDirectory, depends)};%(AdditionalInputs)</AdditionalInputs>
+                  <Outputs Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">{Path.Combine(request.BuildDirectory, "table.h")}</Outputs>
+                </CustomBuild>
+                <CustomBuild Include="{temp.Combine("CMakeLists.txt")}">
+                  <Command>cmake -S{root} -B{build}</Command>
+                  <AdditionalInputs>{temp.Combine("tools", "cmake.txt")};%(AdditionalInputs)</AdditionalInputs>
+                  <Outputs>{Path.Combine(request.BuildDirectory, "CMakeFiles", "generate.stamp")}</Outputs>
+                </CustomBuild>
+              </ItemGroup>
+            </Project>
+            """,
+            TestContext.Current.CancellationToken);
+
+        var changes = await Service(new HarnessFactory(), exitCode: 0)
+            .ChangedAsync(Config(), request, [FileBefore.Of(changed, "before\n"u8.ToArray())], programs => changed is "src/own.c" or "src/one.cpp" ? programs : [], TestContext.Current.CancellationToken);
+
+        Assert.True(said is null ? changes.Why is null : changes.Why?.StartsWith(said, StringComparison.Ordinal) == true, changes.Why ?? "nothing");
+        Assert.True(notRead is null ? changes.NotRead is null : changes.NotRead?.StartsWith(notRead, StringComparison.Ordinal) == true, changes.NotRead ?? "nothing");
+        Assert.Empty(changes.Files);
+    }
+
+    /// <summary>
+    /// Where MSBuild's own records of a leg Visual Studio builds say what each compile and link read, what a changed schema makes otherwise is told as of a build by ninja: the header a command writes, the object
+    /// that read it or the resource, and the program linked of that, and no other program's, though the records spell each path in capitals; and a file copied after a link is its program's alone. A library a link names by its name alone, and a module's
+    /// interface, are followed as any other.
+    /// </summary>
+    /// <param name="changed">The changed file.</param>
+    /// <param name="made">What is made otherwise, from the build directory.</param>
+    [Theory]
+    [InlineData("schema/table.schema", "Debug/table.exe", "table.dir/Debug/table.obj", "table.h")]
+    [InlineData("data/limit.txt", "Debug/other.exe")]
+    [InlineData("schema/deep.schema", "Debug/table.exe", "calc.dir/Debug/calc.obj", "calc.lib", "deep.h")]
+    [InlineData("schema/part.schema", "Debug/other.exe", "other.dir/Debug/other.obj", "other.dir/Debug/part.ifc", "other.dir/Debug/part.obj", "part.h")]
+    [InlineData("schema/icon.txt", "Debug/other.exe", "icon.rc", "other.dir/Debug/icon.res")]
+    [InlineData("notes.txt")]
+    public async Task WhatACommandTakesIn_OfALegVisualStudioBuilds_IsToldByMSBuildsRecords(string changed, params string[] made)
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var request = Request(temp, outputs: []) with { Project = new ProjectConfig { Name = "app", Type = "cmake", Path = "." } };
+        var build = request.BuildDirectory;
+        Directory.CreateDirectory(build);
+        LeaveCache(request, "Visual Studio 18 2026");
+        string At(string path) => Path.Combine([build, .. path.Split('/')]);
+
+        async Task WriteAsync(string path, string text, Encoding? encoding = null)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(At(path))!);
+            await File.WriteAllTextAsync(At(path), text, encoding ?? new UTF8Encoding(false), token);
+        }
+
+        await WriteAsync("CMakeFiles/TargetDirectories.txt", string.Concat(new[] { "table", "calc", "other" }.Select(name => $"{build}/CMakeFiles/{name}.dir\n")));
+
+        string Runs(string made, string from) => $"<CustomBuild Include='{At($"CMakeFiles/ed/{made}.rule")}'><Command>tool -o {made}</Command><AdditionalInputs>{temp.Combine("schema", from)}</AdditionalInputs><Outputs>{At(made)}</Outputs></CustomBuild>";
+        Task RecordAsync(string name, string record, params string[] lines) => WriteAsync($"{name}.dir/Debug/{name}.tlog/{record}.1.tlog", string.Concat(lines.Select(line => line + "\r\n")).ToUpperInvariant(), Encoding.Unicode);
+        string Source(string name) => temp.Combine("src", name);
+
+        async Task ProjectAsync(string name, string makes, string steps, string after, params string[] sources)
+        {
+            await WriteAsync($"{name}.vcxproj", $"""
+                <Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+                  <PropertyGroup><ConfigurationType>{(makes.EndsWith(".lib", StringComparison.Ordinal) ? "StaticLibrary" : "Application")}</ConfigurationType></PropertyGroup>
+                  <PropertyGroup><OutDir>{Path.GetDirectoryName(At(makes)) + Path.DirectorySeparatorChar}</OutDir><IntDir>{name}.dir/Debug/</IntDir><TargetName>{name}</TargetName><TargetExt>{Path.GetExtension(makes)}</TargetExt></PropertyGroup>
+                  <ItemDefinitionGroup><PostBuildEvent><Command>{after}</Command></PostBuildEvent></ItemDefinitionGroup><ItemGroup>{steps}</ItemGroup>
+                </Project>
+                """);
+            await WriteAsync(makes, "made");
+            await WriteAsync($"{name}.dir/Debug/{name}.tlog/Cl.items.tlog", string.Concat(sources.Select(source => $"{Source(source)};{At($"{name}.dir/Debug/{Path.ChangeExtension(source, ".obj")}")}\r\n")));
+
+            foreach (var source in sources)
+            {
+                await WriteAsync($"{name}.dir/Debug/{Path.ChangeExtension(source, ".obj")}", "an object");
+            }
+        }
+
+        foreach (var file in new[] { "table.h", "deep.h", "part.h", "icon.rc", "other.dir/Debug/icon.res", "other.dir/Debug/part.ifc" })
+        {
+            await WriteAsync(file, "1");
+        }
+
+        var (table, calc, other, part) = (At("table.dir/Debug/table.obj"), At("calc.dir/Debug/calc.obj"), At("other.dir/Debug/other.obj"), At("other.dir/Debug/part.obj"));
+        await ProjectAsync("table", "Debug/table.exe", Runs("table.h", "table.schema"), string.Empty, "table.c");
+        await RecordAsync("table", "CL.read", $"^{Source("table.c")}", At("table.h"));
+        await RecordAsync("table", "CL.write", $"^{Source("table.c")}", $@"\\?\{table}");
+
+        // It names the library by its name alone, as where that stands beside the program or a directory is given to look in.
+        await RecordAsync("table", "link.command", $"^{table}", "/OUT:\"table.exe\" calc.lib kernel32.lib");
+        await RecordAsync("table", "link.read", $"^{table}", table, At("calc.lib"), At("table.dir/Debug/vc145.pdb"));
+        await RecordAsync("table", "link.write", $"^{table}", At("Debug/table.exe"), At("Debug/table.pdb"));
+
+        await ProjectAsync("calc", "calc.lib", Runs("deep.h", "deep.schema"), string.Empty, "calc.c");
+        await RecordAsync("calc", "CL.read", $"^{Source("calc.c")}", At("deep.h"));
+        await RecordAsync("calc", "CL.write", $"^{Source("calc.c")}", calc);
+        await RecordAsync("calc", "Lib-link.read", $"^{calc}", calc);
+        await RecordAsync("calc", "Lib-link.write", $"^{calc}", At("calc.lib"));
+
+        // Two compiled at once, one of them a module the other is compiled with.
+        await ProjectAsync("other", "Debug/other.exe", Runs("part.h", "part.schema") + Runs("icon.rc", "icon.txt"), $"cmake -E copy {temp.Combine("data", "limit.txt")} limit.txt", "other.cpp", "part.ixx");
+        await RecordAsync("other", "CL.read", $"^{Source("other.cpp")}", At("other.dir/Debug/part.ifc"), $"^{Source("part.ixx")}", At("part.h"));
+        await RecordAsync("other", "CL.write", $"^{Source("other.cpp")}|{Source("part.ixx")}", other, part, At("other.dir/Debug/part.ifc"), At("other.dir/Debug/vc145.pdb"));
+        await RecordAsync("other", "rc.read", $"^{At("icon.rc")}");
+        await RecordAsync("other", "rc.write", $"^{At("icon.rc")}", At("other.dir/Debug/icon.res"));
+        await RecordAsync("other", "link.read", $"^{other}|{part}|{At("other.dir/Debug/icon.res")}", other, part, At("other.dir/Debug/icon.res"));
+        await RecordAsync("other", "link.write", $"^{other}|{part}|{At("other.dir/Debug/icon.res")}", At("Debug/other.exe"));
+
+        var changes = await Service(new HarnessFactory(), exitCode: 0).ChangedAsync(Config(), request, [FileBefore.Of(changed, "before\n"u8.ToArray())], _ => [], token);
+
+        Assert.Null(changes.Why);
+        Assert.Null(changes.NotRead);
+        Assert.Equal(made, changes.Made.Keys.Select(file => Path.GetRelativePath(build, file).Replace('\\', '/')).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// What another generator writes is not read at all: there a changed file that is no source a compiler reads may be a command's, and is said to be; and so is any where Visual Studio's own cannot be read.
+    /// </summary>
+    [Theory]
+    [InlineData("Xcode", "schema/table.schema", "whether a command of the build takes in 'schema/table.schema' is not read where generator 'Xcode' builds the leg: with generator Ninja the tests of it alone run")]
+    [InlineData("Xcode", "src/table.c", null)]
+    [InlineData("Visual Studio 18 2026", "src/table.c", "what the build's own commands take in could not be read: ")]
+    public async Task WhatACommandTakesIn_WhereTheBuildsStepsAreNotRead_IsSaidNotTold(string generator, string changed, string? said)
+    {
+        using var temp = new TempDirectory();
+        var request = Request(temp, outputs: []) with { Project = new ProjectConfig { Name = "app", Type = "cmake", Path = "." } };
+        Directory.CreateDirectory(request.BuildDirectory);
+        LeaveCache(request, generator);
+
+        var changes = await Service(new HarnessFactory(), exitCode: 0)
+            .ChangedAsync(Config(), request, [FileBefore.Of(changed, "before\n"u8.ToArray())], _ => [], TestContext.Current.CancellationToken);
+
+        Assert.True(said is null ? changes.Why is null : changes.Why?.StartsWith(said, StringComparison.Ordinal) == true, changes.Why ?? "nothing");
+        Assert.Equal(
+            said is null
+                ? "whether a command of the build takes in a changed source, as one that makes code of a header does, is not read where generator 'Xcode' builds the leg, so none is chosen for that: with generator Ninja the tests of it alone run"
+                : null,
+            changes.NotRead);
     }
 
     /// <summary>

@@ -1,5 +1,6 @@
 using System.Runtime.Versioning;
 using System.Text;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
@@ -420,7 +421,7 @@ public sealed class GitClientHistoryTests
         // Each blame written by git to a file of the question's own and read back from it, never kept whole as it is told.
         var blames = processes.Started.Where(request => request.Arguments.Contains("blame")).ToList();
         Assert.Equal(2, blames.Count);
-        Assert.All(blames, request => Assert.Equal((true, StreamKept.Tail), (request.OutputLog is not null, request.OutputKept)));
+        Assert.All(blames, request => Assert.NotNull(request.StandardOutputTo));
     }
 
     /// <summary>
@@ -834,6 +835,70 @@ public sealed class GitClientHistoryTests
     private sealed class WritingTo(DssHarness.Core.FileSystem.IFileSystem inner, Stream stream) : PassThroughFileSystem(inner)
     {
         public override Stream OpenToWrite(string path) => stream;
+    }
+
+    /// <summary>
+    /// A side of a file whose lines are not all UTF-8 is given in the character set that is said of the file - each side for itself, a line that is UTF-8 by chance among them - the other files' as UTF-8, and a line that is
+    /// no text of the set as it is given where none is said; whether the two sides are of commits or are held outside every tree.
+    /// </summary>
+    [Fact]
+    public async Task ADiff_GivesTheLinesOfAnotherCharacterSet_InTheOneSaid()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeGitRepositoryAsync(temp.Path, Token);
+        var git = harness.GitClient;
+        byte[] before = [.. "// "u8, 0xC3, 0xA9, (byte)'\n', .. "// "u8, 0xE9, (byte)'\n'];
+        byte[] after = Encoding.UTF8.GetBytes("// \u00e8\n");
+
+        async Task<string> CommittedAsync(byte[] shop, byte[] other)
+        {
+            await File.WriteAllBytesAsync(Path.Combine(temp.Path, "shop.cpp"), shop, Token);
+            await File.WriteAllBytesAsync(Path.Combine(temp.Path, "other.cpp"), other, Token);
+            await harness.CommitAllAsync(temp.Path, "a change", Token);
+            return (await git.ResolveCommitAsync(temp.Path, "HEAD", Token))!;
+        }
+
+        var first = await CommittedAsync(before, [0xE9, (byte)'\n']);
+        var second = await CommittedAsync(after, Encoding.UTF8.GetBytes("\u00e9\n"));
+        var asked = new List<string>();
+
+        Func<CharacterSet?>? CharsetOf(string path)
+        {
+            asked.Add(path);
+            return path == "shop.cpp" ? () => CharacterSet.Of("windows-1252") : null;
+        }
+
+        List<string> lines = [];
+        await git.DiffAsync(temp.Path, first, second, [], _ => true, Taken, Token, CharsetOf);
+        Assert.Equal(["-\uFFFD", "+\u00e9", "-// \u00c3\u00a9", "-// \u00e9", "+// \u00e8"], Changed(lines));
+        Assert.Equal(["other.cpp", "shop.cpp"], asked);
+
+        lines.Clear();
+        var (was, stands) = (Path.Combine(temp.Path, ".git", "was"), Path.Combine(temp.Path, ".git", "stands"));
+        await File.WriteAllBytesAsync(was, before, Token);
+        await File.WriteAllBytesAsync(stands, after, Token);
+        await git.DiffContentsAsync(temp.Path, [new GitContentPair("shop.cpp", new GitContentSide(was, false, false), new GitContentSide(stands, false, false))], Taken, Token, CharsetOf);
+        Assert.Equal(["-// \u00c3\u00a9", "-// \u00e9", "+// \u00e8"], Changed(lines));
+
+        lines.Clear();
+        await git.DiffAsync(temp.Path, first, second, ["shop.cpp"], _ => true, Taken, Token, _ => () => CharacterSet.Of("shift_jis"));
+        Assert.Equal("-// \uFFFD", Changed(lines).ElementAt(1));
+
+        // A blame of it too, its lines in the set and who changed them as git tells it.
+        var blamed = new List<(long, string, string)>();
+        await git.BlameAsync(temp.Path, first, "shop.cpp", null, null, (line, _) =>
+        {
+            blamed.Add((line.Line, line.Author, line.Text));
+            return Task.CompletedTask;
+        }, Token, () => CharacterSet.Of("windows-1252"));
+        Assert.Equal([(1L, "Harness Test", "// \u00c3\u00a9"), (2L, "Harness Test", "// \u00e9")], blamed);
+
+        ValueTask Taken(string line, CancellationToken cancellationToken)
+        {
+            lines.Add(line);
+            return ValueTask.CompletedTask;
+        }
     }
 
     /// <summary>The lines of a diff that remove or add a line: not its parts' headers.</summary>

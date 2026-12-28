@@ -210,12 +210,13 @@ public sealed partial class HelpTests
 
         // The handoff asked before the context is full, on every client alike.
         const string Handed = "An agent is asked for a handoff before its conversation is full. After each answer the runner tells, "
-                + "in the step's stream (ContextFill), what the conversation holds by the provider's own count and the "
-                + "most one answer has added to it; once the room left is less than two such answers - what the client "
-                + "keeps back of the context counted off, 28,000 tokens on claude-code - the question goes to the agent "
-                + "with its last calls' answers. Nothing is cut: the answer after the question may still run calls, to finish what it is in; each "
+                + "in the step's stream (ContextFill), what the conversation holds by the provider's own count; and as each "
+                + "call is answered it weighs what was put in since, by the tokens a byte took in this conversation so far. Once one more "
+                + "answer as large as the largest would leave no room for the question and its answer - what the client "
+                + "keeps back of the context counted off, 28,000 tokens on claude-code, and on the API clients what a request lets its answer take - the question goes to the agent "
+                + "with its last calls' answers. Where a schema holds the agent's answers, every asking of a handoff, a pause's too, says where it stands in one: in notes, with output null. A call's answer there is no room for is held back unseen, and the agent told how to have it in the next conversation - a view is made again, any other answer is kept whole for read_result - and the question goes with it. Nothing is cut: the answer after the question may still run calls, to finish what it is in; each "
                 + "call after it is refused, and where three more answers give no handoff the run ends without one, on every client alike. The step ends ContextHandedOff on what the agent left, which asks its "
-                + "limit's question as a full context does. A conversation of one answer, and one that fills before the "
+                + "limit's question as a full context does. A conversation its first request fills, and one that fills before the "
                 + "handoff is given, end ContextExhausted. A side-task's one shot is handed off the same way: it prints what its "
                 + "agent left, and says that a message with --resume goes on with it. A chat is not, for its person waits for the answer.";
         Assert.Contains(Handed, prose, StringComparison.Ordinal);
@@ -232,9 +233,12 @@ public sealed partial class HelpTests
                 + $"{DssHarness.Core.Agents.AgentCompactionBounds.LastIterations} iterations word for word, every earlier message of the agent its text whole "
                 + "with its thinking left out, every earlier call one line (the tool, its input cut at callInputChars, how it "
                 + "ended and, to a step that reads files, the path where its input names one), every earlier result left out, and every message the engine sent "
-                + "since the first whole. The reduced part is at most agentContext.compaction.reducedChars "
-                + $"({DssHarness.Core.Agents.AgentCompactionBounds.DefaultReducedChars}); a call's input is cut at callInputChars "
-                + $"({DssHarness.Core.Agents.AgentCompactionBounds.DefaultCallInputChars}); where the reduced part is more, the "
+                + "since the first whole. Of an attempt whose agent handed itself off before, that is what came since the handoff the "
+                + "newest covers: what it covers is kept word for word, a conversation at a time by read_result, from the one id the "
+                + "record names, and only what a person or a plan update said then is told still. Where a handoff ended the conversation "
+                + "its last iterations are kept so too, none of them word for word in the record, for it was written with them in view. The reduced part is at most agentContext.compaction.reducedChars "
+                + $"({DssHarness.Core.Agents.AgentCompactionBounds.DefaultReducedChars}); of a call's input past callInputChars "
+                + $"({DssHarness.Core.Agents.AgentCompactionBounds.DefaultCallInputChars}) its head stands there, and the whole is named by the id read_result gives it by; where the reduced part is more, the "
                 + "oldest messages of the agent are given by reference instead, oldest first, until it fits - each kept whole among "
                 + "the step's results by the compaction, once, by the id read_result gives it by, every step's alike - and the record says how many were; nothing of one is cut.",
             prose,

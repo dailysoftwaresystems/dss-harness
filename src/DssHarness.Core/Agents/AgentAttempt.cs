@@ -97,8 +97,8 @@ public static class AgentAttempt
     }
 
     /// <summary>
-    /// The items of an attempt's events in the stream's order (<see cref="Of"/>): each message of the agent's, and each
-    /// message the engine sent while it worked, with the turn of the attempt it falls in - turns numbered on across the
+    /// The items of an attempt's events in the stream's order (<see cref="Of"/>): each message of the agent's, each handoff
+    /// it left, and each message the engine sent while it worked, with the turn of the attempt it falls in - turns numbered on across the
     /// whole attempt, never back: a count that begins again, as each run of the attempt's does and each launch a retry or
     /// a move to another client begins inside one run, goes on from the last turn before it. The first prompt of the
     /// attempt is what it was asked, not an item. A later first message is an item by its task alone
@@ -166,7 +166,7 @@ public static class AgentAttempt
             }
         }
 
-        return new AgentAttemptGoneOn(new AgentAttemptItems(reader.First ?? string.Empty, items, answers) { Handoff = reader.Handoff }, reader.Reading, began);
+        return new AgentAttemptGoneOn(new AgentAttemptItems(reader.First ?? string.Empty, items, answers), reader.Reading, began);
     }
 }
 
@@ -210,12 +210,6 @@ internal sealed class AgentAttemptReader(AgentAttemptReading reading, bool anew)
     /// <summary>The attempt's first prompt as it was sent; whole where its agent shares its task (<see cref="AgentPromptParts.WholeOf"/>); null where none was read yet.</summary>
     public string? First { get; private set; } = reading.First;
 
-    /// <summary>What the agent answered the handoff the newest run of the attempt asked of it; null where that run asked none, or was answered none.</summary>
-    public string? Handoff { get; private set; }
-
-    /// <summary>Another run of the attempt begins: what the one before it left is no longer the newest's.</summary>
-    public void NextRun() => Handoff = null;
-
     /// <summary>Where the reading stands after the events read so far.</summary>
     public AgentAttemptReading Reading
         => new(_attempt, _runs, First, _task, _envelopes.ToImmutable(), _turn, _before, _counted, _messages, _lastTurn);
@@ -233,7 +227,6 @@ internal sealed class AgentAttemptReader(AgentAttemptReading reading, bool anew)
         {
             case RunStarted run:
                 var began = false;
-                NextRun();
 
                 // A run of another attempt - or the first run the stream records - begins the newest attempt again.
                 if (anew && (!_runs || run.Attempt != _attempt))
@@ -279,9 +272,8 @@ internal sealed class AgentAttemptReader(AgentAttemptReading reading, bool anew)
             case ToolCallFinished finished:
                 return (null, finished, false);
 
-            case HandoffAnswered handed:
-                Handoff = handed.Answer;
-                return (null, null, false);
+            case HandoffAnswered { Answer: { } handed }:
+                return (new AgentAttemptItem(_turn, Handoff: handed), null, false);
 
             case AssistantMessage message:
                 _messages++;
@@ -321,18 +313,21 @@ public sealed record AgentAttemptReading(int Attempt, bool Runs, string? First, 
 /// <param name="Anew">Whether a run among them began the newest attempt again, so the items are that attempt's from its first run, nothing read before among them.</param>
 public sealed record AgentAttemptGoneOn(AgentAttemptItems Items, AgentAttemptReading Reading, bool Anew);
 
-/// <summary>One item of an attempt, in the stream's order: a message of the agent's, or one the engine sent while it worked.</summary>
+/// <summary>
+/// One item of an attempt, in the stream's order: a message of the agent's, one the engine sent while it worked, or a handoff
+/// the agent left - one of the three.
+/// </summary>
 /// <param name="Turn">The turn of the attempt it falls in, numbered across the attempt's runs.</param>
-/// <param name="Agent">The agent's message; null for the engine's.</param>
-/// <param name="Engine">The engine's message; null for the agent's.</param>
-public sealed record AgentAttemptItem(int Turn, AssistantMessage? Agent = null, MessageSent? Engine = null);
+/// <param name="Agent">The agent's message; null for every other item.</param>
+/// <param name="Engine">The engine's message; null for every other item.</param>
+/// <param name="Handoff">
+/// What the agent left for whoever goes on with its work, as it answered a handoff (<see cref="HandoffAnswered.Answer"/>), where it
+/// stands among the items: it was written with every item before it in view; null for every other item.
+/// </param>
+public sealed record AgentAttemptItem(int Turn, AssistantMessage? Agent = null, MessageSent? Engine = null, string? Handoff = null);
 
 /// <summary>An attempt read as items: what it was first asked, its items in order, and each call's answer by the call's id.</summary>
 /// <param name="First">The attempt's first prompt as it was sent: the run context and the task; empty where none was recorded.</param>
 /// <param name="Items">Its items, in the stream's order.</param>
 /// <param name="Answers">Each call's answer, by the call's id, as the stream holds it.</param>
-public sealed record AgentAttemptItems(string First, IReadOnlyList<AgentAttemptItem> Items, IReadOnlyDictionary<string, ToolCallFinished> Answers)
-{
-    /// <summary>The handoff the agent left as the attempt's newest run ended; null where it left none.</summary>
-    public string? Handoff { get; init; }
-}
+public sealed record AgentAttemptItems(string First, IReadOnlyList<AgentAttemptItem> Items, IReadOnlyDictionary<string, ToolCallFinished> Answers);

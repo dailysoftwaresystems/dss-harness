@@ -286,7 +286,7 @@ public sealed class AnchorRegistryService(
 
             try
             {
-                WriteAll(read, placed);
+                WriteAll(read, placed, request.Writing);
             }
             catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
@@ -1006,7 +1006,10 @@ public sealed class AnchorRegistryService(
     /// count, exactly like an anchor that was closed. So where rows leave both, the done registry is written first with what
     /// leaves it still in it.
     /// </summary>
-    private void WriteAll(AnchorRegistriesHeld.Reading read, IReadOnlyList<AnchorChange> placed)
+    /// <param name="read">The registries as they were read, the rows placed in them.</param>
+    /// <param name="placed">The rows.</param>
+    /// <param name="writing">Told each write before it is made (<see cref="AnchorBatchRequest.Writing"/>).</param>
+    private void WriteAll(AnchorRegistriesHeld.Reading read, IReadOnlyList<AnchorChange> placed, Action<string, string>? writing = null)
     {
         var (pending, done) = (read.Registries.Pending, read.Registries.Done);
         var touched = TouchedBy(placed).Select(registry => registry.Kind).ToHashSet();
@@ -1027,7 +1030,11 @@ public sealed class AnchorRegistryService(
         }
 
         void Write(AnchorRegistry registry, bool withTakenOut)
-            => _fileSystem.WriteAllTextAtomic(registry.FullPath, read.DocumentOf(registry).ToText(withTakenOut), CancellationToken.None);
+        {
+            var text = read.DocumentOf(registry).ToText(withTakenOut);
+            writing?.Invoke(PathPatterns.Normalize(registry.RelativePath), FileContentHash.Of(WholeFiles.BytesOf(text)));
+            _fileSystem.WriteAllTextAtomic(registry.FullPath, text, CancellationToken.None);
+        }
     }
 
     private static AnchorWriteRequest AsWrite(AnchorRowDeclaration declared)

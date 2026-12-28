@@ -756,7 +756,7 @@ public sealed class DartAffectedTests
                 new ExtractDynamic(2, "a bracket that never closes: what follows it is read as held in it", DartReading.Unclosed) { Unread = true },
             ],
             brackets.Dynamic);
-        Assert.Equal([new ExtractDynamic(1, "a string that never closes: what follows its quote is read as its text", DartReading.Unclosed) { Unread = true }], text.Dynamic);
+        Assert.Equal([new ExtractDynamic(1, "a string that never closes on its line: the rest of the line is read as its text", DartReading.UnclosedOnItsLine) { Unread = true }], text.Dynamic);
         CodeGraphContract.Signed(new DartExtractor(), extract, "lib/c.dart");
         CodeGraphContract.Signed(new DartExtractor(), text, "lib/b.dart");
     }
@@ -796,13 +796,13 @@ public sealed class DartAffectedTests
     {
         var help = new DartExtractor().Help;
 
-        Assert.Equal(9, new DartExtractor().Version);
+        Assert.Equal(10, new DartExtractor().Version);
         Assert.Contains("each path the code makes of them", help.Reads, StringComparison.Ordinal);
         Assert.Contains("what a runner lists each test by", help.Reads, StringComparison.Ordinal);
         Assert.Equal(
             [
                 "unbound-packages", "compile-errors", "unplaced-declarations", "dynamic-values", "function-values", "reflection", "configurable-imports", "part-of-name", "local-functions",
-                "computed-paths", "other-patterns", "package-files", "test-names", "test-helpers", "framework-calls", "generated-files", "builder-code", "passed-over", "unclosed",
+                "computed-paths", "other-patterns", "package-files", "test-names", "test-order", "test-helpers", "framework-calls", "generated-files", "builder-code", "passed-over", "unclosed", "unclosed-strings",
             ],
             help.DoesNotSee.Select(limit => limit.Name));
         Assert.Equal(
@@ -810,9 +810,9 @@ public sealed class DartAffectedTests
                 (CodeGraphResolverMarks.Unbound, "unbound-packages"), (CodeGraphResolverMarks.InError, "compile-errors"), (CodeGraphResolverMarks.Unplaced, "unplaced-declarations"),
                 (DartReading.DynamicValue, "dynamic-values"), (DartReading.FunctionValue, "function-values"), (DartReading.Reflection, "reflection"),
                 (CodeGraphResolverMarks.PartlyBound, "generated-files"),
-                (DartReading.PassedOver, "passed-over"), (DartReading.Unclosed, "unclosed"),
+                (DartReading.PassedOver, "passed-over"), (DartReading.Unclosed, "unclosed"), (DartReading.UnclosedOnItsLine, "unclosed-strings"),
             ],
-            ((string[])[CodeGraphResolverMarks.Unbound, CodeGraphResolverMarks.InError, CodeGraphResolverMarks.Unplaced, DartReading.DynamicValue, DartReading.FunctionValue, DartReading.Reflection, CodeGraphResolverMarks.PartlyBound, DartReading.PassedOver, DartReading.Unclosed])
+            ((string[])[CodeGraphResolverMarks.Unbound, CodeGraphResolverMarks.InError, CodeGraphResolverMarks.Unplaced, DartReading.DynamicValue, DartReading.FunctionValue, DartReading.Reflection, CodeGraphResolverMarks.PartlyBound, DartReading.PassedOver, DartReading.Unclosed, DartReading.UnclosedOnItsLine])
                 .Select(sign => (sign, Assert.Single(help.DoesNotSee, limit => limit.Signs.Contains(sign)).Name)));
     }
 

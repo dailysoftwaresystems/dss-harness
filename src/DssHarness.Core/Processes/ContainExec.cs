@@ -27,7 +27,8 @@ namespace DssHarness.Core.Processes;
 /// <para>
 /// On Linux and macOS full containment is a session and group of one's own (<c>setsid</c>); on
 /// Windows it is the job object the engine made and named. The group alone - apart from the
-/// terminal, within the session - is the lesser level, asked for by name.
+/// terminal, within the session - is the lesser level, asked for by name. A program that is to ignore an interruption and
+/// stay at the terminal (<see cref="IgnoringOption"/>) is put in neither.
 /// </para>
 /// <para>
 /// Whether the program started is said on a channel of the process runner's own, never on the
@@ -66,6 +67,12 @@ public static class ContainExec
 
     /// <summary>The option asking for a process group of one's own, apart from the terminal.</summary>
     public const string GroupOption = "--group";
+
+    /// <summary>
+    /// The option asking that the program ignore an interruption, on Linux and macOS, and stay where its starter is - in its
+    /// session, its group and at its terminal: no container at all (<see cref="ProcessRequest.IgnoresInterruption"/>).
+    /// </summary>
+    public const string IgnoringOption = "--ignore-interruption";
 
     /// <summary>The option asking the program become inside Landlock's scope of abstract sockets and signals, on Linux (<see cref="Landlock.Scope"/>).</summary>
     public const string ScopeOption = "--scope";
@@ -140,6 +147,9 @@ public static class ContainExec
         /// <summary>Joining a group of its own.</summary>
         Group,
 
+        /// <summary>Ignoring an interruption.</summary>
+        Ignoring,
+
         /// <summary>Joining the job object named.</summary>
         Job,
 
@@ -160,6 +170,7 @@ public static class ContainExec
     /// <param name="job">The name of the Windows job object to join, for full containment there.</param>
     /// <param name="counted">The name of the Windows job object the program is counted in, joined after <paramref name="job"/>; none for none.</param>
     /// <param name="group">Whether a process group of one's own is the containment asked for, apart from the terminal alone.</param>
+    /// <param name="ignoring">Whether the program ignores an interruption and is contained by nothing, on Linux and macOS.</param>
     /// <param name="scope">Whether the program is become inside Landlock's scope of abstract sockets and signals, on Linux.</param>
     /// <param name="utf8">Whether the program's console is made UTF-8, on Windows.</param>
     /// <param name="diagnostics">The value <see cref="DiagnosticsVariable"/> has for the program, on Linux and macOS; <see langword="null"/> for none.</param>
@@ -172,7 +183,7 @@ public static class ContainExec
     /// (<see cref="Waits.SaidEvery"/>): before the program starts, the step's streams are its own.
     /// </param>
     /// <returns>The program's own exit code, or <see cref="Failed"/> where the step did not start it.</returns>
-    public static int Run(string? job, string? counted, bool group, bool scope, bool utf8, string? diagnostics, string? status, int? starter, string program, IReadOnlyList<string> arguments, TextWriter error)
+    public static int Run(string? job, string? counted, bool group, bool ignoring, bool scope, bool utf8, string? diagnostics, string? status, int? starter, string program, IReadOnlyList<string> arguments, TextWriter error)
     {
         ArgumentNullException.ThrowIfNull(program);
         ArgumentNullException.ThrowIfNull(arguments);
@@ -184,6 +195,12 @@ public static class ContainExec
             return Failed;
         }
 
+        if (ignoring && (job is not null || group))
+        {
+            error.WriteLine($"contain-exec was asked for '{IgnoringOption}' and a container, which keeps an interruption from the program already; it takes one.");
+            return Failed;
+        }
+
         if (job is { Length: 0 })
         {
             error.WriteLine($"contain-exec was asked for a job with no name; '{JobOption}' takes the name the process runner gave it.");
@@ -191,7 +208,7 @@ public static class ContainExec
         }
 
         // The console alone: there is no channel inside what isolates the program, and nothing to place.
-        if (utf8 && !group && !scope && (job, status, starter) is (null, null, null))
+        if (utf8 && !group && !ignoring && !scope && (job, status, starter) is (null, null, null))
         {
             return IsWhole(program, error) ? Containment.InUtf8Console(program, arguments, error) : Failed;
         }
@@ -202,7 +219,7 @@ public static class ContainExec
             return Failed;
         }
 
-        if (Containment.Refusal(job, group) is { } refused)
+        if (Containment.Refusal(job, group, ignoring) is { } refused)
         {
             error.WriteLine(refused);
             return Failed;
@@ -237,7 +254,7 @@ public static class ContainExec
             return Failed;
         }
 
-        return PlacedOn(channel, program, said => Containment.Place(job, counted, group, scope, utf8, diagnostics, program, arguments, said, error), error);
+        return PlacedOn(channel, program, said => Containment.Place(job, counted, group, ignoring, scope, utf8, diagnostics, program, arguments, said, error), error);
     }
 
     /// <summary>
@@ -362,6 +379,7 @@ public static class ContainExec
     {
         Stage.Session => "start a session of its own",
         Stage.Group => "join a group of its own",
+        Stage.Ignoring => "ignore an interruption",
         Stage.Job => "join the job object that contains it",
         Stage.Scope => "enter Landlock's scope of abstract sockets and signals",
         Stage.Console => "make its console UTF-8",

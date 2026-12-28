@@ -2730,7 +2730,6 @@ public sealed class FlowRecordsTests
     {
         using var temp = new TempDirectory();
         var cancel = TestContext.Current.CancellationToken;
-        var bound = TimeSpan.FromSeconds(30);
 
         // A clock whose timers fire only when the test moves it: the handoff turn's bound passes when the test says, at
         // once, never after the real seconds it names.
@@ -2757,9 +2756,9 @@ public sealed class FlowRecordsTests
 
             // The held runner answers no turn: once the turn's bound is armed, the clock is moved past it - the 180 s a
             // step that declares no handoffSeconds is given - and the attempt is ended, its handoff asked.
-            await clock.WaitingAsync(armed + 1).WaitAsync(bound, cancel);
+            await clock.WaitingAsync(armed + 1).WaitAsync(TestBound.Hang, cancel);
             clock.Advance(TimeSpan.FromSeconds(180));
-            var end = await session.WaitAsync(bound, cancel);
+            var end = await session.WaitAsync(TestBound.Hang, cancel);
 
             Assert.Equal(FlowRunStatus.Paused, end.Status);
 
@@ -2771,7 +2770,7 @@ public sealed class FlowRecordsTests
             // The attempt the resume gives the handoff to may complete what the step was doing.
             runner.Complete("think");
 
-            var again = await coordinator.RunAsync(cancel).WaitAsync(bound, cancel);
+            var again = await coordinator.RunAsync(cancel).WaitAsync(TestBound.Hang, cancel);
 
             Assert.Equal(FlowRunStatus.Done, again.Status);
             Assert.Equal("what the agent said it was doing", runner.Given[2]);

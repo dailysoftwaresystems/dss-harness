@@ -101,6 +101,7 @@ public sealed class FlowRetryTests
     [Theory]
     [InlineData(OutcomeCause.LockHeld)]
     [InlineData(OutcomeCause.FilesHeld)]
+    [InlineData(OutcomeCause.FoldUnfinished)]
     public void ARefusalThatEndsByItself_IsTriedAgainAfter5sDoublingTo60s(OutcomeCause cause)
     {
         Assert.Equal(

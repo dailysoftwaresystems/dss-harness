@@ -462,7 +462,7 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
 
         Assert.Null(open.LayoutRoots);
         Assert.Equal("shop", Assert.Single(open.Nodes).Name);
-        Assert.Equal([(2, "a string that never closes on its line: the rest of the line is read as it", PytestConfiguration.Unclosed)], open.Dynamic.Select(mark => (mark.Line, mark.Why, mark.Kind)));
+        Assert.Equal([(2, "a string that never closes on its line: the rest of the line is read as it", PytestConfiguration.UnclosedOnItsLine)], open.Dynamic.Select(mark => (mark.Line, mark.Why, mark.Kind)));
         CodeGraphContract.Signed(new PyprojectExtractor(), open, "pyproject.toml");
 
         var cfg = Read("setup.cfg", "[options.packages.find]\n  where = src\n  exclude = tests\n[tool:pytest]  ; pytest's\npythonpath = lib\n");
@@ -689,17 +689,17 @@ public sealed class PyprojectExtractorTests : CodeGraphExtractorContractTests<Py
     }
 
     /// <summary>
-    /// Each mark of a value that never closes says that what follows it is not read: a string's of one line, one's of several, and a
-    /// bracket's, in a pytest.toml as in a pyproject.toml.
+    /// Each mark of a value that never closes says that what follows it is not read: a string's of one line, by the kind that stands
+    /// for its line alone, one's of several, and a bracket's, in a pytest.toml as in a pyproject.toml.
     /// </summary>
     [Fact]
     public void AValueThatNeverCloses_IsMarkedAsNotRead()
     {
         foreach (var path in new[] { "pyproject.toml", "pytest.toml" })
         {
-            foreach (var text in new[] { "a = \"b\n", "a = \"\"\"b\n", "a = [\n" })
+            foreach (var (text, kind) in new[] { ("a = \"b\n", PytestConfiguration.UnclosedOnItsLine), ("a = \"\"\"b\n", PytestConfiguration.Unclosed), ("a = [\n", PytestConfiguration.Unclosed) })
             {
-                Assert.Equal([(1, PytestConfiguration.Unclosed, true)], Read(path, text).Dynamic.Select(mark => (mark.Line, mark.Kind, mark.Unread)));
+                Assert.Equal([(1, kind, true)], Read(path, text).Dynamic.Select(mark => (mark.Line, mark.Kind, mark.Unread)));
             }
         }
     }

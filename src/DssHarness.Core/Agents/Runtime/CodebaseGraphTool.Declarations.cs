@@ -1,4 +1,5 @@
 using DssHarness.Core.Codebase;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
@@ -101,7 +102,8 @@ public sealed partial class CodebaseGraphTool
     /// </summary>
     /// <param name="path">The file, relative to the tree, as the reader spells it.</param>
     /// <param name="cancellationToken">Stops the reading.</param>
-    public async Task<GraphFileDeclarations?> ConfirmedDeclarationsAsync(string path, CancellationToken cancellationToken)
+    /// <param name="charsets">What says the character set of each file by its path, asked once for a call that reads several (<see cref="CharsetsNow"/>); null of a call that reads this one alone.</param>
+    internal async Task<GraphFileDeclarations?> ConfirmedDeclarationsAsync(string path, CancellationToken cancellationToken, Func<string, Func<CharacterSet?>?>? charsets = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
@@ -112,7 +114,7 @@ public sealed partial class CodebaseGraphTool
             return null;
         }
 
-        var (lines, _, _) = await ReadLinesAsync(held, cancellationToken).ConfigureAwait(false);
+        var (lines, _, _) = await ReadLinesAsync(held, cancellationToken, charsets).ConfigureAwait(false);
 
         if (lines is null)
         {

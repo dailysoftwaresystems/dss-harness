@@ -134,14 +134,17 @@ public sealed class OwnTakeOut(IGitClient git, IFileSystem fileSystem, IFilePerm
                     return Untaken($"taking out {item}'s change of '{path}' conflicts with what else changed it: {item} took the file away, and others made one there since, so nothing both held is there to merge from");
                 }
 
-                if (await TwoChanges.OtherMergeAsync(git, tree, path, cancellationToken).ConfigureAwait(false) is { } attribute)
+                // The rules a merge is stored and checked out by are those of the repository the path lies in.
+                var place = new TreeGit(git, await FoldLedger.SubmodulesOfAsync(git, fileSystem, tree, [path], null, cancellationToken).ConfigureAwait(false)).PlaceOf(tree, path);
+
+                if (await TwoChanges.OtherMergeAsync(git, place.Directory, place.Path, cancellationToken).ConfigureAwait(false) is { } attribute)
                 {
                     return Untaken($"{item}'s change of '{path}' cannot be taken out: {NoMerge.Attribute(attribute).Said}");
                 }
 
                 // What the item made is what both sides held; the tree's is the side merged into, what was before it the side
                 // merged in - so a clean merge is what the tree holds with the item's change, and only it, undone.
-                var merged = await git.MergeAsync(tree, path, [new GitContent.File(made.File), new GitContent.File(now.File), new GitContent.File(was.File)], Names, cancellationToken).ConfigureAwait(false);
+                var merged = await git.MergeAsync(place.Directory, place.Path, [new GitContent.File(made.File), new GitContent.File(now.File), new GitContent.File(was.File)], Names, cancellationToken).ConfigureAwait(false);
 
                 if (merged.NotStored is { } unstored)
                 {
@@ -164,8 +167,8 @@ public sealed class OwnTakeOut(IGitClient git, IFileSystem fileSystem, IFilePerm
                 try
                 {
                     await git.CheckedOutAsync(
-                            tree,
-                            path,
+                            place.Directory,
+                            place.Path,
                             blob,
                             bit,
                             written =>

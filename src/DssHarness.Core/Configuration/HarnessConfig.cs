@@ -157,6 +157,9 @@ public sealed class HarnessConfig
     /// <summary>Worktree creation policy.</summary>
     public WorktreeSettings Worktrees { get; init; } = new();
 
+    /// <summary>What a run may do in the repository's submodules. Left out, it may change any its approved plan names.</summary>
+    public SubmoduleSettings? Submodules { get; init; }
+
     /// <summary>The anchor registries: where they live, and how a new anchor id is spelled.</summary>
     public AnchorSettings Anchors { get; init; } = new();
 

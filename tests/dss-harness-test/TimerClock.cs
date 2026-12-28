@@ -1,3 +1,5 @@
+using DssHarness.Core.Orchestration.Flow;
+
 namespace DssHarness.Tests;
 
 /// <summary>
@@ -22,8 +24,38 @@ internal sealed class TimerClock(IReadOnlyCollection<TimeSpan>? holds = null) : 
     /// <summary>The waits the clock holds, by their length; null where it holds every one.</summary>
     private readonly HashSet<TimeSpan>? _holds = holds is null ? null : [.. holds];
 
+    /// <summary>What is told of each timer armed (<see cref="TellsEachArmed"/>).</summary>
+    private Action? _told;
+
+    /// <summary>Told each wait asked of the clock and held by it, by its length, before it stands: what a row does just before a wait is armed.</summary>
+    public Action<TimeSpan>? BeforeArmed { get; set; }
+
     /// <inheritdoc/>
-    public bool Holds(TimeSpan bound, DateTimeOffset at) => (_holds is null || _holds.Contains(bound)) && at > GetUtcNow();
+    public bool Holds(IReadOnlyList<FlowClockWait> waits)
+    {
+        lock (_gate)
+        {
+            var standing = _timers.Where(timer => timer.Due is not null).OrderBy(timer => timer.Due).ToLookup(timer => IHoldsTimers.ArmedFor(timer.Length), timer => timer.Due!.Value);
+            return waits.GroupBy(wait => IHoldsTimers.ArmedFor(wait.Bound)).All(alike => EachStands([.. alike.Select(wait => wait.At - (wait.Bound - alike.Key)).Order()], [.. standing[alike.Key]]));
+        }
+    }
+
+    /// <summary>Whether each of <paramref name="due"/> has a timer of its own in <paramref name="standing"/>, due no sooner; both the first due first.</summary>
+    private static bool EachStands(DateTimeOffset[] due, DateTimeOffset[] standing)
+    {
+        // The last due is given the last to stand, and so on back: no other giving serves where this does not.
+        var spare = standing.Length - due.Length;
+        return spare >= 0 && due.Index().All(each => standing[spare + each.Index] >= each.Item);
+    }
+
+    /// <inheritdoc/>
+    public void TellsEachArmed(Action told)
+    {
+        lock (_gate)
+        {
+            _told += told;
+        }
+    }
 
     /// <summary>How many timers wait on the clock now: held by it, armed, and not yet fired or disposed.</summary>
     public int Waiting
@@ -153,6 +185,7 @@ internal sealed class TimerClock(IReadOnlyCollection<TimeSpan>? holds = null) : 
             return TimeProvider.System.CreateTimer(callback, state, dueTime, period);
         }
 
+        BeforeArmed?.Invoke(dueTime);
         var timer = new Pending(this, callback, state, dueTime);
 
         lock (_gate)
@@ -182,9 +215,11 @@ internal sealed class TimerClock(IReadOnlyCollection<TimeSpan>? holds = null) : 
         public bool Change(TimeSpan dueTime, TimeSpan period)
         {
             var fireNow = false;
+            Action? told;
 
             lock (clock._gate)
             {
+                told = clock._told;
                 Period = period == Timeout.InfiniteTimeSpan ? TimeSpan.Zero : period;
                 Due = dueTime == Timeout.InfiniteTimeSpan ? null : clock.GetUtcNowLocked() + dueTime;
 
@@ -202,6 +237,7 @@ internal sealed class TimerClock(IReadOnlyCollection<TimeSpan>? holds = null) : 
                 ThreadPool.QueueUserWorkItem(_ => Callback(State));
             }
 
+            told?.Invoke();
             return true;
         }
 

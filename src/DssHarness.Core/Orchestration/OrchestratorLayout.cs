@@ -871,7 +871,7 @@ public sealed record OrchestratorLayout(string Name, string Directory)
 
     /// <summary>
     /// What the write of the fold <paramref name="id"/> wrote down of itself as it went, beside what it took: a line for
-    /// each path it wrote, and one more before it records what both trees hold as shared.
+    /// each path it wrote, one before each merge it makes and each registry its rows change, and one more before it records what both trees hold as shared.
     /// </summary>
     /// <param name="id">The fold's id.</param>
     public string FoldWritesFile(string id) => Path.Combine(Directory, OwnChangesDirectoryName, id + ".jsonl");

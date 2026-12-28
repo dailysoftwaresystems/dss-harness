@@ -534,4 +534,31 @@ public sealed class ReportedTestsTests
         Assert.Null(ResultFiles.ReadTests(() => new MemoryStream(Encoding.UTF8.GetBytes(text)), tests.Add));
         return tests;
     }
+
+    /// <summary>
+    /// A TRX's test is told with its program's name as a person knows it: without the ending a program has on Windows or an assembly has everywhere, and whole where it has none, as one
+    /// compiled ahead of its run off Windows. Red where whatever follows the last dot is taken for an ending: two programs of one product then have one name.
+    /// </summary>
+    /// <param name="program">The program the report names.</param>
+    /// <param name="project">The name it is told by.</param>
+    [Theory]
+    [InlineData("/out/Shop.Tests", "Shop.Tests")]
+    [InlineData("/out/Shop.Api", "Shop.Api")]
+    [InlineData("/out/Shop.Tests.dll", "Shop.Tests")]
+    [InlineData(@"C:\out\Shop.Tests.EXE", "Shop.Tests")]
+    [InlineData("/out/Shop", "Shop")]
+    public void ATrxsTest_IsToldWithItsProgram_ItsOwnDotsKept(string program, string project)
+    {
+        List<ReportedTest> tests = [];
+
+        Assert.Null(ResultFiles.ReadTests(
+            () => new MemoryStream(Encoding.UTF8.GetBytes(
+                $"""
+                <TestRun xmlns="http://microsoft.com/schemas/VisualStudio/TeamTest/2010"><Results><UnitTestResult testName="A.One" testId="1" outcome="Failed" /></Results>
+                <TestDefinitions><UnitTest name="A.One" id="1"><TestMethod className="A" name="One" codeBase="{program}" /></UnitTest></TestDefinitions></TestRun>
+                """)),
+            tests.Add));
+
+        Assert.Equal(project, Assert.Single(tests).Project);
+    }
 }

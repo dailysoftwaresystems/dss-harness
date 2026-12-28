@@ -1188,6 +1188,13 @@ public static partial class CSharpBinder
         /// <summary>Each tree's path from the root, once asked; null for one below no root.</summary>
         private readonly Dictionary<SyntaxTree, string?> _paths = [];
 
+        /// <summary>
+        /// The nodes that declare each local function asked of (<see cref="DeclaredBy"/>). Only the code of the file that writes one names it, and the
+        /// symbol of one written in a lambda holds the model that lambda is bound by, with all the compiler bound of the file: kept for the compilation
+        /// (<see cref="CompilationReads"/>), it would hold that until the bind ends.
+        /// </summary>
+        private readonly Dictionary<ISymbol, IReadOnlyList<string>> _locals = new(SymbolEqualityComparer.Default);
+
         /// <summary>The nodes of each declaration of another compiler's asked of, and whether it is its type's (<see cref="NodesAcross"/>).</summary>
         private readonly Dictionary<ISymbol, (IReadOnlyList<string> Nodes, bool ItsTypes)> _across = new(SymbolEqualityComparer.Default);
 
@@ -3762,9 +3769,15 @@ public static partial class CSharpBinder
         /// a type of many parts, its parts are gone through once, and each reference costs the nodes it names. A member the
         /// compiler makes is declared by no syntax of its own: the syntax the compiler says declares it - a positional record's,
         /// a delegate's - declares the type that makes it, which is found as its holder's (<see cref="TargetsOf"/>): none here.
+        /// A local function's are kept by this binding alone (<see cref="_locals"/>).
         /// </summary>
         private IReadOnlyList<string> DeclaredBy(ISymbol at)
         {
+            if (at is IMethodSymbol { MethodKind: MethodKind.LocalFunction })
+            {
+                return _locals.TryGetValue(at, out var known) ? known : _locals[at] = Told(at);
+            }
+
             return once.Declares(at, Told);
 
             IReadOnlyList<string> Told(ISymbol at)

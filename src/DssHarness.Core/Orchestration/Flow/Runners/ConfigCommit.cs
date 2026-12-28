@@ -243,7 +243,7 @@ internal sealed class ConfigCommit(IConfigStore configs, IGitClient git, IGitPub
             fileSystem.CreateDirectory(Path.GetDirectoryName(messageFile)!);
             fileSystem.WriteAllTextAtomic(messageFile, write.Message, cancellationToken);
 
-            var made = await _commits.MadeAsync(main, [Relative], [], messageFile, context.Config.Commit.SignOff, WorkflowStepTypes.CommandLimitOf(run.Step), hooks.ForProcess, cancellationToken).ConfigureAwait(false);
+            var made = await _commits.MadeAsync(main, [Relative], [], messageFile, context.Config.Commit.SignOff, WorkflowStepTypes.CommandLimitOf(run.Step), hooks.ForProcess, cancellationToken, hooks.GitAlone).ConfigureAwait(false);
 
             if (made.Refused is { } said)
             {

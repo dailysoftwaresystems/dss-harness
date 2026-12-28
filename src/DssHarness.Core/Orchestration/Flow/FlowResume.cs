@@ -51,6 +51,9 @@ public sealed record FlowResumeState(
     /// </summary>
     internal FlowWaitsStanding Waits { get; init; } = FlowWaitsStanding.None;
 
+    /// <summary>The step instances whose fold ended part way through its write, the main tree holding part of it as the session began (<see cref="FoldLedger.PartWayAsync(Git.IGitClient, OrchestratorLayout, string, CancellationToken)"/>).</summary>
+    internal IReadOnlyList<string> FoldsPartWay { get; init; } = [];
+
     /// <summary>
     /// Each step's tellings by plan updates, by instance id, as its records keep them (<see cref="OrchestrationStore.ReadStepTold"/>):
     /// the lines of its log up to where its record names, or the tellings an earlier build kept inside the record, each a

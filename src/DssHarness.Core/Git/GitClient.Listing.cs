@@ -1,5 +1,6 @@
 using System.Globalization;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Git;
@@ -61,16 +62,13 @@ public sealed partial class GitClient
         NestedRepository? nested = null,
         bool fetches = true)
     {
-        // -v is what shows the marks that hide an edit from status, and -z keeps every path intact; read as bytes, so a
-        // name that is not UTF-8 is told apart from another that decodes alike.
-        var result = await RunForBytesAsync(directory, Listing(["ls-files", "--stage", "-v", "-z"], paths), cancellationToken, nested: nested, fetches: fetches)
-            .ConfigureAwait(false);
-
-        Ensure(result, "read the index");
-
+        // The whole index of a tree a session holds is listed once for as long as its file is the same.
+        var listed = paths is null && nested is null
+            ? await SessionTrees.IndexAsync(directory, _fileSystem, AskAsync).ConfigureAwait(false)
+            : await AskAsync().ConfigureAwait(false);
         var entries = new List<GitIndexEntry>();
 
-        foreach (var record in Records(result.StandardOutput))
+        foreach (var record in Records(listed))
         {
             // The tag, mode, object and stage, separated by spaces, then a tab and the path; a conflicted path is listed
             // once for each of its stages.
@@ -86,6 +84,17 @@ public sealed partial class GitClient
         }
 
         return entries;
+
+        // -v is what shows the marks that hide an edit from status, and -z keeps every path intact; read as bytes, so a
+        // name that is not UTF-8 is told apart from another that decodes alike.
+        async Task<string> AskAsync()
+        {
+            var result = await RunForBytesAsync(directory, Listing(["ls-files", "--stage", "-v", "-z"], paths), cancellationToken, nested: nested, fetches: fetches)
+                .ConfigureAwait(false);
+
+            Ensure(result, "read the index");
+            return result.StandardOutput;
+        }
     }
 
     public async Task<(IReadOnlyList<GitWorkingFile> Files, string? Head)> ListWorkingFilesAtHeadAsync(string directory, CancellationToken cancellationToken = default)
@@ -98,7 +107,7 @@ public sealed partial class GitClient
         const string What = "read the working tree's status";
         Ensure(result, What);
 
-        return (WorkingOf(RecordsAtHead(result.StandardOutput, What, out var head)), head);
+        return (WorkingOf(directory, RecordsAtHead(result.StandardOutput, What, out var head)), head);
     }
 
     private async Task<IReadOnlyList<GitWorkingFile>> ListWorkingAsync(string directory, IReadOnlyList<string>? paths, CancellationToken cancellationToken)
@@ -110,11 +119,14 @@ public sealed partial class GitClient
 
         Ensure(result, "read the working tree's status");
 
-        return WorkingOf(Records(result.StandardOutput));
+        return WorkingOf(directory, Records(result.StandardOutput));
     }
 
-    /// <summary>The files <paramref name="records"/> name, each a change in the form <c>--porcelain=v2</c> prints it.</summary>
-    private static List<GitWorkingFile> WorkingOf(IReadOnlyList<string> records)
+    /// <summary>
+    /// The files <paramref name="records"/> name, each a change in the form <c>--porcelain=v2</c> prints it, less a whole write's
+    /// temporary that is gone since (<see cref="WithoutTemporariesGone"/>).
+    /// </summary>
+    private List<GitWorkingFile> WorkingOf(string directory, IReadOnlyList<string> records)
     {
         var working = new List<GitWorkingFile>();
 
@@ -150,7 +162,7 @@ public sealed partial class GitClient
             working.Add(new GitWorkingFile(GitName.FromBytes(parts[^1]), Gone: mode == "000000", Untracked: record[0] == '?', mode) { Differs = differs });
         }
 
-        return working;
+        return WithoutTemporariesGone(directory, working, file => file.Untracked ? file.Name : null);
     }
 
     public async Task<IReadOnlyList<string?>> HashWorkingFilesAsync(string directory, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)

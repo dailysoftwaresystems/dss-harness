@@ -382,6 +382,8 @@ internal sealed class JsReading
         _testFile = JsTests.IsFile(path);
         _types = typescript ? TsTypes : null;
         _statements = new JsStatements(_scan, typescript);
+        _extract.BodiesRun = true;
+        _extract.Steps = (registered, own) => ScanSteps.OfBraces(_text, (start, end) => JsLexer.Scan(_scan.Source, start, end, _text.Lines, _markup, _text.Closes), (at, to) => StatementEnd(at, to), registered, own);
         _calls = typescript ? TsCalls : JsCalls;
         _memberCalls = _calls with { Keywords = new HashSet<string>(StringComparer.Ordinal) };
         _pathNames = new JsPaths(path, ModuleOf, _elsewhere);
@@ -402,6 +404,8 @@ internal sealed class JsReading
         {
             Words = _words,
             Candidates = _candidates,
+            Made = _extract.MadeAt([.. asked.Select(site => site.Site.At).Distinct().Order()]),
+            Given = _extract.GivenAt,
         };
     }
 
@@ -4838,7 +4842,8 @@ internal sealed class JsReading
     /// <summary>
     /// What the pattern the bracket at <paramref name="open"/> opens binds - each name a comma, a closer or a default
     /// follows, and no key's - and the spans of the default values it gives them: code, which binds no name of its own -
-    /// <c>{ size = fallback }</c> binds <c>size</c> and reads <c>fallback</c>.
+    /// <c>{ size = fallback }</c> binds <c>size</c> and reads <c>fallback</c> -, a key it computes among them:
+    /// <c>{ [key]: value }</c> binds <c>value</c> and reads <c>key</c>.
     /// </summary>
     private static (List<string> Names, List<(int Start, int End)> Defaults) Pattern(ScannedText scan, int open)
     {
@@ -4849,6 +4854,13 @@ internal sealed class JsReading
         for (var at = open + 1; at < close; at++)
         {
             var next = scan.Next(at);
+
+            if (scan.Is(at, "[") && scan.Match(at) is var key && key > at && scan.Is(scan.Next(key), ":"))
+            {
+                defaults.Add((next, key));
+                at = key;
+                continue;
+            }
 
             if (scan.Is(at, "="))
             {
@@ -5200,6 +5212,7 @@ internal sealed class JsReading
         for (var at = run.At; at < to && at < scan.Count; at++)
         {
             var token = scan[at];
+            _extract.Here = token.Start;
             locals.Reach(scan, at);
 
             // A type the body writes - an annotation, a return type, a call's type arguments - names types, no value the
@@ -5398,7 +5411,9 @@ internal sealed class JsReading
                 // An arrow's one parameter is its own: its scope ends where the arrow's body does.
                 if (scan.Is(next, "=>"))
                 {
-                    locals.Open(scan, BodyEnd(scan, scan.Next(next)), function: true, called: !_here.Contains((scan, at)));
+                    var called = !_here.Contains((scan, at));
+                    var past = BodyEnd(scan, scan.Next(next));
+                    locals.Open(scan, past, function: true, called: called);
                     locals.Value(word, null, ofFunction: true);
                     continue;
                 }
@@ -5491,7 +5506,8 @@ internal sealed class JsReading
             }
 
             var (name, qualified) = Callee(word);
-            _extract.Reference(From(), CodeEdgeKinds.Calls, name, line, call.Arity, qualified);
+            var from = From();
+            _extract.Reference(from, CodeEdgeKinds.Calls, name, line, call.Arity, qualified);
         }
 
         return false;
@@ -5640,7 +5656,9 @@ internal sealed class JsReading
     private void Signature(ScannedText scan, int open, int close, Locals locals)
     {
         var parameters = ParametersOf(scan, open, close);
-        locals.Open(scan, FunctionEnd(scan, close), function: true, called: !_here.Contains((scan, open)));
+        var called = !_here.Contains((scan, open));
+        var past = FunctionEnd(scan, close);
+        locals.Open(scan, past, function: true, called: called);
         locals.Bind(parameters);
 
         foreach (var (start, end) in parameters.TypeSpans)
@@ -7067,6 +7085,7 @@ internal sealed class JsReading
             Parent = parent,
             Summary = scan == _scan ? ScanComments.Summary(scan, at) : null,
             Test = true,
+            Only = JsTests.IsOnly(test.Made, test.Written),
             SeenIn = _module ? QualifiedName.Of(_path) : null,
 
             // Declared by a function, it runs where that function is called: each test whose code calls shared() runs the
@@ -7077,6 +7096,8 @@ internal sealed class JsReading
         _extract.Place(key, scan[at].Start, scan[at].Start, scan[test.Close].End);
         _calledAround[key] = locals.Called;
         RunHere(scan, pieces);
+
+        _extract.Registers(scan[at].Start, scan[test.Close].End, group);
 
         if (Making.ContainsKey(scan[at].Start) || word is { Own: true, Framework: null })
         {
@@ -7626,4 +7647,10 @@ internal sealed record JsAsked(FileExtract Extract, IReadOnlyList<(JsSite Site, 
 
     /// <summary>The calls that make a test where what they call makes one, which only the compiler's links say: read again with what it said (<see cref="JsReading.Making"/>).</summary>
     public IReadOnlyList<JsCandidate> Candidates { get; init; } = [];
+
+    /// <summary>The variables of the file a name has a say in the value of as it is loaded, by where that name stands (<see cref="ScanExtract.MadeAt"/>).</summary>
+    public IReadOnlyDictionary<long, IReadOnlyList<QualifiedName>> Made { get; init; } = new Dictionary<long, IReadOnlyList<QualifiedName>>();
+
+    /// <summary>Where the names stand that are given a value there, whatever they had (<see cref="ExtractReference.Gives"/>).</summary>
+    public IReadOnlySet<long> Given { get; init; } = new HashSet<long>();
 }

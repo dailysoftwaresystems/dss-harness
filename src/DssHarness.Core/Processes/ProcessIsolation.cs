@@ -386,6 +386,22 @@ public interface IIsolationMechanism
     /// </summary>
     bool OwnTemp { get; }
 
+    /// <summary>The variables a child inside the mechanism is started with beside every profile's own, for a program the mechanism would keep from its work; none where it keeps none.</summary>
+    IReadOnlyDictionary<string, string> Settings => System.Collections.Immutable.ImmutableDictionary<string, string>.Empty;
+
+    /// <summary>What <paramref name="program"/> is started with inside: <paramref name="arguments"/>, but where the mechanism would keep the program from its work as they are.</summary>
+    /// <param name="program">The program, by its resolved path.</param>
+    /// <param name="arguments">Its arguments, as they were asked.</param>
+    IReadOnlyList<string> ArgumentsOf(string program, IReadOnlyList<string> arguments) => arguments;
+
+    /// <summary>
+    /// Why work that failed inside failed for the mechanism itself, a program it does not let start, and what lets it run, as a
+    /// clause; null where nothing the work said or ended with tells so.
+    /// </summary>
+    /// <param name="exitCode">What the work's own program ended with.</param>
+    /// <param name="lines">What it printed, read no further than told.</param>
+    string? Unstarted(int exitCode, IEnumerable<string> lines) => null;
+
     /// <summary>
     /// The command line that runs <paramref name="program"/> with <paramref name="arguments"/> inside
     /// <paramref name="profile"/>: the program the contained step becomes in its place, and its arguments - the profile's

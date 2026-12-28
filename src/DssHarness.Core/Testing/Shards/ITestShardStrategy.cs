@@ -217,7 +217,8 @@ public interface ITestShardStrategy
     /// </summary>
     /// <param name="listing">What the strategy listed of the leg's tests.</param>
     /// <param name="answer">What the changes reach.</param>
-    ProgramsReached Reached(TestListing listing, AffectedAnswer answer) => ProgramsReached.None;
+    /// <remarks>A program of the leg's own build that runs its tests itself is one of those too, where that build was asked (<see cref="CtestShards.OfItsBuildAsync"/>): each of its units runs it.</remarks>
+    ProgramsReached Reached(TestListing listing, AffectedAnswer answer) => CtestShards.ReachedByItsBuild(listing, answer);
 
     /// <summary>
     /// The units of <paramref name="listing"/> of the projects <paramref name="lack"/> has taken whole, whether or not the graph

@@ -34,6 +34,9 @@ internal sealed record ClangCompile(string Directory, string File, IReadOnlyList
     /// </summary>
     public string? SmallHeaders { get => field ?? OfProgram(); init; }
 
+    /// <summary>Where a whole path of the compile is read, where that is not where it says: of a build that is another checkout's (<see cref="ClangLent"/>); null where each is.</summary>
+    public Func<string, string>? At { get; init; }
+
     private string? OfProgram()
         => SpeltPath.WindowsForward(Command[0]).Split('/') is [.. { Length: > 0 } prefix, "bin", var name] && Path.GetFileNameWithoutExtension(name) is var program && program.LastIndexOf('-') is > 0 and var end
             ? Small(string.Join('/', prefix), program[..end]) : null;
@@ -55,8 +58,10 @@ internal sealed record ClangCompile(string Directory, string File, IReadOnlyList
         IReadOnlyList<string> language = !Cl && Path.GetFileNameWithoutExtension(SpeltPath.WindowsForward(Command[0])).EndsWith("++", StringComparison.Ordinal) ? ["-x", "c++"] : [];
 
         return (options.Refused ?? (SmallHeaders is null ? options.Small : null)) is { } refused ? (null, refused)
-            : (new(File, Directory, Cl, [.. Installation, .. language, .. options.Given, .. options.Small is null ? [] : (string[])["-isystem", SmallHeaders!]]) { Charset = options.Charset }, null);
+            : (new(At?.Invoke(File) ?? File, Directory, Cl, [.. Installation, .. language, .. At is null ? options.Given : ClangOptions.Placed(options.Given, Cl, Placed), .. options.Small is null ? [] : (string[])["-isystem", SmallHeaders!]]) { Charset = options.Charset }, null);
     }
+
+    private string Placed(string word) => ClangCompiles.Whole(word, Directory) is var whole && At!(whole) is var at && at != whole ? at : word;
 
     /// <summary>The compile <paramref name="compile"/> of a CMake build in <paramref name="buildDirectory"/>, its language said, since a project may give a file another than its name says.</summary>
     /// <param name="compile">The compile, as CMake's file API says it.</param>

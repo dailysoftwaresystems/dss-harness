@@ -308,6 +308,7 @@ internal sealed class PhpReading
     public PhpReading(string language, string path, CodeText text)
     {
         _text = PhpLexer.Scan(text);
+        _extract.Steps = (registered, own) => ScanSteps.OfBraces(_text!, (start, end) => PhpLexer.Scan(_scan!.Source, start, end, _text!.Lines, _text!.Closes), _scan!.StatementEnd, registered, own, keys: true, keeping: "+");
         _scan = _text.Scan;
         _variables = new PhpVariables(_text, (from, to) => ValueOf(_scan, from, to, null, _owner), (from, to) => TypeIn(from, to, _owner) is { } type ? new ExtractQualifier(CodeQualifierKinds.Type, type) { OfValue = true } : null, CalledOn);
         _prefix = $"{language}:";
@@ -2028,6 +2029,7 @@ internal sealed class PhpReading
                 continue;
             }
 
+            _extract.Here = run.Text.Scan[run.At].Start;
             run.At = CallAt(run, owner, runs) + 1;
         }
     }
@@ -2459,6 +2461,7 @@ internal sealed class PhpReading
         }
 
         _made[(scan, at)] = NonClassName(From(), CodeEdgeKinds.Calls, word, line, call.Arity, _functions);
+
         return at;
     }
 
@@ -3041,13 +3044,15 @@ internal sealed class PhpReading
             WithHolder = inFunction && word != "dataset",
         };
 
+        _extract.Registers(scan[at].Start, scan[call.Close].End, word == "describe");
+
         if (word == "dataset")
         {
             return (described, from, last + 1, _extract.Add(node));
         }
 
         // What is chained on it says it has cases, which groups it is in, and what it depends on.
-        var cases = false;
+        var (cases, only) = (false, false);
         var tags = new List<string>();
         var datasets = new List<(string Name, int Line)>();
         var depends = new List<(string Name, int Line)>();
@@ -3067,6 +3072,10 @@ internal sealed class PhpReading
                     cases = true;
                     break;
 
+                case "only":
+                    only = true;
+                    break;
+
                 case "group":
                     tags.AddRange(texts().Select(text => text.Name));
                     break;
@@ -3079,6 +3088,7 @@ internal sealed class PhpReading
 
         var around = inFunction || inClosure ? TitledGroup.InCaller(null) : parent is null ? null : _groups.GetValueOrDefault(parent);
         var printed = word == "it" && said is not null ? $"it {said}" : said;
+        node = node with { Only = only };
         var key = _extract.Add(word == "describe" ? node : node with { Listed = TitledGroup.Test([CodeTestFrameworks.Pest], around, printed, cases, tags) });
 
         if (ReferenceEquals(scan, _scan))
@@ -3120,6 +3130,19 @@ internal sealed class PhpReading
         }
 
         return (described, from, last + 1, key);
+    }
+
+    /// <summary>Where the code of the closure or the arrow function written at <paramref name="at"/> ends, within <paramref name="to"/>.</summary>
+    private static int ClosureEnd(ScannedText scan, int at, int to)
+    {
+        var body = scan.Next(at);
+
+        while (body < to && !scan.Is(body, "{") && !scan.Is(body, "=>") && !scan.EndsStatement(body))
+        {
+            body = scan.Opens(body) ? scan.Past(body) : scan.Next(body);
+        }
+
+        return scan.Is(body, "{") ? scan.CloseOf(body) : Math.Min(scan.StatementEnd(body, to), to);
     }
 
     /// <summary>

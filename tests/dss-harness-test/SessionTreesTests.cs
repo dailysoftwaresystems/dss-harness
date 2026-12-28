@@ -280,14 +280,14 @@ public sealed class SessionTreesTests
             Assert.Equal(Located, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(kit.Main, Token)));
             Assert.Equal(Made(listed: bounded), await GitsOfAsync(counted, () => kit.CreateReadingAgentAsync("ag")));
 
-            // Deleted: the main checkout's git directory; its findings, its HEAD told with its status; the look again before
-            // its files go, told so too; and its keepalives, both at once - the tree told as the agent's, and located, by what
+            // Deleted: the main checkout's git directory; its findings, its HEAD told with its status, no commit counted in one that
+            // stands as it was made; the look again before its files go, told so too; and its keepalives, both at once - the tree told as the agent's, and located, by what
             // its making proved of it, git asked nothing more.
             Assert.Equal(
                 [
                     "git rev-parse",
-                    "git status", "git ls-files", "git rev-list",
-                    "git status", "git rev-list",
+                    "git status", "git ls-files",
+                    "git status",
                     "git update-ref",
                 ],
                 await GitsOfAsync(counted, () => DeletedAsync(kit, "ag")));
@@ -301,8 +301,8 @@ public sealed class SessionTreesTests
             // Deleted: the main checkout's git directory is not asked again.
             Assert.Equal(
                 [
-                    "git status", "git ls-files", "git rev-list",
-                    "git status", "git rev-list",
+                    "git status", "git ls-files",
+                    "git status",
                     "git update-ref",
                 ],
                 await GitsOfAsync(counted, () => DeletedAsync(kit, "ag2")));
@@ -313,6 +313,229 @@ public sealed class SessionTreesTests
         // Untranslated, but the checkout an agent's tree is made with, which git runs hooks for: it keeps the person's locale.
         Assert.Contains(gits, git => CountingProcesses.Named(git) == "git checkout");
         Assert.All(gits, git => Assert.Equal(CountingProcesses.Named(git) == "git checkout" ? null : GitOwnSettings.Locale, git.Environment.GetValueOrDefault(GitOwnSettings.LocaleVariable)));
+    }
+
+    /// <summary>
+    /// git counts the commits of an agent's repository wherever its files do not say that it stands as it was made: once it has a
+    /// commit, a branch, packed refs or a worktree of its own, and once the main checkout's record of its base is gone or names
+    /// another commit. The commits counted are what git says either way: none where only a ref was made. Red where one of
+    /// those is passed over, for a commit deleted with its store would be told as none.
+    /// </summary>
+    [Theory]
+    [InlineData("as made", false, 0)]
+    [InlineData("a commit", true, 1)]
+    [InlineData("a commit on a branch, HEAD back on its base", true, 1)]
+    [InlineData("a branch", true, 0)]
+    [InlineData("a branch below another name", true, 0)]
+    [InlineData("packed refs", true, 0)]
+    [InlineData("a worktree", true, 0)]
+    [InlineData("no record of its base", true, 0)]
+    [InlineData("another record of its base", true, 0)]
+    public async Task TheCommitsOfAnAgentsRepository_AreCountedByGit_UnlessItStandsAsItWasMade(string stands, bool counts, int commits)
+    {
+        using var temp = new TempDirectory();
+        var (kit, counted) = await PrepareAsync(temp);
+        var git = kit.Harness.GitClient;
+        var inspector = new WorktreeInspector(git, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.Output);
+        var address = WorktreeAddress.Nested(OrchestrationKit.Orchestrator, "ag");
+
+        using var session = EngineSession.Begin();
+        _ = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
+        await kit.CreateReadingAgentAsync("ag");
+        var tree = kit.Worktree("ag");
+        var main = (await git.GetMainWorktreeAsync(kit.Main, Token))!.Path;
+        var record = WorktreeKeepalive.BaseRef(address.Name);
+
+        async Task GitAsync(string directory, params string[] arguments) => Assert.True((await git.RunAsync(directory, ["-c", "user.name=a", "-c", "user.email=a@b.c", .. arguments], cancellationToken: Token)).Succeeded, string.Join(' ', arguments));
+
+        switch (stands)
+        {
+            case "a commit":
+                await GitAsync(tree, "commit", "--allow-empty", "-m", "work");
+                break;
+            case "a commit on a branch, HEAD back on its base":
+                await GitAsync(tree, "checkout", "-b", "aside");
+                await GitAsync(tree, "commit", "--allow-empty", "-m", "work");
+                await GitAsync(tree, "checkout", "--detach", "HEAD~1");
+                break;
+            case "a branch":
+                await GitAsync(tree, "branch", "aside");
+                break;
+            case "a branch below another name":
+                await GitAsync(tree, "branch", "aside/of/it");
+                break;
+            case "packed refs":
+                await GitAsync(tree, "branch", "aside");
+                await GitAsync(tree, "pack-refs", "--all");
+                await GitAsync(tree, "branch", "-D", "aside");
+                break;
+            case "a worktree":
+                await GitAsync(tree, "worktree", "add", "--detach", Path.Combine(temp.Path, "beside"));
+                break;
+            case "no record of its base":
+                await GitAsync(kit.Main, "update-ref", "-d", record);
+                break;
+            case "another record of its base":
+                await kit.Harness.CommitAllAsync(kit.Main, "more", Token);
+                await GitAsync(kit.Main, "commit", "--allow-empty", "-m", "more");
+                await GitAsync(kit.Main, "update-ref", record, "HEAD");
+                break;
+        }
+
+        var identity = await inspector.IdentifyAsync(main, address, tree, Token);
+        WorktreeFindings? found = null;
+        var asked = await GitsOfAsync(counted, async () => found = await inspector.LookAgainAsync(main, tree, identity, [], Token));
+
+        Assert.Equal(counts, asked.Contains("git rev-list"));
+        Assert.Equal(commits, found!.Commits);
+    }
+
+    /// <summary>
+    /// Whether git ignores case is asked once of a tree in a session while its own configuration says it: a change of that file, or of one
+    /// it includes by its whole path, has it asked anew and answered as they say now; and where the file includes one by a relative
+    /// path or on a condition, or leaves it to the person's own, it is asked each time. An agent's repository, which includes the main checkout's, is asked once
+    /// too. Asked each time outside a session.
+    /// </summary>
+    [Fact]
+    public async Task WhetherATreeIgnoresCase_IsAskedOnceInASession_WhileItsOwnConfigurationSaysIt()
+    {
+        using var temp = new TempDirectory();
+        var (kit, counted) = await PrepareAsync(temp);
+        var configuration = Path.Combine(kit.Main, ".git", "config");
+        var ignores = false;
+        Task<IReadOnlyList<string>> AskedAsync() => GitsOfAsync(counted, async () => ignores = await kit.Harness.GitClient.IgnoresCaseAsync(kit.Main, Token));
+        var held = string.Join('\n', File.ReadAllLines(configuration).Where(line => !line.Contains("ignorecase", StringComparison.OrdinalIgnoreCase))) + "\n";
+
+        File.WriteAllText(configuration, held + "[core]\n\tignoreCase = true\n");
+        Assert.Equal(["git config"], await AskedAsync());
+        Assert.Equal(["git config"], await AskedAsync());
+
+        using var session = EngineSession.Begin();
+        Assert.Equal(["git config"], await AskedAsync());
+        Assert.Empty(await AskedAsync());
+        Assert.True(ignores);
+
+        File.WriteAllText(configuration, held + "[core]\n\tignorecase = false\n");
+        Assert.Equal(["git config"], await AskedAsync());
+        Assert.False(ignores);
+        Assert.Empty(await AskedAsync());
+
+        var other = Path.Combine(kit.Main, ".git", "other");
+        File.WriteAllText(other, "[core]\n\tignorecase = true\n");
+        File.WriteAllText(configuration, held + $"[core]\n\tignorecase = false\n[include]\n\tpath = {other.Replace('\\', '/')}\n");
+        Assert.Equal(["git config"], await AskedAsync());
+        Assert.Empty(await AskedAsync());
+        Assert.True(ignores);
+
+        File.WriteAllText(other, "[core]\n\tignorecase = false\n");
+        Assert.Equal(["git config"], await AskedAsync());
+        Assert.False(ignores);
+
+        foreach (var include in new[] { "[include]\n\tpath = other\n", "[includeIf \"gitdir:/\"]\n\tpath = other\n" })
+        {
+            File.WriteAllText(configuration, held + "[core]\n\tignorecase = false\n" + include);
+            Assert.Equal(["git config"], await AskedAsync());
+            Assert.Equal(["git config"], await AskedAsync());
+        }
+
+        File.WriteAllText(configuration, held);
+        Assert.Equal(["git config"], await AskedAsync());
+        Assert.Equal(["git config"], await AskedAsync());
+        Assert.False(ignores);
+
+        File.WriteAllText(configuration, held + "[core]\n\tignorecase = true\n");
+        await kit.CreateReadingAgentAsync("ag");
+        Task<IReadOnlyList<string>> OfTheAgentsAsync() => GitsOfAsync(counted, async () => ignores = await kit.Harness.GitClient.IgnoresCaseAsync(kit.Worktree("ag"), Token));
+        Assert.Equal(["git config"], await OfTheAgentsAsync());
+        Assert.Empty(await OfTheAgentsAsync());
+    }
+
+    /// <summary>
+    /// A tree's index is listed once in a session for as long as its file is the same: an entry staged, an entry marked and an
+    /// entry taken out each have it listed anew, as git lists it then, and the index put back as it was is listed anew too, once. A
+    /// listing of some paths alone, and one outside a session, is git's each time.
+    /// </summary>
+    [Fact]
+    public async Task ATreesIndex_IsListedOnceInASession_WhileItsFileIsTheSame()
+    {
+        using var temp = new TempDirectory();
+        var (kit, counted) = await PrepareAsync(temp);
+        var git = kit.Harness.GitClient;
+        IReadOnlyList<GitIndexEntry> listed = [];
+        Task<IReadOnlyList<string>> ListedAsync() => GitsOfAsync(counted, async () => listed = await git.ListIndexAsync(kit.Main, Token));
+        var name = $"n\u00e9w {'x'}.txt";
+        File.WriteAllText(Path.Combine(kit.Main, name), "new\n");
+
+        Assert.Equal(["git ls-files"], await ListedAsync());
+        Assert.Equal(["git ls-files"], await ListedAsync());
+
+        using var session = EngineSession.Begin();
+        Assert.Equal(["git ls-files"], await ListedAsync());
+        var first = listed;
+        Assert.Empty(await ListedAsync());
+        Assert.Equal(first, listed);
+
+        Assert.True((await git.RunAsync(kit.Main, ["add", "--", name], cancellationToken: Token)).Succeeded);
+        Assert.Equal(["git ls-files"], await ListedAsync());
+        Assert.Equal(first.Count + 1, listed.Count);
+        Assert.Contains(name, listed.Select(entry => entry.Path));
+        Assert.Empty(await ListedAsync());
+        Assert.Contains(name, listed.Select(entry => entry.Path));
+
+        Assert.True((await git.RunAsync(kit.Main, ["update-index", "--assume-unchanged", "--", name], cancellationToken: Token)).Succeeded);
+        var before = listed;
+        Assert.Equal(["git ls-files"], await ListedAsync());
+        Assert.NotEqual(before, listed);
+
+        Assert.True((await git.RunAsync(kit.Main, ["rm", "--cached", "--", name], cancellationToken: Token)).Succeeded);
+        Assert.Equal(["git ls-files"], await ListedAsync());
+        Assert.Equal(first, listed);
+
+        Assert.Equal(["git ls-files"], await GitsOfAsync(counted, () => git.ListIndexAsync(kit.Main, [name], Token)));
+        Assert.Equal(["git ls-files"], await GitsOfAsync(counted, () => git.ListIndexAsync(kit.Main, [name], Token)));
+    }
+
+    /// <summary>
+    /// The index of a sparse checkout is listed each time, split or whole: git lists the mark of a file left out only while none stands at its path, so
+    /// the same index has another answer once one is written there. Red where the first listing is kept, for a file that
+    /// stands there would go on being told as left out.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TheIndexOfASparseCheckout_IsListedEachTime_AsItsFilesStand(bool split)
+    {
+        using var temp = new TempDirectory();
+        var (kit, counted) = await PrepareAsync(temp);
+        var git = kit.Harness.GitClient;
+        IReadOnlyList<GitIndexEntry> listed = [];
+        Task<IReadOnlyList<string>> ListedAsync() => GitsOfAsync(counted, async () => listed = await git.ListIndexAsync(kit.Main, Token));
+        async Task GitAsync(params string[] arguments) => Assert.True((await git.RunAsync(kit.Main, arguments, cancellationToken: Token)).Succeeded, string.Join(' ', arguments));
+        var index = Path.Combine(kit.Main, ".git", "index");
+        var aside = Path.Combine(kit.Main, "aside", "left.txt");
+
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(aside)!);
+        File.WriteAllText(aside, "left\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "aside", Token);
+        await GitAsync("sparse-checkout", "set", "kept");
+        Assert.False(File.Exists(aside));
+
+        if (split)
+        {
+            await GitAsync("update-index", "--split-index");
+        }
+
+        using var session = EngineSession.Begin();
+        Assert.Equal(["git ls-files"], await ListedAsync());
+        var left = listed;
+        var held = File.ReadAllBytes(index);
+
+        _ = Directory.CreateDirectory(Path.GetDirectoryName(aside)!);
+        File.WriteAllText(aside, "left\n");
+        Assert.Equal(["git ls-files"], await ListedAsync());
+        Assert.Equal(held, File.ReadAllBytes(index));
+        Assert.Equal(left.Select(entry => entry.Path), listed.Select(entry => entry.Path));
+        Assert.NotEqual(left.Single(entry => entry.Path == "aside/left.txt"), listed.Single(entry => entry.Path == "aside/left.txt"));
     }
 
     /// <summary>

@@ -4,6 +4,7 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Results;
+using NSubstitute;
 
 namespace DssHarness.Tests;
 
@@ -895,6 +896,67 @@ public sealed class FlowAdviceTests
     }
 
     /// <summary>
+    /// An advisor that itself waits for room on the disk frees none: a step that waits for some beside it is told so, and so are other runs of the machine; once it goes on, it may again.
+    /// Red where it counts as at work: the two would wait for each other until a person answers.
+    /// </summary>
+    [Fact]
+    public async Task AnAdvisorThatWaitsForTheDisk_IsNothingThatFreesSome()
+    {
+        const string Waits = "room on the disk: one more copy needs ~3 GiB; 1 GiB free on '/data'";
+        var definition = Parse("""
+            name: flow
+            advisor:
+              agent: advisor
+              prompt: prompts/recommend.md
+              tier: best
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+              - name: arms
+                type: check-mutations
+                base: HEAD
+            """);
+        var gate = new StepStarts.Gate<FlowAdvice>(_starts);
+        var advisor = new Advisor(_ => gate.Hand());
+        var arms = new StepStarts.Gate<FlowStepResult>(_starts);
+        FlowStepRun? swept = null;
+        var sweeping = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = new FakeRunner(_starts)
+            .On("think", FlowStepResult.AtLimit("turns", "12 turns") with { StoredConversation = true })
+            .OnAsync("arms", run =>
+            {
+                swept = run;
+                sweeping.TrySetResult();
+                return arms.Hand();
+            });
+        var trees = new FlowCoordinatorTests.Trees(1);
+        var facts = Substitute.For<IFlowRunnerFacts>();
+        _ = facts.TreeRoom.Returns(trees);
+        var coordinator = TestAdvice.Coordinator(definition, runner, facts, new TimerClock(), advisor: advisor);
+
+        var session = coordinator.RunAsync(Token);
+        await AskedAsync(advisor);
+        await Comes(sweeping);
+        Assert.True(await trees.Told(_starts, "the run never said that it is at work"));
+
+        swept!.Events.Held([Waits], []);
+        advisor.Asked[0].Waits!("it waits for the disk");
+        Assert.False(await trees.Told(_starts, "the run never said that nothing of it is at work"));
+        Assert.False(swept.OthersFreeTheDisk!());
+
+        advisor.Asked[0].Waits!(null);
+        Assert.True(await trees.Told(_starts, "the run never said that it is at work again"));
+        Assert.True(swept.OthersFreeTheDisk());
+
+        gate.SetResult(new FlowAdvice("more", "nearly done", null, Model: "claude-opus-5-5", Directory: "steps/think/advice/1"));
+        arms.SetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        coordinator.RequestStop();
+        _ = await coordinator.Ends(session);
+    }
+
+    /// <summary>
     /// A question says what its advisor waits for while it waits, and that a recommendation is sought once it goes on; one said late, its asking over, comes over nothing.
     /// </summary>
     [Fact]
@@ -1627,6 +1689,8 @@ public sealed class FlowAdviceTests
             new TimerClock(),
             records: records,
             advisor: advisor,
+            // Waiting on the gate before the step's question is seen asked: the runner ends as the gate opens, and no later.
+            startAsking: asking => asking(),
             leftWaiting: (instance, waitsOn) =>
             {
                 if (gate.IsOpen && string.Equals(instance.Spelling, "think", StringComparison.Ordinal))
@@ -2563,8 +2627,18 @@ public sealed class FlowAdviceTests
             });
         var records = new Records();
 
-        // A clock whose waits pass at once: the session's end waits for the advisor's runner no longer than its bound.
-        var coordinator = TestAdvice.Coordinator(TwoThinking(), runner, new RunnerFacts(), new JumpingClock(), records: records, advisor: advisor, beforeTheDeletionsAreWaitedFor: () => _ = gate.TrySetResult(spent));
+        // A clock whose waits pass at once: the session's end waits for the advisor's runner no longer than its bound. Each asking
+        // starts where it is asked, so the first waits on the gate before the other step goes on: started on the pool, its thread
+        // could still be on its way there as the test opens the gate, and end after the last record.
+        var coordinator = TestAdvice.Coordinator(
+            TwoThinking(),
+            runner,
+            new RunnerFacts(),
+            new JumpingClock(),
+            records: records,
+            advisor: advisor,
+            startAsking: asking => asking(),
+            beforeTheDeletionsAreWaitedFor: () => _ = gate.TrySetResult(spent));
 
         var raised = await Assert.ThrowsAsync<UntoldPathException>(async () => await coordinator.EndsAsync(Token));
         var bound = PointOfNoReturn.SafePauseDrain.TotalSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture);
@@ -4510,7 +4584,9 @@ public sealed class FlowAdviceTests
                 return FlowStepResult.Ended(passed: true, HarnessExit.Success);
             });
         var records = new Records();
-        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records, advisor: advisor);
+
+        // The turn's bound and its drain's stand until the agent has spent, for the row never moves the clock past either.
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new TimerClock(), records: records, advisor: advisor);
 
         // The person's pause first, then what reaches the reserve.
         var session = coordinator.RunAsync(Token);

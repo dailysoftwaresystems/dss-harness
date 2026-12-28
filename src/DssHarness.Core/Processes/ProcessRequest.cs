@@ -240,4 +240,14 @@ public sealed record ProcessRequest
     /// <see cref="ProcessScope"/> starts is apart from the terminal whatever this says.
     /// </summary>
     public bool ApartFromTerminal { get; init; }
+
+    /// <summary>
+    /// Whether the child, and what it starts, ignores an interruption typed at this process's terminal on Linux and macOS,
+    /// while it stays at that terminal: in this process's group, so that what of it asks a question there is answered -
+    /// which a child in a group of its own never is, the system stopping it as it reads. For a child that this process
+    /// stops by what it writes to it, and that the interruption would otherwise end first, with the word unsaid: an ssh
+    /// that carries a run. On Windows the child starts as any other, whose console of its own keeps the interruption from
+    /// it. Nothing of a child that is <see cref="Contained"/> or <see cref="ApartFromTerminal"/>, which none reaches.
+    /// </summary>
+    public bool IgnoresInterruption { get; init; }
 }

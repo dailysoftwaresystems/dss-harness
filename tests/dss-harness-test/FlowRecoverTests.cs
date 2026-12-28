@@ -17,6 +17,64 @@ public sealed class FlowRecoverTests
     private static WorkflowDefinition Parse(string text)
         => WorkflowFileParser.Parse("workflows/flow/flow.yml", text);
 
+    /// <summary>
+    /// A fold put right again and again costs each visit of the recovery the same, however many there were: the last is told every
+    /// visit of the fold, for the part one was cut off in is its work too, and the telling is shared, never made anew. Red where
+    /// each step of the recovery is given a list of its own of them.
+    /// </summary>
+    [Fact]
+    public async Task AFoldPutRightAgainAndAgain_IsToldToEachStepThatDoes_InWorkLinearInItsVisits()
+        => _ = await LinearWork.HoldsAsync(
+            size =>
+            {
+                var told = new List<IEnumerable<string>>();
+                var runner = new FakeRunner()
+                    .On("fold", asked => asked <= size ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "it broke") : FlowStepResult.Ended(passed: true, HarnessExit.Success))
+                    .On("mender", (FlowStepRun run) =>
+                    {
+                        told.Add(run.Mends);
+                        return FlowStepResult.Ended(passed: true, HarnessExit.Success);
+                    });
+                var coordinator = TestAdvice.Coordinator(
+                    Parse($"""
+                        name: flow
+                        recover:
+                          onSuccess: failed-step
+                          onFailure: pause
+                          maxVisits: {size + 1}
+                          steps:
+                            - name: mender
+                              type: create-agent
+                              agent: worker.md
+                        steps:
+                          - name: made
+                            type: create-agent
+                            agent: worker.md
+                          - name: fold
+                            type: fold
+                            of: made
+                            onFailure: recover
+                            dependsOn: [made]
+                        """),
+                    runner,
+                    new RunnerFacts(),
+                    new JumpingClock());
+
+                return async () =>
+                {
+                    var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+
+                    _ = DssHarness.Core.Work.Uncounted(() =>
+                    {
+                        Assert.Equal(FlowRunStatus.Done, end.Status);
+                        Assert.Equal(Enumerable.Range(1, size), told.Select(mends => mends.Distinct().Count()));
+                        return true;
+                    });
+                };
+            },
+            10,
+            operations: true);
+
     /// <summary>A runner that answers each step as its test scripted it.</summary>
     private sealed class FakeRunner : IFlowStepRunner, IHoldsStepStarts, IKeepsStarts
     {

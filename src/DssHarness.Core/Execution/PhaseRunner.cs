@@ -639,6 +639,8 @@ public sealed class PhaseRunner(
                 Utf8NoBom.GetBytes(exit + LogLineEnding),
                 errorsFile is null ? null : PhaseOutput.InLog(_fileSystem, errorsFile, 0, errorsEnd!.Value, Utf8NoBom.GetBytes(exit + LogLineEnding))))
         {
+            Inside = (request.Isolation ?? (request.LeftRunning ? null : PhaseIsolation.Current))?.Mechanism,
+
             // In the order the lines came, masked as each came, whichever stream carried each.
             LastLines = reading.LastLines,
             Uncontained = result.Uncontained,

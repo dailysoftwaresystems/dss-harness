@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Execution;
@@ -203,6 +205,57 @@ public sealed class StoredStream : IAgentEventSink, IDisposable
     /// <summary>The refusal of a whole line of the stream at <paramref name="path"/> that is no event, by its number and why (<see cref="TextUnread"/>).</summary>
     private static Func<int, string, Exception> Refused(string path)
         => (line, why) => new TextUnread(path, line, $"is no event: {why}").Refusal();
+
+    /// <summary>
+    /// <paramref name="json"/>, JSON as a model wrote it - a call's input, an answer to a schema -, with no secret in it: the one way
+    /// such a text is told or kept. A model may write any letter by its number, plain ones too, which no form a mask holds of a secret
+    /// foresees, and whoever reads the text again has the letters: it is masked as it reads, and is told as it was written
+    /// where that hides nothing. What is no JSON - torn, a name in it twice - is masked with each number in it read as its letter.
+    /// </summary>
+    /// <param name="json">The text.</param>
+    /// <param name="mask">What masks a secret.</param>
+    internal static string MaskedJson(string json, ILineMask mask)
+    {
+        JsonNode? node;
+
+        try
+        {
+            node = JsonDepth.ParseNode(json);
+        }
+        catch (JsonException)
+        {
+            var read = NumbersRead(json);
+            var hidden = mask.Redact(read);
+
+            return hidden == read ? mask.Redact(json) : hidden;
+        }
+
+        var masked = Masked(node?.Copy(), mask)?.ToText(AgentEnvelope.Written);
+
+        return masked == node?.ToText(AgentEnvelope.Written) ? mask.Redact(json) : mask.Redact(masked);
+    }
+
+    /// <summary><paramref name="text"/> with each letter JSON writes by its number - <c>\u</c> and four digits - read as the letter.</summary>
+    private static string NumbersRead(string text)
+    {
+        var read = new StringBuilder(text.Length);
+
+        for (var at = 0; at < text.Length; at++)
+        {
+            if (text[at] == '\\' && at + 5 < text.Length && text[at + 1] == 'u'
+                && ushort.TryParse(text.AsSpan(at + 2, 4), NumberStyles.AllowHexSpecifier, CultureInfo.InvariantCulture, out var letter))
+            {
+                read.Append((char)letter);
+                at += 5;
+            }
+            else
+            {
+                read.Append(text[at]);
+            }
+        }
+
+        return read.ToString();
+    }
 
     /// <summary>
     /// <paramref name="node"/> with every string in it masked, all the way down: a string where it stands, and each member

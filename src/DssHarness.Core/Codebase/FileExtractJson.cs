@@ -266,6 +266,8 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                     Test = node.Test,
                     TestByType = node.TestByType,
                     TestByMacro = node.TestByMacro,
+                    Only = node.Only,
+                    AtLoad = node.AtLoad,
                     TestBase = node.TestBase,
                     Listed = node.Listed is { } listed
                         ? new StoredTest(listed.Frameworks)
@@ -333,6 +335,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                     At = reference.At,
                     Probe = reference.Probe,
                     Around = reference.Around,
+                    Gives = reference.Gives,
                     Generator = reference.Generator,
                     Qualifier = reference.Qualifier is not { } qualifier ? null
                         : qualifier is { Kind: CodeQualifierKinds.Own, Name: { } own } ? new StoredQualifier(qualifier.Kind) { Node = Place(own, $"a reference to '{reference.Name}' names the node") }
@@ -489,6 +492,8 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                         Test = stored.Test,
                         TestByType = stored.TestByType,
                         TestByMacro = stored.TestByMacro,
+                        Only = stored.Only,
+                        AtLoad = stored.AtLoad,
                         TestBase = stored.TestBase,
                         Listed = stored.Listed is { } listed
                             ? new ExtractTest(listed.Frameworks)
@@ -591,6 +596,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                     At = reference.At,
                     Probe = reference.Probe,
                     Around = reference.Around,
+                    Gives = reference.Gives,
                     Generator = reference.Generator,
                     Targets = reference.Targets,
                     Perhaps = reference.Perhaps,
@@ -744,6 +750,11 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
         public bool TestByMacro { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Only { get; init; }
+
+        public IReadOnlyList<ExtractLoaded>? AtLoad { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool TestBase { get; init; }
 
         public StoredTest? Listed { get; init; }
@@ -842,6 +853,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool Around { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool Gives { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool Generator { get; init; }

@@ -108,6 +108,7 @@ public static partial class HelpTopics
         builder.AppendLine();
         builder.AppendLine("  legs, sync");
         builder.AppendLine($"    {LegsExit.Unavailable,3}  a leg named with --legs cannot run, or no selected leg can");
+        builder.AppendLine($"    {HarnessExit.Incomplete,3}  so, and an ssh host of such a leg was lost as it was asked: run it again");
         builder.AppendLine($"    {HarnessExit.InternalError,3}  whether a leg can run was never established, through a defect in this tool");
         builder.AppendLine();
         builder.AppendLine("  install-missing-tools");
@@ -126,7 +127,8 @@ public static partial class HelpTopics
         builder.AppendLine("         filesystem it names, or raise the machine's limits ('help admission')");
         builder.AppendLine();
         builder.AppendLine("  build, test, run, clean");
-        builder.AppendLine($"    {LegsExit.Unavailable,3}  no selected leg can run, and no failure turned one away");
+        builder.AppendLine($"    {LegsExit.Unavailable,3}  no selected leg can run, no failure turned one away and no ssh host was lost");
+        builder.AppendLine($"         as it was asked, which is {HarnessExit.Incomplete}: run it again");
         builder.AppendLine();
         builder.AppendLine("  check-mutations");
         builder.AppendLine($"    {LegExit.Violated,3}  violated: fix the arm's declaration, or the code it guards");

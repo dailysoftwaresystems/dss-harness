@@ -1,7 +1,9 @@
+using System.Text;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
+using DssHarness.Core.Pages;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Agents.Runtime;
@@ -19,7 +21,8 @@ namespace DssHarness.Core.Agents.Runtime;
 public sealed partial class AgentToolRuntime
 {
     /// <summary>
-    /// <c>create_file</c>: a new file holding the content as given, in UTF-8 with no mark, the directories on its way made,
+    /// <c>create_file</c>: a new file holding the content as given, in UTF-8 with no mark - a source its tree's builds name
+    /// another character set for in that (<see cref="HeldInSet"/>) - the directories on its way made,
     /// where it lands decided again before a byte is written (<see cref="AgentFiles.Write(string, string, Action{Stream}, Func{string, AgentPolicyAnswer.Denied?}, HeldBaseline, CancellationToken)"/>).
     /// </summary>
     private async Task<Answer> Create(JsonObject input, CancellationToken cancellationToken)
@@ -46,9 +49,30 @@ public sealed partial class AgentToolRuntime
         }
 
         // The directories on its way are made by the write itself.
-        var bytes = Utf8Text.Encode(Text(input, "content")!);
+        var content = Text(input, "content")!;
+        (EncodedText Found, string Digest)? held;
 
-        if (_host.Files.Write(_paths.WritableRootOf(full), full, bytes, landing => OpenedPlace(landing, write: true).Denied, kind == PathKind.None ? HeldBaseline.Of(digest: null) : HeldBaseline.AsFound, cancellationToken) is { } moved)
+        try
+        {
+            held = HeldInSet(full, content, isThere: kind != PathKind.None, unread: UnreadIsNotWrittenOver);
+        }
+        catch (AgentReadRefusedException refused)
+        {
+            return Answer.Refused(path, refused.Denied);
+        }
+        catch (InvalidDataException ex)
+        {
+            return Answer.Failed(ViewUnread(ex, full));
+        }
+
+        var (bytes, unwritten) = held is { } found ? found.Found.Written(content) : (Utf8Text.Encode(content), null);
+
+        if (bytes is null)
+        {
+            return Answer.Failed($"'{Said(full)}' is not written: {unwritten}");
+        }
+
+        if (_host.Files.Write(_paths.WritableRootOf(full), full, bytes, landing => OpenedPlace(landing, write: true).Denied, kind == PathKind.None ? HeldBaseline.Of(digest: null) : held is { } was ? HeldBaseline.Of(was.Digest) : HeldBaseline.AsFound, cancellationToken) is { } moved)
         {
             return Answer.Refused(path, moved);
         }
@@ -57,7 +81,7 @@ public sealed partial class AgentToolRuntime
         _viewed[full] = Hash(bytes);
         await WroteAsync(AgentTools.CreateFile, full).ConfigureAwait(false);
 
-        return Answer.Done($"wrote '{Said(full)}' ({DiskSpace.Size(bytes.Length)})");
+        return Answer.Done($"wrote '{Said(full)}' ({DiskSpace.Size(bytes.Length)}){InItsSet(held?.Found)}");
     }
 
     /// <summary><c>replace_in_file</c>: a string replaced in a file viewed since it last changed, its encoding and its endings kept, the file copied through.</summary>
@@ -79,6 +103,7 @@ public sealed partial class AgentToolRuntime
         return await EditAsync(
             AgentTools.ReplaceInFile,
             input,
+            replacement,
             line: null,
             _ => null,
             (source, path, written, scan) => AgentEdits.Replace(source, path, written, scan, old, replacement),
@@ -101,6 +126,7 @@ public sealed partial class AgentToolRuntime
         return await EditAsync(
             AgentTools.InsertInFile,
             input,
+            text,
             line,
             scan => line > scan.Lines + 1
                 ? $"line is {Count(line)}, and the file has {ReportText.Counted(scan.Lines, "line")}: give 1 to {Count(scan.Lines + 1)}, one past the last to append"
@@ -118,11 +144,13 @@ public sealed partial class AgentToolRuntime
     /// file that replaces it, the edit made on the way (<paramref name="copy"/>), read again through its decided open and
     /// held to the digest the first pass read, and put in place in one write (<see cref="AgentFiles.Write(string, string, Action{Stream}, Func{string, AgentPolicyAnswer.Denied?}, HeldBaseline, CancellationToken)"/>) -
     /// or dropped, the file as it was, where <paramref name="dropped"/> says why the copy is not kept. A file of any size
-    /// is edited in a block of memory.
+    /// is edited in a block of memory, but for one of another character set, or that takes one with <paramref name="given"/>, the text put into it (<see cref="HeldInSet"/>): it is held whole, edited as the UTF-8 of its
+    /// text, and written back in its set, or not at all where that does not hold it (<see cref="EncodedText.Written"/>).
     /// </summary>
     private async Task<Answer> EditAsync(
         string tool,
         JsonObject input,
+        string given,
         long? line,
         Func<EditScan, string?> refused,
         Func<Stream, string, Stream, EditScan, EditCopy> copy,
@@ -145,10 +173,12 @@ public sealed partial class AgentToolRuntime
         }
 
         EditScan scan;
+        (EncodedText Found, string Digest)? held;
 
         try
         {
-            var stream = OpenToEdit(full);
+            held = HeldInSet(full, given, isThere: true);
+            var stream = Source();
 
             await using (stream.ConfigureAwait(false))
             {
@@ -164,13 +194,18 @@ public sealed partial class AgentToolRuntime
             // No view gives a file that is no text: one viewed was text then, and changed since.
             return Answer.Failed(_viewed.ContainsKey(full) ? ChangedSinceViewed : NeverViewed);
         }
+        catch (InvalidDataException ex)
+        {
+            return Answer.Failed(ViewUnread(ex, full));
+        }
 
         if (!_viewed.TryGetValue(full, out var seen))
         {
             return Answer.Failed(NeverViewed);
         }
 
-        if (seen != scan.Digest)
+        // One of another set was viewed as its text, or as its bytes by what wrote it or gave a body of it.
+        if (seen != scan.Digest && seen != held?.Digest)
         {
             return Answer.Failed(ChangedSinceViewed);
         }
@@ -187,17 +222,24 @@ public sealed partial class AgentToolRuntime
         {
             landed = _host.Files.Write(_paths.WritableRootOf(full), full, written =>
             {
-                using var source = OpenToEdit(full);
-                var copied = copy(source, full, written, scan);
+                using var source = Source();
+                using var turned = held is null ? null : new MemoryStream();
+                var copied = copy(source, full, turned ?? written, scan);
 
                 // What the copy says is not kept leaves the file as it was: the write is given up before it is put in place.
                 made = dropped(copied) is { } reason ? throw new EditDroppedException(reason) : copied;
-            }, landing => OpenedPlace(landing, write: true).Denied, HeldBaseline.Of(scan.Digest), cancellationToken);
+
+                if (turned is not null)
+                {
+                    var (bytes, unwritten) = held!.Value.Found.Written(System.Text.Encoding.UTF8.GetString(turned.GetBuffer(), 0, (int)turned.Length));
+                    written.Write(bytes ?? throw new EditDroppedException($"'{Said(full)}' is not changed: {unwritten}"));
+                }
+            }, landing => OpenedPlace(landing, write: true).Denied, HeldBaseline.Of(held?.Digest ?? scan.Digest), cancellationToken);
         }
         // Each answered as what ended the write, a part-copy the write could not take back said after it (TemporaryBeside).
-        catch (IOException raised) when (TemporaryBeside.Ending(raised) is EditDroppedException given)
+        catch (IOException raised) when (TemporaryBeside.Ending(raised) is EditDroppedException givenUp)
         {
-            return Answer.Failed(TemporaryBeside.Told(given.Message, raised));
+            return Answer.Failed(TemporaryBeside.Told(givenUp.Message, raised));
         }
         catch (IOException raised) when (TemporaryBeside.Ending(raised) is AgentReadRefusedException moved)
         {
@@ -216,8 +258,49 @@ public sealed partial class AgentToolRuntime
         _viewed[full] = made!.Digest;
         await WroteAsync(tool, full).ConfigureAwait(false);
 
-        return Answer.Done($"edited '{Said(full)}': {ReportText.Counted(made.Lines, "line")} now");
+        return Answer.Done($"edited '{Said(full)}': {ReportText.Counted(made.Lines, "line")} now{InItsSet(held?.Found)}");
+
+        Stream Source() => held is { } text ? new MemoryStream(Utf8Text.Encode(text.Found.Text), writable: false) : OpenToEdit(full);
     }
+
+    /// <summary>
+    /// The file at <paramref name="full"/> held whole, with the digest of its bytes, where it is written in another character set once <paramref name="given"/> is put into it: one that is in such a set, and one of ASCII
+    /// alone, or not there yet, that is given a character beyond it where its tree's builds name one (<see cref="EncodedText.ReadFor"/>). Null of every other, which is written as it was found.
+    /// </summary>
+    /// <param name="full">The file, absolute.</param>
+    /// <param name="given">The text put into it.</param>
+    /// <param name="isThere">Whether it is there.</param>
+    /// <param name="unread">What a refusal says after why, where it is the file's own letters that could not be read and not the text given.</param>
+    /// <exception cref="AgentReadRefusedException">The open file stands where the writer may not write.</exception>
+    /// <exception cref="InvalidDataException">No one set is told of it and it needs one, with why.</exception>
+    private (EncodedText Found, string Digest)? HeldInSet(string full, string given, bool isThere, string unread = "")
+    {
+        if (CharsetOf(full) is not { } said)
+        {
+            return null;
+        }
+
+        using var bytes = new MemoryStream();
+
+        if (isThere)
+        {
+            using var stream = OpenToEdit(full);
+            stream.CopyTo(bytes);
+        }
+
+        var held = bytes.GetBuffer().AsSpan(0, (int)bytes.Length);
+        var reading = EncodedText.ReadFor(held, given, said);
+
+        return reading is { IsRead: true, Text.Encoding: TextEncoding.Other } ? (reading.Text, Hash(held.ToArray()))
+            : reading.IsRead || reading.Binary || reading.Why == EncodedText.NotUtf16Why ? null
+            : throw TextPages.NotText(full, $"is not written: {reading.Why}{(Ascii.IsValid(held) ? string.Empty : unread)}", binary: false, reading.Why);
+    }
+
+    /// <summary>What a whole write over a file whose letters no set told reads is refused with: how it is done on purpose.</summary>
+    internal const string UnreadIsNotWrittenOver = $". Its letters could not be read, so it is not written over unseen: {AgentTools.DeleteFile} and then {AgentTools.CreateFile} replaces it on purpose";
+
+    /// <summary>What an answer says of a file written in another character set than UTF-8; nothing of any other.</summary>
+    private static string InItsSet(EncodedText? found) => found?.Set is { } set ? $", in '{set}', the character set its tree's builds name" : string.Empty;
 
     /// <summary>A file an edit reads opened as itself, where it stands decided again as a write before a byte is read (<see cref="AgentFiles.OpenedOrRefused(string, Func{string, AgentPolicyAnswer.Denied?})"/>).</summary>
     private Stream OpenToEdit(string file) => _host.Files.OpenedOrRefused(file, opened => OpenedPlace(opened, write: true).Denied);

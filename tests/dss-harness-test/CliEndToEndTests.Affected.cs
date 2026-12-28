@@ -1,7 +1,9 @@
 using System.Text.Json;
+using DssHarness.Core.Build;
 using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Hosts;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
 
@@ -229,6 +231,49 @@ public sealed partial class CliEndToEndTests
             },
             Legs = { ["native"] = new LegConfig { Os = platform.PlatformKey, Processor = platform.Processor, Config = "debug", Toolchain = "cc" } },
         });
+    }
+
+    /// <summary>
+    /// A leg with an assembler's source of its own passes, really built, though its compiler writes no dependency file for it, as gcc does not; and where the source takes another file in and nothing at all was
+    /// recorded of it, the leg fails. Apple's clang writes one that names the source and not that file, which nothing tells here: its leg passes.
+    /// </summary>
+    [Fact]
+    public async Task Build_OfAnAssemblersSource_FailsOnlyWhereItTakesInAFileAndNothingWasRecorded()
+    {
+        using var temp = new TempDirectory();
+        using var clock = new ClockWatch();
+
+        var harness = new HarnessFactory();
+        var compiler = OperatingSystem.IsWindows() ? "gcc" : "cc";
+        var token = TestContext.Current.CancellationToken;
+
+        BuildTools.Need(harness.ProcessRunner, "a real build of C and an assembler's source", "cmake", "ninja", compiler);
+        await CalculatorAsync(harness, temp.Path, compiler, token);
+        temp.WriteFile("CMakeLists.txt", "cmake_minimum_required(VERSION 3.20)\nproject(calc C ASM)\nadd_library(calc STATIC src/calc.c src/words.s)\n");
+        temp.WriteFile("src/calc.c", "int calc(void) { return 1; }\n");
+        temp.WriteFile("src/words.inc", "\t.long 7\n");
+        temp.WriteFile("src/words.s", "/* no words */\n");
+        File.AppendAllText(temp.Combine(".gitignore"), "build/\n");
+        await harness.CommitAllAsync(temp.Path, "words", token);
+
+        try
+        {
+            var built = await CliRunner.RunAsync(["build", "-C", temp.Path], token);
+            Assert.True(built.ExitCode == HarnessExit.Success, built.StandardError + built.StandardOutput);
+
+            temp.WriteFile("src/words.s", $"\t.include \"{temp.Combine("src", "words.inc").Replace('\\', '/')}\"\n");
+            built = await CliRunner.RunAsync(["build", "-C", temp.Path], token);
+            var recorded = await harness.ProcessRunner.RunAsync(new ProcessRequest { FileName = "ninja", Arguments = ["-C", Assert.Single(Directory.GetDirectories(temp.Combine("build"))), "-t", "deps"], WorkingDirectory = temp.Path }, token);
+
+            Assert.True(recorded.Succeeded, recorded.StandardError);
+            var isNothing = recorded.StandardOutput.Contains("words.s.o: #deps 0", StringComparison.Ordinal) || recorded.StandardOutput.Contains("words.s.obj: #deps 0", StringComparison.Ordinal);
+            Assert.True((built.ExitCode != HarnessExit.Success) == isNothing, built.StandardError + recorded.StandardOutput);
+            Assert.True(built.ExitCode == HarnessExit.Success || (built.StandardError + built.StandardOutput).Contains("words.s", StringComparison.Ordinal), built.StandardError + built.StandardOutput);
+        }
+        catch (Exception ex) when (clock.Explains(ex))
+        {
+            Assert.Skip($"Its builds did not run on an honest clock - {clock.Seen}: {ex.Message}");
+        }
     }
 
     /// <summary>
@@ -481,7 +526,7 @@ public sealed partial class CliEndToEndTests
 
     /// <summary>
     /// A changed schema, in a real build by Ninja or by make, runs the tests of what the build's own step makes of it, told by the build after the change alone, and no other that links the same library: one the step names, one it
-    /// says it read only as it ran, and data a test's command names; both of two changed files count, so neither is said to reach no test. One whose step names no file it makes is said by name.
+    /// says it read only as it ran, and data a test's command names, and what a command after a link copies, a file or a directory; both of two changed files count, so neither is said to reach no test. One whose step names no file it makes is said by name.
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -506,7 +551,10 @@ public sealed partial class CliEndToEndTests
             + "add_custom_target(hides ALL COMMAND ${CMAKE_COMMAND} -E echo hides DEPENDS schema/hidden.schema)\n"
             + "add_library(calc STATIC src/table.c src/other.c ${CMAKE_BINARY_DIR}/table.h)\ntarget_include_directories(calc PRIVATE ${CMAKE_BINARY_DIR})\n"
             + "foreach(name table other)\n  add_executable(${name} tests/${name}.c)\n  target_link_libraries(${name} PRIVATE calc)\n  add_test(NAME ${name} COMMAND ${name})\nendforeach()\n"
+            + "add_custom_command(TARGET other POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy \"${CMAKE_SOURCE_DIR}/data/upper limit.txt\" limit.txt COMMAND ${CMAKE_COMMAND} -E copy_directory ${CMAKE_SOURCE_DIR}/assets assets)\n"
             + "add_test(NAME cases COMMAND ${CMAKE_COMMAND} -E cat ${CMAKE_BINARY_DIR}/cases.txt)\n");
+        temp.WriteFile("data/upper limit.txt", "one\n");
+        temp.WriteFile("assets/deep/one.txt", "one\n");
         temp.WriteFile(
             "tools/generate.cmake",
             "file(READ ${FROM}/table.schema table)\nfile(READ ${FROM}/more.schema more)\nstring(STRIP \"${table}${more}\" sum)\nstring(REPLACE \"\\n\" \" + \" sum \"${sum}\")\n"
@@ -539,6 +587,9 @@ public sealed partial class CliEndToEndTests
                 Assert.Single(both.GetProperty("units").EnumerateArray()).GetProperty("changes").EnumerateArray().Select(change => change.GetProperty("path").GetString()).Order(StringComparer.Ordinal));
 
             _ = await ChoiceAsync(["schema/cases.schema"], "cases");
+
+            _ = await ChoiceAsync(["data/upper limit.txt"], "other");
+            _ = await ChoiceAsync(["assets/deep/one.txt"], "other");
 
             var hidden = await ChoiceAsync(["schema/hidden.schema"]);
 
@@ -573,6 +624,581 @@ public sealed partial class CliEndToEndTests
 
             await harness.CommitAllAsync(temp.Path, "changes a schema", token);
             return chose;
+        }
+    }
+
+    /// <summary>
+    /// A worktree never built has the tests of its changes chosen by how the main checkout's build, a real one, compiles the same files, before anything is built there. What a command of that build made
+    /// of a file that is otherwise here, itself or through a program it runs, is taken for nothing, and neither is a build configured from another file: every test runs, and why is said.
+    /// </summary>
+    [Fact]
+    public async Task TestAffected_InAWorktreeNeverBuilt_ChoosesByTheMainCheckoutsBuild()
+    {
+        using var temp = new TempDirectory();
+        using var trees = new TempDirectory();
+        using var clock = new ClockWatch();
+
+        var harness = new HarnessFactory();
+        var compiler = OperatingSystem.IsWindows() ? "gcc" : "cc";
+        var token = TestContext.Current.CancellationToken;
+
+        // A source that is no UTF-8 is read in the set the main checkout's build names; Apple's compiler takes no other.
+        var letter = OperatingSystem.IsMacOS() ? "e" : "\u00e9";
+
+        BuildTools.Need(harness.ProcessRunner, "a real build of C test programs", "cmake", "ninja", "ctest", compiler);
+        _ = await ClangReadersTests.ClangAsync();
+        await CalculatorAsync(harness, temp.Path, compiler, token);
+
+        temp.WriteFile(
+            "CMakeLists.txt",
+            "cmake_minimum_required(VERSION 3.20)\nproject(calc C)\nenable_testing()\n" + (OperatingSystem.IsMacOS() ? string.Empty : "add_compile_options(-finput-charset=ISO-8859-1)\n")
+            + "add_custom_command(OUTPUT table.h COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/schema/table.schema table.h DEPENDS schema/table.schema)\n"
+            + "add_executable(writes tools/writes.c)\nadd_custom_command(OUTPUT more.h COMMAND writes more.h DEPENDS writes)\n"
+            + "add_library(calc STATIC src/table.c src/more.c src/other.c ${CMAKE_BINARY_DIR}/table.h ${CMAKE_BINARY_DIR}/more.h)\ntarget_include_directories(calc PRIVATE ${CMAKE_BINARY_DIR} ${CMAKE_SOURCE_DIR}/src)\n"
+            + "foreach(name table more other)\n  add_executable(${name} tests/${name}.c)\n  target_link_libraries(${name} PRIVATE calc)\n  add_test(NAME ${name} COMMAND ${name})\nendforeach()\n");
+        temp.WriteFile("schema/table.schema", "#define TABLE 1\n");
+        temp.WriteFile("tools/line.h", "#define LINE \"#define MORE 1\\n\"\n");
+        temp.WriteFile("tools/writes.c", "#include <stdio.h>\n#include \"line.h\"\nint main(int count, char** names) { FILE* file = fopen(names[count - 1], \"w\"); fputs(LINE, file); return fclose(file); }\n");
+
+        foreach (var name in (string[])["table", "more"])
+        {
+            temp.WriteFile($"src/{name}.c", $"#include \"{name}.h\"\nint {name}(void) {{ return {name.ToUpperInvariant()}; }}\n");
+        }
+
+        await File.WriteAllBytesAsync(temp.Combine("src/other.c"), System.Text.Encoding.Latin1.GetBytes($"/* {letter} */\nint other(void) {{ return 1; }}\n"), token);
+
+        foreach (var name in (string[])["table", "more", "other"])
+        {
+            temp.WriteFile($"tests/{name}.c", $"int {name}(void);\nint main(void) {{ return {name}() > 0 ? 0 : 1; }}\n");
+        }
+
+        File.AppendAllText(temp.Combine(".gitignore"), "build/\n");
+        await harness.CommitAllAsync(temp.Path, "a calculator", token);
+
+        try
+        {
+            var built = await CliRunner.RunAsync(["build", "-C", temp.Path], token);
+            Assert.True(built.ExitCode == HarnessExit.Success, built.StandardError + built.StandardOutput);
+
+            await ChoosesAsync("own", why: null, ["other"], ("src/other.c", $"/* {letter} */\nint other(void) {{ return 3 - 2; }}\n"));
+            await ChoosesAsync("made", why: null, ["table"], ("src/table.c", "#include \"table.h\"\nint table(void) { return TABLE + 1; }\n"));
+            await ChoosesAsync("none", why: null, [], ("notes.txt", "one\n"));
+            await ChoosesAsync(
+                "schema", "it reads 'build/{0}/table.h' of the main checkout's build, made of 'schema/table.schema', which is otherwise here", null,
+                ("schema/table.schema", "#define TABLE 2\n"), ("src/other.c", $"/* {letter} */\nint other(void) {{ return 3 - 2; }}\n"));
+            await ChoosesAsync(
+                "program", $"it reads 'build/{{0}}/more.h' of the main checkout's build, made by '{(OperatingSystem.IsWindows() ? "writes.exe" : "writes")}', of whose 'tools/line.h' is otherwise here", null,
+                ("tools/line.h", "#define LINE \"#define MORE 2\\n\"\n"), ("src/other.c", $"/* {letter} */\nint other(void) {{ return 3 - 2; }}\n"));
+            await ChoosesAsync(
+                "configured", "the main checkout's build is not taken for it, as 'build/{0}' was configured from another 'CMakeLists.txt'", null,
+                ("CMakeLists.txt", await File.ReadAllTextAsync(temp.Combine("CMakeLists.txt"), token) + "# more\n"), ("src/other.c", $"/* {letter} */\nint other(void) {{ return 3 - 2; }}\n"));
+        }
+        catch (Exception ex) when (clock.Explains(ex))
+        {
+            Assert.Skip($"Its builds did not run on an honest clock - {clock.Seen}: {ex.Message}");
+        }
+
+        async Task ChoosesAsync(string name, string? why, string[]? tests, params (string Path, string Text)[] files)
+        {
+            var worktree = trees.Combine(name);
+            _ = await harness.RunGitAsync(temp.Path, ["worktree", "add", "--detach", worktree], token);
+
+            foreach (var (path, text) in files)
+            {
+                await File.WriteAllBytesAsync(Path.Combine(worktree, path), System.Text.Encoding.Latin1.GetBytes(text), token);
+            }
+
+            _ = await harness.RunGitAsync(worktree, ["add", "-A"], token);
+            var ran = await CliRunner.RunAsync(["test", "--affected", "HEAD", "--json", "-C", worktree], token);
+            Assert.True(ran.ExitCode == HarnessExit.Success, ran.StandardError + ran.StandardOutput);
+
+            using var said = JsonDocument.Parse(ran.StandardOutput);
+            var chose = Assert.Single(said.RootElement.GetProperty("legs").EnumerateArray()).GetProperty("affected");
+
+            Assert.True(chose.GetProperty("whole").GetBoolean() == (tests is null), $"{name}: {chose.GetRawText()}");
+
+            if (tests is not null)
+            {
+                Assert.True(tests.SequenceEqual(chose.GetProperty("units").EnumerateArray().Select(unit => unit.GetProperty("name").GetString())), $"{name}: {chose.GetRawText()}");
+                Assert.Contains("C and C++ are read as the main checkout's build 'build/", ran.StandardError, StringComparison.Ordinal);
+            }
+
+            if (why is not null)
+            {
+                Assert.Contains(string.Format(System.Globalization.CultureInfo.InvariantCulture, why, Path.GetFileName(Assert.Single(Directory.GetDirectories(temp.Combine("build"))))), ran.StandardError, StringComparison.Ordinal);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A leg whose tests are a program's own, really built, runs all of them where a command of its build takes a changed file in to make that program, or how it is made changed, and else those the changed code
+    /// reaches: a schema of one program and a source of another choose each its own. One nothing changed for is not built, as its last build says; and one never built is.
+    /// </summary>
+    [Fact]
+    public async Task TestAffected_OfAProgramThatRunsItsOwnTests_RunsAllWhereItsBuildMakesItOtherwise()
+    {
+        using var temp = new TempDirectory();
+        using var clock = new ClockWatch();
+
+        var harness = new HarnessFactory();
+        var platform = harness.Platform;
+        var token = TestContext.Current.CancellationToken;
+        var (c, cxx) = OperatingSystem.IsWindows() ? ("gcc", "g++") : ("cc", "c++");
+
+        BuildTools.Need(harness.ProcessRunner, "a real build of C++ test programs", "cmake", "ninja", c, cxx);
+
+        ProjectConfig Of(string name) => new()
+        {
+            Name = name,
+            Type = "cmake",
+            Path = ".",
+            Test = new TestConfig
+            {
+                All = new TestInvocation
+                {
+                    Runner = $"build/{new VariantKey(platform.Processor, "cc", name, null).DirectoryName}/{name}{(OperatingSystem.IsWindows() ? ".exe" : string.Empty)}",
+                    Args = ["--gtest_color=no"],
+                    SuccessPattern = "PASSED",
+                },
+            },
+        };
+
+        await harness.InitializeHarnessAsync(temp.Path, token, new HarnessConfig
+        {
+            Toolchains = { ["cc"] = new ToolchainConfig { Platforms = [platform.PlatformKey], Generator = "Ninja", Env = { ["CC"] = c, ["CXX"] = cxx } } },
+            BuildConfigs = { ["table"] = new BuildConfiguration { CmakeBuildType = "Debug" }, ["plain"] = new BuildConfiguration { CmakeBuildType = "Debug" } },
+            Projects = { Of("table"), Of("plain") },
+            Legs =
+            {
+                ["table"] = new LegConfig { Os = platform.PlatformKey, Processor = platform.Processor, Config = "table", Toolchain = "cc", Project = "table" },
+                ["plain"] = new LegConfig { Os = platform.PlatformKey, Processor = platform.Processor, Config = "plain", Toolchain = "cc", Project = "plain" },
+            },
+        });
+
+        const string Made = "cmake_minimum_required(VERSION 3.20)\nproject(calc CXX)\ninclude_directories(include ${CMAKE_BINARY_DIR})\n"
+            + "add_custom_command(OUTPUT table.h COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/schema/table.schema table.h DEPENDS schema/table.schema)\n"
+            + "add_executable(table tests/table.cpp ${CMAKE_BINARY_DIR}/table.h)\nadd_executable(plain tests/plain.cpp src/one.cpp src/two.cpp)\n";
+
+        const string Generated = Made + "add_executable(writer tools/writer.cpp)\nadd_custom_command(OUTPUT words.h COMMAND writer words.h)\nadd_custom_target(words ALL DEPENDS ${CMAKE_BINARY_DIR}/words.h)\n";
+
+        // Its command reads each file a list names, and says so as it runs.
+        const string Said = Made + "add_custom_command(OUTPUT all.txt COMMAND ${CMAKE_COMMAND} -DTREE=${CMAKE_SOURCE_DIR}/schema -P ${CMAKE_SOURCE_DIR}/tools/join.cmake DEPENDS schema/said.txt DEPFILE all.d)\n"
+            + "add_custom_target(joined ALL DEPENDS ${CMAKE_BINARY_DIR}/all.txt)\n";
+
+        temp.WriteFile(
+            "tools/join.cmake",
+            "get_filename_component(root ${TREE} DIRECTORY)\nfile(STRINGS ${TREE}/said.txt names)\nset(reads ${TREE}/said.txt)\n"
+            + "foreach(name ${names})\n  file(READ ${root}/${name} text)\n  string(APPEND all \"${text}\")\n  string(APPEND reads \" ${root}/${name}\")\nendforeach()\n"
+            + "file(CONFIGURE OUTPUT all.txt CONTENT \"${all}\" @ONLY)\nfile(WRITE all.d \"all.txt: ${reads}\\n\")\n");
+        temp.WriteFile("schema/said.txt", string.Empty);
+        temp.WriteFile("schema/more.txt", "one\n");
+        temp.WriteFile("CMakeLists.txt", Made);
+        temp.WriteFile("tools/writer.cpp", "#include <cstdio>\nint main(int, char** words) { std::fclose(std::fopen(words[1], \"w\")); return 0; }\n");
+        temp.WriteFile("src/unused.cpp", "int unused() { return 1; }\n");
+        temp.WriteFile("schema/table.schema", "#define TABLE 1\n");
+
+        // What of GoogleTest its programs are written and asked by: a stand-in that lists its tests and runs those it is given.
+        temp.WriteFile(
+            "include/gtest/gtest.h",
+            "#pragma once\n#include <cstdio>\n#include <cstring>\n"
+            + "struct Test { const char* suite; const char* name; void (*body)(); Test* next; static Test*& first() { static Test* one; return one; }\n"
+            + "  Test(const char* s, const char* n, void (*b)()) : suite(s), name(n), body(b), next(first()) { first() = this; } };\n"
+            + "inline int& reds() { static int count; return count; }\n"
+            + "#define TEST(S, N) static void S##_##N(); static Test S##_##N##_one(#S, #N, S##_##N); static void S##_##N()\n"
+            + "#define EXPECT_EQ(a, b) do { if (!((a) == (b))) reds()++; } while (0)\n"
+            + "inline bool IsAsked(const char* filter, const char* name) {\n  if (!std::strcmp(filter, \"*\")) return true;\n"
+            + "  for (const char* at = filter; *at; at += std::strcspn(at, \":\"), at += *at == ':') if (std::strcspn(at, \":\") == std::strlen(name) && !std::strncmp(at, name, std::strlen(name))) return true;\n  return false;\n}\n"
+            + "inline int RunAll(int count, char** words) {\n  bool lists = false; const char* filter = \"*\"; const char* report = nullptr; char name[99];\n"
+            + "  for (int at = 1; at < count; at++) {\n    if (!std::strcmp(words[at], \"--gtest_list_tests\")) lists = true;\n"
+            + "    if (!std::strncmp(words[at], \"--gtest_filter=\", 15)) filter = words[at] + 15;\n    if (!std::strncmp(words[at], \"--gtest_output=xml:\", 19)) report = words[at] + 19;\n  }\n"
+            + "  FILE* file = report && !lists ? std::fopen(report, \"w\") : nullptr;\n  if (file) std::fprintf(file, \"<testsuites>\");\n"
+            + "  for (Test* test = Test::first(); test; test = test->next) {\n    std::snprintf(name, sizeof name, \"%s.%s\", test->suite, test->name);\n"
+            + "    if (lists) { std::printf(\"%s.\\n  %s\\n\", test->suite, test->name); continue; }\n    if (!IsAsked(filter, name)) continue;\n    test->body();\n"
+            + "    if (file) std::fprintf(file, \"<testsuite name=\\\"%s\\\"><testcase name=\\\"%s\\\" classname=\\\"%s\\\" status=\\\"run\\\" result=\\\"completed\\\"/></testsuite>\", test->suite, test->name, test->suite);\n  }\n"
+            + "  if (file) { std::fprintf(file, \"</testsuites>\"); std::fclose(file); }\n"
+            + "  if (!lists) std::printf(reds() ? \"[  FAILED  ]\\n\" : \"[  PASSED  ]\\n\");\n  return reds() ? 1 : 0;\n}\n");
+        temp.WriteFile("tests/table.cpp", "#include <gtest/gtest.h>\n#include \"table.h\"\nTEST(Table, IsOne) { EXPECT_EQ(TABLE > 0, true); }\nTEST(Table, Adds) { EXPECT_EQ(1 + 1, 2); }\nint main(int count, char** words) { return RunAll(count, words); }\n");
+        temp.WriteFile("tests/plain.cpp", "#include <gtest/gtest.h>\nint one();\nint two();\nTEST(Plain, One) { EXPECT_EQ(one(), 1); }\nTEST(Plain, Two) { EXPECT_EQ(two(), 2); }\nint main(int count, char** words) { return RunAll(count, words); }\n");
+        temp.WriteFile("src/one.cpp", "int one() { return 1; }\n");
+        temp.WriteFile("src/two.cpp", "int two() { return 2; }\n");
+        File.AppendAllText(temp.Combine(".gitignore"), "build/\n");
+        await harness.CommitAllAsync(temp.Path, "two programs", token);
+
+        try
+        {
+            await ChoosesAsync("notes.txt", "one\n", table: "", plain: "", built: "nothing was built there before, so nothing says what its commands take in");
+            await ChoosesAsync("notes.txt", "two\n", table: "", plain: "", built: null);
+            await ChoosesAsync("schema/table.schema", "#define TABLE 2\n", table: "Table.Adds Table.IsOne", plain: "", built: "", ("src/one.cpp", "int one() { return 2 - 1; }\n", "Plain.One"));
+            await ChoosesAsync("src/unused.cpp", "int unused() { return 2; }\n", table: "", plain: "", built: null);
+            await ChoosesAsync("CMakeLists.txt", Generated, table: "", plain: "", built: "'CMakeLists.txt' says how its build is made, and what that changes only a build tells");
+            await ChoosesAsync("src/unused.cpp", "int unused() { return 3; }\n", table: "", plain: "", built: $"a command of its build runs 'writer{(OperatingSystem.IsWindows() ? ".exe" : string.Empty)}', a program of its own, and only a build tells whether a changed source is one of that program's");
+
+            // What a command said it read, before what it takes in came to be otherwise and nothing was built, is of an older one.
+            await ChoosesAsync("CMakeLists.txt", Said, table: "", plain: "", built: "'CMakeLists.txt' says how its build is made, and what that changes only a build tells");
+            await ChoosesAsync("schema/more.txt", "two\n", table: "", plain: "", built: null);
+            File.AppendAllText(temp.Combine("schema", "said.txt"), "schema/more.txt\n");
+            await harness.CommitAllAsync(temp.Path, "one more is read, and nothing is built", token);
+            await ChoosesAsync("schema/more.txt", "three\n", table: "", plain: "", built: "'schema/said.txt' is not as a command of its last build read it, so what that command takes in now is not told");
+
+            // One that found nothing to write anew took up what it read all the same.
+            await ChoosesAsync("schema/said.txt", "schema/more.txt\n\n", table: "", plain: "", built: "'schema/said.txt' is not as a command of its last build read it, so what that command takes in now is not told");
+            await ChoosesAsync("notes.txt", "three\n", table: "", plain: "", built: null);
+
+            // But not where another project's build was the last there, which ran none of this one's commands.
+            foreach (var name in (string[])["table", "plain"])
+            {
+                var record = temp.Combine("build", new VariantKey(platform.Processor, "cc", name, null).DirectoryName, BuildRecord.FileName);
+                var last = await File.ReadAllTextAsync(record, token);
+                Assert.Contains($"\nbuilt for {name}\n", last, StringComparison.Ordinal);
+                await File.WriteAllTextAsync(record, last.Replace($"\nbuilt for {name}\n", "\nbuilt for other\n", StringComparison.Ordinal), token);
+            }
+
+            await ChoosesAsync("notes.txt", "four\n", table: "", plain: "", built: "'schema/said.txt' is not as a command of its last build read it, so what that command takes in now is not told");
+            await ChoosesAsync("CMakeLists.txt", Generated + "target_compile_definitions(plain PRIVATE ASKED=1)\n", table: "", plain: "Plain.One Plain.Two", built: "");
+        }
+        catch (Exception ex) when (clock.Explains(ex))
+        {
+            Assert.Skip($"Its builds did not run on an honest clock - {clock.Seen}: {ex.Message}");
+        }
+
+        async Task ChoosesAsync(string file, string text, string table, string plain, string? built, (string File, string Text, string Plain)? beside = null)
+        {
+            temp.WriteFile(file, text);
+
+            if (beside is { } other)
+            {
+                temp.WriteFile(other.File, other.Text);
+            }
+
+            var ran = await CliRunner.RunAsync(["test", "--affected", "HEAD", "--json", "-C", temp.Path], token);
+
+            Assert.True(ran.ExitCode == HarnessExit.Success, ran.StandardError + ran.StandardOutput);
+
+            using var said = JsonDocument.Parse(ran.StandardOutput);
+
+            foreach (var (name, tests) in new[] { ("table", table), ("plain", beside?.Plain ?? plain) })
+            {
+                var leg = said.RootElement.GetProperty("legs").EnumerateArray().Single(one => one.GetProperty("leg").GetString() == name);
+                var chose = leg.GetProperty("affected");
+
+                Assert.False(chose.GetProperty("whole").GetBoolean(), chose.GetRawText());
+                Assert.True(tests == string.Join(' ', chose.GetProperty("units").EnumerateArray().Select(unit => unit.GetProperty("name").GetString()).Order(StringComparer.Ordinal)), $"{file}, {name}: {tests}: {leg.GetRawText()}");
+
+                var detail = leg.GetProperty("detail").GetString() ?? string.Empty;
+
+                Assert.True((built is null) == detail.Contains("it was not built", StringComparison.Ordinal), $"{file}, {name}: {detail}");
+                Assert.True(string.IsNullOrEmpty(built) || detail.Contains($"; it was built to tell so, for {built}", StringComparison.Ordinal), $"{file}, {name}: {detail}");
+            }
+
+            await harness.CommitAllAsync(temp.Path, $"changes {file}", token);
+        }
+    }
+
+    /// <summary>
+    /// A changed schema of a leg that Visual Studio's own generator or Xcode's builds, really configured and built, runs the test it breaks: with Visual Studio's that one alone, as MSBuild recorded what it made of what, and with Xcode's every one, saying why; and a file no command of Visual Studio's build takes in runs none. A changed source of a leg Xcode's builds chooses its tests as in any other build, saying that a command may take it in.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task TestAffected_OfWhatACommandTakesIn_WhereNeitherNinjaNorMakeBuilds_RunsTheTestItBreaks(bool isXcodes)
+    {
+        using var temp = new TempDirectory();
+        using var clock = new ClockWatch();
+
+        var harness = new HarnessFactory();
+        var platform = harness.Platform;
+        var token = TestContext.Current.CancellationToken;
+
+        var visualStudio = new DeveloperEnvironmentConfig { Kind = DeveloperEnvironmentKinds.VisualStudio };
+        var generator = "Xcode";
+
+        BuildTools.Need(harness.ProcessRunner, "a real build by an IDE's generator", "cmake", "ctest");
+
+        if (isXcodes)
+        {
+            // Apple's command line tools alone have a program of its name, which builds nothing.
+            if (!OperatingSystem.IsMacOS() || (await harness.ProcessRunner.RunAsync(new ProcessRequest { FileName = "xcodebuild", Arguments = ["-version"] }, token)).ExitCode != 0)
+            {
+                BuildTools.Lacks("This machine has no Xcode, whose command line tools alone build no project of its.", couldHold: false);
+            }
+        }
+        else
+        {
+            if (await new DeveloperEnvironmentProbe(platform, harness.ProcessRunner, harness.FileSystem).CheckAsync(visualStudio, token) is { CanSetUp: false } lacked)
+            {
+                BuildTools.Lacks($"This machine has no Visual Studio with the C++ build tools: {lacked.Reason}", couldHold: OperatingSystem.IsWindows());
+            }
+
+            // The one CMake would take by itself here, the newest Visual Studio's it knows.
+            var help = await harness.ProcessRunner.RunAsync(new ProcessRequest { FileName = "cmake", Arguments = ["--help"] }, token);
+            var newest = help.StandardOutput.ReplaceLineEndings("\n").Split('\n').Where(line => line.StartsWith("* Visual Studio ", StringComparison.Ordinal)).Select(line => line[2..line.IndexOf('=', StringComparison.Ordinal)].Trim()).FirstOrDefault();
+
+            if (newest is null)
+            {
+                BuildTools.Lacks("CMake would build by no Visual Studio on this machine.", couldHold: OperatingSystem.IsWindows());
+            }
+
+            generator = newest;
+        }
+
+        var (clang, unserved) = await ClangReadersTests.InstalledAsync();
+
+        BuildTools.NeedClang(unserved);
+
+        await harness.InitializeHarnessAsync(temp.Path, token, new HarnessConfig
+        {
+            DeveloperEnvironments = isXcodes ? new() : new() { ["vs"] = visualStudio },
+            Toolchains = { ["ide"] = new ToolchainConfig { Platforms = [platform.PlatformKey], Generator = generator, DeveloperEnvironment = isXcodes ? null : "vs", Env = isXcodes ? new() { ["CC"] = "cc" } : new() { ["CC"] = "cl", ["CXX"] = "cl" } } },
+            BuildConfigs = { ["debug"] = new BuildConfiguration { CmakeBuildType = "Debug" } },
+            Projects =
+            {
+                new ProjectConfig
+                {
+                    Name = "calc",
+                    Type = "cmake",
+                    Path = ".",
+                    BuildOutputs = isXcodes ? ["Debug/table", "Debug/other"] : ["Debug/table.exe", "Debug/other.exe"],
+                    Test = new TestConfig { All = new TestInvocation { Runner = "ctest", Args = ["--test-dir", "{buildDir}", "-C", "Debug", "--output-on-failure", "--no-tests=error"], SuccessPattern = "100% tests passed" } },
+                },
+            },
+            Legs = { ["native"] = new LegConfig { Os = platform.PlatformKey, Processor = platform.Processor, Config = "debug", Toolchain = "ide" } },
+        });
+
+        temp.WriteFile(
+            "CMakeLists.txt",
+            "cmake_minimum_required(VERSION 3.28)\nproject(calc C)\nenable_testing()\n"
+            + "add_custom_command(OUTPUT table.h COMMAND ${CMAKE_COMMAND} -E copy ${CMAKE_SOURCE_DIR}/schema/table.schema table.h DEPENDS schema/table.schema)\n"
+            + "add_library(calc STATIC src/table.c src/other.c ${CMAKE_BINARY_DIR}/table.h)\ntarget_include_directories(calc PRIVATE ${CMAKE_BINARY_DIR})\n"
+            + "foreach(name table other)\n  add_executable(${name} tests/${name}.c)\n  target_link_libraries(${name} PRIVATE calc)\n  add_test(NAME ${name} COMMAND ${name})\nendforeach()\n"
+            + "include(GoogleTest)\nadd_executable(listed tests/listed.c)\ngtest_discover_tests(listed WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}"
+            // Xcode signs a program only after the commands that follow its link, and a processor of Apple's runs none unsigned: there CMake asks it as the tests run.
+            + (isXcodes ? " DISCOVERY_MODE PRE_TEST)\n" : ")\n"));
+        temp.WriteFile("tests/listed.c", "#include <stdio.h>\n#include <string.h>\nint main(int count, char **words) {\n  if (count > 1 && strcmp(words[1], \"--gtest_list_tests\") == 0) printf(\"Shop.\\n  Adds\\n\");\n  return 0;\n}\n");
+        temp.WriteFile("schema/table.schema", "#define TABLE 1\n");
+        temp.WriteFile("src/table.c", "#include \"table.h\"\nint table(void) { return TABLE; }\n");
+        temp.WriteFile("src/other.c", "int other(void) { return 1; }\n");
+        temp.WriteFile("tests/table.c", "int table(void);\nint main(void) { return table() > 0 ? 0 : 1; }\n");
+        temp.WriteFile("tests/other.c", "int other(void);\nint main(void) { return other() == 1 ? 0 : 1; }\n");
+        File.AppendAllText(temp.Combine(".gitignore"), "build/\n");
+        await harness.CommitAllAsync(temp.Path, "a calculator", token);
+
+        // Built once: a tree never built has nothing that says how its files are compiled, and every test of it runs.
+        var built = await CliRunner.RunAsync(["build", "-C", temp.Path], token);
+
+        Came(built, HarnessExit.Success);
+
+        // What a program made of a changed source alone runs is the graph's to choose, though a command after its link asks it for its tests.
+        temp.WriteFile("src/other.c", "int other(void) { return 2 - 1; }\n");
+
+        var chose = await ChoiceAsync(HarnessExit.Success);
+
+        // With no clang nothing says what calls what: every test runs.
+        Assert.True((clang is null) == chose.GetProperty("whole").GetBoolean(), chose.GetRawText());
+
+        if (clang is not null)
+        {
+            Assert.Equal(["other"], chose.GetProperty("units").EnumerateArray().Select(unit => unit.GetProperty("name").GetString()));
+        }
+
+        if (isXcodes && clang is not null)
+        {
+            Assert.Contains(
+                "whether a command of the build takes in a changed source, as one that makes code of a header does, is not read where generator 'Xcode' builds the leg, so none is chosen for that: with generator Ninja the tests of it alone run",
+                chose.GetProperty("doubts").EnumerateArray().Select(doubt => doubt.GetProperty("why").GetString()));
+        }
+
+        await harness.CommitAllAsync(temp.Path, "another way to one", token);
+
+        if (!isXcodes)
+        {
+            // Each target CMake makes of its own accord has a project that is read, so what no command takes in chooses nothing and is not said.
+            temp.WriteFile("notes.txt", "one\n");
+
+            var none = await ChoiceAsync(HarnessExit.Success);
+
+            Assert.False(none.GetProperty("whole").GetBoolean(), none.GetRawText());
+            Assert.Empty(none.GetProperty("units").EnumerateArray());
+            Assert.Empty(none.GetProperty("doubts").EnumerateArray());
+            await harness.CommitAllAsync(temp.Path, "a note", token);
+        }
+
+        temp.WriteFile("schema/table.schema", "#define TABLE -1\n");
+
+        var whole = await ChoiceAsync(HarnessExit.CommandFailed);
+
+        if (!isXcodes)
+        {
+            Assert.False(whole.GetProperty("whole").GetBoolean(), whole.GetRawText());
+            Assert.Equal(["table"], whole.GetProperty("units").EnumerateArray().Select(unit => unit.GetProperty("name").GetString()));
+            return;
+        }
+
+        Assert.Equal(
+            "match: what the change makes otherwise of the build is not told: "
+            + "whether a command of the build takes in 'schema/table.schema' is not read"
+            + $" where generator '{generator}' builds the leg: with generator Ninja the tests of it alone run",
+            whole.GetProperty("wholeBecause").GetString());
+
+        async Task<JsonElement> ChoiceAsync(int exit)
+        {
+            var ran = await CliRunner.RunAsync(["test", "--affected", "HEAD", "--json", "-C", temp.Path], token);
+
+            Came(ran, exit);
+
+            using var said = JsonDocument.Parse(ran.StandardOutput);
+
+            return Assert.Single(said.RootElement.GetProperty("legs").EnumerateArray()).GetProperty("affected").Clone();
+        }
+
+        void Came(ProcessResult ran, int exit)
+        {
+            if (ran.ExitCode == exit)
+            {
+                return;
+            }
+
+            if (clock.Seen is { } stepped)
+            {
+                Assert.Skip($"Its build did not run on an honest clock - {stepped}: {ran.StandardError}");
+            }
+
+            // What each phase wrote is the failure's reason, and goes with this repository.
+            var logs = Directory.EnumerateFiles(temp.Path, "*.log", SearchOption.AllDirectories).Order(StringComparer.Ordinal).Select(log => $"\n== {Path.GetRelativePath(temp.Path, log)}\n{TextOf(log)}");
+
+            Assert.Fail($"{ran.ExitCode}, not {exit}: {ran.StandardError}{ran.StandardOutput}{string.Concat(logs)}");
+        }
+
+        static string TextOf(string log)
+        {
+            try
+            {
+                using var read = new StreamReader(new FileStream(log, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+
+                return read.ReadToEnd();
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                return $"not read: {ex.Message}";
+            }
+        }
+    }
+
+    /// <summary>
+    /// In a real project of C++20 modules, built by CMake and Ninja with each compiler that has them, a changed interface of a module, a changed file of its bodies and a changed file of neither run every test, and say why: clang reads
+    /// no other compiler's module, and this tool makes none yet.
+    /// </summary>
+    [Theory]
+    [InlineData("cl")]
+    [InlineData("g++")]
+    [InlineData("clang++")]
+    public async Task TestAffected_InAProjectOfModules_RunsEveryTest(string compiler)
+    {
+        using var temp = new TempDirectory();
+        using var clock = new ClockWatch();
+
+        var harness = new HarnessFactory();
+        var platform = harness.Platform;
+        var token = TestContext.Current.CancellationToken;
+        var visualStudio = new DeveloperEnvironmentConfig { Kind = DeveloperEnvironmentKinds.VisualStudio };
+        var (clang, unserved) = await ClangReadersTests.InstalledAsync();
+
+        BuildTools.Need(harness.ProcessRunner, "a real build of C++20 modules", "cmake", "ninja", "ctest");
+        BuildTools.NeedClang(unserved);
+
+        if (OperatingSystem.IsWindows() != (compiler == "cl"))
+        {
+            BuildTools.Lacks($"No '{compiler}' that builds modules by CMake is looked for on this system.", couldHold: false);
+        }
+
+        if (compiler == "cl")
+        {
+            if (await new DeveloperEnvironmentProbe(platform, harness.ProcessRunner, harness.FileSystem).CheckAsync(visualStudio, token) is { CanSetUp: false } lacked)
+            {
+                BuildTools.Lacks($"This machine has no Visual Studio with the C++ build tools: {lacked.Reason}");
+            }
+        }
+        else if (compiler == "g++")
+        {
+            BuildTools.Need(harness.ProcessRunner, "a real build of C++20 modules", compiler);
+        }
+        else
+        {
+            // The one the graph reads by has what lists a source's modules beside it, which a system's own may lack.
+            compiler = clang is null ? string.Empty : Path.GetFullPath(Path.Combine(Path.GetDirectoryName(clang.Library)!, "..", "bin", compiler));
+
+            if (!File.Exists(compiler) || !File.Exists(Path.Combine(Path.GetDirectoryName(compiler)!, "clang-scan-deps")))
+            {
+                BuildTools.Lacks("This machine has no clang++ with clang-scan-deps beside the clang the graph reads by.", couldHold: false);
+            }
+        }
+
+        await harness.InitializeHarnessAsync(temp.Path, token, new HarnessConfig
+        {
+            DeveloperEnvironments = { ["vs"] = visualStudio },
+            Toolchains = { ["cxx"] = new ToolchainConfig { Platforms = [platform.PlatformKey], Generator = "Ninja", Env = { ["CXX"] = compiler }, DeveloperEnvironment = compiler == "cl" ? "vs" : null } },
+            BuildConfigs = { ["debug"] = new BuildConfiguration { CmakeBuildType = "Debug" } },
+            Projects =
+            {
+                new ProjectConfig
+                {
+                    Name = "calc",
+                    Type = "cmake",
+                    Path = ".",
+                    Test = new TestConfig { All = new TestInvocation { Runner = "ctest", Args = ["--test-dir", "{buildDir}", "--output-on-failure", "--no-tests=error"], SuccessPattern = "100% tests passed" } },
+                },
+            },
+            Legs = { ["native"] = new LegConfig { Os = platform.PlatformKey, Processor = platform.Processor, Config = "debug", Toolchain = "cxx" } },
+        });
+
+        temp.WriteFile(
+            "CMakeLists.txt",
+            "cmake_minimum_required(VERSION 3.28)\nproject(calc CXX)\nset(CMAKE_CXX_STANDARD 20)\nset(CMAKE_CXX_STANDARD_REQUIRED ON)\nenable_testing()\nadd_library(calc STATIC)\n"
+            + "target_sources(calc PUBLIC FILE_SET CXX_MODULES FILES src/table.cppm src/other.cppm PRIVATE src/table.cpp src/plain.cpp)\n"
+            + "foreach(name table other)\n  add_executable(${name} tests/${name}.cpp)\n  target_link_libraries(${name} PRIVATE calc)\n  add_test(NAME ${name} COMMAND ${name})\nendforeach()\n");
+        temp.WriteFile("src/table.cppm", "export module table;\nexport int table(int value);\n");
+        temp.WriteFile("src/table.cpp", "module table;\nint table(int value) { return value; }\n");
+        temp.WriteFile("src/other.cppm", "export module other;\nexport int other() { return 1; }\n");
+        temp.WriteFile("src/plain.cpp", "int plain() { return 1; }\n");
+        temp.WriteFile("tests/table.cpp", "import table;\nint plain();\nint main() { return table(1) == plain() ? 0 : 1; }\n");
+        temp.WriteFile("tests/other.cpp", "import other;\nint main() { return other() == 1 ? 0 : 1; }\n");
+        File.AppendAllText(temp.Combine(".gitignore"), "build/\n");
+        await harness.CommitAllAsync(temp.Path, "a calculator of modules", token);
+
+        try
+        {
+            var built = await CliRunner.RunAsync(["build", "-C", temp.Path], token);
+
+            if (built.ExitCode != HarnessExit.Success && Directory.EnumerateFiles(temp.Path, "configure.log", SearchOption.AllDirectories).Any(log => File.ReadAllText(log).Contains("does not provide a way to discover the import graph", StringComparison.Ordinal)))
+            {
+                BuildTools.Lacks($"CMake builds no modules with this machine's '{compiler}'.", couldHold: false);
+            }
+
+            Assert.True(built.ExitCode == HarnessExit.Success, built.StandardError + built.StandardOutput);
+
+            await RunsAllAsync("src/other.cppm", "export module other;\nexport int other() { return 2 - 1; }\n");
+            await RunsAllAsync("src/table.cpp", "module table;\nint table(int value) { return value + 1 - 1; }\n");
+            await RunsAllAsync("src/plain.cpp", "int plain() { return 2 - 1; }\n");
+        }
+        catch (Exception ex) when (clock.Explains(ex))
+        {
+            Assert.Skip($"Its builds did not run on an honest clock - {clock.Seen}: {ex.Message}");
+        }
+
+        async Task RunsAllAsync(string file, string text)
+        {
+            temp.WriteFile(file, text);
+
+            var ran = await CliRunner.RunAsync(["test", "--affected", "HEAD", "--json", "-C", temp.Path], token);
+
+            Assert.True(ran.ExitCode == HarnessExit.Success, ran.StandardError + ran.StandardOutput);
+
+            using var said = JsonDocument.Parse(ran.StandardOutput);
+            var chose = Assert.Single(said.RootElement.GetProperty("legs").EnumerateArray()).GetProperty("affected");
+
+            // With no clang every test runs for that alone.
+            Assert.True(chose.GetProperty("whole").GetBoolean(), $"{file}: {chose.GetRawText()}");
+            Assert.True(clang is null || chose.GetProperty("wholeBecause").GetString()!.EndsWith("; it takes in a C++20 module, which this tool does not read yet", StringComparison.Ordinal), chose.GetRawText());
+            await harness.CommitAllAsync(temp.Path, $"changes {file}", token);
         }
     }
 

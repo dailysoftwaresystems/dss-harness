@@ -571,6 +571,28 @@ public sealed class StepStartsTests
     }
 
     /// <summary>
+    /// A session that ends otherwise than done writes into the test's output each step whose failure ended the run, with its error, before the row that waits for it goes
+    /// on; one that ends done writes nothing. Red where a row over a run that must end done shows, as it fails, a status alone.
+    /// </summary>
+    [Fact]
+    public async Task ASessionThatEndsOtherwiseThanDone_IsWrittenIntoTheTestsOutput_WithEachStepThatFailedAndWhy()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var output = TestContext.Current.TestOutputHelper!;
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", "name: flow\nsteps:\n  - name: read\n    type: orient\n  - name: build\n    type: orient\n    dependsOn: [read]\n");
+
+        FlowCoordinator Over(FlowStepResult built)
+            => TestAdvice.Coordinator(definition, new FlowPlanUpdateTests.FakeRunner().On("build", _ => built), new FlowPlanUpdateTests.RunnerFacts(), new JumpingClock());
+
+        Assert.Equal(FlowRunStatus.Done, (await Over(FlowStepResult.Ended(passed: true, HarnessExit.Success)).EndsAsync(token)).Status);
+        Assert.Equal(string.Empty, output.Output);
+
+        var end = await Over(FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "the compiler met no file")).EndsAsync(token);
+        Assert.Equal(FlowRunStatus.Failed, end.Status);
+        Assert.Equal($"the session ended Failed: {end.Summary}\n  build ({HarnessExit.CommandFailed}): the compiler met no file", output.Output.TrimEnd().ReplaceLineEndings("\n"));
+    }
+
+    /// <summary>
     /// Every runner of a test's tells a start last: what it answers from is taken, and what it keeps of the run kept, before the
     /// row that start wakes acts. Told first, the row may give the step another hold, or read what is not kept yet, before the
     /// runner's own thread goes on - on a slow machine alone (<see cref="ARunIsHeldByTheHoldItsStartFound_NotByOneTheRowItWokePutThere"/>).
@@ -962,10 +984,35 @@ public sealed class StepStartsTests
     }
 
     /// <summary>
-    /// A wait of the engine's clock is held where a clock the test alone moves holds it: a run whose calls are all held and
-    /// whose clock is such a one is quiet, and a wait it never ends fails, saying the clock's too; on a clock that passes by
-    /// itself, or once the test's has moved past the wait, it goes on, for what the wait brings is on its way. Red where a
-    /// clock's wait is not weighed, or where one held keeps the run from quiet for as long as the process lives.
+    /// A wait whose length is no whole number of milliseconds is held by the timer a delay of that length arms, which is cut to
+    /// whole ones - as a budget's reserve shared by the steps that run gives. Red where the two lengths are asked to be one: the
+    /// run is then never quiet, and a row beside it holds the test process.
+    /// </summary>
+    [Fact]
+    public async Task AWaitOfAPartOfAMillisecond_IsHeldByTheTimerItsDelayArms()
+    {
+        var clock = new TimerClock();
+        var bound = TimeSpan.FromMinutes(9) / 7;
+        var due = new FlowClockWait(bound, clock.GetUtcNow() + bound);
+        Assert.NotEqual(0, bound.Ticks % TimeSpan.TicksPerMillisecond);
+        Assert.False(clock.Holds([due]));
+
+        using var ends = new CancellationTokenSource();
+        var delay = Task.Delay(bound, clock, ends.Token);
+        Assert.True(clock.Holds([due]));
+        Assert.False(clock.Holds([due, due]));
+        await ends.CancelAsync();
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => delay);
+        Assert.False(clock.Holds([due]));
+    }
+
+    /// <summary>
+    /// A wait of the engine's clock is held where a timer stands for it on a clock the test alone moves: a run whose calls are
+    /// all held and whose clock is such a one is quiet, and a wait it never ends fails, saying the clock's too; on a clock that
+    /// passes by itself, or once the test's has moved past the wait, it goes on, for what the wait brings is on its way. One the
+    /// engine says before it arms it is held from its arming on, however far the clock was moved between, with nothing more said:
+    /// so no such wait holds the test process. Red where a clock's wait is not weighed; where it is weighed by when it was said
+    /// to be due, or not read again as it is armed; or where one timer stands for two waits.
     /// </summary>
     [Fact]
     public async Task AWaitOfTheClock_KeepsTheRunFromQuiet_UnlessAClockTheTestAloneMovesHoldsIt()
@@ -975,22 +1022,30 @@ public sealed class StepStartsTests
         var clock = new TimerClock();
         var due = new FlowClockWait(TimeSpan.FromMinutes(2), clock.GetUtcNow() + TimeSpan.FromMinutes(2));
         var run = TimeProvider.System;
-        starts.SessionBegan(engine, () => new FlowLoopWait(0, [due], run));
+        FlowClockWait[] said = [due];
+        starts.SessionBegan(engine, () => new FlowLoopWait(0, said, run));
         var written = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         var waiting = starts.Until(written.Task, "the change 'Done' was never written");
         AsTheTest(waiting);
         await GoesOnForTurnsAsync(waiting.Task, "the wait on the change, while the system's clock passes,");
 
         run = clock;
-        clock.Advance(TimeSpan.FromMinutes(2));
+        using var passed = clock.CreateTimer(_ => { }, null, due.Bound, Timeout.InfiniteTimeSpan);
+        await clock.AdvanceAsync(due.Bound);
         starts.LoopTurned();
         await GoesOnForTurnsAsync(waiting.Task, "the wait on the change, the clock's wait passed and on its way,");
 
-        due = due with { At = clock.GetUtcNow() + TimeSpan.FromMinutes(2) };
+        // Said, and the clock moved past it, before it is armed.
+        said = [due with { At = clock.GetUtcNow() + due.Bound }, due with { At = clock.GetUtcNow() + due.Bound }];
         starts.LoopTurned();
+        await clock.AdvanceAsync(due.Bound);
+        using var armed = clock.CreateTimer(_ => { }, null, due.Bound, Timeout.InfiniteTimeSpan);
+        await GoesOnForTurnsAsync(waiting.Task, "the wait on the change, one of the clock's two waits not armed yet,");
+
+        using var second = clock.CreateTimer(_ => { }, null, due.Bound, Timeout.InfiniteTimeSpan);
         await EndedAsync(waiting.Task, "the wait on the change, the clock's wait held by the test's clock,");
         var quiet = await Assert.ThrowsAsync<Xunit.Sdk.FailException>(() => waiting.Task);
-        Assert.Equal("the change 'Done' was never written: the run went quiet without it, with no call in flight, the one wait of its clock by a clock the test alone moves; the run started none", quiet.Message);
+        Assert.Equal("the change 'Done' was never written: the run went quiet without it, with no call in flight, each of the 2 waits of its clock by a clock the test alone moves; the run started none", quiet.Message);
         starts.SessionEnded(engine);
     }
 

@@ -548,12 +548,12 @@ public sealed class CSharpCompilations(IFileSystem fileSystem, StringComparer pa
 
         // Read one after another and parsed at once, as many as a sync reads (CodebaseGraphService.ReadTogether): a
         // compilation needs every one of them - any may declare what another names - and none's tree needs another's. A parse that fails is thrown as it is, the first of them.
-        return ([.. SideBySide.Each(read, one => one.Tree ?? CSharpSyntaxTree.ParseText(SourceText.From(one.Text!), options, one.Path))], made, null);
+        return ([.. SideBySide.Each(read, one => one.Tree ?? CSharpParsedText.Parse(one.Text!, options, one.Path))], made, null);
     }
 
     /// <summary>The tree of the one file at <paramref name="path"/>, a source or what a generator wrote (<paramref name="generated"/>), parsed under <paramref name="options"/>; null where it is not there.</summary>
     internal SyntaxTree? TreeOf(string path, CSharpParseOptions options, bool generated)
-        => (generated ? TextOf(fileSystem, path) : Read(path)) is { } text ? CSharpSyntaxTree.ParseText(SourceText.From(text), options, path) : null;
+        => (generated ? TextOf(fileSystem, path) : Read(path)) is { } text ? CSharpParsedText.Parse(text, options, path) : null;
 
     /// <summary>The text of the file at <paramref name="path"/>, the version's where these are made of one that holds it (<see cref="Version"/>); null where it is not there.</summary>
     internal string? Read(string path) => Version is { } version && version.Texts.TryGetValue(path, out var text) ? text : Reads.TextOf(path);

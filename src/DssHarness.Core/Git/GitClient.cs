@@ -5,6 +5,7 @@ using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Git;
@@ -372,7 +373,10 @@ public sealed partial class GitClient(
             : [":(top)", .. leftOut.Select(each => ":(top,exclude,literal)" + PathContainment.Forward(Path.GetRelativePath(directory, each)))];
     }
 
-    public async Task<bool> IgnoresCaseAsync(string directory, CancellationToken cancellationToken = default)
+    public Task<bool> IgnoresCaseAsync(string directory, CancellationToken cancellationToken = default)
+        => SessionTrees.IgnoresCaseAsync(directory, _fileSystem, () => AskIgnoresCaseAsync(directory, cancellationToken));
+
+    private async Task<bool> AskIgnoresCaseAsync(string directory, CancellationToken cancellationToken)
     {
         var result = await RunQueryAsync(directory, ["config", "--bool", "--get", "core.ignorecase"], cancellationToken).ConfigureAwait(false);
 
@@ -475,7 +479,7 @@ public sealed partial class GitClient(
         // proceeds over uncommitted work.
         Ensure(result, "read the repository status");
 
-        return await SpeltAsIndexedAsync(directory, ParseStatus(result.StandardOutput), cancellationToken).ConfigureAwait(false);
+        return await SpeltAsIndexedAsync(directory, WithoutTemporariesGone(directory, ParseStatus(result.StandardOutput), Untracked), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -495,7 +499,43 @@ public sealed partial class GitClient(
 
         var records = RecordsAtHead(result.StandardOutput, What, out var head);
 
-        return new GitStatusAtHead(await SpeltAsIndexedAsync(directory, ParseStatusOfHead(records), cancellationToken).ConfigureAwait(false), head);
+        return new GitStatusAtHead(await SpeltAsIndexedAsync(directory, WithoutTemporariesGone(directory, ParseStatusOfHead(records), Untracked), cancellationToken).ConfigureAwait(false), head);
+    }
+
+    /// <summary>The file <paramref name="entry"/> names where it is an untracked one; null for any other change.</summary>
+    private static GitName? Untracked(GitStatusEntry entry) => entry is { Index: '?', WorkTree: '?' } ? entry.Path : null;
+
+    /// <summary>
+    /// <paramref name="listed"/>, as git listed them in <paramref name="directory"/>, less each untracked file that has the name
+    /// of a whole write's temporary (<see cref="TemporaryBeside.Is"/>) and is gone since: git met it while the write was under
+    /// way, and it is no work of anyone's - no change to tell, no file to hand on, and no fault that it cannot be read. init's
+    /// managed block keeps every such name out of a listing (<see cref="TemporaryBeside.IgnoreRule"/>); this is for a tree whose
+    /// block an earlier release wrote. One that still stands, or that cannot be looked at, is told as any other file is: a
+    /// person's, or one a killed process left. git names each path from its tree's top, so one asked of a directory below
+    /// it is told as git lists it.
+    /// </summary>
+    /// <param name="directory">The directory git was asked in.</param>
+    /// <param name="listed">What it listed.</param>
+    /// <param name="untracked">The file one of them names where it is untracked; null for any other.</param>
+    private List<T> WithoutTemporariesGone<T>(string directory, List<T> listed, Func<T, GitName?> untracked)
+    {
+        var gone = new HashSet<int>();
+
+        for (var index = 0; index < listed.Count; index++)
+        {
+            Work.Step();
+
+            if (untracked(listed[index]) is { IsUtf8: true } path
+                && TemporaryBeside.Is(path.Text)
+                && !_fileSystem.StandsAtNameOrUnlooked(Path.Combine(directory, path.Text)))
+            {
+                gone.Add(index);
+            }
+        }
+
+        return gone.Count == 0 || _fileSystem.KindAtNameOrUnlooked(Path.Combine(directory, ".git")) is null or PathKind.None
+            ? listed
+            : [.. listed.Where((_, index) => !gone.Contains(index))];
     }
 
     /// <summary><paramref name="entries"/>, as git listed them, less each untracked file that is a tracked one the disk spells otherwise (<see cref="IndexedInAnotherCaseAsync"/>).</summary>
@@ -762,6 +802,11 @@ public sealed partial class GitClient(
             directory,
             ["worktree", "list", "--porcelain"],
             cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        if (result.WorktreesUntold)
+        {
+            throw GitFailure.Of($"Could not list the worktrees: {result.FailureSentence}", worktreesUntold: true);
+        }
 
         // Reporting an empty list would read as "this repository has no worktrees",
         // which is a different answer from "I could not find out".
@@ -1337,7 +1382,7 @@ public sealed partial class GitClient(
     {
         // A submodule's of a repository whose git directory the work writes is named to no git (GitDirectoryPins.Mirrors): asked in
         // it, over its mirror, which is of a directory that holds a HEAD alone. One with none is no repository to git either.
-        if (pins?.Mirrors(path) == true)
+        if (pins?.Mirrors(path, _fileSystem) == true)
         {
             if (!_fileSystem.IsFileOrUnlooked(Path.Combine(path, "HEAD")))
             {
@@ -2495,6 +2540,13 @@ public sealed partial class GitClient(
         var environment = new Dictionary<string, string?>(StringComparer.Ordinal);
         UnattendedCommands.Apply(environment);
 
+        // What git starts of the person's own, a helper or what signs, finds no program by its bare name in the work tree it
+        // stands in, where Windows looks first. A hook, the repository's own, starts as it would from the person's git.
+        if (hooks is null)
+        {
+            environment["NoDefaultCurrentDirectoryInExePath"] = "1";
+        }
+
         // Where the caller asked, whatever git works over below.
         var comparedIn = GitHooks.SubcommandAt(arguments) is >= 0 and var verb && arguments[verb] == "diff" && !arguments.Contains("--no-index", StringComparer.Ordinal) ? directory : null;
 
@@ -2509,7 +2561,7 @@ public sealed partial class GitClient(
         {
             say(theWorks);
 
-            return new GitCommandResult(Refused, string.Empty, theWorks, TimedOut: false);
+            return new GitCommandResult(Refused, string.Empty, theWorks, TimedOut: false) { NotAsked = true };
         }
 
         // A client that runs no filter gives every git it runs - but the question that reads which drivers the configuration
@@ -2572,7 +2624,7 @@ public sealed partial class GitClient(
         {
             say(unhooked);
 
-            return new GitCommandResult(Refused, string.Empty, unhooked, TimedOut: false);
+            return new GitCommandResult(Refused, string.Empty, unhooked, TimedOut: false) { NotAsked = true };
         }
 
         if (over is null && hooks is null)
@@ -2595,7 +2647,7 @@ public sealed partial class GitClient(
             {
                 say(refused);
 
-                return new GitCommandResult(Refused, string.Empty, refused, TimedOut: false);
+                return new GitCommandResult(Refused, string.Empty, refused, TimedOut: false) { NotAsked = true, WorktreesUntold = met.WorktreesUntold };
             }
 
             if (met.Over is { } meeting)
@@ -3281,7 +3333,7 @@ public sealed partial class GitClient(
     private Task<GitCommandResult> AskRepositoryAsync(string gitDirectory, IReadOnlyList<string> arguments, CancellationToken cancellationToken, ChildInput? standardInput = null)
         => RunCoreAsync(
             gitDirectory,
-            pins?.Mirrors(gitDirectory) == true ? arguments : [$"--git-dir={gitDirectory}", $"--work-tree={gitDirectory}", .. arguments],
+            pins?.Mirrors(gitDirectory, _fileSystem) == true ? arguments : [$"--git-dir={gitDirectory}", $"--work-tree={gitDirectory}", .. arguments],
             echoOutput: false,
             indexFile: null,
             standardInput,

@@ -16,6 +16,39 @@ namespace DssHarness.Tests;
 public sealed class CSharpBindTakenTests
 {
     /// <summary>
+    /// A file's text is let go once its tree is made, and given again as it was, with its lines, by whoever asks the tree: whatever the text holds that is no code -
+    /// what no build takes, what is no word of the language, line ends of each kind, a text with no end. Red where the tree is parsed from a text it keeps.
+    /// </summary>
+    [Theory]
+    [InlineData("class A\r\n{\r\n    /// <summary>One.</summary>\r\n    int M() => 1; // two\r\n}\r\n")]
+    [InlineData("#if NONE\nclass Gone { not code ; }\n#else\nclass A;\n#endif\n#line 7 \"b.razor\"\nclass B;")]
+    [InlineData("\uFEFFclass A { string S = \"\u00e9\uD83D\uDE00\"; \u0001 ` } } }\r\u2028\u0085 /* no end")]
+    [InlineData("")]
+    public void ATreesText_IsHeldByItsNodesAlone_AndGivenAgainAsItWas(string written)
+    {
+        var (tree, given) = Parsed(written);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+
+        Assert.Equal(written.Length == 0, given.TryGetTarget(out _));
+        var (text, known) = (tree.GetText(TestContext.Current.CancellationToken), Microsoft.CodeAnalysis.Text.SourceText.From(written));
+        Assert.Equal(written, text.ToString());
+        Assert.Equal(written.Length, text.Length);
+        Assert.Equal(known.Lines.Select(line => line.SpanIncludingLineBreak), text.Lines.Select(line => line.SpanIncludingLineBreak));
+        var (from, to) = (Math.Min(1, written.Length), Math.Min(4, written.Length));
+        Assert.Equal(written[from..to], text.ToString(Microsoft.CodeAnalysis.Text.TextSpan.FromBounds(from, to)));
+
+        // A text of its own, which only the tree may hold once this has returned; an empty one is every empty one's.
+        [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+        static (Microsoft.CodeAnalysis.SyntaxTree Tree, WeakReference<string> Given) Parsed(string written)
+        {
+            var own = new string(written.AsSpan());
+            return (CSharpParsedText.Parse(own, Microsoft.CodeAnalysis.CSharp.CSharpParseOptions.Default, "a.cs"), new WeakReference<string>(own));
+        }
+    }
+
+    /// <summary>
     /// Of forty files, no extract is held once its file is taken but those of the files other threads are at: each is looked for as the next is taken,
     /// everything collected first. Red where the bind holds what it bound until its end.
     /// </summary>

@@ -469,6 +469,17 @@ public static class FlowReports
         left.AddRange(FlowBlocker.Holding(flow, ids).Concat(FlowBlocker.Critical(flow)).Select(issue => issue.Whole()));
         left.AddRange(FlowGivenUp.Said(flow, questions, ids));
 
+        // A submodule's before the main repository's, as they are merged; one whose remote has no pull requests by its branch.
+        foreach (var part in flow.Steps
+            .Where(step => step.Type == "pull-request")
+            .SelectMany(step => step.Output?["submodules"] as JsonArray ?? [])
+            .OfType<JsonObject>()
+            .Select(part => (Path: (string?)part["path"], Branch: (string?)part["branch"], Url: (string?)part["url"]))
+            .Distinct())
+        {
+            left.Add($"{(part.Url is { } address ? $"pull request {address}" : $"branch '{part.Branch}'")} of submodule '{part.Path}' is open: merge it before the main repository's, which records its commit");
+        }
+
         foreach (var url in flow.Steps
             .Where(step => step.Type == "pull-request")
             .Select(step => step.Output?["url"])

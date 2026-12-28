@@ -46,7 +46,7 @@ internal static class JsTokens
 
             depth = scan.Opens(at) ? depth + 1 : depth > 0 && (scan.Is(at, "}") || scan.Is(at, ")") || scan.Is(at, "]")) ? depth - 1 : depth;
 
-            if (at > 0 && scan[at - 1].EndLine < scan[at].Line && (Restricted.Contains(Word(at - 1)) || scan.Is(at, "++") || scan.Is(at, "--")))
+            if (at > 0 && scan[at - 1].EndLine < scan[at].Line && (Restricted.Contains(Word(at - 1)) || Steps(at)))
             {
                 yield return new CodeToken("\n", scan[at].Line);
             }
@@ -66,6 +66,9 @@ internal static class JsTokens
             next = scan.Is(next, "type") ? scan.Next(next) : next;
             return scan.Is(next, "*") || (scan.Is(next, "{") && scan.Is(scan.Past(next), "from"));
         }
+
+        // A ++ or a -- first on a line is the next name's: each of its signs is a token of its own.
+        bool Steps(int at) => (scan.Is(at, "+") || scan.Is(at, "-")) && scan.Is(at + 1, scan.Text(at)) && scan[at + 1].Start == scan[at].End;
 
         string Word(int at) => scan[at].Kind == ScanTokenKind.Name ? scan.Text(at) : string.Empty;
     }

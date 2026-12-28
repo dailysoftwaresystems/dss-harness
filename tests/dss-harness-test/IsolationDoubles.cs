@@ -419,6 +419,19 @@ internal sealed class FixedIsolationPlatform(IsolationAvailability answer) : IIs
         Probed.Add(tree);
         return Task.FromResult(answer);
     }
+
+    /// <summary>What each execution asked of, in the order asked.</summary>
+    public List<IsolatedStart> Started { get; } = [];
+
+    /// <summary>Why the mechanism does not serve one of them; it serves every one where a test gives nothing.</summary>
+    public Func<IsolatedStart, IsolationAvailability?> Cannot { get; init; } = static _ => null;
+
+    /// <inheritdoc/>
+    public Task<IsolationAvailability?> CannotRunAsync(string tree, IsolatedStart start, CancellationToken cancellationToken)
+    {
+        Started.Add(start);
+        return Task.FromResult(Cannot(start));
+    }
 }
 
 /// <summary>

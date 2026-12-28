@@ -112,7 +112,8 @@ internal interface IWatchSink
 
     /// <summary>
     /// Events were lost to the watch's buffer or queue overflowing, and the watch goes on: what changed while they were
-    /// lost is read again from the inputs themselves, each against how the work found it.
+    /// lost is read again from the inputs themselves as the span ends, each against how the work found it and how it stood
+    /// as the watch began.
     /// </summary>
     /// <param name="why">What overflowed, in the system's words, for a verdict to carry where the inputs cannot be read again.</param>
     void Overflowed(string why);

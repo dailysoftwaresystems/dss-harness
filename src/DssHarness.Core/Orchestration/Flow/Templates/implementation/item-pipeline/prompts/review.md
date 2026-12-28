@@ -64,7 +64,8 @@ any finding may name tests all the same, and they run.
 
 The item is what this run changed under its paths since commit `{input.orient.startCommit}`, folded and committed, as your
 tree holds it: it stands at the commit this round reviews, which every reviewer of the round reads. `git_history` shows it, its `diff`
-from the commit whose `id` is `{input.orient.startCommit}` to the `ref` `HEAD`, with `paths` {input.item.ownedPaths} - without them
+from the commit whose `id` is `{input.orient.startCommit}` to the `ref` `HEAD`, with `paths` {input.item.ownedPaths} - each given
+as it stands here, a pattern as a pattern; one that takes no changed file is named at the answer's end. Without them
 it gives the other items' changes too, which are not yours to review. In a later round or a repair it can also hold earlier work in the same paths: report on that
 only where this item's instructions or definition of done concern it. Read the code around it in your tree too; a
 change is right or wrong in its surroundings. Other items are folded while you read, and nothing of theirs since that

@@ -58,12 +58,25 @@ public static partial class GitRemotes
     /// <param name="remote">The remote's name.</param>
     /// <param name="cancellationToken">Cancels the git process.</param>
     /// <exception cref="HarnessException">Git could not read it (<see cref="GitFailure.Exit"/>).</exception>
-    public static async Task<string> UrlAsync(this IGitClient gitClient, string directory, string remote, CancellationToken cancellationToken = default)
+    public static Task<string> UrlAsync(this IGitClient gitClient, string directory, string remote, CancellationToken cancellationToken = default)
+        => AddressAsync(gitClient, directory, remote, ["remote", "get-url", remote], cancellationToken);
+
+    /// <summary>Every address <paramref name="remote"/> is pushed to, as git's configuration says them: others than it fetches from where that says so, and one push goes to each.</summary>
+    /// <param name="gitClient">Git.</param>
+    /// <param name="directory">A directory inside the repository.</param>
+    /// <param name="remote">The remote's name.</param>
+    /// <param name="cancellationToken">Cancels the git process.</param>
+    /// <exception cref="HarnessException">Git could not read it (<see cref="GitFailure.Exit"/>).</exception>
+    public static async Task<IReadOnlyList<string>> PushUrlsAsync(this IGitClient gitClient, string directory, string remote, CancellationToken cancellationToken = default)
+        => (await AddressAsync(gitClient, directory, remote, ["remote", "get-url", "--push", "--all", remote], cancellationToken).ConfigureAwait(false))
+            .Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+
+    private static async Task<string> AddressAsync(IGitClient gitClient, string directory, string remote, IReadOnlyList<string> asked, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(gitClient);
         ArgumentException.ThrowIfNullOrWhiteSpace(remote);
 
-        var read = await gitClient.RunAsync(directory, ["remote", "get-url", remote], cancellationToken: cancellationToken).ConfigureAwait(false);
+        var read = await gitClient.RunAsync(directory, asked, cancellationToken: cancellationToken).ConfigureAwait(false);
 
         return read.Succeeded && read.StandardOutput.Trim() is { Length: > 0 } url
             ? url

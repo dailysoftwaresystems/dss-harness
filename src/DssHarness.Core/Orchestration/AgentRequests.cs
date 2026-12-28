@@ -30,6 +30,12 @@ public sealed record AgentCreateRequest(string StartDirectory, string Orchestrat
     public string? Commit { get; init; }
 
     /// <summary>
+    /// The steps of the run whose failure the agent is made to put right, each by its instance: where the main tree holds part
+    /// of a fold of one of them, that part is the agent's work, and it is handed it. Empty for every other agent.
+    /// </summary>
+    public IEnumerable<string> Mends { get; init; } = [];
+
+    /// <summary>
     /// Whether the engine of a run asks it, which decides itself how many of its agents are at work at once - by the run's
     /// <c>maxOpenAgents</c>, and a use's own - and keeps the worktree of one that is paused, which that does not count: so the
     /// orchestrator's limit of open agents, which holds whoever makes an agent by hand, holds none it makes.
@@ -84,7 +90,11 @@ public sealed record AgentReady(string Orchestrator, string Name, string Tree, s
 /// <param name="Agent">The agent's name.</param>
 /// <param name="Empty">Whether it is handed nothing more, keeping what it was handed before.</param>
 /// <param name="Force">Whether it is seeded over changes of its own.</param>
-public sealed record AgentSeedRequest(string StartDirectory, string Orchestrator, string Agent, bool Empty, bool Force);
+public sealed record AgentSeedRequest(string StartDirectory, string Orchestrator, string Agent, bool Empty, bool Force)
+{
+    /// <summary>The steps of the run whose failure the agent is made to put right (<see cref="AgentCreateRequest.Mends"/>).</summary>
+    public IEnumerable<string> Mends { get; init; } = [];
+}
 
 /// <summary>What an agent's making answered: where its worktree is, and what its seed recorded.</summary>
 /// <param name="Orchestrator">The orchestrator the agent belongs to.</param>
@@ -93,14 +103,22 @@ public sealed record AgentSeedRequest(string StartDirectory, string Orchestrator
 /// <param name="Base">The commit its worktree was made from; <see langword="null"/> where making it stopped before recording one.</param>
 /// <param name="Empty">Whether it was handed nothing, as asked.</param>
 /// <param name="Session">The session recorded for it, where one was; <see langword="null"/> where none.</param>
-public sealed record AgentCreated(string Orchestrator, string Name, string Worktree, string? Base, bool Empty, string? Session);
+public sealed record AgentCreated(string Orchestrator, string Name, string Worktree, string? Base, bool Empty, string? Session)
+{
+    /// <summary>How long it waited for the main tree's lock before it weighed what it handed; zero where it did not wait.</summary>
+    public TimeSpan Waited { get; init; }
+}
 
 /// <summary>What seeding an agent again answered: what it was handed.</summary>
 /// <param name="Orchestrator">The orchestrator the agent belongs to.</param>
 /// <param name="Name">The agent's name.</param>
 /// <param name="Empty">Whether it was handed nothing more, keeping what it was handed before.</param>
 /// <param name="Handed">How many paths it was handed.</param>
-public sealed record AgentSeeded(string Orchestrator, string Name, bool Empty, int Handed);
+public sealed record AgentSeeded(string Orchestrator, string Name, bool Empty, int Handed)
+{
+    /// <summary>How long it waited for the main tree's lock before it weighed what it handed; zero where it did not wait.</summary>
+    public TimeSpan Waited { get; init; }
+}
 
 /// <summary>What refreshing an agent was asked, beside the request that says which paths: the agent, and whether it applies.</summary>
 /// <param name="StartDirectory">The directory the command was run from.</param>

@@ -93,6 +93,7 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
             var mine = new GitWorkRecord(identity.CurrentMachine, identity.CurrentId, identity.Current, [.. sealedDirectories], writes is null ? null : [.. writes], identity.CurrentSystem)
             {
                 Pins = pins is null ? null : [.. pins],
+                NamesGit = true,
             };
             var kept = new List<GitWorkRecord>();
 
@@ -149,7 +150,30 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
         var live = read.Records.Where(record => identity.Stands(record)).ToList();
 
         return live.Any(record => record.Sealed.Any(directory => Within(directory, whole)))
-            && !live.Any(record => record.Writes is not { } writes || writes.Any(place => Within(place, whole)));
+            && !live.Any(record => record.Writes is null || WritesIt(record, whole));
+    }
+
+    /// <summary>
+    /// Whether <paramref name="gitDirectory"/> would count as sealed (<see cref="Seals"/>) but for a live launch whose work ran
+    /// without the isolation, of this process or another: no launch's work writes it by a place it names.
+    /// </summary>
+    /// <param name="gitDirectory">A pinned tree's common git directory.</param>
+    public bool UnsealedByWorkOutsideAlone(string gitDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(gitDirectory);
+
+        try
+        {
+            return file is { } path && Whole(gitDirectory) is var whole && Current(path) is { } read
+                && read.Records.Where(identity.Stands).ToList() is var live
+                && live.Any(record => record.Writes is null)
+                && live.Any(record => record.Sealed.Any(directory => Within(directory, whole)))
+                && !live.Any(record => WritesIt(record, whole));
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return false;
+        }
     }
 
     /// <summary>
@@ -263,7 +287,9 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
     /// <summary>
     /// Two records of this process's, united: what either seals, what either writes - every place where either writes every
     /// place - and what either pins, a tree pinned by both as the later pinned it, its git directory the work's where either
-    /// said so and what the work writes united, as this process's own pins are (<see cref="GitDirectoryPins.Pin"/>).
+    /// said so and what the work writes united, as this process's own pins are (<see cref="GitDirectoryPins.Pin"/>). A git
+    /// directory one seals below a place the other writes with no seal of its own is named among what is written, so the
+    /// seal of the one never speaks for the other.
     /// </summary>
     private static GitWorkRecord United(GitWorkRecord was, GitWorkRecord now)
     {
@@ -284,9 +310,79 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
         return now with
         {
             Sealed = [.. was.Sealed.Union(now.Sealed, PathCase.Comparer)],
-            Writes = was.Writes is { } before && now.Writes is { } after ? [.. before.Union(after, PathCase.Comparer)] : null,
+            Writes = was.Writes is { } before && now.Writes is { } after
+                ? [.. before.Union(after, PathCase.Comparer).Union(Unsealed(was, now), PathCase.Comparer).Union(Unsealed(now, was), PathCase.Comparer)]
+                : null,
+            NamesGit = was.NamesGit && now.NamesGit,
             Pins = was.Pins is null && now.Pins is null ? null : [.. pins.Values],
         };
+    }
+
+    /// <summary>What <paramref name="sealing"/> seals that <paramref name="writing"/> writes by a place above it and seals no part of the way to: each walked up once.</summary>
+    private static IEnumerable<string> Unsealed(GitWorkRecord writing, GitWorkRecord sealing)
+    {
+        var written = Set(writing.Writes ?? []);
+        var held = Set(writing.Sealed);
+
+        return sealing.Sealed.Where(directory => ByAPlaceAbove(directory, written, held));
+    }
+
+    /// <summary>
+    /// Whether the work of <paramref name="record"/> writes the git directory <paramref name="whole"/>, or git's own files in it
+    /// (<see cref="GitsOwn"/>), by a place it names. A place above the directory counts only where the record seals no
+    /// directory below that place on the way, itself among them: a toolchain's work writes a tree and nothing of its git directory, which its
+    /// launch seals whole. A launch whose work does write a git directory in a place it writes names that directory
+    /// (<see cref="Agents.Isolation.AgentIsolation"/>), as <see cref="GitWorkRecord.NamesGit"/> says it does; in a record that does not say
+    /// so, every place above counts.
+    /// </summary>
+    private static bool WritesIt(GitWorkRecord record, string whole)
+    {
+        var written = Set(record.Writes ?? []);
+        var held = Set(record.NamesGit ? record.Sealed ?? [] : []);
+        var at = Path.TrimEndingDirectorySeparator(whole);
+
+        return ByAPlaceAbove(at, written, held)
+            || written.Any(place => Within(at, place) && GitsOwn.Contains(place[(at.Length + 1)..].Split(Path.DirectorySeparatorChar, 2)[0]));
+    }
+
+    /// <summary>
+    /// What a git directory holds of its own, by name, a write of which is a write of it: never its <c>worktrees</c> and its
+    /// <c>modules</c>, which hold the git directories of others - a linked worktree's, a submodule's - each written by a
+    /// launch over that tree alone.
+    /// </summary>
+    private static readonly HashSet<string> GitsOwn = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "HEAD", "commondir", "config", "config.worktree", "hooks", "index", "info", "logs", "objects", "packed-refs", "refs", "reftable",
+    };
+
+    /// <summary>Whether <paramref name="directory"/>, or a place above it, is among <paramref name="written"/>, met before one that is sealed and not written itself (<paramref name="held"/>), going up.</summary>
+    private static bool ByAPlaceAbove(string directory, HashSet<string> written, HashSet<string> held)
+    {
+        foreach (var place in Above(directory))
+        {
+            if (written.Contains(place))
+            {
+                return true;
+            }
+
+            if (held.Contains(place))
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    private static HashSet<string> Set(IEnumerable<string> places) => new(places.Select(Path.TrimEndingDirectorySeparator), PathCase.Comparer);
+
+    /// <summary><paramref name="place"/> and every directory above it, the nearest first.</summary>
+    private static IEnumerable<string> Above(string place)
+    {
+        for (string? at = Path.TrimEndingDirectorySeparator(place); at is not null; at = Path.GetDirectoryName(at))
+        {
+            yield return at;
+        }
     }
 
     /// <summary>Whether <paramref name="directory"/> is <paramref name="root"/> or below it, as the system compares names.</summary>
@@ -349,6 +445,12 @@ public sealed record GitWorkRecord(
     IReadOnlyList<string>? Writes = null,
     string? System = null) : IRecordedProcess
 {
+    /// <summary>
+    /// Whether each of its launches named the git directory its work writes below a place it writes, so a seal beside such a
+    /// place holds; left out by a version that did not, whose every place above a git directory is taken for one that writes it.
+    /// </summary>
+    public bool NamesGit { get; init; }
+
     /// <summary>The trees its launches pin, as each pinned them (<see cref="GitWorkRecords.Pinned"/>); left out where none, as a record an earlier version wrote holds none.</summary>
     public IReadOnlyList<GitWorkPin>? Pins { get; init; }
 }

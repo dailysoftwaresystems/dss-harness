@@ -19,7 +19,7 @@ public sealed class CSharpBindMemoryTests
     /// which outlives the binding, read with a model of that walk's own - so each file more of a tree adds to the most the bind
     /// holds a small part of what a model kept for it holds, never all of it: a model held for each file until the bind ended held the bound code
     /// of a whole repository at once, many times its source. Two sizes tell it: what a bind holds whatever the tree - the few
-    /// files bound as it is at its most, the compiler's own caches, what the collector leaves for its next turn - is in both. Red where a file's model is kept past its reading or its binding, where a copy of its text is,
+    /// files bound as it is at its most, the compiler's own caches, what the collector leaves for its next turn - is in both. Red where a file's model is kept past its reading or its binding, where a copy of its text is, where a function local to a lambda is,
     /// or the constructors' values are read off the binding's own.
     /// </summary>
     [Fact]
@@ -168,7 +168,7 @@ public sealed class CSharpBindMemoryTests
 
     /// <summary>
     /// The text of the file at <paramref name="at"/>: a class of methods whose code binds to much and names nothing of the
-    /// repository's, and a finder that reads off a member its static constructor gives - what a type's constructors give is
+    /// repository's but a function local to a lambda, whose symbol holds the model that lambda is bound by, and a finder that reads off a member its static constructor gives - what a type's constructors give is
     /// kept past the binding that asks, and holds the model it is read of.
     /// </summary>
     private static string Text(int at)
@@ -178,6 +178,6 @@ public sealed class CSharpBindMemoryTests
             + "    public static int Count() => Kept.GetMethods().Length;\n"
             + CSharpTrees.Each(8, method => $"    public static int M{method.ToString(CultureInfo.InvariantCulture)}(int a)\n    {{\n        var b = a;\n"
                 + CSharpTrees.Each(120, line => $"        b = b * {(line % 7) + 2} + a - (b / {(line % 5) + 3}) + (a > b ? a % {(line % 3) + 2} : b);\n")
-                + "        return b;\n    }\n")
+                + "        System.Func<int, int> made = c =>\n        {\n            return Own(c);\n\n            int Own(int d) => d + a;\n        };\n        return made(b);\n    }\n")
             + "}\n";
 }

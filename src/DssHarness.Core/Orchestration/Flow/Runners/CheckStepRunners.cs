@@ -634,7 +634,8 @@ public sealed class ClassClosureStepRunner(
                 entries.SelectMany(entry => entry.PinTests).Distinct(StringComparer.Ordinal).Where(name => !Resolved(name)).ToHashSet(StringComparer.Ordinal),
                 told,
                 written,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                path => queries?.Files.GetValueOrDefault(path)?.Charset).ConfigureAwait(false);
             proof = proof with
             {
                 TestsUnread =
@@ -669,6 +670,7 @@ public sealed class ClassClosureStepRunner(
     /// <param name="told">Where each site's answer is put, by its path and symbol.</param>
     /// <param name="written">Where each name a holder writes is put.</param>
     /// <param name="cancellationToken">Stops the reads.</param>
+    /// <param name="charsetOf">The character set the graph read a file in, by its path (<see cref="CodeGraphFileEntry.Charset"/>); null of one read in none.</param>
     internal static async Task<IReadOnlyList<(string Path, string Why)>> TextsAsync(
         Agents.Runtime.AgentValueReach reach,
         string worktree,
@@ -677,7 +679,8 @@ public sealed class ClassClosureStepRunner(
         HashSet<string> sought,
         IDictionary<(string Path, string Symbol), ClassClosureDeclares> told,
         ISet<string> written,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<string, string?>? charsetOf = null)
     {
         ArgumentNullException.ThrowIfNull(reach);
         ArgumentNullException.ThrowIfNull(holders);
@@ -702,7 +705,7 @@ public sealed class ClassClosureStepRunner(
                 continue;
             }
 
-            var (answers, writes, why) = await SiteTextAsync(reach, path, Path.Combine(worktree, path), asked, names, sought, cancellationToken).ConfigureAwait(false);
+            var (answers, writes, why) = await SiteTextAsync(reach, path, Path.Combine(worktree, path), CharacterSet.Asked(charsetOf?.Invoke(path)), asked, names, sought, cancellationToken).ConfigureAwait(false);
 
             foreach (var (symbol, answer) in answers)
             {
@@ -880,7 +883,7 @@ public sealed class ClassClosureStepRunner(
     /// <summary>
     /// What the text of the file at <paramref name="file"/> answers: of each of <paramref name="asked"/>, whether it holds what
     /// is searched for, untold where it does; and which of <paramref name="names"/> it writes. Decoded once, by the one rule of
-    /// how the graph reads a file's bytes (<see cref="CodeFileText.DecodeAsync(IFileSystem, string, long, CancellationToken)"/>), streamed and never held whole, then searched
+    /// how the graph reads a file's bytes (<see cref="CodeFileText.DecodeAsync(IFileSystem, string, long, CancellationToken, Func{CharacterSet?}?)"/>), streamed and never held whole, then searched
     /// by position - every question together, in one pass for each way what they seek is held
     /// (<see cref="GraphSitesSearch.HeldIn(CodeText, IReadOnlyList{GraphSitesSearch})"/>), never a pass a question, and one for every test's name together -
     /// each pass reading again from
@@ -898,6 +901,7 @@ public sealed class ClassClosureStepRunner(
     /// <param name="reach">Looks at the file, and opens it to read, as an agent's own read of it is decided (<see cref="Agents.Runtime.AgentValueReach.Standing"/>, <see cref="Agents.Runtime.AgentValueReach.OpenRead"/>): every look and read of it.</param>
     /// <param name="path">The file, relative to the tree's root: each name is searched as the file reads names (<see cref="GraphSitesSearch.OfFile(SearchedFile)"/>), its first line read for what runs it once, however many are asked.</param>
     /// <param name="file">The file, absolute.</param>
+    /// <param name="said">What says the character set the graph read it in; null where that is none.</param>
     /// <param name="asked">Each deleted site's question of it.</param>
     /// <param name="names">The search of each test's name a check seeks, where the file is asked whether it writes any; null where it is not.</param>
     /// <param name="sought">The names it is asked whether it writes: those not yet found.</param>
@@ -906,6 +910,7 @@ public sealed class ClassClosureStepRunner(
         Agents.Runtime.AgentValueReach reach,
         string path,
         string file,
+        Func<CharacterSet?>? said,
         IReadOnlyList<SiteSearch> asked,
         WrittenNames? names,
         IReadOnlySet<string> sought,
@@ -935,7 +940,7 @@ public sealed class ClassClosureStepRunner(
 
         try
         {
-            using var decoded = await CodeFileText.DecodeAsync(() => reach.OpenRead(file), file, length, cancellationToken).ConfigureAwait(false);
+            using var decoded = await CodeFileText.DecodeAsync(() => reach.OpenRead(file), file, length, cancellationToken, said).ConfigureAwait(false);
 
             if (!decoded.IsRead)
             {

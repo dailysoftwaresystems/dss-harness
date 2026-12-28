@@ -281,7 +281,7 @@ public sealed record RefreshPlan
 
     /// <summary>
     /// Each path handed, or already alike and to be recorded, that is or lies in a submodule the agent's worktree records -
-    /// another repository, which a hand-over never writes into or removes from - which refuses the refresh.
+    /// another repository, which a hand-over never writes into or removes from, save the files of one the agent's work names - which refuses the refresh.
     /// </summary>
     public required IReadOnlyList<SubmodulePath> InSubmodules { get; init; }
 
@@ -425,7 +425,8 @@ internal sealed class SharedLedger(SeedRecord seed, SharedCopies kept)
 /// <param name="permissions">Reads a file's execute bit.</param>
 /// <param name="platform">Whether files have an execute bit here, and how paths compare.</param>
 /// <param name="local">Finds the copies hosts keep in the agent's worktree (<see cref="LocalSyncTransport.HostCopiesIn"/>).</param>
-internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IFilePermissions permissions, IHostPlatform platform, LocalSyncTransport local)
+/// <param name="mended">The submodules whose files the agent may change (<see cref="AgentRecord.Mends"/>), which a fold takes a change of as of any other file; none where null.</param>
+internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IFilePermissions permissions, IHostPlatform platform, LocalSyncTransport local, IReadOnlyList<string>? mended = null)
 {
     /// <summary>What cannot be done with a path the main tree changes that no record can keep, to end a sentence.</summary>
     private const string HandingConsequence = "it cannot be handed to an agent";
@@ -451,7 +452,7 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     /// <summary>What writes one into the agent's worktree as a refresh hands it what the main tree moved.</summary>
     private const string RefreshWriter = "the refresh";
 
-    private readonly IGitClient _gitClient = gitClient;
+    private readonly TreeGit _gitClient = new(gitClient, mended ?? []);
     private readonly IFileSystem _fileSystem = fileSystem;
     private readonly IFilePermissions _permissions = permissions;
     private readonly IHostPlatform _platform = platform;
@@ -1160,7 +1161,11 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     /// Told each path the main tree was made to hold otherwise, once it does, with the SHA-256 of what it holds there, or
     /// null where its file was removed; a merged path once both trees hold the merge. Null where nothing is to be told.
     /// </param>
-    public async Task<FoldApplied> ApplyAsync(string main, string worktree, FoldPlan plan, Action<string, string?>? wrote = null)
+    /// <param name="merging">
+    /// Told each path to be merged, before either tree is written, with the SHA-256 of what the merge gives; a file failure it
+    /// raises stops the fold there, that merge not made. Null where nothing is to be told.
+    /// </param>
+    public async Task<FoldApplied> ApplyAsync(string main, string worktree, FoldPlan plan, Action<string, string?>? wrote = null, Action<string, string>? merging = null)
     {
         ArgumentNullException.ThrowIfNull(plan);
 
@@ -1197,6 +1202,8 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
 
             foreach (var merge in plan.Merged)
             {
+                merging?.Invoke(merge.Path, merge.Digest);
+
                 // The main tree first, and recorded only once both hold it: stopped between the two, a fold run again merges
                 // what the main tree then holds with the agent's copy, and comes to the same bytes.
                 await WriteMergeAsync(merge).ConfigureAwait(false);
@@ -2174,7 +2181,7 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     /// <summary>
     /// Each of <paramref name="paths"/> that is or lies in a submodule an agent's worktree records - a gitlink at or above
     /// the path, compared as the repository's <c>core.ignorecase</c> says - with that submodule: another repository, which
-    /// a hand-over never writes into or removes from. The gitlinks are those the index of <paramref name="tree"/> holds, or,
+    /// a hand-over never writes into or removes from, save the files of one the agent's work names (<see cref="TreeGit.Mended"/>), none of which is answered. The gitlinks are those the index of <paramref name="tree"/> holds, or,
     /// for a worktree not made yet, those <paramref name="commit"/> records, which the worktree made from it will. A few git
     /// processes for them all, none where there are none.
     /// </summary>
@@ -2294,7 +2301,8 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     /// <paramref name="held"/> names first asked to hold what was measured there; <paramref name="handed"/> is told of each
     /// as it is done, so what stops part way leaves word of exactly what was handed. Two paths that differ in case alone are
     /// one file where the worktree finds a name in any case, as a file the main tree renamed so is: the second is asked to
-    /// hold what the first left there.
+    /// hold what the first left there. A file of a temporary's name (<see cref="TemporaryBeside.Is"/>) that is gone from the main
+    /// tree since it was listed is passed over, and told of to nobody: the write it was made for has ended.
     /// </summary>
     /// <param name="main">The main checkout's root.</param>
     /// <param name="worktree">The agent's worktree.</param>
@@ -2340,7 +2348,24 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
             var there = left.ContainsKey(path) ? left : held;
             await RequireHeldAsync(worktree, path, there, "written over").ConfigureAwait(false);
             var over = there is not null && there.TryGetValue(path, out var measured) ? HeldBaseline.Of(measured?.Digest) : HeldBaseline.AsFound;
-            var made = await VerifiedFileCopy.CopyUnfollowedAsync(_fileSystem, main, Path.Combine(main, path), worktree, copy, over, cancellationToken: cancellationToken).ConfigureAwait(false);
+            FileContent made;
+
+            try
+            {
+                made = await VerifiedFileCopy.CopyUnfollowedAsync(_fileSystem, main, Path.Combine(main, path), worktree, copy, over, cancellationToken: cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                // Asked here, never in the filter, which would lose what the look itself raises.
+                if (!TemporaryBeside.Is(path) || KindIn(main, path) != PathKind.None)
+                {
+                    throw;
+                }
+
+                // A write's temporary, listed while the write was under way and put in place, or taken back, since: nothing to hand.
+                continue;
+            }
+
             await handed(path, made.Content).ConfigureAwait(false);
             Leaves(path, new FileIdentity(made.Content, IsExecutable(copy)));
         }
@@ -2728,7 +2753,7 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
             weighed,
             worktree,
             RebaseWriter,
-            () => TreeAfter.Moved(_gitClient, worktree, taken.Select(path => (path, atTo[path].Blob)), []),
+            () => TreeAfter.Moved(gitClient, worktree, taken.Select(path => (path, atTo[path].Blob)), []),
             cancellationToken).ConfigureAwait(false);
 
         // A clean merge that was asked for - or the arm registry's, which reads as one - is taken, and any other ends the
@@ -3407,6 +3432,40 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     public bool IsExecutable(string path) => _permissions.KeepsExecutable && _permissions.IsRecordedExecutable(path);
 
     /// <summary>
+    /// What a move of the base of the agent at <paramref name="worktree"/> would lose of its work in the submodules it may change: every file of one that the new base records at another
+    /// commit, changed by the agent and not as that commit holds it. None where it may change none.
+    /// </summary>
+    /// <param name="worktree">The agent's worktree.</param>
+    /// <param name="from">Its base.</param>
+    /// <param name="to">The commit its base goes to.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    public async Task<IReadOnlyList<string>> MendsAMoveLosesAsync(string worktree, string from, string to, CancellationToken cancellationToken)
+    {
+        var moving = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var submodule in _gitClient.Mended)
+        {
+            if (await _gitClient.CommitInAsync(worktree, from, submodule, cancellationToken).ConfigureAwait(false) != await _gitClient.CommitInAsync(worktree, to, submodule, cancellationToken).ConfigureAwait(false))
+            {
+                moving.Add(submodule);
+            }
+        }
+
+        if (moving.Count == 0)
+        {
+            return [];
+        }
+
+        List<string> changed = [.. (await AgentChangedAsync(worktree, [], "what a move of its base loses cannot be told", cancellationToken).ConfigureAwait(false))
+            .Where(path => _gitClient.RepositoryOf(path) is { } submodule && moving.Contains(submodule))];
+        var alike = await _gitClient.ListHeldAsAtAsync(worktree, to, [.. changed.Where(path => _fileSystem.KindOf(Path.Combine(worktree, path)) == PathKind.File)], cancellationToken).ConfigureAwait(false);
+        var gone = await _gitClient.ListEntriesAtAsync(worktree, to, changed, cancellationToken).ConfigureAwait(false);
+
+        // One the agent took away is lost only where the new commit still holds it.
+        return [.. changed.Where(path => !alike.Contains(path) && (gone.ContainsKey(path) || _fileSystem.KindOf(Path.Combine(worktree, path)) != PathKind.None))];
+    }
+
+    /// <summary>
     /// Every path a fold of the agent weighs: each its status lists, and each it shares with the main tree, whether its
     /// status lists it or not - one it put back as its base holds leaves its status, and is still its change to fold.
     /// </summary>
@@ -4009,7 +4068,7 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     /// and in what its status lists, whatever core.ignorecase says, since the main tree holds one file under any of them.
     /// </param>
     /// <param name="cancellationToken">Cancels the git processes.</param>
-    private sealed class MainTreeAnswers(IGitClient git, string main, string baseCommit, bool inAnyCase, CancellationToken cancellationToken)
+    private sealed class MainTreeAnswers(TreeGit git, string main, string baseCommit, bool inAnyCase, CancellationToken cancellationToken)
     {
         private IReadOnlySet<string>? _movedFromBase;
         private IReadOnlyList<(string Path, bool Folded)>? _listed;
@@ -4030,7 +4089,7 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
         /// <param name="path">The path, as the agent spells it.</param>
         public async Task<bool> ListsAsync(string path)
         {
-            _listed ??= [.. (await git.ReadStatusAsync(main, cancellationToken).ConfigureAwait(false))
+            _listed ??= [.. (await git.ReadStatusAsync(main, [], cancellationToken).ConfigureAwait(false))
                 .SelectMany(entry => entry.Paths)
                 .Where(name => name.IsUtf8)
                 .Select(name => (name.Text.TrimEnd('/'), name.Text.EndsWith('/')))];
@@ -4086,7 +4145,10 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
         {
             var last = GitObjectId.IsWhole(commit) ? Execution.EngineSession.Of(() => new LastListed()) : null;
 
-            if (last?.Files is { } kept && string.Equals(kept.Commit, commit, StringComparison.Ordinal))
+            // What is listed of a commit turns on which submodules' files are listed with it.
+            var listed = string.Join('\0', git.Mended.Prepend(commit));
+
+            if (last?.Files is { } kept && string.Equals(kept.Commit, listed, StringComparison.Ordinal))
             {
                 return kept.Files;
             }
@@ -4095,7 +4157,7 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
 
             if (last is not null)
             {
-                last.Files = new CommitFiles(commit, files);
+                last.Files = new CommitFiles(listed, files);
             }
 
             return files;
@@ -4175,11 +4237,11 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     /// <param name="commit">The commit whose gitlinks are read; null for those the tree's index holds.</param>
     /// <param name="ignoresCase">Whether the repository ignores case in the names of its paths.</param>
     /// <param name="cancellationToken">Cancels the git processes.</param>
-    private sealed class Submodules(IGitClient git, string tree, string? commit, Func<Task<bool>> ignoresCase, CancellationToken cancellationToken)
+    private sealed class Submodules(TreeGit git, string tree, string? commit, Func<Task<bool>> ignoresCase, CancellationToken cancellationToken)
     {
         private IReadOnlyList<string>? _indexed;
 
-        /// <summary>The submodule each of <paramref name="paths"/> is or lies in, where one does, and where its record is.</summary>
+        /// <summary>The submodule each of <paramref name="paths"/> is or lies in, where one does, and where its record is: none for a file of one whose files the agent may change (<see cref="TreeGit.Mended"/>).</summary>
         /// <param name="paths">The paths.</param>
         public async Task<IReadOnlyDictionary<string, (string Gitlink, Submodule In)>> OfAsync(IReadOnlyList<string> paths)
         {
@@ -4207,7 +4269,7 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
             var comparison = await ignoresCase().ConfigureAwait(false) ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
             var found = paths
                 .Distinct(StringComparer.Ordinal)
-                .Select(path => (Path: path, Gitlink: gitlinks.FirstOrDefault(gitlink => string.Equals(path, gitlink, comparison) || Below(path, gitlink, comparison))))
+                .Select(path => (Path: path, Gitlink: gitlinks.FirstOrDefault(gitlink => string.Equals(path, gitlink, comparison) || (Below(path, gitlink, comparison) && !git.Mended.Contains(gitlink)))))
                 .Where(path => path.Gitlink is not null)
                 .ToList();
             var held = found.Count == 0

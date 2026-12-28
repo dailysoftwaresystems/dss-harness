@@ -656,6 +656,27 @@ public sealed class HostCommandRunnerTests
         Assert.False(request.HoldStandardInputOpen);
     }
 
+    /// <summary>
+    /// An ssh whose input is held, as one that carries a run's is, ignores an interruption typed at the terminal: it is
+    /// stopped by what is written on that input, which an ssh the interruption ended first never carried, so the run went
+    /// on at the host. One given all its input at once, and a WSL distribution's wsl.exe, start as they did.
+    /// </summary>
+    /// <param name="ssh">Whether the host is reached by ssh.</param>
+    /// <param name="held">Whether the input is held.</param>
+    /// <param name="ignores">Whether it ignores one.</param>
+    [Theory]
+    [InlineData(true, true, true)]
+    [InlineData(true, false, false)]
+    [InlineData(false, true, false)]
+    public void AnSshWhoseInputIsHeld_IgnoresAnInterruptionTypedAtTheTerminal(bool ssh, bool held, bool ignores)
+    {
+        var request = HostCommandRunner.BuildRequest(
+            ssh ? Ssh() : new HostConnection { Host = HostId.Wsl("wsl-a"), Distribution = "Example-Linux" },
+            new HostCommand { Program = "DssHarness", Arguments = ["host-agent"], StandardInput = "{}\n", HoldStandardInputOpen = held });
+
+        Assert.Equal((ignores, false, false), (request.IgnoresInterruption, request.ApartFromTerminal, request.Contained));
+    }
+
     [Fact]
     public void InputHeldOpen_IsPassedOnHeldOpen()
     {

@@ -156,7 +156,7 @@ public sealed partial class CtestShards : ITestShardStrategy
         return new TestListing(UnitsOf(listed), [version.ToString(), .. unknown.Select(name => $"{Unknown}{name}")])
         {
             Programs = programs,
-            Started = tests.ForSelection ? await StartedOtherwiseAsync(tests, listed, await StartedOfAsync(tests, listed, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false) : StartedPrograms.None,
+            Started = tests.ForSelection ? await StartedOtherwiseAsync(tests, listed, await StartedOfAsync(tests, listed, cancellationToken).ConfigureAwait(false), isListed: true, cancellationToken).ConfigureAwait(false) : StartedPrograms.None,
         };
 
         static HarnessException Unlisted(string why)

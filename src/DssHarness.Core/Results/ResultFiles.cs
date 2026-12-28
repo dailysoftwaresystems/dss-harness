@@ -32,6 +32,8 @@ namespace DssHarness.Core.Results;
 /// </summary>
 public static partial class ResultFiles
 {
+    /// <summary>What a .NET test program's file ends in, where it ends in anything.</summary>
+    private static readonly string[] ProgramEndings = [".dll", ".exe"];
 
     /// <summary>
     /// Reads the results file <paramref name="open"/> opens, by its own shape - an XML root a form owns, or JSON of one
@@ -379,9 +381,10 @@ public static partial class ResultFiles
                     && (string?)method.Attribute("name") is { Length: > 0 } name
                     && waiting.Remove((string?)element.Attribute("id") ?? string.Empty, out var defined))
                 {
-                    // Its file's name without the ending: written by the system the tests ran on, whichever reads it.
+                    // Its file's name without the ending, by the system the tests ran on, whichever reads it. One compiled ahead of its run has none off Windows: its name's own dots stay.
                     var program = ((string?)method.Attribute("codeBase"))?.Split('/', '\\')[^1];
-                    var project = program is { Length: > 0 } ? Path.GetFileNameWithoutExtension(program) : null;
+                    var ending = program is null ? null : ProgramEndings.FirstOrDefault(end => program.EndsWith(end, StringComparison.OrdinalIgnoreCase));
+                    var project = program is { Length: > 0 } ? program[..^(ending?.Length ?? 0)] : null;
 
                     foreach (var result in defined)
                     {

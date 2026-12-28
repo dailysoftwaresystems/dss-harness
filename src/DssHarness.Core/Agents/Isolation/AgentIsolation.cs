@@ -273,6 +273,20 @@ public sealed record LaunchIsolation(
     public IReadOnlyList<string> LinkedWorktrees { get; init; } = [];
 
     /// <summary>
+    /// Whether the machine's mechanism holds the agents' work, and does not hold a launch's own process alone: what the agent
+    /// writes is built, tested and run inside all the same (<see cref="Platform.IIsolationPlatform.CannotRunAsync"/>).
+    /// </summary>
+    public bool LaunchAlone { get; init; }
+
+    /// <summary>
+    /// Records for every process that the launch's work writes every place, where it runs without the isolation and was
+    /// recorded as writing its own directories alone (<see cref="IsolationGround.WritesUnheld"/>): told by its client once Claude
+    /// Code says it runs a hook, which only the machine's administrator can have left on, and which runs any program. Null
+    /// where the launch is isolated.
+    /// </summary>
+    public Action? RanAHook { get; init; }
+
+    /// <summary>
     /// What a launch says as an attempt of it starts a process of the agent's - Claude Code's - with no isolation of the
     /// operating system's, under either mode: why there is no mechanism, and what would give one - under
     /// <see cref="AgentIsolationMode.Required"/> that nothing the agent writes is built, tested or run here then; or, under a
@@ -282,7 +296,9 @@ public sealed record LaunchIsolation(
     /// </summary>
     public string? Notice => NoticeSaying(
         runsWithout: !EveryMode,
-        Mode == AgentIsolationMode.Preferred
+        LaunchAlone
+            ? "Claude Code's own process runs outside it, with no tool of its own but a side-task's two for the web, and what this tool's tools build, test and run is held inside"
+            : Mode == AgentIsolationMode.Preferred
             ? "the agent runs with no isolation of the operating system's"
             : "the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here",
         "the agent runs");
@@ -338,6 +354,20 @@ public enum IsolatedExecution
     Toolchain,
 }
 
+/// <summary>The git of a run's that runs the repository's hooks: a commit or a push.</summary>
+/// <param name="Name">What it is called where it is said.</param>
+/// <param name="Hooks">The hooks it runs, by the names git finds them by.</param>
+/// <param name="Remote">The remote a push goes to, by its name or its address; null for a commit.</param>
+public sealed record HookedGit(string Name, IReadOnlyList<string> Hooks, string? Remote)
+{
+    /// <summary>A commit.</summary>
+    public static HookedGit Commit { get; } = new("commit", GitHooks.OfCommit, null);
+
+    /// <summary>A push to <paramref name="remote"/>.</summary>
+    /// <param name="remote">The remote, by its name or its address.</param>
+    public static HookedGit Push(string remote) => new("push", GitHooks.OfPush, remote);
+}
+
 /// <summary>
 /// The ground of one of the tool's own executions of an agent's work - a leg's phases, or a commit's or a push's git with
 /// the repository's hooks: the trees whose git's code-running files nothing it runs writes, the places it writes, and the
@@ -368,6 +398,16 @@ public sealed record ExecutionGround(
     /// looked for once it ran.
     /// </summary>
     public bool WritesGit { get; init; } = true;
+
+    /// <summary>
+    /// What its work starts that a mechanism may not serve, each asked before anything starts
+    /// (<see cref="IIsolationPlatform.CannotRunAsync"/>): the isolation is judged by what the work at hand starts, never by what
+    /// other work would.
+    /// </summary>
+    public IReadOnlyList<IsolatedStart> Starts { get; init; } = [];
+
+    /// <summary>Which git of a run's it is, whose hooks say whether git works alone (<see cref="ExecutionIsolation.GitAlone"/>); null for any other execution.</summary>
+    public HookedGit? Git { get; init; }
 
     /// <summary>The places it reads besides its trees and what it writes, as they stand outside: one below the system's temporary directory too, in whose place a child has its own.</summary>
     public IReadOnlyList<string> Reads { get; init; } = [];
@@ -402,11 +442,12 @@ public static class ExecutionGrounds
     /// build directory for the run in the configuration directory (<see cref="Legs.LegWorkload.WritesIn"/>), where its
     /// steps write what they declare.
     /// </param>
-    public static ExecutionGround OfLeg(HarnessConfig config, string mainCheckout, string tree, string legTree, IReadOnlyList<string> besides)
+    /// <param name="starts">What the leg's work starts that a mechanism may not serve (<c>ContainedLeg</c>); none where left out.</param>
+    public static ExecutionGround OfLeg(HarnessConfig config, string mainCheckout, string tree, string legTree, IReadOnlyList<string> besides, IReadOnlyList<IsolatedStart>? starts = null)
     {
         ArgumentNullException.ThrowIfNull(besides);
 
-        return Of(IsolatedExecution.Legs, config, mainCheckout, [tree, legTree], [legTree, .. besides]);
+        return Of(IsolatedExecution.Legs, config, mainCheckout, [tree, legTree], [legTree, .. besides]) with { Starts = starts ?? [] };
     }
 
     /// <summary>
@@ -418,8 +459,12 @@ public static class ExecutionGrounds
     /// <param name="mainCheckout">The main checkout, whose slots are hidden.</param>
     /// <param name="tree">The tree the agent works in.</param>
     /// <param name="writable">What the program writes.</param>
-    public static ExecutionGround OfProgram(HarnessConfig config, string mainCheckout, string tree, IReadOnlyList<string> writable)
-        => Of(IsolatedExecution.Legs, config, mainCheckout, [tree], writable);
+    /// <param name="program">The program, as the call names it; null where none is named yet.</param>
+    public static ExecutionGround OfProgram(HarnessConfig config, string mainCheckout, string tree, IReadOnlyList<string> writable, string? program = null)
+        => Of(IsolatedExecution.Legs, config, mainCheckout, [tree], writable) with
+        {
+            Starts = string.IsNullOrWhiteSpace(program) ? [] : [new IsolatedStart(program, $"the call names '{program}'")],
+        };
 
     /// <summary>
     /// The ground of a commit's or a push's git in <paramref name="tree"/> with the repository's hooks: the tree written -
@@ -430,8 +475,9 @@ public static class ExecutionGrounds
     /// <param name="mainCheckout">The main checkout, whose slots are hidden.</param>
     /// <param name="tree">The tree git works in.</param>
     /// <param name="sshAgent">Whether git's own work signs or pushes through the user's SSH agent: a push over ssh, a commit signed with an ssh key.</param>
-    public static ExecutionGround OfHooks(HarnessConfig config, string mainCheckout, string tree, bool sshAgent)
-        => Of(IsolatedExecution.Hooks, config, mainCheckout, [tree], [tree]) with { ReachesSshAgent = sshAgent };
+    /// <param name="pushesTo">The remote a push goes to, by its name or its address; null for a commit.</param>
+    public static ExecutionGround OfHooks(HarnessConfig config, string mainCheckout, string tree, bool sshAgent, string? pushesTo = null)
+        => Of(IsolatedExecution.Hooks, config, mainCheckout, [tree], [tree]) with { ReachesSshAgent = sshAgent, Git = pushesTo is null ? HookedGit.Commit : HookedGit.Push(pushesTo) };
 
     /// <summary>
     /// The ground of what a tree's own toolchain runs as the codebase graph asks it: the tree, whose restore and evaluation write
@@ -503,6 +549,13 @@ public sealed record ExecutionIsolation(
     /// outside.
     /// </summary>
     public string? Outside { get; init; }
+
+    /// <summary>
+    /// Whether git works alone, a commit or a push no hook stands for under a mechanism git does neither in: outside the isolation under
+    /// either mode, and only with the hooks off, as every other git of the tool's runs - never as one that runs them
+    /// (<see cref="IGitClient.RunWithHooksAsync"/>). Its record says so (<see cref="AgentIsolationRecord.None"/>).
+    /// </summary>
+    public bool GitAlone { get; init; }
 
     /// <summary>
     /// What an execution whose ground writes a linked worktree - a leg pinned to a plain worktree - says on the leg's line as its work starts, each tree one saying: inside the isolation
@@ -626,6 +679,24 @@ internal sealed record IsolationGround(
     /// <summary>Whether its work writes the git directory of a tree it writes (<see cref="ExecutionGround.WritesGit"/>).</summary>
     public bool WritesGit { get; init; } = true;
 
+    /// <summary>What its work starts that a mechanism may not serve (<see cref="ExecutionGround.Starts"/>).</summary>
+    public IReadOnlyList<IsolatedStart> Starts { get; init; } = [];
+
+    /// <summary>Which git of a run's it is (<see cref="ExecutionGround.Git"/>).</summary>
+    public HookedGit? Git { get; init; }
+
+    /// <summary>
+    /// The places its work writes where no mechanism holds it; null for every place. A Claude Code launch given no tool of
+    /// Claude Code's own but a side-task's two for the web, which write and start nothing (<see cref="ClaudeCode.ClaudeCodeTools.Of"/>, which its <c>--tools</c> is) runs nothing and writes no
+    /// file of the agent's itself: every tool it has is the engine's, which decides each file and runs each leg under an
+    /// isolation of its own; its MCP servers are the engine's alone (<c>--strict-mcp-config</c>), its hooks are off but an
+    /// administrator's, the first of which has it recorded as writing every place (<see cref="LaunchIsolation.RanAHook"/>), and one
+    /// whose first message names anything beside is ended before the model's first word (<see cref="ClaudeCode.ClaudeCodeClient"/>).
+    /// So it writes its own directories and its records; the engine's tools write the agent's files, and never a <c>.git</c>.
+    /// Any other launch, and an execution, writes any place.
+    /// </summary>
+    public IReadOnlyList<string>? WritesUnheld { get; init; }
+
     /// <summary>The ground of an agent's launch, from its policy's ground.</summary>
     /// <param name="ground">The agent's ground.</param>
     /// <param name="launchDirectory">The launch's own directory.</param>
@@ -643,8 +714,24 @@ internal sealed record IsolationGround(
             ground.StateDirectories,
             launchDirectory,
             ground.RunDirectory,
-            null);
+            null)
+        {
+            Starts = [ClaudeCodesSignIn],
+            WritesUnheld = Agents.ClaudeCode.ClaudeCodeTools.Of(ground.Given, ground.SideTask).Any(tool => Agents.ClaudeCode.ClaudeCodeTools.OwnWeb.All(own => own.Name != tool))
+                ? null
+                : [launchDirectory, .. ground.Hidden.ClaudeCodeDirectories.SelectMany(directory => new[] { directory, directory + ".json" })],
+        };
     }
+
+    /// <summary>
+    /// Why Windows' container does not hold Claude Code's own process, though it answers there: Claude Code for Windows may keep
+    /// the person's sign-in in Windows' Credential Manager, which refuses every program inside (measured with Claude Code
+    /// 2.1.355 and MXC 1.3.0, build 26300: a read of it is denied), and it renews the sign-in as it runs - a renewal the
+    /// provider made and it could not keep may leave the person signed out of every session. It is never tried.
+    /// </summary>
+    internal static IsolatedStart ClaudeCodesSignIn { get; } = new(
+        null,
+        "lets no program in it reach Windows' Credential Manager, where Claude Code may keep the person's sign-in, and a renewal of it that could not be kept may sign them out");
 
     /// <summary>
     /// The ground of one of the tool's own executions: its trees, its writable roots and what it reads besides read as they stand, every Claude Code
@@ -671,6 +758,8 @@ internal sealed record IsolationGround(
             ground.ReachesSshAgent ? agentSocket : null)
         {
             WritesGit = ground.WritesGit,
+            Starts = ground.Starts,
+            Git = ground.Git,
         };
     }
 }
@@ -900,6 +989,8 @@ public sealed class AgentIsolation(
         {
             Unplaced = held.Unplaced,
             ClaudeCode = held.ClaudeCode,
+            LaunchAlone = held.LaunchAlone,
+            RanAHook = held.Mechanism is null ? () => pins?.Records?.Record([], writes: null) : null,
             Release = held.Release,
             After = held.After,
             LinkedWorktrees = held.LinkedWorktrees,
@@ -964,7 +1055,104 @@ public sealed class AgentIsolation(
             LinkedWorktrees = held.LinkedWorktrees,
             HiddenOnADrive = held.HiddenOnADrive,
             Readable = held.Readable,
+            GitAlone = held.GitAlone,
         };
+    }
+
+    /// <summary>
+    /// The decision over a run's commit or push in <paramref name="tree"/> under <paramref name="mechanism"/>, a mechanism in
+    /// which git does neither: no lock file is made directly in a git directory that holds a sealed place
+    /// (<see cref="IIsolationMechanism.AnchorCost"/>), and no shell starts there to reach a remote by. Either isolates one
+    /// thing, the hooks it runs. Where none stands for it git works alone, as every other git of the tool's does, a push's
+    /// own question among them (<see cref="PublisherCommands.AskPush"/>) - with the hooks off (<see cref="GitHooks.Off"/>), so
+    /// one made in between is run by nobody, outside the isolation under either mode - and nothing the agents wrote runs. Where
+    /// one stands, or is configured, it is never passed over: no mechanism, and why. What signs, what filters, the remote's
+    /// address and what reaches it and hands it a credential are the person's configuration, which no work writes - but a
+    /// fold puts the agents' work in the work tree, so one is refused wherever what it reads, starts or reaches is not told to
+    /// be outside (<see cref="GitStartedPrograms"/>); an address that leads to a place the work writes is refused by the one rule of
+    /// it (<see cref="GitMirrors"/>).
+    /// </summary>
+    private async Task<Held> GitOfAsync(string mode, IIsolationMechanism mechanism, HookedGit work, string tree, GitPlaces places, string mainCheckout, string worktrees, CancellationToken cancellationToken)
+    {
+        var directory = places.Hooks.GetValueOrDefault(tree);
+        var file = directory is null ? null : GitHooks.FilesOf(work.Hooks, host.Current == PlatformId.Windows).Select(name => Path.Combine(directory, name)).FirstOrDefault(fileSystem.IsFileOrUnlooked);
+        var hook = file is null ? null : $"'{file}'";
+        var byShell = file is null || StartsAShell(file);
+
+        if (hook is null)
+        {
+            var asked = await git.RunAsync(tree, ["config", "--list", "--show-origin", "--includes", "-z"], cancellationToken: cancellationToken).ConfigureAwait(false);
+
+            if (!asked.Succeeded)
+            {
+                return Held.None(mode, IsolationLack.Tree, $"git could not say what the configuration of '{tree}' has it run ({asked.FailureMessage})", "put right what git reports");
+            }
+
+            // One the configuration names is no file of the hooks' directory, and pointing git at another turns it off for none.
+            hook = GitStartedPrograms.ConfiguredHook(asked.StandardOutput) is { } configured ? $"its configuration names as {configured}" : null;
+
+            if (hook is null)
+            {
+                IReadOnlyList<string>? addresses = null;
+
+                if (work.Remote is { } remote)
+                {
+                    var told = await git.RunAsync(tree, ["remote", "get-url", "--push", "--all", remote], cancellationToken: cancellationToken).ConfigureAwait(false);
+                    addresses = told.Succeeded ? [.. told.OutputLines.Where(line => line.Length > 0)] : [remote];
+                }
+
+                var onWindows = host.Current == PlatformId.Windows;
+                var placing = new GitPlacing(GitHome.Of(name => _hidden.Variables(name), fileSystem.DirectoryExists), GitMirrors.FollowedOn(fileSystem), fileSystem.Opened, fileSystem.KindOf, fileSystem.IsSpecialFile, onWindows);
+
+                return new GitStartedPrograms(tree, _hidden.Variables, host.HomeDirectory, [mainCheckout, tree, worktrees], fileSystem.ResolveLinks, place => fileSystem.FileExists(place) || fileSystem.DirectoryExists(place), address => GitLocalPlace.Of(address, tree, placing), onWindows)
+                    .NotTold(asked.StandardOutput, places.Includes, addresses) is { } reached
+                    ? Held.None(
+                        mode,
+                        IsolationLack.Machine,
+                        $"git makes no {work.Name} inside {mechanism.Name}'s container, and outside it could run what agents wrote: {reached}",
+                        "keep what git reads and starts outside the repository, a program named by its whole path with no words of its own, or run the agents from WSL 2, where bubblewrap isolates them")
+                    : Held.Alone(mode, NoHook(work));
+            }
+        }
+
+        if (byShell && await platform.CannotRunAsync(mainCheckout, new IsolatedStart(IsolatedStart.GitShell, $"git runs the hook {hook} by it"), cancellationToken).ConfigureAwait(false) is { } noShell)
+        {
+            return Held.None(mode, IsolationLack.Machine, noShell.Unavailable, noShell.Remedy);
+        }
+
+        return Held.None(
+            mode,
+            IsolationLack.Machine,
+            $"git makes no {work.Name} inside {mechanism.Name}'s container, where it can make no lock file in a .git that holds a guarded place, and the {work.Name} runs the hook {hook}, which nothing may run outside",
+            $"run the agents from WSL 2, where bubblewrap isolates them, or {IsolationPlatform.PreferredRemedy}");
+    }
+
+    /// <summary>What is said of a commit or a push git made alone (<see cref="ExecutionIsolation.GitAlone"/>), in its record.</summary>
+    /// <param name="work">Which it is.</param>
+    internal static string NoHook(HookedGit work) => $"no hook of a {work.Name}'s is there, so git alone made the {work.Name}, with every hook off: nothing the agents wrote ran";
+
+    /// <summary>
+    /// Whether git for Windows starts the hook <paramref name="file"/> by its shell: its first line names a shell, or
+    /// <c>env</c>, which stands beside it, or no program at all.
+    /// </summary>
+    private bool StartsAShell(string file)
+    {
+        if (file.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        try
+        {
+            var line = fileSystem.ReadAllText(file).Split('\n', 2)[0].Trim();
+            var program = line.StartsWith("#!", StringComparison.Ordinal) ? line[2..].Trim().Split(' ', 2)[0] : null;
+
+            return program is null or "" || Path.GetFileNameWithoutExtension(program) is "env" || program.EndsWith("sh", StringComparison.Ordinal) || program.EndsWith("sh.exe", StringComparison.OrdinalIgnoreCase);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return true;
+        }
     }
 
     /// <summary>A directory of an execution's own beside its caches and temporary directories, which no child writes, by a name of its own.</summary>
@@ -997,7 +1185,8 @@ public sealed class AgentIsolation(
     /// <summary>
     /// The decision over <paramref name="ground"/>, whoever asks: the mode; the mechanism and the profile built from the
     /// ground, with what takes its temporary directory away; or why there is none and the remedy. Work that starts without
-    /// the isolation - a launch's under either mode, an execution's where the mode lets it - writes every place, and is
+    /// the isolation - a launch's under either mode, an execution's where the mode lets it - writes every place, but a launch
+    /// given no tool of its own (<see cref="IsolationGround.WritesUnheld"/>), and is
     /// recorded so for every process (<see cref="GitWorkRecords"/>) before it starts: no git directory is sealed while it
     /// may run, and no object store or include trusted. It refuses no git of the tool's a place to start in
     /// (<see cref="GitMirrors.InTheWorks"/>): what isolated work writes alone does.
@@ -1006,10 +1195,10 @@ public sealed class AgentIsolation(
     {
         var held = await DecidedAsync(config, ground, mainCheckout, unreadRemedy, cancellationToken).ConfigureAwait(false);
 
-        // What may not run under either mode starts nothing to record.
-        if (held.Mechanism is null && !held.EveryMode && (ground.LaunchDirectory is not null || string.Equals(held.Mode, AgentIsolationMode.Preferred, StringComparison.Ordinal)))
+        // What may not run under either mode starts nothing to record, nor does git alone, which runs nothing of the agents'.
+        if (held.Mechanism is null && !held.GitAlone && !held.EveryMode && (ground.LaunchDirectory is not null || string.Equals(held.Mode, AgentIsolationMode.Preferred, StringComparison.Ordinal)))
         {
-            pins?.Records?.Record([], writes: null);
+            pins?.Records?.Record([], ground.WritesUnheld is { } writes ? [.. writes.Select(Real).Distinct(PathCase.Comparer)] : null);
         }
 
         return held;
@@ -1037,6 +1226,15 @@ public sealed class AgentIsolation(
             return Held.None(mode, IsolationLack.Machine, availability.Unavailable, availability.Remedy);
         }
 
+        // The machine has the mechanism; whether it serves this work is asked of what this work starts, and of nothing else.
+        foreach (var start in ground.Starts)
+        {
+            if (await platform.CannotRunAsync(mainCheckout, start, cancellationToken).ConfigureAwait(false) is { } unserved)
+            {
+                return Held.None(mode, IsolationLack.Machine, unserved.Unavailable, unserved.Remedy) with { LaunchAlone = ground.LaunchDirectory is not null };
+            }
+        }
+
         string root;
 
         try
@@ -1046,6 +1244,15 @@ public sealed class AgentIsolation(
         catch (VariableNamesNoDirectoryException ex)
         {
             return Held.None(mode, IsolationLack.Machine, $"the isolation's caches have nowhere to be kept: {ex.Message.TrimEnd('.')}", VariableNamesNoDirectoryException.Remedy);
+        }
+
+        if (host.Current == PlatformId.Windows && UserState.IsBelowAppData(host.HomeDirectory, root))
+        {
+            return Held.None(
+                mode,
+                IsolationLack.Machine,
+                $"the isolation's caches would be kept in '{root}', and Windows lets nothing inside its container write below AppData",
+                $"name another directory in {UserState.Variable}, or none, or {IsolationPlatform.PreferredRemedy}");
         }
 
         // The lock of every mirror's place is the account's, kept by its home as the system keeps it, never by a variable of
@@ -1076,6 +1283,16 @@ public sealed class AgentIsolation(
         if (gitPlaces.Unread is { } unread)
         {
             return Held.None(mode, gitPlaces.Lack, unread, gitPlaces.Remedy ?? unreadRemedy);
+        }
+
+        if (ground.Git is { } hooked && mechanism.AnchorCost is not null)
+        {
+            if (gitPlaces.Untrusted is var (unlisted, listing))
+            {
+                return Held.None(mode, IsolationLack.Machine, unlisted, listing);
+            }
+
+            return await GitOfAsync(mode, mechanism, hooked, ground.WritableRoots[0], gitPlaces, mainCheckout, Path.GetFullPath(Path.Combine(mainCheckout, config.Worktrees?.Root ?? WorktreeSettings.DefaultRoot)), cancellationToken).ConfigureAwait(false);
         }
 
         // What the work may leave in the git directories it writes that no rule holds is looked at once it has run, against
@@ -1109,6 +1326,13 @@ public sealed class AgentIsolation(
 
         IsolationCaches.Sweep(fileSystem, cachesRoot);
 
+        // On Windows an older version kept them in the account's directory, below AppData, and one may still run: those of
+        // places that are gone go, as here.
+        if (host.Current == PlatformId.Windows && Path.Combine(account, IsolationCaches.Directory) is var kept && !comparer.Equals(kept, cachesRoot))
+        {
+            IsolationCaches.Sweep(fileSystem, kept);
+        }
+
         // So is the lock of every mirror's place whose git directory is gone - an agent's repository taken back with its
         // tree - at the launch's start, before any git of its own holds one: one pass over the locks, each removed only where
         // it is held alone at once, so a git of another process's that holds one keeps it.
@@ -1140,6 +1364,17 @@ public sealed class AgentIsolation(
             return Held.None(mode, unheld.Lack, unheld.Why, unheld.Remedy);
         }
 
+        // Said once every fault of the trees was looked for, which no mode passes: what the mode lets run without the isolation goes on so.
+        if (gitPlaces.Untrusted is var (untrusted, trusted))
+        {
+            if (temp is not null)
+            {
+                Removed(temp);
+            }
+
+            return Held.None(mode, IsolationLack.Machine, untrusted, trusted);
+        }
+
         // Each tree's git directories, as git named them now, for every later git of the tool's in it: a linked worktree's
         // .git file, and a commondir a main checkout's .git came to hold, would lead it elsewhere. With them the places the
         // isolation hides, for the mirror every such git is run over; the places the work writes, its own temporary
@@ -1154,6 +1389,13 @@ public sealed class AgentIsolation(
                 .SelectMany(GitWritten)
                 .Any(gitDirectory => comparer.Equals(Real(gitDirectory), Real(directory.CommonDirectory)))))
             .ToList();
+
+        // A git directory below a place the work writes that is no tree of its own is written with it, and named with it: a record
+        // names what its work writes of git itself, so what another launch of this process seals never hides it (GitWorkRecords).
+        if (ground.WritesGit)
+        {
+            writes = [.. writes, .. gitPlaces.Directories.Select(directory => Real(directory.CommonDirectory)).Where(common => written.Any(place => PathContainment.IsBelow(place, common, PathCase.Compared) && !writes.Contains(common, comparer))).Distinct(comparer)];
+        }
 
         // Recorded for every process before the work starts, as every git of a tool's process in these trees then reads it
         // (GitWorkRecords) - the trees pinned among it, which every other process's gits then meet as this one's do: a launch
@@ -1215,6 +1457,15 @@ public sealed class AgentIsolation(
             => lack == IsolationLack.Tree && why is not null && remedy is not null
                 ? None(mode, new UnplacedPlace(string.Empty, why, remedy))
                 : new(mode, null, null, null, why, remedy, [], null);
+
+        /// <summary>None needed, for <paramref name="why"/>: nothing of the agents' runs, so it runs outside under either mode, with no remedy to say (<see cref="IsolationDecision.Unheld"/>).</summary>
+        public static Held Alone(string mode, string why) => new(mode, null, null, null, why, null, [], null) { GitAlone = true };
+
+        /// <summary>Whether the machine's mechanism holds the agents' work, and a launch's own process alone runs without it (<see cref="LaunchIsolation.LaunchAlone"/>).</summary>
+        public bool LaunchAlone { get; init; }
+
+        /// <summary>Whether it is git's alone (<see cref="ExecutionIsolation.GitAlone"/>).</summary>
+        public bool GitAlone { get; init; }
 
         /// <summary>No isolation, and no work under either mode, for a place that cannot be held.</summary>
         public static Held None(string mode, UnplacedPlace unplaced) => new(mode, null, null, null, unplaced.Why, unplaced.Remedy, [], null) { Unplaced = unplaced };
@@ -1421,6 +1672,9 @@ public sealed class AgentIsolation(
         var read = new HashSet<string>(comparer);
         var includes = new List<string>();
         var configurations = new List<string>();
+        var hooked = new Dictionary<string, string>(comparer);
+        (string Why, string Remedy)? untrusted = null;
+        var ownConfigurations = new List<string>();
 
         foreach (var tree in trees.Distinct(comparer))
         {
@@ -1482,6 +1736,7 @@ public sealed class AgentIsolation(
                 directories.Add((tree, gitDirectory, common, answer.OutputLines.ElementAtOrDefault(GitAnswer.All.Count) == "reftable"));
             }
 
+            hooked[tree] = hooks;
             places.Add(new IsolatedPath(hooks, Directory: true));
             places.Add(new IsolatedPath(Path.Combine(common, "hooks"), Directory: true));
             places.Add(new IsolatedPath(Path.Combine(common, "config"), Directory: false));
@@ -1491,6 +1746,10 @@ public sealed class AgentIsolation(
             places.Add(new IsolatedPath(Path.Combine(common, "objects", "info"), Directory: true));
             places.Add(new IsolatedPath(Path.Combine(common, "modules"), Directory: true));
             configurations.Add(Path.Combine(common, "config.worktree"));
+
+            // The repository's own is read by the tool itself, whatever git lists below: over a mirror git reads the one the
+            // tool made of it, which names no file it includes.
+            ownConfigurations.Add(Path.Combine(common, "config"));
 
             // The common directory's own commondir, which a main checkout's git directory, written whole, would otherwise let
             // a command make; and its worktrees/, so the work makes no worktree's git directory there and writes no other's.
@@ -1519,7 +1778,7 @@ public sealed class AgentIsolation(
             // or another tool made inside the main checkout - would otherwise let a command point at a repository of its own.
             if (listed.Add(common))
             {
-                GitWorktreeList linkedTrees;
+                GitWorktreeList? linkedTrees = null;
 
                 try
                 {
@@ -1527,17 +1786,42 @@ public sealed class AgentIsolation(
                 }
                 catch (HarnessException ex) when (KnownCauses.Answerable(ex))
                 {
-                    return GitPlaces.Not(IsolationLack.Tree, $"git could not list the worktrees of '{tree}' ({ex.Message})");
+                    if (!ex.WorktreesUntold || pins?.MirroredForWorkOutsideAlone(tree) != true)
+                    {
+                        return GitPlaces.Not(IsolationLack.Tree, $"git could not list the worktrees of '{tree}' ({ex.Message})");
+                    }
+                }
+
+                // Work that ran without the isolation may have written the records of the linked worktrees, so no git was asked
+                // for them: no fault of the trees, and what the mode lets run without the isolation goes on so - but only once
+                // the tool looked at them itself, for no mode passes a fault.
+                if (linkedTrees is null)
+                {
+                    try
+                    {
+                        if (LinkedAside(worktrees, windows) is { } fault)
+                        {
+                            return GitPlaces.Not(IsolationLack.Tree, fault, $"look at what is in '{worktrees}', and remove what git did not make");
+                        }
+                    }
+                    catch (Exception ex) when (KnownCauses.FileFailure(ex))
+                    {
+                        return GitPlaces.Not(IsolationLack.Tree, $"the records of the linked worktrees of '{tree}' could not be read ({ex.Message.TrimEnd('.')})");
+                    }
+
+                    untrusted ??= (
+                        $"work that ran without the isolation, of a command of the tool's that still runs, may have written the records of the linked worktrees of '{tree}', so what they say cannot be trusted",
+                        $"end every command of the tool's that runs, and start this again, or {IsolationPlatform.PreferredRemedy}");
                 }
 
                 // Each as git printed it, its place made whole by the one reading (GitClient): one no reader can tell is
                 // refused, never trimmed into another place.
-                if (linkedTrees.Unplaced is [var untold, ..])
+                if (linkedTrees?.Unplaced is [var untold, ..])
                 {
                     return GitPlaces.Not(IsolationLack.Tree, untold.Untold(tree, "its .git file, which says where its git directory is, could not be held from the work"), untold.Remedy);
                 }
 
-                foreach (var linked in linkedTrees.Placed.Where(worktree => !worktree.IsMain && !worktree.IsBare))
+                foreach (var linked in (linkedTrees?.Placed ?? []).Where(worktree => !worktree.IsMain && !worktree.IsBare))
                 {
                     if (fileSystem.IsFileOrUnlooked(Path.Combine(linked.Path, ".git")))
                     {
@@ -1592,7 +1876,8 @@ public sealed class AgentIsolation(
         // configuration of a submodule's or a worktree's no git asked here read, are read by the tool itself for the files
         // they include in turn, each once: never by a git handed their names, which a git of a live launch's would refuse
         // where the work writes them, and never waiting on what is no regular file.
-        var waiting = new Queue<string>([.. includes, .. configurations]);
+        read.ExceptWith(ownConfigurations);
+        var waiting = new Queue<string>([.. includes, .. configurations, .. ownConfigurations]);
         var named = new HashSet<string>(includes, comparer);
 
         while (waiting.TryDequeue(out var target))
@@ -1621,7 +1906,41 @@ public sealed class AgentIsolation(
             }
         }
 
-        return new GitPlaces([.. places.DistinctBy(place => place.Path, comparer)], directories, null) { Includes = [.. named] };
+        return new GitPlaces([.. places.DistinctBy(place => place.Path, comparer)], directories, null) { Includes = [.. named], Hooks = hooked, Untrusted = untrusted };
+    }
+
+    /// <summary>
+    /// Why a record in <paramref name="worktrees"/>, a repository's own of its linked worktrees, is none git makes, read by the
+    /// tool itself where no git is asked for them: one whose <c>gitdir</c> is no file read whole or
+    /// names a place no reader can tell. Null where each is one git makes; whether it says the truth is not told.
+    /// </summary>
+    /// <exception cref="IOException">A record could not be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not read one.</exception>
+    private string? LinkedAside(string worktrees, bool windows)
+    {
+        foreach (var linked in fileSystem.EnumerateDirectories(worktrees))
+        {
+            var file = Path.Combine(linked, "gitdir");
+
+            switch (fileSystem.KindOf(file))
+            {
+                case PathKind.None:
+                    continue;
+                case not PathKind.File:
+                    return $"'{file}', which says where a linked worktree is, is no file git made";
+            }
+
+            using var stream = UnfollowedFiles.OpenRead(fileSystem, linked, file);
+            using var reader = new StreamReader(stream, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false), detectEncodingFromByteOrderMarks: false);
+
+            // git may keep it relative to the record (worktree.useRelativePaths).
+            if (!PlatformPaths.TryMadeWhole(Path.Combine(linked, reader.ReadToEnd().TrimEnd('\r', '\n')), windows, directory: false, out _, out var why))
+            {
+                return PlatformPaths.Untold($"'{file}' says where a linked worktree is", why, "its .git file, which says where its git directory is, could not be held from the work");
+            }
+        }
+
+        return null;
     }
 
     /// <summary>What asks git for whole paths; one before 2.31 knows it for no option, and answers it back as its first line.</summary>
@@ -2158,7 +2477,7 @@ public sealed class AgentIsolation(
         {
             Reads = [.. ground.Trees.Concat(ground.ReadRoots).Select(Real).Distinct(comparer)],
             Temp = open.Temp,
-            Environment = [.. TempVariable(open.Temp), .. IsolationCaches.Environment(Real(caches)), .. DotnetFirstRun.Settings, .. gitVariables, .. IsolationCaches.Installed(host.HomeDirectory, host.Current, _hidden.Variables, fileSystem.DirectoryExists), .. AgentSocketVariable(socket)],
+            Environment = [.. TempVariable(open.Temp), .. IsolationCaches.Environment(Real(caches)), .. DotnetFirstRun.Settings, .. mechanism.Settings, .. gitVariables, .. IsolationCaches.Installed(host.HomeDirectory, host.Current, _hidden.Variables, fileSystem.DirectoryExists), .. AgentSocketVariable(socket)],
             Sockets = socket is null ? [] : [socket],
         };
         string? OnWindows(WindowsMountTable mounts, string path) => TreeMachines.PlaceOnWindows(fileSystem, mounts, path, () => ground.Hidden.WindowsUser.Told ?? new WindowsHostTold(null, null, null));
@@ -2925,6 +3244,15 @@ public sealed record GitPlaces(IReadOnlyList<IsolatedPath> Places, IReadOnlyList
 {
     /// <summary>Every file git's configuration names to include, whether its condition holds now or not, there or not.</summary>
     public IReadOnlyList<string> Includes { get; init; } = [];
+
+    /// <summary>The directory git runs each tree's hooks from, by the tree.</summary>
+    public IReadOnlyDictionary<string, string> Hooks { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>
+    /// Why the records of a repository's linked worktrees cannot be trusted, and what would let them be, where all else git says of its places was read: work
+    /// that ran without the isolation may have written them, which is the machine's lack and no fault of the trees. Null where they can.
+    /// </summary>
+    public (string Why, string Remedy)? Untrusted { get; init; }
 
     /// <summary>What would let git's places be read, where they could not be for a reason of their own; null for the asker's.</summary>
     public string? Remedy { get; init; }

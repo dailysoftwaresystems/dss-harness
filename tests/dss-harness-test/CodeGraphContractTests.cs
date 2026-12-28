@@ -205,6 +205,30 @@ public sealed class CodeGraphContractTests
         Red(() => CodeGraphContract.Stored(toy, [B], stored.Path, store: false), "src_gone.toy.json");
     }
 
+    /// <summary>Every fixture whose extract is missing, and every one whose extract differs, is named by the one failure, and one that stands as stored is not.</summary>
+    [Fact]
+    public void Stored_NamesEveryExtract_ThatIsMissingOrDiffers()
+    {
+        using var stored = new TempDirectory();
+        var c = new CodeGraphFixture("src/c.toy", "class C\n");
+        var d = new CodeGraphFixture("src/d.toy", "class D\n");
+        string At(string name) => Path.Combine(stored.Path, "toy", "v1", $"src_{name}.toy.json");
+
+        CodeGraphContract.Stored(new Toy(), [A, B, c], stored.Path, store: true);
+        File.WriteAllText(At("a"), "{}\n");
+        File.WriteAllText(At("c"), "{}\n");
+        var b = File.ReadAllText(At("b"));
+        File.Delete(At("b"));
+
+        var said = Assert.IsAssignableFrom<XunitException>(Record.Exception(() => CodeGraphContract.Stored(new Toy(), [A, B, c, d], stored.Path, store: false))).Message;
+        Assert.All(["a", "b", "c", "d"], name => Assert.Contains(At(name), said, StringComparison.Ordinal));
+
+        File.WriteAllText(At("b"), b);
+        said = Assert.IsAssignableFrom<XunitException>(Record.Exception(() => CodeGraphContract.Stored(new Toy(), [A, B, c], stored.Path, store: false))).Message;
+        Assert.DoesNotContain(At("b"), said, StringComparison.Ordinal);
+        Assert.All(["a", "c"], name => Assert.Contains(At(name), said, StringComparison.Ordinal));
+    }
+
     /// <summary>
     /// An implementation at a version below one its extracts are stored for fails, naming that version's folder - a raise of
     /// its version taken back while what the raise stored stands is red - and one at that version passes, once the

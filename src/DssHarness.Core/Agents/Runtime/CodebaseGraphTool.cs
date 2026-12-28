@@ -281,6 +281,7 @@ public sealed record GraphWholeRead(bool Narrowed, string Text, string? Escape, 
 /// </param>
 /// <param name="changes">The pages of the codebase changes the step's message began, read at each <c>changes</c>; null, or answering null, where it was told none.</param>
 /// <param name="map">A page of the run's repository map, read at each <c>map</c> by its number - every page, from page 1, where its first message pushed none; null, or answering none, where it was given no map.</param>
+/// <param name="charsetsOf">Gives what says the character set of the files of the view's tree, by their paths, for one call (<see cref="ICodebaseGraphService.CharsetsOf"/>); null where a file is read in the one the view read it in.</param>
 public sealed partial class CodebaseGraphTool(
     CodebaseGraphQueries queries,
     AgentFiles files,
@@ -292,7 +293,8 @@ public sealed partial class CodebaseGraphTool(
     Execution.ILineMask? mask = null,
     Func<GraphTextPages?>? pack = null,
     Func<GraphTextPages?>? changes = null,
-    Func<int, GraphMapPage>? map = null)
+    Func<int, GraphMapPage>? map = null,
+    Func<Func<string, Func<CharacterSet?>?>>? charsetsOf = null)
 {
     /// <summary>
     /// The most characters an answer holds (<see cref="PageRoom.GraphAnswer"/>): its pages hold whole entries within it
@@ -1273,11 +1275,13 @@ public sealed partial class CodebaseGraphTool(
             var served = new HashSet<string>(StringComparer.Ordinal);
             var files = new Dictionary<string, (IReadOnlyList<string>? Lines, string? Digest, string? Why)>(StringComparer.Ordinal);
 
+            var charsets = CharsetsNow();
+
             async Task<(IReadOnlyList<string>? Lines, string? Digest, string? Why)> LinesOfAsync(string path, CancellationToken token)
             {
                 if (!files.TryGetValue(path, out var lines))
                 {
-                    files[path] = lines = await ReadLinesAsync(path, token).ConfigureAwait(false);
+                    files[path] = lines = await ReadLinesAsync(path, token, charsets).ConfigureAwait(false);
                 }
 
                 return lines;
@@ -1931,7 +1935,7 @@ public sealed partial class CodebaseGraphTool(
             return Said("edit is not run here: it needs the step's view, which this tool cannot check again");
         }
 
-        var (reading, digest, why) = await ReadBytesAsync(card.Path, cancellationToken).ConfigureAwait(false);
+        var (reading, digest, why) = await ReadBytesAsync(card.Path, cancellationToken, text).ConfigureAwait(false);
 
         if (reading is null)
         {
@@ -1949,7 +1953,7 @@ public sealed partial class CodebaseGraphTool(
             }
 
             card = found;
-            (reading, digest, why) = await ReadBytesAsync(card.Path, cancellationToken).ConfigureAwait(false);
+            (reading, digest, why) = await ReadBytesAsync(card.Path, cancellationToken, text).ConfigureAwait(false);
 
             if (reading is null)
             {
@@ -1969,7 +1973,12 @@ public sealed partial class CodebaseGraphTool(
         var was = edited.LineCount;
         edited.ReplaceLines(card.Start, card.End, text);
         var moved = edited.LineCount - was;
-        var bytes = edited.Bytes();
+        var (bytes, unwritten) = edited.Written();
+
+        if (bytes is null)
+        {
+            return Said($"'{ReportText.Printable(card.Path)}' is not changed: {ReportText.Printable(unwritten!)}");
+        }
 
         // Where it lands decided again before a byte is written, as the runtime's own writes are (AgentFiles.Write).
         if (_files.Write(_places.Paths.WritableRootOf(FullOf(card.Path)), FullOf(card.Path), bytes, landing => _places.Opened(landing, write: true).Denied, HeldBaseline.Of(digest), cancellationToken) is { } landed)
@@ -2230,7 +2239,8 @@ public sealed partial class CodebaseGraphTool(
                 return ValueTask.CompletedTask;
             },
             read,
-            cancellationToken).ConfigureAwait(false);
+            cancellationToken,
+            CharsetsNow()).ConfigureAwait(false);
 
         return search with { Listing = search.Listing.Without(PassedOver) };
     }
@@ -2273,8 +2283,11 @@ public sealed partial class CodebaseGraphTool(
         return (reading, why);
     }
 
-    /// <summary>The file at <paramref name="path"/> read as <see cref="ReadFileAsync"/> reads it, with the digest of the bytes it was read from.</summary>
-    private async Task<(EncodedTextReading? Reading, string? Digest, string? Why)> ReadBytesAsync(string path, CancellationToken cancellationToken)
+    /// <summary>
+    /// The file at <paramref name="path"/> read as <see cref="ReadFileAsync"/> reads it, with the digest of the bytes it was read from: one of another character set in the one that is said of
+    /// it (<see cref="CharsetOf"/>) - by <paramref name="charsets"/>, where a call that reads several files asked it once for them all -, and where <paramref name="given"/> is to be put into it, as one that is written with that (<see cref="EncodedText.ReadFor"/>).
+    /// </summary>
+    private async Task<(EncodedTextReading? Reading, string? Digest, string? Why)> ReadBytesAsync(string path, CancellationToken cancellationToken, string? given = null, Func<string, Func<CharacterSet?>?>? charsets = null)
     {
         var confined = _places.Read(FullOf(path));
 
@@ -2295,14 +2308,15 @@ public sealed partial class CodebaseGraphTool(
             return (null, null, moved.Reason);
         }
 
-        var reading = EncodedText.Read(read.Bytes!);
+        var said = (charsets ?? CharsetsNow())(path);
+        var reading = given is null ? EncodedText.Read(read.Bytes!, said) : EncodedText.ReadFor(read.Bytes!, given, said);
         return reading.IsRead ? (reading, FileContentHash.Of(read.Bytes!), null) : (null, null, $"'{ReportText.Printable(path)}' is {(reading.Binary ? "binary" : "no text this tool reads")}: {reading.Why}");
     }
 
     /// <summary>The lines of the file at <paramref name="path"/>, read fresh, with the digest of the bytes they were read from - what a page that serves them leaves as the file's view - or why they are not read.</summary>
-    private async Task<(IReadOnlyList<string>? Lines, string? Digest, string? Why)> ReadLinesAsync(string path, CancellationToken cancellationToken)
+    private async Task<(IReadOnlyList<string>? Lines, string? Digest, string? Why)> ReadLinesAsync(string path, CancellationToken cancellationToken, Func<string, Func<CharacterSet?>?>? charsets = null)
     {
-        var (reading, digest, why) = await ReadBytesAsync(path, cancellationToken).ConfigureAwait(false);
+        var (reading, digest, why) = await ReadBytesAsync(path, cancellationToken, charsets: charsets).ConfigureAwait(false);
         return (reading is null ? null : CodeFileText.Lines(reading.Text!.Text), digest, why);
     }
 
@@ -2378,6 +2392,14 @@ public sealed partial class CodebaseGraphTool(
         var view = _queries;
         return view.PathOf(full, _case ??= _places.Paths.ComparisonIn(view.Tree));
     }
+
+    /// <summary>What says the character set of the file at <paramref name="path"/>, relative to the view's tree, there or not, where its bytes do not: the tree's builds, as they stand, else the set the view read it in; null where nothing does.</summary>
+    /// <param name="path">The file, as the view names it.</param>
+    internal Func<CharacterSet?>? CharsetOf(string path) => CharsetsNow()(path);
+
+    /// <summary>What says the character set of each file as <see cref="CharsetOf"/> does, for one call that reads several: the tree's builds are read once for them all.</summary>
+    internal Func<string, Func<CharacterSet?>?> CharsetsNow()
+        => charsetsOf?.Invoke() ?? (path => CharacterSet.Asked(_queries.Files.GetValueOrDefault(path)?.Charset));
 
     private bool Reads(GraphCard card) => MayRead(card.Path);
 

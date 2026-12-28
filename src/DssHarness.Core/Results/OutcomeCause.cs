@@ -36,6 +36,13 @@ public enum OutcomeCause
     FilesHeld,
 
     /// <summary>
+    /// The main tree holds part of a fold of a run that ended part way through its write, and nothing else refused it: the
+    /// run's own fold step, which goes again as the run goes on, writes the rest. Set by create-agent and seed-agent, which
+    /// would hand an agent that part, and by a commit step, which would write it into history (13).
+    /// </summary>
+    FoldUnfinished,
+
+    /// <summary>
     /// The configuration lacks what only it can say, and nothing else failed: a step whose legs are unwitnessed for a build
     /// output nobody declared, or a compiler CMake did not identify (<see cref="Execution.BuildLacks"/>),
     /// or red for another compiler than its toolchain declares. No change of the
@@ -48,10 +55,10 @@ public enum OutcomeCause
 public static class OutcomeCauses
 {
     /// <summary>
-    /// Whether <paramref name="cause"/> ends by itself, the request sound as it is: a lock another run holds, or files
-    /// another program holds open. The one rule of when a stop is a wait, for a deletion's checks, the dry run and the answer
+    /// Whether <paramref name="cause"/> ends by itself, the request sound as it is: a lock another run holds, files
+    /// another program holds open, or a fold its run writes the rest of. The one rule of when a stop is a wait, for a deletion's checks, the dry run and the answer
     /// of an agent's verb, and the retries of a run's step alike.
     /// </summary>
     /// <param name="cause">Why the outcome ended as it did.</param>
-    public static bool IsWaited(this OutcomeCause cause) => cause is OutcomeCause.LockHeld or OutcomeCause.FilesHeld;
+    public static bool IsWaited(this OutcomeCause cause) => cause is OutcomeCause.LockHeld or OutcomeCause.FilesHeld or OutcomeCause.FoldUnfinished;
 }

@@ -2326,6 +2326,68 @@ public sealed class GitClientTests
         Assert.Equal("git answered which rule decides 'a.log' in a form this build cannot read: 'one' is not a line number.", refusal.Message);
     }
 
+    /// <summary>
+    /// A whole write's temporary git listed as the write was under way, and gone as its answer is read, is no change of the
+    /// tree: no reader of what the tree holds uncommitted tells it, in a tree whose block has no rule of its name. One that
+    /// still stands is told as any other file is, and so is a gone file of another name, a person's that went. Red without
+    /// the look, each reader by itself.
+    /// </summary>
+    [Fact]
+    public async Task AWholeWritesTemporaryGoneSinceGitListedIt_IsNoChange_AndOneThatStandsIs()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        await harness.InitializeGitRepositoryAsync(temp.Path, token);
+        temp.WriteFile("src/kept.txt", "kept\n");
+        await harness.CommitAllAsync(temp.Path, "files", token);
+        var stands = "src/" + TemporaryBeside.For("stands.txt");
+        temp.WriteFile(stands, "a killed process's");
+        string[] going = [TemporaryBeside.For(".gitignore"), "src/" + TemporaryBeside.For("kept.txt"), "src/other.tmp"];
+        IGitClient git = new GitClient(new GoneOnceListed(harness.ProcessRunner, temp, going), harness.Output, WindowsDouble.Disks(), localVariables: harness.LocalVariables);
+
+        var status = await git.GetStatusAsync(temp.Path, token);
+        var (atHead, _) = await git.GetStatusAtHeadAsync(temp.Path, [], token);
+        var working = await git.ListWorkingFilesAsync(temp.Path, token);
+        var (workingAtHead, _) = await git.ListWorkingFilesAtHeadAsync(temp.Path, token);
+
+        string[] told = ["src/other.tmp", stands];
+        Assert.Equal(told, status.Select(entry => entry.Path.Text));
+        Assert.Equal(told, atHead.Select(entry => entry.Path.Text));
+        Assert.Equal(told, working.Select(file => file.Name.Text));
+        Assert.Equal(told, workingAtHead.Select(file => file.Name.Text));
+    }
+
+    /// <summary>Runs every program through <paramref name="inner"/>, <paramref name="going"/> standing in <paramref name="tree"/> while git lists its status, and gone once it did.</summary>
+    private sealed class GoneOnceListed(IProcessRunner inner, TempDirectory tree, IReadOnlyList<string> going) : IProcessRunner
+    {
+        public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            if (!request.Arguments.Contains("status"))
+            {
+                return await inner.RunAsync(request, cancellationToken);
+            }
+
+            foreach (var path in going)
+            {
+                tree.WriteFile(path, "part");
+            }
+
+            var listed = await inner.RunAsync(request, cancellationToken);
+
+            foreach (var path in going)
+            {
+                File.Delete(tree.Combine(path));
+            }
+
+            return listed;
+        }
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
+    }
+
     /// <summary>Runs every program as it is, counting the git processes whose arguments name <paramref name="counted"/>.</summary>
     private sealed class CountingProcessRunner(IProcessRunner inner, string counted) : IProcessRunner
     {

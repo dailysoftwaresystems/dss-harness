@@ -440,14 +440,14 @@ internal static class UnixFiles
         return (MacStanding(told), Identity(BitConverter.ToInt32(told, 0), BitConverter.ToInt64(told, 8)));
     }
 
-    /// <summary>How an entry stands, from macOS's struct stat of it (<see cref="MacStat(SafeFileHandle, byte[], string)"/>): each time its seconds then its nanoseconds, its creation its time of birth, as macOS keeps one.</summary>
+    /// <summary>How an entry stands, from macOS's struct stat of it (<see cref="MacStat(SafeFileHandle, byte[], string)"/>): each time its seconds then its nanoseconds, its creation its time of birth, as macOS keeps one; its links, st_nlink, 16 bits at 6, beside its mode.</summary>
     private static HeldStanding MacStanding(byte[] told)
         => Standing(
             BitConverter.ToUInt16(told, 4),
             BitConverter.ToInt64(told, 96),
             (BitConverter.ToInt64(told, 48), BitConverter.ToInt64(told, 56)),
             (BitConverter.ToInt64(told, 64), BitConverter.ToInt64(told, 72)),
-            (BitConverter.ToInt64(told, 80), BitConverter.ToInt64(told, 88)));
+            (BitConverter.ToInt64(told, 80), BitConverter.ToInt64(told, 88))) with { Marks = (BitConverter.ToUInt16(told, 4), BitConverter.ToUInt16(told, 6)) };
 
     /// <summary>
     /// How the entry <paramref name="name"/> of the directory <paramref name="parent"/> holds stands itself, by the bytes the

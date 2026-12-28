@@ -154,6 +154,9 @@ public sealed class FlowQuestion(string Id, string Kind, string Instance, string
     /// <param name="answer">The answer, as the question's options spell it.</param>
     internal bool GivesARound(string answer) => Loop is not null && FlowGrants.GivesARound(Held, answer);
 
+    /// <summary>Which submodules an answer to it lets the run change; null for a question that lets none.</summary>
+    public FlowApproves? Approves { get; internal set => Set(ref field, value); }
+
     /// <summary>The name of the file, among the run's own plans, that holds the plan it was answered with (<see cref="OrchestratorLayout.FixPlanFile"/>); null until one is made.</summary>
     public string? Plan { get; internal set => Set(ref field, value); }
 
@@ -329,7 +332,8 @@ public sealed class FlowQuestion(string Id, string Kind, string Instance, string
             Plan,
             Blocks,
             Withdrawn,
-            Loop);
+            Loop,
+            Approves);
 
     /// <summary>
     /// The question a record of <c>questions.jsonl</c> holds, whole - its state, every answer it was given with who gave
@@ -364,6 +368,7 @@ public sealed class FlowQuestion(string Id, string Kind, string Instance, string
             Blocks = entry.Blocks,
             Withdrawn = entry.Withdrawn,
             Loop = entry.Loop,
+            Approves = entry.Approves,
             RaisedBy = raisedBy,
             AgentQuestions = entry.Questions,
             Recommendation = entry.Recommendation ?? FlowRecommendation.NotSought,
@@ -491,8 +496,8 @@ public enum FlowEstimate
 /// </summary>
 public static class FlowQuestions
 {
-    /// <summary>The kinds only a person answers, whatever a configuration says: a lost row, a cell both changed, a build output the repository does not show, a compiler other than the one declared, and a way for a work item they disagree with.</summary>
-    public static readonly IReadOnlyList<string> PersonsKinds = ["foldLostRows", "foldOverCells", BuildOutputs, CompilerId, Disagreement];
+    /// <summary>The kinds only a person answers, whatever a configuration says: a lost row, a cell both changed, a build output the repository does not show, a compiler other than the one declared, a way for a work item they disagree with, a submodule nobody approved, and what keeps one from being changed.</summary>
+    public static readonly IReadOnlyList<string> PersonsKinds = ["foldLostRows", "foldOverCells", BuildOutputs, CompilerId, Disagreement, Submodule, SubmoduleKept];
 
     /// <summary>
     /// The question the run's budget asks at its reserve: whether to spend more. What asks for more money spends none of it,
@@ -508,6 +513,22 @@ public static class FlowQuestions
 
     /// <summary>The question a step that builds raises where CMake configured it with another compiler than its toolchain declares (<see cref="CompilerIdFill"/>).</summary>
     public const string CompilerId = "compilerId";
+
+    /// <summary>
+    /// The question a step that is to write in a submodule raises where no person approved that the run changes that one: work made after the plan's approval may name
+    /// another. <see cref="Yes"/> approves it (<see cref="FlowApproves"/>).
+    /// </summary>
+    public const string Submodule = "submodule";
+
+    /// <summary>The question a plan's check raises where something a person alone puts right keeps the run from changing a submodule the plan names (<see cref="PlanSubmodules"/>).</summary>
+    public const string SubmoduleKept = "submoduleKept";
+
+    /// <summary>The answer to <see cref="SubmoduleKept"/> that has the plan do without the submodule: the check then answers it as a problem of the plan.</summary>
+    public const string Without = "without";
+
+    /// <summary>Whether a question of <paramref name="kind"/> may be waited on by steps beside the one that asked it: one question for one thing.</summary>
+    /// <param name="kind">The question's kind.</param>
+    internal static bool Shared(string kind) => kind is BuildOutputs or Submodule;
 
     /// <summary>The type of a question whether one thing is done: answered <see cref="Yes"/> or <see cref="No"/>, which has one plain meaning.</summary>
     public const string YesNo = "yesNo";
@@ -810,8 +831,10 @@ public static class FlowQuestions
                     return [Fix, "allow", "retry", "abort"];
                 case BuildOutputs:
                     return [Choose, "retry", "abort"];
-                case CompilerId:
+                case CompilerId or Submodule:
                     return [Yes, No, "abort"];
+                case SubmoduleKept:
+                    return ["retry", Without, "abort"];
                 case Disagreement:
                     return [Keep, Mine, "abort"];
                 default:
@@ -835,13 +858,13 @@ public static class FlowQuestions
 
     /// <summary>
     /// What a <c>fail</c> answer ends a step of <paramref name="kind"/> with: the code the table of codes gives it -
-    /// 13 for the fold family, 20 for a reason step's limit, 2 where no check ran and 21 where checks were still
+    /// 13 for the fold family and a submodule a person let no run change, 20 for a reason step's limit, 2 where no check ran and 21 where checks were still
     /// running or ended unsettled - with the question's own text as its error.
     /// </summary>
     public static int FailCodeOf(string kind)
         => kind switch
         {
-            _ when FoldKinds.Contains(kind, StringComparer.Ordinal) => DssHarness.Core.Results.HarnessExit.Refused,
+            _ when kind == Submodule || FoldKinds.Contains(kind, StringComparer.Ordinal) => DssHarness.Core.Results.HarnessExit.Refused,
             "turnLimit" or "stepBudget" or "truncated" or "contextLimit"
                 => DssHarness.Core.Results.HarnessExit.CommandFailed,
             "noChecks" => 2,
@@ -974,6 +997,10 @@ public static class FlowQuestions
                 : new FlowRecommendation("given", "retry", Why: "what the question names keeps the run from writing config.json, and the step goes on once it is put right", By: "engine")
             : kind == CompilerId
                 ? new FlowRecommendation("given", options.Contains(No, StringComparer.Ordinal) ? No : "retry", Why: "naming the declared compiler under the toolchain's env or cacheVars keeps the guard; taking what CMake found is right where the declaration is what is wrong", By: "engine")
+            : kind == Submodule
+                ? new FlowRecommendation("given", Yes, Why: "the work item passed its check, and what it is to change lies in that repository; no is right where you mean this run to leave that repository alone", By: "engine")
+            : kind == SubmoduleKept
+                ? new FlowRecommendation("given", "retry", Why: "what the question names is put right outside the run, and the plan then stands as it is", By: "engine")
             : kind == "failure" && cause == Results.OutcomeCause.Configuration
                 ? new FlowRecommendation("given", "retry", Why: "the leg's line says what config.json is to say: put it right, commit it, and the step runs again", By: "engine")
                 : null;

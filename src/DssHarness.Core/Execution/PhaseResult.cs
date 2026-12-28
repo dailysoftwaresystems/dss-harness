@@ -211,7 +211,7 @@ public sealed record PhaseResult(
 
         if (ExitCode != 0)
         {
-            return ReachedVerdict.Of(LegVerdict.Failed, $"{Phase} exited {ExitCode}");
+            return ReachedVerdict.Of(LegVerdict.Failed, $"{Phase} exited {ExitCode}{(Unstarted() is { } why ? $"; {why}" : string.Empty)}");
         }
 
         if (MissingOutputs.Count > 0)
@@ -227,5 +227,21 @@ public sealed record PhaseResult(
         return Witnessed == false
             ? ReachedVerdict.Of(LegVerdict.Unwitnessed, $"{Phase} exited 0 and its success pattern never matched its output")
             : ReachedVerdict.Of(LegVerdict.Passed, string.Empty);
+    }
+
+    /// <summary>The mechanism of the isolation the phase ran inside; null where it ran inside none.</summary>
+    public Processes.IIsolationMechanism? Inside { get; init; }
+
+    /// <summary>What the mechanism says kept a program of the phase's from starting; null where nothing did, or its log cannot be read back, which its failure says elsewhere.</summary>
+    private string? Unstarted()
+    {
+        try
+        {
+            return Inside?.Unstarted(ExitCode, Output.Lines());
+        }
+        catch (PhaseOutputUnreadException)
+        {
+            return null;
+        }
     }
 }

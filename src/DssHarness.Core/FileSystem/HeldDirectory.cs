@@ -374,6 +374,9 @@ public sealed class HeldDirectory : IDisposable
     /// <exception cref="IOException">It could not be looked up.</exception>
     internal HeldStanding? StandingOf(string name) => _native.StandingAt(_handle, Checked(name), Child(name));
 
+    /// <summary>Whether <see cref="Entries"/> says how each entry stands (<see cref="IHeldNative.ListsStandings"/>).</summary>
+    internal bool ListsStandings => _native.ListsStandings;
+
     /// <summary>How the directory held stands, read by its handle.</summary>
     /// <exception cref="IOException">It could not be read.</exception>
     internal HeldStanding Standing() => _native.StandingOf(_handle, Path);
@@ -2341,6 +2344,12 @@ public sealed record HeldName(string Name, PathKind Kind, byte[]? Bytes = null)
 /// </param>
 public sealed record HeldStanding(long Length, DateTime Written, DateTime Created, bool Link, bool Directory, bool Regular, DateTime Changed)
 {
+    /// <summary>
+    /// Its mode and how many hard links it has, where the look that read it says both: macOS's look at an entry of a directory
+    /// by its name; null of any other. What moves its change time and nothing it holds (<see cref="Execution.InputWatch"/>).
+    /// </summary>
+    public (int Mode, int Links)? Marks { get; init; }
+
     /// <summary>What an entry that stands as <paramref name="standing"/> is itself: nothing where it is not there, and a link as a link.</summary>
     /// <param name="standing">How it stands; null where it is not there.</param>
     internal static PathKind KindOf(HeldStanding? standing)
@@ -2818,6 +2827,13 @@ internal interface IHeldNative
     /// link is of no kind but a link's (<see cref="IFileSystem.KindOf(string, bool)"/>).
     /// </summary>
     bool LinksKeepAKind { get; }
+
+    /// <summary>
+    /// Whether <see cref="Entries"/> says how each entry stands (<see cref="HeldName.Standing"/>), so a look at many of one
+    /// directory costs one listing and no open of each: so on Windows, whose listing keeps it; on Linux and macOS a listing
+    /// says names and kinds alone.
+    /// </summary>
+    bool ListsStandings { get; }
 
     /// <summary>
     /// Hard-links the entry <paramref name="name"/> of <paramref name="parent"/> as <paramref name="newName"/> in

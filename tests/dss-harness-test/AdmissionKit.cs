@@ -133,6 +133,9 @@ internal sealed class ScriptedRoom(Core.FileSystem.IFileSystem inner, long freeB
     /// <summary>What is free there now.</summary>
     public long FreeBytes { get; set; } = freeBytes;
 
+    /// <summary>What is free beside it, asked at each reading: what something that stands there would leave; nothing where null.</summary>
+    public Func<long>? FreedBesides { get; set; }
+
     /// <summary>Why the room cannot be read, where the test says it cannot.</summary>
     public string? Unreadable { get; set; }
 
@@ -152,7 +155,7 @@ internal sealed class ScriptedRoom(Core.FileSystem.IFileSystem inner, long freeB
 
             return unreadable
                 ? throw new IOException(Unreadable)
-                : new DiskSpace(FreeBytes, 100 * AdmissionKit.Gibibyte, filesystem);
+                : new DiskSpace(FreeBytes + (FreedBesides?.Invoke() ?? 0), 100 * AdmissionKit.Gibibyte, filesystem);
         }
     }
 }

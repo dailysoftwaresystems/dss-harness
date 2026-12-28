@@ -11,6 +11,12 @@ public sealed record GitCommandResult(
     string StandardError,
     bool TimedOut = false)
 {
+    /// <summary>Whether no git ran, for it lists the linked worktrees of a repository whose records of them the work may write (<see cref="GitMirrors"/>).</summary>
+    public bool WorktreesUntold { get; init; }
+
+    /// <summary>Whether no git ran, for this tool would not run it there (<see cref="GitMirrors"/>): it says nothing of what was asked.</summary>
+    public bool NotAsked { get; init; }
+
     /// <summary>Whether git reported success.</summary>
     public bool Succeeded => !TimedOut && ExitCode == 0;
 

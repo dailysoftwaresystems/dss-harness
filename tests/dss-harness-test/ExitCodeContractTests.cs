@@ -238,11 +238,12 @@ public sealed class ExitCodeContractTests
 
         Assert.Equal(ofEvery, blocks["build, test, run, check-mutations"]);
         Assert.Equal([LegsExit.Unavailable], blocks["build, test, run, clean"]);
+        Assert.Equal([LegsExit.Unavailable, HarnessExit.Incomplete, HarnessExit.InternalError], blocks["legs, sync"]);
         Assert.Equal([.. ofASweep.Order(), MutationService.NothingRuns], blocks["check-mutations"]);
 
         foreach (var line in new[]
         {
-            $"    {LegsExit.Unavailable,3}  no selected leg can run, and no failure turned one away",
+            $"    {LegsExit.Unavailable,3}  no selected leg can run, no failure turned one away and no ssh host was lost",
             $"    {MutationService.NothingRuns,3}  no selected leg can run, and no failure turned one away: incomplete, since",
             $"         {LegsExit.Unavailable} is an arm violated here",
         })

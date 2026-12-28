@@ -66,6 +66,14 @@ public interface ICodeGraphExtractor
     IReadOnlyList<string>? BuiltBy => null;
 
     /// <summary>
+    /// The test framework (<see cref="CodeTestFrameworks"/>) a project of its files has by naming the package
+    /// <paramref name="package"/> among those it is built on, for a test its own file does not say the framework of;
+    /// <see langword="null"/> where it is none's.
+    /// </summary>
+    /// <param name="package">The package, as a project names it.</param>
+    string? FrameworkOf(string package) => null;
+
+    /// <summary>
     /// What every spelling of a project's name comes to in a kind of project it reads, so two that are one name to its tools are found alike;
     /// <see langword="null"/> where <paramref name="name"/>, as a project file names another, is a value a build computes, which names none by itself.
     /// </summary>
@@ -526,4 +534,5 @@ public sealed record CodeFilesTakenOut(IReadOnlyList<string> Files, CodeFilesSta
 /// <param name="ExtractOf">What the graph holds of one of those; null where it holds nothing of it.</param>
 /// <param name="LinkOf">The first link a path goes through, from the tree's root; null where it goes through none (<see cref="CodeGraphTreeRoot.LinkOf"/>).</param>
 /// <param name="Paths">How paths compare where the tree stands.</param>
-public sealed record CodeFilesStanding(IReadOnlyCollection<string> Files, Func<string, FileExtract?> ExtractOf, Func<string, string?> LinkOf, StringComparer Paths);
+/// <param name="Projects">Each file that declares a project of the graph, once: a project file, and a source that is a project of its own, which no name of a file tells.</param>
+public sealed record CodeFilesStanding(IReadOnlyCollection<string> Files, Func<string, FileExtract?> ExtractOf, Func<string, string?> LinkOf, StringComparer Paths, IEnumerable<string> Projects);

@@ -467,8 +467,13 @@ public sealed record MergedPath(string Path, MergedFile Merged, bool Executable,
 /// <param name="kept">The bytes the agent shares, kept beside its seed: what both trees held at a shared path.</param>
 /// <param name="main">The main checkout's root, whose history is read where no copy was kept.</param>
 /// <param name="keeping">Whether bytes found in that history are kept, so they are looked for once: true of a command that writes.</param>
-internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService sync, SharedCopies kept, string main, bool keeping)
+/// <param name="charsetOf">What says the character set of a file, by its path, where its bytes do not: the lines of a conflict are shown in it.</param>
+/// <param name="mended">The submodules whose files the agent may change (<see cref="AgentRecord.Mends"/>); none where null.</param>
+internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService sync, SharedCopies kept, string main, bool keeping, Func<string, Func<CharacterSet?>?> charsetOf, IReadOnlyList<string>? mended = null)
 {
+    /// <summary>Which repository git is asked of for a path.</summary>
+    private readonly TreeGit _tree = new(git, mended ?? []);
+
     /// <summary>What the main tree's side is called, in a conflict's markers and in a sentence.</summary>
     public const string Ours = "the main tree";
 
@@ -598,7 +603,7 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
         try
         {
             // Measured as a checkout into the tree writes it, a block at a time: what is written is this, and nothing else.
-            digest = await git.CheckedOutAsync(ask.Tree, ask.Path, merge.Blob!, executable, async file => (await FileContentHash.OfAsync(files, file, cancellationToken).ConfigureAwait(false)).Content, cancellationToken)
+            digest = await _tree.CheckedOutAsync(ask.Tree, ask.Path, merge.Blob!, executable, async file => (await FileContentHash.OfAsync(files, file, cancellationToken).ConfigureAwait(false)).Content, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
@@ -670,7 +675,7 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
         return merged.Content switch
         {
             GitContent.Bytes bytes => _ => Task.FromResult(bytes.Content),
-            GitContent.Blob blob => token => git.CheckedOutAsync(merged.Tree, offer.Path, blob.Id, offer.Executable, file => files.ReadAllBytesAsync(file, token), token),
+            GitContent.Blob blob => token => _tree.CheckedOutAsync(merged.Tree, offer.Path, blob.Id, offer.Executable, file => files.ReadAllBytesAsync(file, token), token),
             var other => throw new UnreachableException($"A merge is held as a blob or as bytes, and {other.GetType().Name} is neither."),
         };
     }
@@ -794,7 +799,9 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
             return (null, NoMerge.BothMade);
         }
 
-        if (await OtherMergeAsync(git, ask.Tree, ask.Path, cancellationToken).ConfigureAwait(false) is { } attribute)
+        var place = _tree.PlaceOf(ask.Tree, ask.Path);
+
+        if (await OtherMergeAsync(git, place.Directory, place.Path, cancellationToken).ConfigureAwait(false) is { } attribute)
         {
             return (null, NoMerge.Attribute(attribute));
         }
@@ -807,7 +814,7 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
         }
 
         // Each as git stores it, merged as files on disk: what is merged, of whatever size.
-        var merge = await git.MergeAsync(ask.Tree, ask.Path, [ancestor!, ask.Ours.Content, ask.Theirs.Content], Names, cancellationToken).ConfigureAwait(false);
+        var merge = await git.MergeAsync(place.Directory, place.Path, [ancestor!, ask.Ours.Content, ask.Theirs.Content], Names, cancellationToken, charsetOf(ask.Path)).ConfigureAwait(false);
 
         return merge switch
         {
@@ -847,12 +854,13 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
 
         // A seed written by a build that kept no copies: the main tree's history is where a file both trees held most
         // likely still is, as a commit holds it or as that commit is checked out.
-        var history = await git.ListHeldInHistoryAsync(main, "HEAD", [path], cancellationToken).ConfigureAwait(false);
+        var history = await _tree.ListHeldInHistoryAsync(main, "HEAD", [path], cancellationToken).ConfigureAwait(false);
+        var place = _tree.PlaceOf(main, path);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         var blobs = history.Held.GetValueOrDefault(path, []).Select(version => version.Blob).Where(seen.Add).ToList();
 
         // As git stores each: read a batch at a time by one git process, and one too large for a batch from a file.
-        var sizes = await git.ReadBlobSizesAsync(main, blobs, cancellationToken).ConfigureAwait(false);
+        var sizes = await git.ReadBlobSizesAsync(place.Directory, blobs, cancellationToken).ConfigureAwait(false);
 
         foreach (var batch in GitClient.SizeBatches(sizes))
         {
@@ -860,12 +868,12 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
 
             if (batch is [var alone] && sizes[alone] > GitClient.ReadTogether)
             {
-                stored = await git.UnpackedAsync(main, blobs[alone], async file => (await FileContentHash.OfAsync(files, file, cancellationToken).ConfigureAwait(false)).Content == digest, cancellationToken)
+                stored = await git.UnpackedAsync(place.Directory, blobs[alone], async file => (await FileContentHash.OfAsync(files, file, cancellationToken).ConfigureAwait(false)).Content == digest, cancellationToken)
                     .ConfigureAwait(false) ? blobs[alone] : null;
             }
             else
             {
-                var read = await git.ReadBlobsAsync(main, [.. batch.Select(at => blobs[at])], cancellationToken).ConfigureAwait(false);
+                var read = await git.ReadBlobsAsync(place.Directory, [.. batch.Select(at => blobs[at])], cancellationToken).ConfigureAwait(false);
                 stored = batch.Where((at, index) => read[index] is { } bytes && FileContentHash.Of(bytes) == digest).Select(at => blobs[at]).FirstOrDefault();
             }
 
@@ -874,7 +882,7 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
                 if (keeping)
                 {
                     // Kept so the search is made once; where it cannot be, it is made again, and nothing is lost.
-                    await git.UnpackedAsync(main, stored, file => kept.KeepAsync(digest, root: null, file, cancellationToken), cancellationToken).ConfigureAwait(false);
+                    await git.UnpackedAsync(place.Directory, stored, file => kept.KeepAsync(digest, root: null, file, cancellationToken), cancellationToken).ConfigureAwait(false);
                 }
 
                 return (new GitContent.BlobAsFile(stored, CheckedOutIn: null), null);
@@ -889,9 +897,9 @@ internal sealed class TwoChanges(IGitClient git, IFileSystem files, ISyncService
         {
             try
             {
-                if (await git.CheckedOutAsync(main, path, blob, executable: false, file => FoundAsync(file), cancellationToken).ConfigureAwait(false))
+                if (await git.CheckedOutAsync(place.Directory, place.Path, blob, executable: false, file => FoundAsync(file), cancellationToken).ConfigureAwait(false))
                 {
-                    return (new GitContent.BlobAsFile(blob, CheckedOutIn: main), null);
+                    return (new GitContent.BlobAsFile(blob, CheckedOutIn: place.Directory), null);
                 }
             }
             catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))

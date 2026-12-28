@@ -9,6 +9,7 @@ using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Runs;
 using DssHarness.Core.Secrets;
 using DssHarness.Core.Tools;
 
@@ -24,6 +25,9 @@ public sealed class HostInspectorTests
     private const string Distro = "wsl-a";
 
     private const string SshName = "build-box";
+
+    /// <summary>A second ssh host, for what two of them do beside each other.</summary>
+    private const string SecondName = "test-box";
 
     private const string Home = "/home/harness";
 
@@ -279,25 +283,29 @@ public sealed class HostInspectorTests
     /// <summary>
     /// A host ssh never connected to while DssHarness was asked about it is said as that, in ssh's words,
     /// and nothing about DssHarness is: said as DssHarness not answering from its tool path, a name that did
-    /// not resolve sent the reader after an install that was fine. A host ssh reached, where DssHarness gave
-    /// no answer, is still said as that.
+    /// not resolve sent the reader after an install that was fine. So is one whose connection ended, once every try was
+    /// made; a host ssh reached, where DssHarness gave no answer, is still said as that, and asked once.
     /// </summary>
     [Theory]
     [InlineData(255, "ssh: Could not resolve hostname host.invalid: No such host is known.", "the host could not be reached: ssh said ssh: Could not resolve hostname host.invalid: No such host is known.")]
     [InlineData(255, "banner exchange: Connection to UNKNOWN port -1: Connection refused", "the host could not be reached: ssh said banner exchange: Connection to UNKNOWN port -1: Connection refused")]
     [InlineData(255, "Connection timed out during banner exchange", "the host could not be reached: ssh said Connection timed out during banner exchange")]
-    [InlineData(255, "Connection to host.invalid closed by remote host.", "DssHarness did not answer from")]
+    [InlineData(255, "Connection to host.invalid closed by remote host.", "the connection to ssh build-box ended before it answered (exit 255)")]
     [InlineData(1, "Segmentation fault", "DssHarness did not answer from")]
     public async Task AHostSshNeverConnectedTo_IsSaidAsThat_AndNotAsDssHarnessNotAnswering(int exitCode, string said, string reason)
     {
-        using var fixture = new Fixture(PlatformId.Windows, respond: HostThat(agent: _ => HostResults.Failed(exitCode, said)));
+        var clock = Passing();
+        using var fixture = new Fixture(PlatformId.Windows, respond: HostThat(agent: _ => HostResults.Failed(exitCode, said)), clock: clock);
 
         var report = await fixture.InspectAsync(HostId.Ssh(SshName));
 
         Assert.False(report.Available);
-        Assert.Contains(reason, report.Reason, StringComparison.Ordinal);
-        Assert.Contains(said, report.Reason, StringComparison.Ordinal);
-        Assert.Equal(reason.StartsWith("DssHarness", StringComparison.Ordinal), report.Reason!.Contains("did not answer", StringComparison.Ordinal));
+        Assert.Contains(reason.TrimEnd('.'), report.Reason, StringComparison.Ordinal);
+        Assert.Contains(said.TrimEnd('.'), report.Reason, StringComparison.Ordinal);
+
+        var silent = reason.StartsWith("DssHarness", StringComparison.Ordinal);
+        Assert.Equal(silent, report.Reason!.Contains("DssHarness did not answer", StringComparison.Ordinal));
+        Assert.Equal(silent ? [] : HostOutages.Schedule, clock.Waits);
     }
 
     /// <summary>
@@ -381,11 +389,273 @@ public sealed class HostInspectorTests
     [Fact]
     public async Task AHostThatNeverAnsweredTheLookup_IsNotReportedAsMissingTheSdk()
     {
-        using var fixture = new Fixture(PlatformId.Windows, respond: (_, _) => HostResults.Failed(255, "Connection reset"));
+        using var fixture = new Fixture(PlatformId.Windows, respond: (_, _) => HostResults.Failed(255, "Connection reset by host.invalid port 2222"), clock: Passing());
 
         var report = await fixture.InspectAsync(HostId.Ssh(SshName));
 
-        Assert.Contains("could not be established", report.Reason, StringComparison.Ordinal);
+        Assert.StartsWith("the host was lost 4 times - the connection to ssh build-box ended before it answered", report.Reason, StringComparison.Ordinal);
+        Assert.DoesNotContain("SDK", report.Reason, StringComparison.Ordinal);
+    }
+
+    /// <summary>What ssh says as a connection under it is reset.</summary>
+    private const string Reset = "Read from remote host host.invalid: Connection reset by peer\nclient_loop: send disconnect: Connection reset by peer\n";
+
+    /// <summary>How a host lost so is said.</summary>
+    private const string ResetSaid = "the connection to ssh build-box ended before it answered (exit 255): Read from remote host host.invalid: Connection reset by peer / "
+        + "client_loop: send disconnect: Connection reset by peer";
+
+    /// <summary>A clock that passes the waits between the tries of a lost host at once, and no other.</summary>
+    private static JumpingClock Passing() => new() { Only = HostOutages.Schedule };
+
+    /// <summary>
+    /// A host whose connection ends with <paramref name="said"/> the first <paramref name="times"/> times it is asked
+    /// <paramref name="question"/>: which shell answers, where a program is, its SDKs, its tools, or what its DssHarness says of it.
+    /// </summary>
+    private static Fixture LosingAt(string question, int times, JumpingClock clock, string said = Reset, IHarnessOutput? output = null)
+    {
+        var host = HostThat();
+        var left = times;
+
+        var fixture = new Fixture(
+            PlatformId.Linux,
+            respond: (connection, command) => question == command switch
+            {
+                { Program: "command" } => "search",
+                { Arguments: ["--list-sdks"] } => "sdks",
+                { Arguments: ["tool", "list", ..] } => "tools",
+                { Arguments: [HostAgentProtocol.CommandName, ..] } => "answer",
+                _ => null,
+            } && left-- > 0 ? HostResults.Failed(255, said) : host(connection, command),
+            output: output,
+            clock: clock);
+
+        for (var probe = 0; question == "shell" && probe < times; probe++)
+        {
+            fixture.Commands.ShellProbesFirst.Enqueue(HostResults.Failed(255, said));
+        }
+
+        return fixture;
+    }
+
+    /// <summary>
+    /// A host whose connection is reset at any question it is asked before a leg's work there is asked again from the first after the
+    /// schedule's first wait, which is said, and then takes legs: no question's reset is an answer to it. The tries are kept, and said
+    /// with what the inspection did there. Red where a reset is read as the question's answer: a tool that did not answer, a program
+    /// that could not be looked for, a host that could not be reached.
+    /// </summary>
+    [Theory]
+    [InlineData("shell")]
+    [InlineData("search")]
+    [InlineData("sdks")]
+    [InlineData("tools")]
+    [InlineData("answer")]
+    public async Task AHostResetAtAQuestion_IsAskedAgain_AndTakesLegsAtTheSecondTry(string question)
+    {
+        var clock = Passing();
+        var error = new StringWriter();
+        using var fixture = LosingAt(question, times: 1, clock, output: new ConsoleHarnessOutput(new StringWriter(), error, verbose: false));
+
+        var report = await fixture.InspectAsync(HostId.Ssh(SshName));
+
+        Assert.True(report.Available, report.Reason);
+        Assert.Equal([TimeSpan.FromSeconds(5)], clock.Waits);
+        Assert.Equal(2, fixture.Commands.ShellProbes.Count);
+        Assert.Equal(
+            [new HostOutage(HostOutageStage.Ask, 1, null, ResetSaid, HostOutageCame.Lost), new HostOutage(HostOutageStage.Ask, 2, 5, null, HostOutageCame.StartedAgain)],
+            report.Outages);
+        Assert.Equal(["lost the host once (ask started-again)"], report.Actions);
+        Assert.Contains($"waits for what ssh build-box is asked before a leg runs there: {ResetSaid}; tries again in 5s", error.ToString(), StringComparison.Ordinal);
+        Assert.False(HostOutages.LeftLost(report.Outages));
+    }
+
+    /// <summary>
+    /// A host lost at every try is said so, each try with ssh's words, whatever it was asked - never as a DssHarness that did not
+    /// answer - and leaves a run whose legs all needed it incomplete, exit 21.
+    /// </summary>
+    [Theory]
+    [InlineData("shell")]
+    [InlineData("search")]
+    [InlineData("answer")]
+    public async Task AHostLostAtEveryTry_IsSaidLost_AndLeavesTheRunIncomplete(string question)
+    {
+        var clock = Passing();
+        using var fixture = LosingAt(question, times: 4, clock);
+
+        var report = await fixture.InspectAsync(HostId.Ssh(SshName));
+
+        Assert.Equal(HostOutages.Schedule, clock.Waits);
+        Assert.Equal(
+            $"the host was lost 4 times - {ResetSaid}; tried again after 5s: {ResetSaid}; tried again after 10s: {ResetSaid}; tried again after 30s: {ResetSaid}",
+            report.Reason);
+        Assert.Equal(
+            [HostOutageCame.Lost, HostOutageCame.LostAgain, HostOutageCame.LostAgain, HostOutageCame.LostAgain, HostOutageCame.Spent],
+            report.Outages.Select(tried => tried.Came));
+
+        var nothing = LegRunPlan.NothingRuns([new LegEntry { Leg = "arm", Verdict = LegVerdict.SkippedUnavailable, Detail = report.Reason!, Outages = report.Outages }]);
+
+        Assert.Equal((HarnessExit.Incomplete, "no selected leg can run"), (nothing.ExitCode, nothing.Message));
+    }
+
+    /// <summary>
+    /// What no waiting changes is asked once, as it was: a key the host showed that is not the one known, a login it refused, no way to
+    /// speak agreed on - and a host ssh never connects to at first, which only its wake window waits for.
+    /// </summary>
+    [Theory]
+    [InlineData("Host key verification failed.")]
+    [InlineData("harness@192.0.2.10: Permission denied (publickey).")]
+    [InlineData("Received disconnect from 192.0.2.10 port 2222:2: Too many authentication failures\nDisconnected from 192.0.2.10 port 2222")]
+    [InlineData("Unable to negotiate with 192.0.2.10 port 2222: no matching host key type found. Their offer: ssh-dss")]
+    [InlineData("ssh: connect to host 192.0.2.10 port 2222: Connection refused")]
+    public async Task WhatNoWaitingChanges_IsAskedOnce(string said)
+    {
+        var clock = Passing();
+        using var fixture = LosingAt("shell", times: 9, clock, said + "\n");
+
+        var report = await fixture.InspectAsync(HostId.Ssh(SshName));
+
+        Assert.StartsWith("the host could not be reached: ssh said ", report.Reason, StringComparison.Ordinal);
+        Assert.Single(fixture.Commands.ShellProbes);
+        Assert.Empty(clock.Waits);
+        Assert.Empty(report.Outages);
+    }
+
+    /// <summary>
+    /// A DssHarness there that ends as it is first asked - the runtime aborting it, a signal ending it, which over ssh may be ssh's own
+    /// code - is said at once as one that did not answer, with what it said, asked once: ssh lost nothing. Red where that code alone
+    /// is read as the host lost.
+    /// </summary>
+    [Theory]
+    [InlineData("Process terminated. Couldn't find a valid ICU package installed on the system.\nAborted\n")]
+    [InlineData("Unhandled exception. System.IO.IOException: Connection reset by peer\n   at Program.Main()\n")]
+    [InlineData("")]
+    public async Task ADssHarnessThatEndsAsItIsAsked_IsSaidAtOnce_AsOneThatDidNotAnswer(string said)
+    {
+        var clock = Passing();
+        using var fixture = LosingAt("answer", times: 9, clock, said);
+
+        var report = await fixture.InspectAsync(HostId.Ssh(SshName));
+
+        Assert.StartsWith("DssHarness did not answer from", report.Reason, StringComparison.Ordinal);
+        Assert.Contains(said.Split('\n')[0], report.Reason, StringComparison.Ordinal);
+        Assert.Empty(clock.Waits);
+        Assert.Empty(report.Outages);
+        Assert.Single(fixture.Commands.ShellProbes);
+    }
+
+    /// <summary>
+    /// After a try that lost the host, one that finds the key refused ends the asking at once, said in its own words and recorded as
+    /// final; one that never connects is a host lost still, tried again.
+    /// </summary>
+    [Fact]
+    public async Task ALaterTry_EndsAtARefusedKey_AndGoesOnPastAHostNotConnectedTo()
+    {
+        var clock = Passing();
+        using var fixture = new Fixture(PlatformId.Linux, clock: clock);
+        fixture.Commands.ShellProbesFirst.Enqueue(HostResults.Failed(255, Reset));
+        fixture.Commands.ShellProbesFirst.Enqueue(HostResults.Failed(255, "ssh: connect to host 192.0.2.10 port 2222: Connection refused\n"));
+        fixture.Commands.ShellProbe = HostResults.Failed(255, "Host key verification failed.\n");
+
+        var report = await fixture.InspectAsync(HostId.Ssh(SshName));
+
+        Assert.StartsWith("the host could not be reached: ssh said Host key verification failed.", report.Reason, StringComparison.Ordinal);
+        Assert.Equal([TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)], clock.Waits);
+        Assert.Equal([HostOutageCame.Lost, HostOutageCame.LostAgain, HostOutageCame.Final], report.Outages.Select(tried => tried.Came));
+        Assert.False(HostOutages.LeftLost(report.Outages));
+    }
+
+    /// <summary>
+    /// A host lost while DssHarness was being installed, updated or tried there is lost for the command, that work never begun again
+    /// beside itself, what was under way said with it, and is a host left lost.
+    /// </summary>
+    [Theory]
+    [InlineData(null, "install", "as DssHarness 1.2.0 was being installed there")]
+    [InlineData("1.1.9", "update", "as DssHarness was being updated to 1.2.0 there")]
+    [InlineData("1.1.9", "put", "as DssHarness 1.2.0 was being tried there")]
+    public async Task AHostLostAsItsToolWasChanged_IsNotAskedAgain(string? installed, string change, string doing)
+    {
+        var clock = Passing();
+        var lost = HostResults.Failed(255, Reset);
+        using var fixture = new Fixture(
+            PlatformId.Linux,
+            respond: HostThat(installed: installed, install: change == "put" ? null : lost, put: change == "put" ? lost : null),
+            clock: clock);
+
+        var report = await fixture.InspectAsync(HostId.Ssh(SshName));
+
+        var cause = $"{doing}, which may go on, {ResetSaid}";
+        Assert.Equal($"the host was lost once - {cause}", report.Reason);
+        Assert.Empty(clock.Waits);
+        Assert.Single(fixture.Commands.ShellProbes);
+        Assert.Equal([new HostOutage(HostOutageStage.Ask, 1, null, cause, HostOutageCame.Lost)], report.Outages);
+        Assert.True(HostOutages.LeftLost(report.Outages));
+    }
+
+    /// <summary>
+    /// What a host was updated to is said though its connection was lost after the update and it was asked again, when it was found
+    /// updated already; and a hold whose end was asked as the connection was lost is asked to end again.
+    /// </summary>
+    [Fact]
+    public async Task AnUpdateBeforeTheHostWasLost_IsSaid_AndDoneOnce()
+    {
+        var clock = Passing();
+        var (updated, held, asked, ends) = (false, true, 0, 0);
+        const string Generation = "0123456789abcdef0123456789abcdef";
+        var before = HostRunning("1.1.9", () => held ? ["77 501 dssharness host-hold " + Generation] : [], _ =>
+        {
+            held = false;
+            return null;
+        });
+        var after = HostThat();
+
+        using var fixture = new Fixture(
+            PlatformId.Linux,
+            respond: (connection, command) =>
+            {
+                if (HostResults.Carried(command) is { Kind: HostAgentRequestKind.Hold } && ends++ == 0)
+                {
+                    return HostResults.Failed(255, Reset);
+                }
+
+                if (HostResults.Carried(command) is { Kind: HostAgentRequestKind.Info } && asked++ == 0)
+                {
+                    return HostResults.Failed(255, Reset);
+                }
+
+                var answer = (updated ? after : before)(connection, command);
+                updated |= Updates(command);
+
+                return answer;
+            },
+            clock: clock);
+
+        var report = await fixture.InspectAsync(HostId.Ssh(SshName));
+
+        Assert.True(report.Available, report.Reason);
+        Assert.Equal(["updated DssHarness 1.1.9 to 1.2.0, and it answers as 1.2.0", "lost the host twice (ask started-again)"], report.Actions);
+        Assert.Equal([TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)], clock.Waits);
+        Assert.Single(fixture.Commands.Calls, call => Updates(call.Command));
+    }
+
+    /// <summary>Whether <paramref name="command"/> updates the tool installed on a host, and not the one put beside it to be tried.</summary>
+    private static bool Updates(HostCommand command)
+        => command.Arguments is ["tool", "update", ..] && !command.Arguments.Any(argument => argument.Contains("dssharness-trial", StringComparison.Ordinal));
+
+    /// <summary>Two hosts lost at once wait beside each other: one wait of the schedule passes, and both have answered.</summary>
+    [Fact]
+    public async Task TwoHostsLostAtOnce_WaitBesideEachOther()
+    {
+        var clock = new TimerClock(HostOutages.Schedule);
+        using var fixture = new Fixture(PlatformId.Linux, respond: HostThat(), clock: clock, second: true);
+        fixture.Commands.ShellProbesFirst.Enqueue(HostResults.Failed(255, Reset));
+        fixture.Commands.ShellProbesFirst.Enqueue(HostResults.Failed(255, Reset));
+
+        var both = Task.WhenAll(fixture.InspectAsync(HostId.Ssh(SshName)), fixture.InspectAsync(HostId.Ssh(SecondName)));
+
+        await clock.WaitingAsync(HostOutages.Schedule[0], count: 2).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
+        await clock.AdvanceAsync(HostOutages.Schedule[0]);
+
+        Assert.All(await both.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken), report => Assert.True(report.Available, report.Reason));
+        Assert.Equal(HostOutages.Schedule[0], clock.Moved);
     }
 
     /// <summary>
@@ -858,7 +1128,7 @@ public sealed class HostInspectorTests
     /// tell which version it runs.
     /// </summary>
     [Theory]
-    [InlineData("stopped", "the host could not be reached: ssh said Connection timed out during banner exchange")]
+    [InlineData("stopped", "the host was lost 4 times - ssh build-box did not answer: the host could not be reached: ssh said Connection timed out during banner exchange;")]
     [InlineData("unstarted", "'ssh' could not be started: The file cannot be accessed by the system.")]
     [InlineData("behind", "DssHarness there reports 1.1.9, and 1.2.0 was expected")]
     public async Task AnUpdate_SaysWhetherTheHostThenAnsweredAsThatBuild_AndWhatStoppedItAfter(string after, string why)
@@ -870,13 +1140,13 @@ public sealed class HostInspectorTests
             _ => HostResults.Ok(JsonSerializer.Serialize(
                 new HostAgentInfo { Version = "1.1.9", AssemblySha256 = "oldhash", Os = "linux", Processor = "x86_64" },
                 HostAgentProtocol.JsonOptions)),
-        }));
+        }), clock: Passing());
 
         var report = await fixture.InspectAsync(HostId.Ssh(SshName));
 
         Assert.False(report.Available);
         Assert.Equal(["updated DssHarness 1.1.9 to 1.2.0, and it has not answered as 1.2.0 since"], report.Actions);
-        Assert.Equal($"updated DssHarness 1.1.9 to 1.2.0, then {why}", report.Reason);
+        Assert.StartsWith($"updated DssHarness 1.1.9 to 1.2.0, then {why}", report.Reason, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1721,7 +1991,7 @@ public sealed class HostInspectorTests
     [InlineData("fe80::1c2b:3d4e:5f60:7182%12", 255, "ssh: connect to host fe80::1c2b:3d4e:5f60:7182%12 port 2222: Connection timed out", "the host could not be reached: ssh said ssh: connect to host host.invalid port 2222: Connection timed out")]
     [InlineData("192.0.2.10", 255, "harness@192.0.2.10: Permission denied (publickey).", "the host could not be reached: ssh said harness@host.invalid: Permission denied (publickey).")]
     [InlineData("fe80::1c2b:3d4e:5f60:7182%2", 255, "Connection timed out during banner exchange\nConnection to fe80::1c2b:3d4e:5f60:7182%eth0 port 2222 timed out", "the host could not be reached: ssh said Connection timed out during banner exchange / Connection to host.invalid port 2222 timed out")]
-    [InlineData("192.0.2.10,fe80::1c2b:3d4e:5f60:7182%12", 255, "ssh: connect to host 192.0.2.10 port 2222: Connection timed out\nConnection to fe80::1c2b:3d4e:5f60:7182%12 port 2222 timed out", "the host could not be reached: ssh said ssh: connect to host host.invalid port 2222: Connection timed out / Connection to host.invalid port 2222 timed out")]
+    [InlineData("192.0.2.10,fe80::1c2b:3d4e:5f60:7182%12", 255, "ssh: connect to host 192.0.2.10 port 2222: Connection timed out\nConnection timed out during banner exchange\nConnection to fe80::1c2b:3d4e:5f60:7182%12 port 2222 timed out", "the host could not be reached: ssh said ssh: connect to host host.invalid port 2222: Connection timed out / Connection timed out during banner exchange / Connection to host.invalid port 2222 timed out")]
     [InlineData("192.0.2.10", 1, "/etc/profile: line 3: 192.0.2.10: command not found", "its shell could not run echo (exit 1): /etc/profile: line 3: host.invalid: command not found")]
     public async Task Ssh_NamesTheHostAsDeclared_NeverByAnAddressItsNameResolvedTo(string resolvesTo, int exitCode, string said, string reason)
     {
@@ -2227,7 +2497,9 @@ public sealed class HostInspectorTests
             IWslDiskImages? diskImages = null,
             IReadOnlyList<string>? resolvesTo = null,
             IHarnessOutput? output = null,
-            Func<IHostCommandRunner, IHostCommandRunner>? runs = null)
+            Func<IHostCommandRunner, IHostCommandRunner>? runs = null,
+            TimeProvider? clock = null,
+            bool second = false)
         {
             Repository = new TempDirectory();
 
@@ -2268,6 +2540,16 @@ public sealed class HostInspectorTests
                 Repository.WriteFile(Path.Combine(".harness-config", "sshItems", SshName, "known_hosts"), "host.invalid ssh-ed25519 AAAA\n");
             }
 
+            if (second)
+            {
+                foreach (var name in (string[])[".env", ".key", "known_hosts"])
+                {
+                    Repository.WriteFile(
+                        Path.Combine(".harness-config", "sshItems", SecondName, name),
+                        File.ReadAllText(Repository.Combine(Path.Combine(".harness-config", "sshItems", SshName, name))));
+                }
+            }
+
             var config = new HarnessConfig
             {
                 SshItems = { SshName },
@@ -2288,6 +2570,12 @@ public sealed class HostInspectorTests
                     },
                 },
             };
+
+            if (second)
+            {
+                config.SshItems.Add(SecondName);
+                config.Hosts.Ssh[SecondName] = config.Hosts.Ssh[SshName];
+            }
 
             _context = new HarnessContext(new HarnessLayout(Repository.Path, Repository.Path), config) { IsSyncedCopy = syncedCopy };
 
@@ -2322,7 +2610,7 @@ public sealed class HostInspectorTests
                 output);
 
             Holds = new HoldAwakeRegistry(commands, new ConsoleHarnessOutput(new StringWriter(), new StringWriter(), verbose: false), stopsWithin: TimeSpan.Zero);
-            _inspector = new HostInspector(commands, connector, programs, identity, agent, Holds, diskImages ?? Substitute.For<IWslDiskImages>(), fileSystem, output);
+            _inspector = new HostInspector(commands, connector, programs, identity, agent, Holds, diskImages ?? Substitute.For<IWslDiskImages>(), fileSystem, output, clock);
         }
 
         private readonly StringWriter _copyNotices = new();

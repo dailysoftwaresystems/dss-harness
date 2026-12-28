@@ -167,7 +167,7 @@ internal static partial class TestWaits
     internal static readonly TimeSpan Look = TimeSpan.FromMilliseconds(10);
 
     private static TimeoutException NeverCame(string what, TestBound bound, Func<string>? seen = null)
-        => new(string.Create(CultureInfo.InvariantCulture, $"waited {bound.Span.TotalSeconds} s for '{OneLine(what)}', which never came{Seen(seen)}"));
+        => new(string.Create(CultureInfo.InvariantCulture, $"waited {bound.Span.TotalSeconds} s for '{OneLine(what)}', which never came{Seen(seen)}{TestStands.Said()}"));
 
     private static string Seen(Func<string>? seen) => seen is null ? string.Empty : $": {seen()}";
 

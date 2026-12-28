@@ -46,6 +46,13 @@ public sealed class CSharpReachSearchTests
     [Fact]
     public void AFileThatInfersATypeWhoseConstructorMoved_IsAsked_HoweverTheValueIsHad() => Searched(LookAtInferred);
 
+    /// <summary>
+    /// Of types made at random whose constructors take another - a class, a structure, a record, with constructors written, a head's or none, some marked, some requiring a member, some built on a base whose own is called with no
+    /// word of it -, no file is left as it was that hands one on, or writes one, where a constructor of no arguments is asked for: whichever comes, goes or is written anew, that other type, the mark's name, the base or the type.
+    /// </summary>
+    [Fact]
+    public void AFileThatAsksForAConstructor_IsAsked_WhateverMovesOfWhatTheConstructorsAreWrittenWith() => Searched(LookAtTaken);
+
     private static void Searched(Func<int, (string? Miss, int Moved)> look)
     {
         var seed = Seed ?? Random.Shared.Next(1, 1_000_000_000);
@@ -72,6 +79,87 @@ public sealed class CSharpReachSearchTests
     }
 
     private static int? Told(string name) => int.TryParse(Environment.GetEnvironmentVariable(name), NumberStyles.None, CultureInfo.InvariantCulture, out var told) ? told : null;
+
+    /// <summary>As <see cref="Look"/>, of a type whose constructors take another.</summary>
+    internal static (string? Miss, int Moved) LookAtTaken(int seed)
+    {
+        const string Sets = "[SetsRequiredMembers] ";
+        var random = new Random(seed);
+        var texts = new SortedDictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["Makes.cs"] = "public static class Makes { public static Two Make() => default; public static Three Under() => default; public static System.Collections.Generic.List<Two> All() => null; }",
+            ["Takes.cs"] = "public class Far { public Far(string one) { } } public class Box<T> where T : new() { } public static class Takes { public static void Give<T>(T one) where T : new() { } public static void Give<T>(T one, int more = 0) { }"
+                + " public static T Made<T>() where T : new() => default; public static T Made<T>(int more = 0) => default; public static int Of<T>(System.Func<T> one) where T : new() => 1; public static object Of<T>(System.Func<T> one, int more = 0) => null;"
+                + " public static int New(System.Func<Two> one) => 1; public static object New(System.Func<Far> one) => null; public static int Each<T>(System.Collections.Generic.List<T> one) where T : new() => 1; public static object Each<T>(System.Collections.Generic.List<T> one, int more = 0) => null; }",
+            ["Rest.cs"] = "namespace N { public class Any { } } public static class Bags { public static int Take(Bag one) => 1; public static object Take(System.Collections.Generic.List<string> one) => null; public static object Take(System.Collections.Generic.List<int> one, int more = 0) => null; }",
+        };
+
+        string[] uses = ["Takes.Give(Makes.Make());", "Takes.Give(Makes.Under());", "_ = Takes.Made<Two>();", "_ = Takes.Made<Three>();", "_ = new Box<Two>();", "_ = System.Activator.CreateInstance<Two>();", "Takes.Of(() => Makes.Make());",
+            "Takes.New(() => new(null));", "Takes.Each(Makes.All());", "Bags.Take([1]);", "Bags.Take([]);"];
+
+        for (var at = 0; at < uses.Length; at++)
+        {
+            texts[$"Uses{at}.cs"] = $"class Uses{at} {{ void Go() {{ {uses[at]} }} }}";
+        }
+
+        Func<string>[] makers = [One, Mark, Base, Two, Bag];
+        string[] paths = ["One.cs", "Mark.cs", "Base.cs", "Two.cs", "Bag.cs"];
+
+        for (var at = 0; at < paths.Length; at++)
+        {
+            texts[paths[at]] = makers[at]();
+        }
+
+        var before = new SortedDictionary<string, string>(texts, StringComparer.Ordinal);
+        var moved = random.Next(paths.Length);
+        texts[paths[moved]] = makers[moved]();
+
+        if (before[paths[moved]] == texts[paths[moved]])
+        {
+            return (null, 0);
+        }
+
+        var (otherwise, asked) = Judged(before, texts, paths[moved], out var was, out var now);
+
+        return asked is null || otherwise.Find(file => !asked.Contains(file)) is not { } missed ? (null, otherwise.Count)
+            : ($"'{missed}' is bound otherwise and is not asked, seed {seed.ToString(CultureInfo.InvariantCulture)}\nit was: {string.Join(" | ", was[missed].Said.Except(now[missed].Said, StringComparer.Ordinal))}\nit is: {string.Join(" | ", now[missed].Said.Except(was[missed].Said, StringComparer.Ordinal))}\n"
+                + $"{paths[moved]} was: {before[paths[moved]]}\n{string.Join('\n', texts.Select(file => $"{file.Key}: {file.Value}"))}", otherwise.Count);
+
+        string One() => random.Next(6) switch
+        {
+            0 or 1 => "",
+            2 => random.Next(2) == 0 ? "public struct One { }" : "public class One : System.Collections.Generic.List<int> { }",
+            3 => "namespace N { public class One { } }",
+            _ => "public class One { }",
+        };
+
+        // Of the global namespace, which a name of the file is looked for in before what the file's own using directives bring.
+        string Mark() => random.Next(3) == 0 ? "public class SetsRequiredMembersAttribute : System.Attribute { }" : "";
+
+        string Base() => $"using System.Diagnostics.CodeAnalysis; public class Base {{ {Members("Base")} }}";
+
+        string Two()
+        {
+            var under = " public class Three : Two { }";
+
+            return "using System.Diagnostics.CodeAnalysis; " + (random.Next(6) switch
+            {
+                0 => $"public struct Two {{ {Members("Two")} }} public class Three {{ }}",
+                1 => $"public record Two(One One) {{ {(random.Next(2) == 0 ? "public Two() : this((One)default) { }" : "")} }}" + under.Replace("class", "record", StringComparison.Ordinal),
+                2 => $"public class Two(One one) {{ object _of = one; {(random.Next(2) == 0 ? "public Two() : this(default) { }" : "")} }}" + under,
+                3 => $"public class Two : Base {{ {Members("Two")} }}" + under,
+                _ => $"public class Two {{ {Members("Two")} }}" + under,
+            });
+        }
+
+        // A collection a list of values makes, where it has a constructor to begin it with.
+        string Bag() => $"using System.Diagnostics.CodeAnalysis; public class Bag : System.Collections.Generic.IEnumerable<int> {{ {Members("Bag")} public void Add(int one) {{ }} "
+            + $"{(random.Next(3) == 0 ? "public Bag(params One all) { } " : "")}public System.Collections.Generic.IEnumerator<int> GetEnumerator() => null; System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => null; }}";
+
+        string Members(string of) => string.Concat(new[] { "public {0}() {{ }} ", "public {0}(One one) {{ }} ", "public {0}(int one, One two = default) {{ }} ", "public {0}(string one, params One[] all) {{ }} " }
+                .Where(_ => random.Next(3) == 0).Select(constructor => (random.Next(3) == 0 ? Sets : "") + string.Format(CultureInfo.InvariantCulture, constructor, of)))
+            + (random.Next(3) == 0 ? $"public required int Of{of};" : "");
+    }
 
     /// <summary>What the project of <paramref name="seed"/> shows: its first file bound otherwise and not asked, said whole - null where none is -, and how many others its change bound otherwise.</summary>
     internal static (string? Miss, int Moved) Look(int seed)
@@ -523,8 +611,15 @@ public sealed class CSharpReachSearchTests
     {
         var paths = files.ToHashSet(StringComparer.Ordinal);
         IReadOnlyList<CSharpReach.Seen> seen = [.. now.SyntaxTrees.Select(tree => new CSharpReach.Seen(IsMade(tree) ? null : tree.FilePath, moved.Contains(tree.FilePath) ? Surface(now, tree) : Surface(tree)))];
-        return new CSharpReach([.. moved.Select(path => new CSharpReach.Moved(path, held.GetValueOrDefault(path), Untold: false, [.. seen.Where(file => file.Path == path).Select(file => file.Surface)], paths.Contains(path) ? [Build] : []))])
-            .Files([new CSharpCompiled("Made.csproj", "net10.0", now, [], [], null)], seen, paths, paths, file => held.GetValueOrDefault(file), tree => IsMade(tree) ? null : tree.FilePath, TestContext.Current.CancellationToken);
+        var saying = held.ToDictionary(file => file.Key, file => ExtractBoundTo.Of(file.Value).Select(said => LinkKeyHash.Bound(said.Kind, said.Text)).ToHashSet(), StringComparer.Ordinal);
+        var asked = Files(null);
+
+        // Told which files' last bindings say what it asks, as a graph's lookups hold them, it takes the files it does by reading every one.
+        Assert.Equal(asked?.Order(StringComparer.Ordinal), Files(keys => saying.Where(file => file.Value.Overlaps(keys)).Select(file => file.Key).ToHashSet(StringComparer.Ordinal))?.Order(StringComparer.Ordinal));
+        return asked;
+
+        HashSet<string>? Files(Func<IReadOnlyCollection<uint>, IReadOnlySet<string>?>? saying) => new CSharpReach([.. moved.Select(path => new CSharpReach.Moved(path, held.GetValueOrDefault(path), Untold: false, [.. seen.Where(file => file.Path == path).Select(file => file.Surface)], paths.Contains(path) ? [Build] : []))])
+            .Files([new CSharpCompiled("Made.csproj", "net10.0", now, [], [], null)], seen, paths, paths, file => held.GetValueOrDefault(file), tree => IsMade(tree) ? null : tree.FilePath, TestContext.Current.CancellationToken, saying);
     }
 
     /// <summary>
@@ -765,6 +860,101 @@ public sealed class CSharpReachSearchTests
         Assert.Equal(["Uses.cs"], otherwise);
         Assert.NotNull(asked);
         Assert.DoesNotContain("Others.cs", asked);
+    }
+
+    /// <summary>
+    /// A type that comes, goes or moves where a constructor takes a value of it leaves whether that constructor's type has one of no arguments as it was: a file that hands on a value of the type to a method that asks for one is
+    /// not asked. Red where a constructor there as it was is taken to answer what one come or gone does, which asks most files of a project for a type of it given another file.
+    /// </summary>
+    [Theory]
+    [InlineData("", "public class One { }", "public class Two { public Two(One one) { } }")]
+    [InlineData("public class One { }", "", "public class Two { public Two(One one) { } }")]
+    [InlineData("", "public class One { }", "public class Two { public Two() { } public Two(One one) { } }")]
+    [InlineData("", "public class One { }", "public class Two(One one) { public object Of() => one; }")]
+    [InlineData("", "public class One { }", "public record Two(One One);")]
+    [InlineData("", "public class One { }", "public struct Two { public Two(One one) { } }")]
+    [InlineData("public class One { }", "", "public struct Two { public Two(One one) { } }")]
+    [InlineData("", "public class One { }", "public class Base { public Base(One one = null) { } } public class Two : Base { }")]
+    public void ATypeAConstructorTakes_AsksNoFileThatHandsOnWhatTheConstructorMakes(string before, string after, string two)
+    {
+        SortedDictionary<string, string> Texts(string moved) => new(StringComparer.Ordinal)
+        {
+            ["Moved.cs"] = "public class Moved { } " + moved,
+            ["Rest.cs"] = two + " static class Makes { public static Two Make() => default; } static class Takes { public static void Give<T>(T one) where T : new() { } public static void Give<T>(T one, int more = 0) { } }",
+            ["Uses.cs"] = "class Uses { One _one; }",
+            ["Others.cs"] = "class Others { void Go() { Takes.Give(Makes.Make()); } }",
+        };
+
+        var (otherwise, asked) = Judged(Texts(before), Texts(after), "Moved.cs", out _, out _);
+
+        Assert.Equal(["Rest.cs", "Uses.cs"], otherwise.Order(StringComparer.Ordinal));
+        Assert.NotNull(asked);
+        Assert.Empty(otherwise.Except(asked, StringComparer.Ordinal));
+        Assert.DoesNotContain("Others.cs", asked);
+    }
+
+    /// <summary>
+    /// What does change whether a type has a constructor of no arguments that requires none given asks each file that hands on a value of it, or writes it where one is asked for, though a type its constructors take comes, or
+    /// goes, with it: one of no arguments come or gone, a member it or its base requires, a mark by which one requires none, whatever kind of type it is and whether a constructor is written, a record's own or a base's called
+    /// with no word of it.
+    /// </summary>
+    /// <param name="by">What changes it.</param>
+    /// <param name="before">The file that moves, as it was.</param>
+    /// <param name="after">As it is, with the type a constructor takes come.</param>
+    /// <param name="rest">What no change touches.</param>
+    [Theory]
+    [InlineData("one of no arguments comes", "public class Two { public Two(One one) { } }", "public class One { } public class Two { public Two(One one) { } public Two() { } }", "")]
+    [InlineData("one of no arguments beside a head's", "public class Two(One one) { object _of = one; }", "public class One { } public class Two(One one) { object _of = one; public Two() : this(null) { } }", "")]
+    [InlineData("one of no arguments beside a record's", "public record Two(One One);", "public class One { } public record Two(One One) { public Two() : this((One)null) { } }", "")]
+    [InlineData("the last of them goes", "public class Two { }", "public class One { } public class Two { public Two(One one) { } }", "")]
+    [InlineData("one is hidden", "public class Two { public Two() { } public Two(One one) { } }", "public class One { } public class Two { protected Two() { } public Two(One one) { } }", "")]
+    [InlineData("a member is required", "public class Two { public Two() { } }", "public class One { } public class Two { public Two() { } public required One Size; }", "")]
+    [InlineData("a structure's member is required", "public struct Two { public Two(One one) { } }", "public class One { } public struct Two { public Two(One one) { } public required One Size; }", "")]
+    [InlineData("a mark comes", "public class Two { public Two() { } public required One Size; }",
+        "public class One { } public class Two { [System.Diagnostics.CodeAnalysis.SetsRequiredMembers] public Two() { } public required One Size; }", "")]
+    [InlineData("a base requires a member", "public class Base { public Base(One one = null) { } }", "public class One { } public class Base { public Base(One one = null) { } public required int Size; }", "public class Two : Base { }")]
+    [InlineData("a base that requires comes", "", "public class One { } public class Base { public Base(One one = null) { } public required int Size; }", "public class Two : Base { }")]
+    public void WhatChangesWhetherATypeIsMadeOfNoArguments_AsksTheFilesThatHandItOnOrWriteIt(string by, string before, string after, string rest)
+    {
+        SortedDictionary<string, string> Texts(string moved) => new(StringComparer.Ordinal)
+        {
+            ["Moved.cs"] = moved,
+            ["Rest.cs"] = rest + " static class Makes { public static Two Make() => default; }"
+                + " static class Takes { public static void Give<T>(T one) where T : new() { } public static void Give<T>(T one, int more = 0) { } public static T Made<T>() where T : new() => new T(); public static T Made<T>(int more = 0) => default; }",
+            ["Hands.cs"] = "class Hands { void Go() { Takes.Give(Makes.Make()); } }",
+            ["Writes.cs"] = "class Writes { void Go() { _ = Takes.Made<Two>(); _ = System.Activator.CreateInstance<Two>(); } }",
+        };
+
+        foreach (var (one, other) in new[] { (before, after), (after, before) })
+        {
+            var (otherwise, asked) = Judged(Texts(one), Texts(other), "Moved.cs", out _, out _);
+
+            Assert.True(otherwise.Contains("Hands.cs", StringComparer.Ordinal) && otherwise.Contains("Writes.cs", StringComparer.Ordinal), $"the compiler takes the same method: {by}");
+            Assert.True(asked is null || !otherwise.Except(asked, StringComparer.Ordinal).Any(), $"a file is not asked: {by}: {string.Join(", ", otherwise.Except(asked ?? [], StringComparer.Ordinal))}");
+        }
+    }
+
+    /// <summary>
+    /// But the one mark by which a constructor of no arguments requires nothing given: where a type comes that its name is of now, the constructor does no more, and a file that hands on a value of its type takes another
+    /// method. That file is asked, though it names none of them.
+    /// </summary>
+    [Theory]
+    [InlineData("", "")]
+    [InlineData("using Sets = SetsRequiredMembersAttribute; ", "Sets")]
+    public void ATypeThatTakesTheNameOfAConstructorsMark_HasTheFileThatHandsOnWhatItMakesAsked(string alias, string mark)
+    {
+        SortedDictionary<string, string> Texts(string moved) => new(StringComparer.Ordinal)
+        {
+            ["Moved.cs"] = moved,
+            ["Rest.cs"] = "using System.Diagnostics.CodeAnalysis; namespace N { " + alias + $"public class Two {{ [{(mark.Length == 0 ? "SetsRequiredMembers" : mark)}] public Two() {{ }} public required int Size; }} }}",
+            ["Makes.cs"] = "static class Makes { public static N.Two Make() => default; } static class Takes { public static void Give<T>(T one) where T : new() { } public static void Give<T>(T one, int more = 0) { } }",
+            ["Others.cs"] = "class Others { void Go() { Takes.Give(Makes.Make()); } }",
+        };
+
+        var (otherwise, asked) = Judged(Texts("namespace N { public class Far { } }"), Texts("namespace N { public class SetsRequiredMembersAttribute : System.Attribute { } }"), "Moved.cs", out _, out _);
+
+        Assert.Contains("Others.cs", otherwise);
+        Assert.True(asked is null || asked.Contains("Others.cs"));
     }
 
     /// <summary>A using directive that leaves each name a declaration of its file writes what it was moves none, whatever it brings: an edit of a body that needs one, or one no code needs taken out, binds its file alone.</summary>

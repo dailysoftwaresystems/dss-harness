@@ -70,10 +70,13 @@ public sealed record FlowFoldLedgerFile(int Schema, string Run, IReadOnlyList<Fl
 
         /// <summary>Every fold that may have changed the path in the main tree (<see cref="FlowFoldEntry.MayHaveChanged"/>).</summary>
         Changed,
+
+        /// <summary>Every fold that may have ended part way through its write (<see cref="FlowFoldEntry.MayBePartWay"/>).</summary>
+        PartWay,
     }
 
     private KeptIndex<FlowFoldEntry, (FoundFor For, string Key)> _folds;
-    private KeptIndex<FlowCommitEntry, (string? State, string? Of)> _commits;
+    private KeptIndex<FlowCommitEntry, (string? State, string? Of, string? Repository)> _commits;
     private KeptIndex<FlowOwnMove, (string Path, string? Agent)> _moves;
 
     /// <summary>The folds by whose work each may hold: the carrier of the work item its step stands in, and the agent.</summary>
@@ -84,7 +87,7 @@ public sealed record FlowFoldLedgerFile(int Schema, string Run, IReadOnlyList<Fl
 
     private EntryIndex<FlowFoldEntry, (FoundFor For, string Key)> FoldsFound => _folds.Of(Folds, KeysOf);
 
-    private EntryIndex<FlowCommitEntry, (string? State, string? Of)> CommitsFound => _commits.Of(Commits, KeysOf);
+    private EntryIndex<FlowCommitEntry, (string? State, string? Of, string? Repository)> CommitsFound => _commits.Of(Commits, KeysOf);
 
     private EntryIndex<FlowOwnMove, (string Path, string? Agent)> MovesFound => _moves.Of(Moves, KeysOf);
 
@@ -97,10 +100,25 @@ public sealed record FlowFoldLedgerFile(int Schema, string Run, IReadOnlyList<Fl
             .. fold.Settled ? fold.Paths.Select(path => (FoundFor.Settled, path.Path)) : [],
             .. fold.Paths.Where(path => path.Uncommitted).Select(path => (path.Owed ? FoundFor.Owed : FoundFor.Ignored, path.Path)),
             .. fold.Paths.Where(fold.MayHaveChanged).Select(path => (FoundFor.Changed, path.Path)),
+            .. fold.MayBePartWay ? [(FoundFor.PartWay, string.Empty)] : Array.Empty<(FoundFor, string)>(),
         ];
 
-    /// <summary>A commit is found by its state, by that of its step's alone, and by each fold it took, whatever its state.</summary>
-    private static IEnumerable<(string?, string?)> KeysOf(FlowCommitEntry commit) => [(commit.State, null), (commit.State, commit.Instance), .. commit.Folds.Select(fold => ((string?)null, (string?)fold))];
+    /// <summary>
+    /// A commit is found by its state in its repository, by that of its step's alone, and by each fold it took, whatever its state; a staged set by its step in
+    /// any repository too, and one of a submodule by that submodule, whatever its state.
+    /// </summary>
+    private static IEnumerable<(string?, string?, string?)> KeysOf(FlowCommitEntry commit)
+        =>
+        [
+            (commit.State, null, commit.Repository),
+            (commit.State, commit.Instance, commit.Repository),
+            .. commit.State == FlowCommitEntry.Staged ? [(commit.State, commit.Instance, EveryRepository)] : Array.Empty<(string?, string?, string?)>(),
+            .. commit.Repository is { } submodule ? [(null, null, submodule)] : Array.Empty<(string?, string?, string?)>(),
+            .. commit.Folds.Select(fold => ((string?)null, (string?)fold, (string?)null)),
+        ];
+
+    /// <summary>What a staged set is found by whatever repository it is of: no path of a submodule.</summary>
+    private const string EveryRepository = "*";
 
     /// <summary>What an entry of the ledger is found by for whose work it may hold: the carrier of the work item the step that made it stands in, where one did, and its agent.</summary>
     private static IEnumerable<(string?, string?)> WorkOf(FlowInstanceTree ids, string? instance, string agent)
@@ -146,10 +164,14 @@ public sealed record FlowFoldLedgerFile(int Schema, string Run, IReadOnlyList<Fl
 
     /// <summary>Every commit that took any of <paramref name="folds"/>, in the order staged, whatever became of it.</summary>
     /// <param name="folds">The folds' ids.</param>
-    internal IReadOnlyList<FlowCommitEntry> CommitsThatTook(IEnumerable<string> folds) => CommitsFound.Of(folds.Select(fold => ((string?)null, (string?)fold)));
+    internal IReadOnlyList<FlowCommitEntry> CommitsThatTook(IEnumerable<string> folds) => CommitsFound.Of(folds.Select(fold => ((string?)null, (string?)fold, (string?)null)));
 
     /// <summary>Every settled fold the run's graph has not taken yet, in the order intended.</summary>
     internal IReadOnlyList<FlowFoldEntry> UngraphedFolds => FoldsFound.Of([(FoundFor.Ungraphed, string.Empty)]);
+
+    /// <summary>Every fold that may have ended part way through its write and is its agent's newest, in the order intended: one its agent folded again after is that fold's.</summary>
+    internal IEnumerable<FlowFoldEntry> FoldsPartWay
+        => FoldsFound.Of([(FoundFor.PartWay, string.Empty)]).Where(fold => NewestFoldsOfAgent(fold.Agent).First().Id == fold.Id);
 
     /// <summary>
     /// Every fold that says otherwise of a path than git answers now, in the order intended: each that a commit owes one of
@@ -187,11 +209,26 @@ public sealed record FlowFoldLedgerFile(int Schema, string Run, IReadOnlyList<Fl
 
     /// <summary>The staged sets the commit step <paramref name="instance"/> made that nothing settled yet, in the order staged.</summary>
     /// <param name="instance">The step's instance.</param>
-    internal IReadOnlyList<FlowCommitEntry> StagedBy(string instance) => CommitsFound.Of([(FlowCommitEntry.Staged, instance)]);
+    internal IReadOnlyList<FlowCommitEntry> StagedBy(string instance) => CommitsFound.Of([(FlowCommitEntry.Staged, instance, EveryRepository)]);
 
-    /// <summary>Every commit made, or only those of the commit step <paramref name="instance"/>, the newest first.</summary>
+    /// <summary>Every commit made in one repository, or only those of the commit step <paramref name="instance"/>, the newest first.</summary>
     /// <param name="instance">The step's instance; null for every one of the run's.</param>
-    internal IEnumerable<FlowCommitEntry> NewestCommits(string? instance = null) => CommitsFound.NewestFirst((FlowCommitEntry.Committed, instance));
+    /// <param name="repository">The submodule, by its path from the tree's root; null for the tree's own repository.</param>
+    internal IEnumerable<FlowCommitEntry> NewestCommits(string? instance = null, string? repository = null) => CommitsFound.NewestFirst((FlowCommitEntry.Committed, instance, repository));
+
+    /// <summary>
+    /// The newest commit made in each submodule, the innermost before the one around it: the order they are published in, for each stands in the one after. None
+    /// where the run made none in any.
+    /// </summary>
+    internal IReadOnlyList<FlowCommitEntry> NewestInSubmodules
+        => [.. Submodules.OrderByDescending(path => path.Count(letter => letter == '/')).ThenBy(path => path, StringComparer.Ordinal).Select(path => NewestCommits(repository: path).FirstOrDefault()).OfType<FlowCommitEntry>()];
+
+    /// <summary>The newest entry of a commit in <paramref name="submodule"/>, whatever became of it: it says which branch the run's work there is on. Null where the run staged nothing there.</summary>
+    /// <param name="submodule">The submodule, by its path from the tree's root.</param>
+    internal FlowCommitEntry? NewestIn(string submodule) => CommitsFound.NewestFirst((null, null, submodule)).FirstOrDefault();
+
+    /// <summary>Every submodule the run staged a commit in, by its path from the tree's root, in order.</summary>
+    internal IReadOnlyList<string> Submodules => [.. Commits.Select(commit => commit.Repository).OfType<string>().Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 
     /// <summary>The fold named, or null where the ledger holds none.</summary>
     /// <param name="id">The fold's id.</param>
@@ -295,6 +332,11 @@ public sealed record FlowFoldChange(
                 return $"its commit '{commit.Id}' was made, and nothing changes it after";
             }
 
+            if (commit.Within?.FirstOrDefault(within => after.CommitOf(within) is not { State: FlowCommitEntry.Committed, Repository: not null }) is { } untold)
+            {
+                return $"its commit '{commit.Id}' settles '{untold}', which it holds as no commit made in a submodule";
+            }
+
             if (commit.Folds.FirstOrDefault(fold => after.Of(fold) is null) is { } unknown)
             {
                 return $"its commit '{commit.Id}' names the fold '{unknown}', which it holds none of";
@@ -344,6 +386,9 @@ public sealed record FlowFoldChange(
 /// <param name="SettledAt">When it was committed or unstaged; null while it is staged.</param>
 /// <param name="Sha">The commit that took its paths - the one it made, or HEAD where an earlier commit had taken them all; null unless it is committed.</param>
 /// <param name="Strayed">The commit an attempt made of it that was not its alone, with what it took besides and what of it it left out; null where none was.</param>
+/// <param name="Repository">The submodule it is a commit of, by its path from the tree's root; null for the tree's own repository. Its paths are from the tree's root whichever it is, and its commits the repository's own.</param>
+/// <param name="Branch">The branch of that submodule it is made on, the run's own there; null for the tree's own repository, where it is the one the run started on.</param>
+/// <param name="Within">The commits in submodules it settles, by id: those whose commit it records. A path one of them took is taken by it, for only then does the tree hold it. Null where it records none.</param>
 public sealed record FlowCommitEntry(
     string Id,
     string Instance,
@@ -355,7 +400,10 @@ public sealed record FlowCommitEntry(
     [property: JsonConverter(typeof(FlowTimeConverter))] DateTimeOffset StagedAt,
     [property: JsonConverter(typeof(FlowTimeConverter)), JsonIgnore(Condition = JsonIgnoreCondition.Never)] DateTimeOffset? SettledAt = null,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Sha = null,
-    FlowCommitStray? Strayed = null) : IRecordEntry
+    FlowCommitStray? Strayed = null,
+    string? Repository = null,
+    string? Branch = null,
+    IReadOnlyList<string>? Within = null) : IRecordEntry
 {
     /// <summary>The state an entry is written in before its first <c>git add</c>.</summary>
     public const string Staged = "staged";
@@ -370,7 +418,7 @@ public sealed record FlowCommitEntry(
     public static readonly IReadOnlyList<string> States = [Staged, Committed, Unstaged];
 
     /// <summary>The one path a run commits that no fold brought: config.json, which it writes itself.</summary>
-    internal const string OwnPath = Repository.HarnessLayout.ConfigFileRelative;
+    internal const string OwnPath = DssHarness.Core.Repository.HarnessLayout.ConfigFileRelative;
 
     /// <summary>Whether it is a commit made of config.json alone, which settles no fold.</summary>
     private bool IsOwn => State == Committed && Paths is [{ Path: OwnPath }];
@@ -386,6 +434,8 @@ public sealed record FlowCommitEntry(
     /// <param name="id">The id, as a ledger writes it.</param>
     public static bool IsId(string? id) => OrchestrationRules.IsNumbered(id, IdPrefix);
 
+    private static bool IsBefore(string id, string other) => OrchestrationRules.PlaceOf(id, IdPrefix) < OrchestrationRules.PlaceOf(other, IdPrefix);
+
     /// <summary>What is wrong with this entry; null when nothing is.</summary>
     public string? Problem()
         => !IsId(Id) ? $"'{Id}' is not a commit's id"
@@ -395,6 +445,9 @@ public sealed record FlowCommitEntry(
             : (OrchestrationRules.CommitProblem(Head, "head") ?? OrchestrationRules.CommitProblem(Sha, "commit")) is { } commit ? commit
             : (State == Staged) != (SettledAt is null) ? "it is settled exactly when it is no longer staged"
             : (State == Committed) != (Sha is not null) ? "it names the commit that took its paths exactly where it is committed"
+            : Repository is not null && OrchestrationRules.RelativePathProblem(Repository, "the submodule it is a commit of") is { } nowhere ? nowhere
+            : (Repository is null) != string.IsNullOrWhiteSpace(Branch) ? "it names the branch it is made on exactly where it is a commit of a submodule"
+            : Within?.FirstOrDefault(within => !IsId(within) || !IsBefore(within, Id)) is { } later ? $"it settles '{later}', which is no commit staged before it"
             : Paths.Count == 0 ? "it stages no path"
             : Paths.FirstOrDefault(path => path.Problem() is not null) is { } wrong ? wrong.Problem()
             : Paths.GroupBy(path => path.Path, StringComparer.Ordinal).FirstOrDefault(group => group.Count() > 1) is { } twice ? $"'{twice.Key}' is named twice"
@@ -427,12 +480,14 @@ public sealed record FlowCommitStray(string Sha, IReadOnlyList<string> Besides, 
 
 /// <summary>One path a commit stages, with what the main tree holds there as it is staged.</summary>
 /// <param name="Path">The path, relative to the tree and spelt with forward slashes.</param>
-/// <param name="Digest">The SHA-256 the main tree holds there; null where it holds no file - a deletion staged.</param>
-public sealed record FlowCommitPath(string Path, [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Digest)
+/// <param name="Digest">The SHA-256 the main tree holds there; null where it holds no file - a deletion staged, or a submodule.</param>
+/// <param name="Commit">The commit it records of the submodule at the path, one the run made there; null for a file.</param>
+public sealed record FlowCommitPath(string Path, [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Digest, string? Commit = null)
 {
     /// <summary>What is wrong with this path; null when nothing is.</summary>
     public string? Problem()
-        => OrchestrationRules.RelativePathProblem(Path, "a committed path") ?? OrchestrationRules.DigestProblem(Digest, Path, allowNone: true);
+        => OrchestrationRules.RelativePathProblem(Path, "a committed path") ?? OrchestrationRules.DigestProblem(Digest, Path, allowNone: true)
+            ?? OrchestrationRules.CommitProblem(Commit, "a submodule's commit") ?? (Commit is not null && Digest is not null ? $"'{Path}' is a submodule's commit and a file's digest at once" : null);
 }
 
 /// <summary>One fold of the run's ledger: who made it, what it meant to write, and what became of it.</summary>
@@ -549,6 +604,13 @@ public sealed record FlowFoldEntry(
     public bool WrittenUnrecorded => State == Writing || (State == Intended && RecordsWrite != true);
 
     /// <summary>
+    /// Whether its write may have ended part way, its verb gone: any but one applied, refused, or never begun. Asked under
+    /// the main tree's hold, where a fold still at work is none.
+    /// </summary>
+    [JsonIgnore]
+    internal bool MayBePartWay => WrittenUnrecorded || (Settled && State != Applied);
+
+    /// <summary>
     /// Whether this fold may have changed <paramref name="path"/>, one of its own, in the main tree: it did, or only the
     /// tree tells whether it did, before it is settled or after.
     /// </summary>
@@ -621,19 +683,24 @@ public sealed record FlowToldAgain(string Path, string Fold)
 /// <summary>
 /// One line of what a fold's write writes down of itself as it goes (<see cref="OrchestratorLayout.FoldWritesFile"/>),
 /// under the main tree's lock it is made under: what it left at one path, once the main tree holds that - and, of a merge,
-/// the agent's worktree too - or, last, that the fold is about to record what both trees hold as shared.
+/// the agent's worktree too; before a merge, and before a registry its rows change is written, what it is about to leave there; or, once every file is in, that the fold is about to record what
+/// both trees hold as shared.
 /// </summary>
 /// <param name="Path">The path, relative to the tree and spelt with forward slashes; null of the last line.</param>
-/// <param name="Digest">The SHA-256 of what it left there; null where it removed the file, and of the last line.</param>
-/// <param name="Shared">True of the last line alone; null of each other, never false.</param>
+/// <param name="Digest">The SHA-256 of what it left there, or is about to; null where it removed the file, and of the line of what is shared.</param>
+/// <param name="Shared">True of the line of what is shared alone; null of each other, never false.</param>
+/// <param name="Coming">True of the line before a merge or a registry is written, which says nothing was yet; null of each other, never false.</param>
 public sealed record FlowFoldWrite(
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Path,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.Never)] string? Digest,
-    bool? Shared = null)
+    bool? Shared = null,
+    bool? Coming = null)
 {
     /// <summary>What is wrong with this line; null when nothing is.</summary>
     public string? Problem()
         => Shared == false ? "it says nothing is recorded as shared, which it says by leaving it out"
+            : Coming == false ? "it says nothing is to be written, which it says by leaving it out"
+            : Coming == true && (Path is null || Digest is null || Shared is not null) ? "it says a write is to come, and not at which path or what it is to leave there alone"
             : (Path is null) != (Shared == true) || (Path is null && Digest is not null) ? "it names a path, or says that what both trees hold is recorded as shared, and never both"
             : Path is null ? null
             : OrchestrationRules.RelativePathProblem(Path, "a path it wrote") ?? OrchestrationRules.DigestProblem(Digest, Path, allowNone: true);

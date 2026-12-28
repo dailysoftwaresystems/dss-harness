@@ -588,7 +588,7 @@ public sealed partial record CodebaseWorkingSet(IReadOnlyList<WorkingSetNode> No
             {
                 try
                 {
-                    using var decoded = CodeFileText.Decode(fileSystem.ReadAllBytes(Path.Combine(view.Tree, path.Replace('/', Path.DirectorySeparatorChar))));
+                    using var decoded = CodeFileText.Decode(fileSystem.ReadAllBytes(Path.Combine(view.Tree, path.Replace('/', Path.DirectorySeparatorChar))), CharacterSet.Asked(view.Files.GetValueOrDefault(path)?.Charset));
                     lines = decoded.IsRead ? [.. decoded.Text.Lines] : null;
                 }
                 catch (Exception ex) when (KnownCauses.FileFailure(ex))

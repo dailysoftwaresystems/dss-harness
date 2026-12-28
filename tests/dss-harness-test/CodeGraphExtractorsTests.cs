@@ -498,7 +498,7 @@ public sealed class CodeGraphExtractorsTests
 
         Assert.Empty(limits.GroupBy(limit => limit.Sign, StringComparer.Ordinal).Where(said => said.Count() > 1).Select(said => said.Key));
         Assert.Equal(
-            ["macro", "other-style", "other-template", "passed-over", "preprocessor-branch"],
+            ["macro", "other-style", "other-template", "passed-over", "preprocessor-branch", "unclosed-on-its-line"],
             limits.Where(limit => limit.StandsAlone).Select(limit => limit.Sign).Order(StringComparer.Ordinal));
         Assert.All(limits, limit => Assert.Equal(limit.StandsAlone, CodeGraphExtractors.OfThisBuild.StandsAlone(limit.Sign)));
     }

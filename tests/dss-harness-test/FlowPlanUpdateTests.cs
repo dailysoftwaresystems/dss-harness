@@ -1201,6 +1201,78 @@ public sealed class FlowPlanUpdateTests
     }
 
     /// <summary>
+    /// A session that takes up a plan update under way beside a fold cut off as it wrote plans first: the hold keeps the fold's
+    /// step from going again, so no step of the planning that reads the main tree waits for it, and once the plan stands the
+    /// fold goes again before any other step that takes the main tree. Red where the planning waits for that step: each waits
+    /// for the other, and the run ends failed.
+    /// </summary>
+    [Fact]
+    public async Task APlanUpdateUnderWay_NeverWaitsForAFoldCutOff_ThatItsHoldKeepsBack()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse(Flow.Replace(
+            "  - name: gate\n",
+            """
+                  - name: settled
+                    type: orient
+                    dependsOn: [probe]
+              - name: made
+                type: create-agent
+                agent: builder
+                dependsOn: [planning]
+              - name: fold
+                type: fold
+                of: made
+                dependsOn: [made, gate]
+              - name: gate
+
+            """.ReplaceLineEndings("\n"),
+            StringComparison.Ordinal));
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var runner = new FakeRunner();
+
+        using (records)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: records, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
+
+            _ = await coordinator.EndsAsync(Token);
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+
+            _ = await coordinator.EndsAsync(Token);
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+
+            _ = await coordinator.EndsAsync(Token);
+            var gate = coordinator.OpenQuestions.Single().Id;
+            Assert.Equal(FlowHandedOver.Taken, coordinator.AmendmentHandedOver("in fact, build only the parser", "amend-orchestrator-request", out _));
+            Assert.True(coordinator.TryAnswer(gate, "go", null, out _));
+
+            // The process dies while the update is under way, before the fold's step goes again.
+            _ = await coordinator.EndsAsync(Token);
+
+            Assert.NotNull(harness.OrchestrationStore.ReadSpeltFlow(layout)!.Hold);
+            Assert.DoesNotContain("fold", runner.Started);
+        }
+
+        var before = runner.Started.Count;
+        var (_, _, again) = Records("r1", temp.Path, definition);
+
+        using (again)
+        {
+            var state = new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!) with { FoldsPartWay = [harness.OrchestrationStore.ReadFlow(layout)!.Steps.Single(step => step.Step == "fold").Instance] };
+            var resumed = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: again, resume: state, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
+
+            Assert.True(resumed.TryAnswer(resumed.OpenQuestions.Single().Id, "go", null, out _));
+            Assert.Equal(FlowRunStatus.Done, (await resumed.EndsAsync(Token)).Status);
+        }
+
+        var started = runner.Started.Skip(before).ToList();
+        var fold = started.IndexOf("fold");
+
+        Assert.InRange(started.FindIndex(step => step.StartsWith("planning", StringComparison.Ordinal) && step.Contains("settled", StringComparison.Ordinal)), 0, fold - 1);
+        Assert.InRange(started.IndexOf("later"), fold + 1, started.Count - 1);
+    }
+
+    /// <summary>
     /// The flow of <see cref="Lean"/> whose planning ends with a review that makes an agent of its own after the check: the
     /// redirect an update's <c>then</c> decides, which resets the review with the check, would leave that agent open, and asks.
     /// </summary>

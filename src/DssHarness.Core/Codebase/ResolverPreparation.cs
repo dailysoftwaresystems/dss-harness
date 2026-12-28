@@ -761,7 +761,7 @@ public static class ResolverChildren
     public static Dictionary<string, string?> NodeEnvironment(IEnumerable<string>? own, IReadOnlyDictionary<string, string>? settings = null)
     {
         var environment = Environment(own, settings ?? new Dictionary<string, string>());
-        environment["NODE_DISABLE_COMPILE_CACHE"] = "1";
+        environment[NodeCompiledCode.Off] = "1";
         return environment;
     }
 

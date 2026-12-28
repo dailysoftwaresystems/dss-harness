@@ -1,0 +1,1 @@
+{"nodes":[{"id":"cpp:plus()","kind":"member","name":"plus","qualified":"plus","start":2,"end":2,"signature":"export int plus()","subKind":"function","bodyStart":2,"modifiers":[],"minArity":0,"maxArity":0}],"scopes":[],"imports":[],"addressRoots":[],"references":[],"dynamic":[]}

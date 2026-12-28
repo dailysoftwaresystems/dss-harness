@@ -400,9 +400,54 @@ public sealed class ReasonStepRunner(
 
         // What an agent whose work is folded wrote in one would be lost, for no fold takes it: refused as it is asked. The tree of
         // an agent that only reads is its scratch, folded by nobody.
-        if (!workspace.OnlyReads)
+        // But one the paths the step may write name is changed by its work, as the plan said: the agent's record is told before
+        // the agent starts, so whatever weighs or folds what it wrote there takes it (AgentRecord.Mends).
+        if (!workspace.OnlyReads && submodules.Count > 0)
         {
-            ground = ground with { Submodules = submodules };
+            // One that is empty there holds nothing to change: its directory is git's own placeholder.
+            var before = agentRecord.Mends ?? [];
+            var named = SubmoduleMends.Of(ground.Writes ?? [], submodules).Where(submodule => SubmoduleMends.May(context.Config.Submodules, submodule) && fileSystem.StandsAtNameOrUnlooked(Path.Combine(workspace.Worktree!, submodule, DssHarness.Core.Git.GitFile.Name)));
+            IReadOnlyList<string> mends = [.. before.Union(named, StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+
+            if (mends.Count > before.Count)
+            {
+                // Asked of a person before anything is written there, where none approved it: a later round's work, the recovery's or a plan update's may name a submodule
+                // the approved plan did not.
+                var asks = await SubmoduleBranches.UnapprovedAsync(run.Approved, gitClient, workspace.MainCheckout, SubmoduleMends.WithThoseAround([.. mends.Except(before, StringComparer.Ordinal)], submodules), platform, cancellationToken).ConfigureAwait(false);
+
+                if (asks.Count > 0)
+                {
+                    var many = new List<string>();
+
+                    foreach (var asked in asks)
+                    {
+                        var at = Path.Combine(workspace.MainCheckout, asked.Path);
+
+                        if (await SubmoduleBranches.NotOneRepositoryAsync(gitClient, at, await SubmoduleBranches.CheckoutAsync(gitClient, at, platform, cancellationToken).ConfigureAwait(false), platform, sshHosts: null, cancellationToken).ConfigureAwait(false) is { } why)
+                        {
+                            many.Add($" Put this right before you answer {FlowQuestions.Yes}, for nothing is committed or pushed in '{asked.Path}' before: {why}.");
+                        }
+                    }
+
+                    return new()
+                    {
+                        Asked = new FlowQuestion(
+                            FlowQuestions.Submodule,
+                            FlowQuestions.Submodule,
+                            run.Instance,
+                            $"'{run.Spelling}' is to change {(asks.Count == 1 ? "a submodule" : "submodules")} no person approved that this run changes: {string.Join("; ", asks.Select(one => one.Said))}. "
+                                + $"With yes, each gets a branch and a pull request of its own there. {PlanSubmodules.Written}{string.Concat(many)}",
+                            FlowQuestions.OptionsOf(FlowQuestions.Submodule, run.Step)) { Approves = new([FlowQuestions.Yes], asks) },
+                        Passed = false,
+                        Exit = HarnessExit.Refused,
+                    };
+                }
+
+                agentRecord = store.UpdateAgent(layout, agentRecord.Name, current => current with { Mends = mends });
+            }
+
+            string Whole(string submodule) => Path.GetFullPath(Path.Combine(workspace.Worktree!, submodule));
+            ground = ground with { Submodules = [.. submodules.Except(mends, StringComparer.Ordinal).Select(Whole)], MendedSubmodules = [.. mends.Select(Whole)] };
         }
 
         // A step's writes are read against the run's start tree, as the plan's check, the holds and the folds read theirs:
@@ -1796,7 +1841,7 @@ public sealed class ReasonStepRunner(
             return folded;
         }
 
-        var held = await new AgentFold(gitClient, fileSystem, FilePermissionsFactory.Create(), platform, local)
+        var held = await new AgentFold(gitClient, fileSystem, FilePermissionsFactory.Create(), platform, local, record.Mends)
             .OwnWorkAsync(worktree, store.ReadSeed(layout, agent), TreeFloor.OfAgentMoves(context.Config.Worktrees.Root), "what the agent holds cannot be recorded", cancellationToken)
             .ConfigureAwait(false);
 

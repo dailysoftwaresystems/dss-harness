@@ -19,33 +19,32 @@ public sealed class AgentContextFillTests : IDisposable
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     /// <summary>
-    /// The fill is what the last answer's request sent, read from a cache or not, with what it wrote; the growth the most one
-    /// answer added, none until two were measured, and no less where an answer thrown away left less. A session and a move to
+    /// The fill is what the last answer's request sent, read from a cache or not, with what it wrote. A session and a move to
     /// another model begin it anew - a session handed the conversation, and a move to another key of the model, do not, for the
     /// conversation is the same - and what is no answer of the conversation leaves it as it stood.
     /// </summary>
     [Fact]
-    public void TheFill_IsTheLastAnswersOwn_AndTheGrowthTheLargestOfThisConversation()
+    public void TheFill_IsTheLastAnswersOwn_OfThisConversation()
     {
         var fill = new AgentContextFill();
         var session = new SessionStarted("one", "a-model", "hash", [], [], HandedConversation: false, "a-provider");
 
         Assert.Null(fill.Read(session, 1000));
         Assert.Equal(new ContextFill(100, 1000), fill.Read(Answered(new AgentUsage(10, 20, 30, 25, 15, 3)), 1000));
-        Assert.Equal(new ContextFill(180, 1000, 80), fill.Read(Answered(Used(180)), 1000));
+        Assert.Equal(new ContextFill(180, 1000), fill.Read(Answered(Used(180)), 1000));
         Assert.Null(fill.Read(new UsageReported(Used(900), Used(900)), 1000));
-        Assert.Equal(new ContextFill(150, 1000, 80), fill.Read(Answered(Used(150)), 1000));
-        Assert.Equal(new ContextFill(240, 1000, 90), fill.Read(Answered(Used(240)), 1000));
+        Assert.Equal(new ContextFill(150, 1000), fill.Read(Answered(Used(150)), 1000));
+        Assert.Equal(new ContextFill(240, 1000), fill.Read(Answered(Used(240)), 1000));
         Assert.Null(fill.Read(Answered(Used(250)), null));
 
         Assert.Null(fill.Read(session, 1000));
         Assert.Equal(new ContextFill(500, 1000), fill.Read(Answered(Used(500)), 1000));
-        Assert.Equal(new ContextFill(510, 1000, 10), fill.Read(Answered(Used(510)), 1000));
+        Assert.Equal(new ContextFill(510, 1000), fill.Read(Answered(Used(510)), 1000));
 
         Assert.Null(fill.Read(new FallbackStarted("a-model", "a-provider", "one", "a-model", "a-provider", "one", "limit", "sent again", 2, ThrewAway: false, CreditAsked: false, "KEY_ONE", "KEY_TWO", "high", "low"), 1000));
-        Assert.Equal(new ContextFill(515, 1000, 10), fill.Read(Answered(Used(515)), 1000));
+        Assert.Equal(new ContextFill(515, 1000), fill.Read(Answered(Used(515)), 1000));
         Assert.Null(fill.Read(session with { HandedConversation = true }, 1000));
-        Assert.Equal(new ContextFill(518, 1000, 10), fill.Read(Answered(Used(518)), 1000));
+        Assert.Equal(new ContextFill(518, 1000), fill.Read(Answered(Used(518)), 1000));
 
         Assert.Null(fill.Read(new FallbackStarted("a-model", "a-provider", "one", "b-model", "a-provider", "one", "declined", "sent again", 2, ThrewAway: false, CreditAsked: false), 1000));
         Assert.Equal(new ContextFill(520, 2000), fill.Read(Answered(Used(520)), 2000));
@@ -72,7 +71,7 @@ public sealed class AgentContextFillTests : IDisposable
         await Ran(client, [Entry("a-model", 1000), Entry("b-model", 500)]);
 
         Assert.Equal(
-            ["usage", "100 of 1000", "usage", "130 of 1000, 30", "usage", "moved", "usage", "140 of 500"],
+            ["usage", "100 of 1000", "usage", "130 of 1000", "usage", "moved", "usage", "140 of 500"],
             Told());
 
         await Ran(client, [Entry("a-model", 0), Entry("b-model", 0)]);
@@ -81,35 +80,168 @@ public sealed class AgentContextFillTests : IDisposable
     }
 
     /// <summary>
-    /// A conversation is nearly full where its room is less than two answers of its largest growth, not one answer earlier: the
-    /// room what its context holds less what it holds and what its client keeps back. One of a single answer never is, however
-    /// full, for nothing of it was measured; nor is one another model goes on with, until two of its answers were. Red where the
-    /// room is held against one growth, against a share of the context, or without what is kept back.
+    /// What was put in since the last answer is weighed by what a byte took so far, and the agent is asked where one more answer
+    /// as large as its largest would leave no room for the question and its answer: what the client keeps back and what an
+    /// answer may take counted off. A move to another model weighs anew. Red where what was put in is not counted, where any
+    /// of the rooms kept is not, or where the measure is another conversation's.
     /// </summary>
-    [Theory]
-    [InlineData(0, 1000)]
-    [InlineData(300, 1300)]
-    public void AConversation_IsNearlyFull_WhereItsRoomIsLessThanTwoOfItsLargestAnswers(long keptBack, long context)
+    [Fact]
+    public void AConversation_IsNearlyFull_ByWhatWasPutInSinceItsLastAnswer()
     {
-        var fill = new AgentContextFill { KeptBack = keptBack };
+        var fill = new AgentContextFill { KeptBack = 1000, AnswerRoom = 500 };
+        fill.AsksBy(new string('q', 400));
 
-        void After(long tokens, bool nearlyFull)
-        {
-            _ = fill.Read(Answered(Used(tokens)), context);
-            Assert.Equal(nearlyFull, fill.NearlyFull);
-        }
-
-        After(500, nearlyFull: false);
-        After(600, nearlyFull: false);
-        After(800, nearlyFull: true);
-        After(610, nearlyFull: true);
-        After(600, nearlyFull: false);
-        After(601, nearlyFull: true);
-
-        _ = fill.Read(new SessionStarted("one", "a-model", "hash", [], [], HandedConversation: false, "a-provider"), context);
+        // Not measured yet, a byte is half a token: 10,000 less 1,500, 2,000 held and 200 of the question leave 6,300.
+        _ = fill.Read(Answered(Used(2000)), 10_000);
+        Assert.True(fill.Takes(new string('a', 12_580), "held"));
         Assert.False(fill.NearlyFull);
-        After(990, nearlyFull: false);
-        After(995, nearlyFull: true);
+        Assert.True(fill.Takes("ab", "held"));
+        Assert.True(fill.NearlyFull);
+
+        // The provider counted a quarter of a token a byte: 5,146 held with what the answer wrote, 100 of the question.
+        _ = fill.Read(Answered(new AgentUsage(2000 + (12_582 / 4), 10, 0, 0, 0, 0)), 10_000);
+        Assert.False(fill.NearlyFull);
+        _ = fill.Read(new MessageSent(new string('m', 12_800), AgentMessageKind.Note), 10_000);
+        Assert.False(fill.NearlyFull);
+        _ = fill.Read(new MessageSent(new string('m', 400), AgentMessageKind.Note), 10_000);
+        Assert.True(fill.NearlyFull);
+
+        _ = fill.Read(new FallbackStarted("a-model", "a-provider", "one", "b-model", "a-provider", "one", "declined", "sent again", 2, ThrewAway: false, CreditAsked: false), 10_000);
+        Assert.False(fill.NearlyFull);
+    }
+
+    /// <summary>
+    /// A request whose provider may have let the thoughts of the answer before go measures nothing, however much its bytes took: 30,000
+    /// tokens put in after an answer of 28,000 are counted as 2,000 where those are gone. Red where a byte is taken for less than it was.
+    /// </summary>
+    [Fact]
+    public void ARequestAfterALongAnswer_MeasuresNothing()
+    {
+        var fill = new AgentContextFill();
+        _ = fill.Read(Answered(new AgentUsage(10_000, 28_000, 0, 0, 0, 0)), 200_000);
+        Assert.True(fill.Takes(new string('f', 60_000), "held"));
+        _ = fill.Read(Answered(new AgentUsage(40_000, 10, 0, 0, 0, 0)), 200_000);
+
+        // 160,000 left less 28,000 for an answer as large as the largest: 264,000 bytes of half a token, never 3,960,000.
+        Assert.True(fill.Takes(new string('f', 263_000), "held"));
+        Assert.False(fill.NearlyFull);
+        Assert.True(fill.Takes(new string('f', 2_000), "held"));
+        Assert.True(fill.NearlyFull);
+    }
+
+    /// <summary>
+    /// A request that carries a message measures nothing, however short the answer before it: a message begins a turn, and
+    /// a provider may let the thoughts of all the turn before go at once. One that follows it measures again. Red where the thoughts gone are taken for
+    /// what the bytes did not take.
+    /// </summary>
+    [Fact]
+    public void ARequestThatCarriesAMessage_MeasuresNothing()
+    {
+        var fill = new AgentContextFill();
+        _ = fill.Read(Answered(Used(40_000)), 200_000);
+        _ = fill.Read(new MessageSent(new string('m', 60_000), AgentMessageKind.Note), 200_000);
+
+        // Its answer broke off, and began again.
+        fill.AnswerBegan();
+        fill.AnswerBegan();
+        _ = fill.Read(Answered(Used(42_000)), 200_000);
+
+        // 158,000 left, half a token a byte: 60,000 bytes counted as 2,000 tokens would leave room for 4,740,000.
+        _ = fill.Read(Answered(Used(42_000)), 200_000);
+        Assert.False(fill.Takes(new string('f', 320_000), "held"));
+
+        _ = fill.Read(Answered(Used(50_000)), 200_000);
+        fill = new AgentContextFill();
+        _ = fill.Read(Answered(Used(40_000)), 200_000);
+        Assert.True(fill.Takes(new string('f', 60_000), "held"));
+        _ = fill.Read(Answered(Used(55_000)), 200_000);
+        Assert.True(fill.Takes(new string('f', 320_000), "held"));
+    }
+
+    /// <summary>
+    /// What is put in while an answer is being written is the next request's: it is not taken for what that answer's request
+    /// read. Red where a call answered beside the answer that made it is counted with it, and the room said to be more than it is.
+    /// </summary>
+    [Fact]
+    public void WhatIsPutInWhileAnAnswerIsWritten_IsTheNextRequests()
+    {
+        var fill = new AgentContextFill();
+        _ = fill.Read(Answered(Used(100)), 1000);
+
+        fill.AnswerBegan();
+        Assert.True(fill.Takes(new string('a', 1400), "held"));
+        _ = fill.Read(Answered(Used(200)), 1000);
+
+        Assert.False(fill.NearlyFull);
+        _ = fill.Read(new MessageSent(new string('m', 200), AgentMessageKind.Note), 1000);
+        Assert.True(fill.NearlyFull);
+    }
+
+    /// <summary>
+    /// No request of a conversation passes its context, and none is handed off with room for another answer left: the numbers
+    /// are a paid run's, whose agent opened a file of 12,700 bytes and wrote a line in each answer, on the client that asks 4,000
+    /// tokens for its answer and on the one that keeps 28,000 back - which, asked by the largest answers before, held
+    /// 71,383 of its 70,000 at the end. Red where the look is taken before the calls' answers are weighed.
+    /// </summary>
+    /// <param name="keptBack">What the client keeps back.</param>
+    /// <param name="answerRoom">What an answer may take beside it.</param>
+    [Theory]
+    [InlineData(0, 4_000)]
+    [InlineData(28_000, 0)]
+    public void NoRequest_PassesTheContext_AndNoneIsHandedOffWithRoomForAnother(long keptBack, long answerRoom)
+    {
+        const long Context = 70_000;
+        const double Truth = 0.298;
+        var file = new string('f', 12_700);
+        var question = new string('q', 1_129);
+
+        for (long began = 20_000; began < 24_000; began += 50)
+        {
+            var fill = new AgentContextFill { KeptBack = keptBack, AnswerRoom = answerRoom };
+            fill.AsksBy(question);
+            var held = began;
+            _ = fill.Read(Answered(new AgentUsage(held - 160, 160, 0, 0, 0, 0)), Context);
+            double request;
+
+            do
+            {
+                // Held back, it is not sent: what stands for it is.
+                var given = fill.Takes(file, "held") ? file : "held";
+                Assert.True(given == file || fill.NearlyFull);
+                request = held + (given.Length * Truth);
+
+                if (!fill.NearlyFull)
+                {
+                    held = (long)request + 160;
+                    _ = fill.Read(Answered(new AgentUsage((long)request, 160, 0, 0, 0, 0)), Context);
+                }
+            }
+            while (!fill.NearlyFull);
+
+            var asked = request + (question.Length * Truth);
+            Assert.True(asked + answerRoom <= Context - keptBack + 100, $"begun at {began}, asked with {asked} sent");
+            Assert.True(asked + answerRoom + (file.Length * Truth) + 320 > Context - keptBack, $"begun at {began}, asked early with {asked} sent");
+        }
+    }
+
+    /// <summary>
+    /// One answer that opens many files at once: those there is room for are given, and the first there is none for, and each after
+    /// it, is held back, whatever the most an answer brought before; one shorter than the word that it was held back is given all the same.
+    /// Red where the room is told by the answers before.
+    /// </summary>
+    [Fact]
+    public void ManyAnswersAtOnce_AreGivenAsFarAsThereIsRoom()
+    {
+        var fill = new AgentContextFill();
+        _ = fill.Read(Answered(Used(1000)), 10_000);
+        _ = fill.Read(Answered(Used(1010)), 10_000);
+
+        var given = Enumerable.Range(0, 10).Select(_ => fill.Takes(new string('f', 4000), "held back")).ToList();
+
+        Assert.Equal([true, true, true, true, false, false, false, false, false, false], given);
+        Assert.True(fill.NearlyFull);
+        Assert.True(fill.Takes("line", "held back"));
+        Assert.Contains("with an answer held back that had no room", fill.Said(), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -128,9 +260,9 @@ public sealed class AgentContextFillTests : IDisposable
             seen.Add(run.Fill?.NearlyFull);
         }) { KeptBack = 50 };
 
-        await Ran(Client(), [Entry("a-model", 449)], handsOff: true);
-        await Ran(Client(), [Entry("a-model", 450)], handsOff: true);
-        await Ran(Client(), [Entry("a-model", 449)]);
+        await Ran(Client(), [Entry("a-model", 259)], handsOff: true);
+        await Ran(Client(), [Entry("a-model", 260)], handsOff: true);
+        await Ran(Client(), [Entry("a-model", 259)]);
 
         Assert.Equal([false, true, false, false, null, null], seen);
     }
@@ -141,7 +273,7 @@ public sealed class AgentContextFillTests : IDisposable
         {
             UsageReported => "usage",
             FallbackStarted => "moved",
-            ContextFill fill => $"{fill.Tokens} of {fill.Context}{(fill.Growth is { } growth ? $", {growth}" : string.Empty)}",
+            ContextFill fill => $"{fill.Tokens} of {fill.Context}",
             _ => null,
         }).OfType<string>()];
 

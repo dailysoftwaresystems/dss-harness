@@ -169,6 +169,9 @@ internal sealed class CFamilyReading
     /// <summary>The extensions of what C++ alone includes: headers, the bodies of templates, and lists of macro uses.</summary>
     internal static readonly IReadOnlyList<string> CppHeaders = [".hpp", ".hh", ".hxx", ".h++", ".ipp", ".inl", ".tpp", ".tcc", ".txx", ListEnding];
 
+    /// <summary>The extensions of what C++20 alone writes: the interface of a module, by each name CMake, its compilers and the other builds give one.</summary>
+    internal static readonly IReadOnlyList<string> CppModules = [".cppm", ".ixx", ".ccm", ".cxxm", ".c++m", ".mxx", ".mpp"];
+
     /// <summary>The words a statement of a linker's module definition begins with.</summary>
     private static readonly HashSet<string> ModuleWords = new(StringComparer.Ordinal)
     {
@@ -796,6 +799,24 @@ internal sealed class CFamilyReading
 
         var start = at;
 
+        if (_cpp && frame.Owner is null)
+        {
+            // What a module gives to others is declared as anything else is, in the scope it stands in.
+            at = _scan.Is(at, "export") ? _scan.Next(at) : at;
+
+            if (IsOfModules(_scan, at, end))
+            {
+                return _scan.StatementEnd(at, end);
+            }
+
+            if (at != start && _scan.Is(at, "{"))
+            {
+                var (inner, past) = _scan.Bounds(at, end);
+                Within(at, inner, frame.Deeper(), local);
+                return past;
+            }
+        }
+
         if (frame.Owner is not null && _scan.IsName(at) && AccessLabels.Contains(_scan.Text(at)))
         {
             var label = _scan.Next(at);
@@ -837,6 +858,87 @@ internal sealed class CFamilyReading
         using (_walks.Holding(() => _typeParameters.UnionWith(named), () => _typeParameters.ExceptWith(named)))
         {
             return Declared(start, at, end, frame, local, templated);
+        }
+    }
+
+    /// <summary>
+    /// Whether the statement at <paramref name="at"/>, past its <c>export</c>, is one of C++20's modules, which declares nothing of its own: the module a file is of (<c>module shop.cart;</c>), the parts of its
+    /// text (<c>module;</c>, <c>module :private;</c>), or what it takes in of one (<c>import shop;</c>, <c>import :part;</c>, <c>import &lt;vector&gt;;</c>). The two words are names anywhere else.
+    /// </summary>
+    /// <param name="scan">The text.</param>
+    /// <param name="at">The statement's first token.</param>
+    /// <param name="end">Past the last token looked at.</param>
+    /// <param name="macros">Whether a macro may give the name (<c>import SHOP(cart);</c>), or the end of one's text end the statement.</param>
+    private static bool IsOfModules(ScannedText scan, int at, int end, bool macros = false)
+    {
+        if (at >= end || !(scan.Is(at, "module") || scan.Is(at, "import")) || scan.Next(at) is var next && next >= end)
+        {
+            return false;
+        }
+
+        var takes = scan.Is(at, "import");
+
+        if (scan.Is(next, ":") || (takes ? scan.Is(next, "<") || scan[next].Kind == ScanTokenKind.Text : scan.Is(next, ";")))
+        {
+            return true;
+        }
+
+        return scan.IsName(next) && scan.Next(next) is var after && (after >= end ? macros : (macros && scan.Is(after, "(")) || scan.Is(after, ";") || scan.Is(after, ".") || scan.Is(after, ":") || scan.Is(after, "["));
+    }
+
+    /// <summary>
+    /// The lines of each statement of <paramref name="text"/>, C++, that takes in what a compiler made of a module, first and last: each <c>import</c>, the <c>module</c> of a file that holds bodies of one whose interface is another's, and each use
+    /// of one of <paramref name="macros"/>; and each that says what module the file itself is of, which one clang reads and another, or the same as an older C++, does not. One begins where another ends, or a line does: a macro's use before it
+    /// may end with nothing.
+    /// </summary>
+    /// <param name="text">The text.</param>
+    /// <param name="macros">The macros that write such a statement (<see cref="MacrosTakingModules"/>), of every file of the unit.</param>
+    internal static IReadOnlyList<(int First, int Last, bool Takes)> StatementsOfModules(CodeText text, IReadOnlySet<string> macros)
+    {
+        var scan = CFamilyLexer.Scan(text, cpp: true);
+        var lines = new List<(int, int, bool)>();
+        var begins = true;
+
+        for (var at = 0; at < scan.Count; at++)
+        {
+            Work.Step();
+
+            if (scan[at].Kind == ScanTokenKind.Directive)
+            {
+                continue;
+            }
+
+            var word = scan.Is(at, "export") ? scan.Next(at) : at;
+
+            if ((begins || scan[at - 1].EndLine < scan[at].Line) && IsOfModules(scan, word, scan.Count, macros: true))
+            {
+                lines.Add((scan[at].Line, scan[Math.Max(at, scan.StatementEnd(word, scan.Count) - 1)].EndLine, scan.Is(word, "import") || (word == at && scan.IsName(scan.Next(word)))));
+            }
+            else if (macros.Count > 0 && scan.IsName(at) && macros.Contains(scan.Text(at)))
+            {
+                lines.Add((scan[at].Line, scan[at].EndLine, true));
+            }
+
+            begins = scan.Is(at, ";") || scan.Is(at, "}") || scan.Is(at, "{");
+        }
+
+        return lines;
+    }
+
+    /// <summary>The macros <paramref name="text"/>, C++, defines whose text takes in a module, by their names.</summary>
+    /// <param name="text">The text.</param>
+    internal static IEnumerable<string> MacrosTakingModules(CodeText text)
+    {
+        var scan = CFamilyLexer.Scan(text, cpp: true);
+
+        foreach (var token in Work.Each(scan.Tokens).Where(token => token.Kind == ScanTokenKind.Directive))
+        {
+            if (CFamilyLexer.DirectiveName(text, token.Start, token.End) is ("define", var rest)
+                && CFamilyLexer.ScanDirective(text, text.LineIndex, rest, token.End, cpp: true) is { Count: > 2 } defined
+                && Enumerable.Range(1, defined.Count - 1).Any(at => IsOfModules(defined, at, defined.Count, macros: true)))
+            {
+                yield return defined.Text(0);
+            }
         }
     }
 

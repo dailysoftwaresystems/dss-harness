@@ -36,6 +36,18 @@ public sealed record HostConnectionResult
     /// </summary>
     public string? Woke { get; init; }
 
+    /// <summary>
+    /// How the connection was lost as it was opened, where it was (<see cref="HostOutages.LostUnder"/>), beside
+    /// <see cref="Problem"/>, which says the same to a reader: whoever asks a host before its legs opens it again.
+    /// </summary>
+    public string? Lost { get; init; }
+
+    /// <summary>
+    /// Whether the host was never connected to - its name did not resolve, or nothing answered as an ssh server - so that
+    /// after a try that lost it, it is lost still.
+    /// </summary>
+    public bool Unreached { get; init; }
+
     /// <summary>A host that cannot be reached, and why.</summary>
     /// <param name="problem">Why, as a lower-case fragment with its remedy after a semicolon.</param>
     public static HostConnectionResult Refused(string problem) => new() { Problem = problem };
@@ -138,7 +150,7 @@ public sealed class HostConnector(
     {
         var result = await connecting.ConfigureAwait(false);
 
-        if (context.IsSyncedCopy && result is { Connection: null, Problem.Length: > 0 })
+        if (context.IsSyncedCopy && result is { Connection: null, Lost: null, Problem.Length: > 0 })
         {
             _copyRefusals.Refused();
         }
@@ -159,6 +171,11 @@ public sealed class HostConnector(
         catch (HarnessException ex) when (KnownCauses.Answerable(ex) && Unreached(ex) is { } reason)
         {
             return HostConnectionResult.Refused(reason);
+        }
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex) && HostOutages.UnreportedIn(ex)?.End is HostCallEnd.Lost lost)
+        {
+            // Lost while a program was looked for there: the connection's end, and nothing about the program.
+            return new HostConnectionResult { Problem = lost.Cause, Lost = lost.Cause };
         }
     }
 
@@ -276,7 +293,7 @@ public sealed class HostConnector(
 
         if (window is not null && _wakeWindow.RanOut(host) is { } ranOut)
         {
-            return HostConnectionResult.Refused(ranOut);
+            return new HostConnectionResult { Problem = ranOut, Unreached = true };
         }
 
         var lookups = 0;
@@ -326,7 +343,7 @@ public sealed class HostConnector(
                     _wakeWindow.Remember(host, unresolved, given);
                 }
 
-                return HostConnectionResult.Refused(unresolved);
+                return new HostConnectionResult { Problem = unresolved, Unreached = true };
             }
 
             connection = connection with
@@ -382,7 +399,9 @@ public sealed class HostConnector(
                 _wakeWindow.Remember(host, refusal, waited);
             }
 
-            return HostConnectionResult.Refused(refusal);
+            var lost = HostOutages.LostUnder(probe, connection);
+
+            return new HostConnectionResult { Problem = refusal, Lost = lost is { Unreached: false } ? lost.Cause : null, Unreached = lost is { Unreached: true } };
         }
 
         connection = connection with { Shell = RemoteCommandLine.ReadShellProbe(probe.StandardOutput) };

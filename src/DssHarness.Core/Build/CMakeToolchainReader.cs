@@ -562,6 +562,12 @@ public sealed partial class CMakeToolchainReader(IFileSystem fileSystem, IHostPl
             .Where(name => name.StartsWith(IndexPrefix, StringComparison.Ordinal) && asked?.AnsweredBefore.Contains(name) != true)
             .Max(StringComparer.Ordinal);
 
+    /// <summary>The generator the last configure of <paramref name="buildDirectory"/> that answered wrote for; <see langword="null"/> where none says.</summary>
+    internal string? GeneratorOf(string buildDirectory)
+        => Answered(buildDirectory) is { } index
+            && JsonDepth.ParseDocument(_fileSystem.ReadAllText(Path.Combine(Relative(buildDirectory, ReplyRelativeDirectory), index))).RootElement is var answer
+            && answer.TryGetProperty("cmake", out var cmake) && cmake.TryGetProperty("generator", out var generator) ? Text(generator, "name") : null;
+
     /// <summary>
     /// What <paramref name="question"/>'s answer holds, of the last configure that answered, or of the one
     /// <paramref name="asked"/> asked alone where it is given; <see langword="null"/> where there is none.

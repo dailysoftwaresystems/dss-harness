@@ -1386,10 +1386,10 @@ public sealed class AgentServiceTests
         OrchestrationKit.Write(kit.Main, "a.txt", "one\nmain edit\n");
         var copy = Path.Combine(worktree, "a.txt");
 
-        // It is read as it is weighed, and as it is asked whose it is; its third reading is the one that asks, before the
-        // copy, whether it is what was weighed: the session writes first.
+        // It is read as it is weighed, and as it is asked whose it is, and both again under its holds and the tree's lock; its
+        // fifth reading is the one that asks, before the copy, whether it is what was weighed: the session writes first.
         var agents = kit.Harness.Agents(
-            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 3, () => File.WriteAllText(copy, "one\nthe session's edit\n")),
+            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 5, () => File.WriteAllText(copy, "one\nthe session's edit\n")),
             kit.Harness.AnchorRegistryService);
 
         var stopped = await agents.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
@@ -1477,9 +1477,9 @@ public sealed class AgentServiceTests
         File.Delete(Path.Combine(kit.Main, "b.txt"));
         var copy = Path.Combine(worktree, "b.txt");
 
-        // Its third reading is the one that asks, before the removal, whether it is what was weighed: the session writes first.
+        // Weighed twice, two readings each, its fifth reading is the one that asks, before the removal, whether it is what was weighed: the session writes first.
         var agents = kit.Harness.Agents(
-            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 3, () => File.WriteAllText(copy, "two\nthe session's edit\n")),
+            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 5, () => File.WriteAllText(copy, "two\nthe session's edit\n")),
             kit.Harness.AnchorRegistryService);
 
         var stopped = await agents.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);

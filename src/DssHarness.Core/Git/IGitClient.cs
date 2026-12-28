@@ -1,3 +1,4 @@
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 
@@ -343,8 +344,9 @@ public interface IGitClient
     /// <param name="versions">What both sides held, the side the merge is made into, and the side merged in, in that order.</param>
     /// <param name="names">What the three are called in a conflict's markers.</param>
     /// <param name="cancellationToken">Cancels the git processes.</param>
+    /// <param name="said">What says the character set of the file where its bytes do not: the lines of its conflicts, where they are not all UTF-8, are shown in it; null where nothing does.</param>
     /// <exception cref="HarnessException">git could not be run, or the versions could not be written for it to read.</exception>
-    Task<GitTextMerge> MergeAsync(string directory, string path, IReadOnlyList<GitContent> versions, GitMergeNames names, CancellationToken cancellationToken = default);
+    Task<GitTextMerge> MergeAsync(string directory, string path, IReadOnlyList<GitContent> versions, GitMergeNames names, CancellationToken cancellationToken = default, Func<CharacterSet?>? said = null);
 
     /// <summary>
     /// Hands <paramref name="use"/> the file git would write into the work tree at <paramref name="directory"/> for
@@ -987,7 +989,8 @@ public interface IGitClient
     /// <summary>
     /// Hands <paramref name="each"/> every commit of the history <paramref name="to"/> reaches - but those
     /// <paramref name="from"/> reaches, where it is given - newest first, as git's log lists them; of those that change
-    /// <paramref name="paths"/>, where any is given. Written by git to a file of the question's own and read from it a
+    /// <paramref name="paths"/>, where any is given, and with <paramref name="takes"/> of those alone that change a file it takes - a merge, against each
+    /// of its parents. Written by git to a file of the question's own and read from it a
     /// commit at a time, so no history is held whole. No program the configuration names to show a change is run
     /// (<see cref="GitOwnSettings.NoDiffPrograms"/>), no signature is checked, and no rename is followed, whatever the
     /// configuration says.
@@ -998,6 +1001,8 @@ public interface IGitClient
     /// <param name="paths">The paths a commit must change to be listed, relative to the repository's root, each taken literally; none for every commit.</param>
     /// <param name="each">Handed each commit; what it raises reaches the caller as it was raised.</param>
     /// <param name="cancellationToken">Cancels the git process and the reading.</param>
+    /// <param name="takes">Whether a file a commit changes at or beneath the paths counts, by its name as git holds it: asked of every one; null where each does.</param>
+    /// <param name="anyCase">Whether the paths are compared without the case of their ASCII letters, as a tree whose file system folds case holds them.</param>
     /// <exception cref="HarnessException">git could not read the history.</exception>
     Task LogAsync(
         string directory,
@@ -1005,7 +1010,9 @@ public interface IGitClient
         string to,
         IReadOnlyList<string> paths,
         Func<GitCommitEntry, CancellationToken, Task> each,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Func<GitName, bool>? takes = null,
+        bool anyCase = false);
 
     /// <summary>The commit <paramref name="commit"/> as a reader of history is told it: its parents, author, date and message.</summary>
     /// <param name="directory">A directory inside the repository.</param>
@@ -1030,13 +1037,15 @@ public interface IGitClient
     /// <param name="to">A commit id; <see langword="null"/> for the work tree as it stands.</param>
     /// <param name="paths">The paths compared, relative to the repository's root, each taken literally; none for every one.</param>
     /// <param name="cancellationToken">Cancels the git process.</param>
+    /// <param name="anyCase">Whether the paths are compared without the case of their ASCII letters, as a tree whose file system folds case holds them.</param>
     /// <exception cref="HarnessException">git could not compare them.</exception>
     Task<IReadOnlyList<GitChange>> ListChangesAsync(
         string directory,
         string from,
         string? to,
         IReadOnlyList<string> paths,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        bool anyCase = false);
 
     /// <summary>
     /// Hands <paramref name="line"/> each line of the unified diff between <paramref name="from"/> and <paramref name="to"/> -
@@ -1054,6 +1063,8 @@ public interface IGitClient
     /// <param name="shows">Whether a file's part is given, by the file's name as git holds it: asked once a part.</param>
     /// <param name="line">Handed each line given; what it raises reaches the caller as it was raised.</param>
     /// <param name="cancellationToken">Cancels the git process and the reading.</param>
+    /// <param name="charsetOf">What says the character set of a file, by its path, where its bytes do not (<see cref="Codebase.ICodebaseGraphService.CharsetsOf"/>): a side of a file whose lines given are not all UTF-8 is read in that; null where all is read as UTF-8.</param>
+    /// <param name="anyCase">Whether the paths are compared without the case of their ASCII letters, as a tree whose file system folds case holds them.</param>
     /// <exception cref="HarnessException">git could not compare them, or headed a part in a form this build cannot read.</exception>
     Task DiffAsync(
         string directory,
@@ -1062,7 +1073,9 @@ public interface IGitClient
         IReadOnlyList<string> paths,
         Func<GitName, bool> shows,
         Func<string, CancellationToken, ValueTask> line,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Func<string, Func<CharacterSet?>?>? charsetOf = null,
+        bool anyCase = false);
 
     /// <summary>
     /// Hands <paramref name="line"/> each line of the unified diff that takes the first side of each of <paramref name="pairs"/>
@@ -1076,8 +1089,9 @@ public interface IGitClient
     /// <param name="pairs">Each path once, with both its sides.</param>
     /// <param name="line">Handed each line; what it raises reaches the caller as it was raised.</param>
     /// <param name="cancellationToken">Cancels the git processes and the reading.</param>
+    /// <param name="charsetOf">What says the character set of a file, as <see cref="DiffAsync"/> is told it.</param>
     /// <exception cref="HarnessException">git could not compare them, or a side could not be read.</exception>
-    Task DiffContentsAsync(string directory, IReadOnlyList<GitContentPair> pairs, Func<string, CancellationToken, ValueTask> line, CancellationToken cancellationToken = default);
+    Task DiffContentsAsync(string directory, IReadOnlyList<GitContentPair> pairs, Func<string, CancellationToken, ValueTask> line, CancellationToken cancellationToken = default, Func<string, Func<CharacterSet?>?>? charsetOf = null);
 
     /// <summary>
     /// Hands <paramref name="each"/> every line of <paramref name="path"/> as <paramref name="commit"/> holds it - from
@@ -1092,6 +1106,7 @@ public interface IGitClient
     /// <param name="end">The last line, inclusive; the file's last where null.</param>
     /// <param name="each">Handed each line, as it is read; what it raises reaches the caller as it was raised.</param>
     /// <param name="cancellationToken">Cancels the git process and the reading.</param>
+    /// <param name="said">What says the character set of the file where its bytes do not: its lines given, where they are not all UTF-8, are read in it; null where nothing does.</param>
     /// <exception cref="HarnessException">git could not tell: a file the commit does not hold, or lines it does not have, among it.</exception>
     Task BlameAsync(
         string directory,
@@ -1100,7 +1115,8 @@ public interface IGitClient
         long? start,
         long? end,
         Func<GitBlameLine, CancellationToken, Task> each,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        Func<CharacterSet?>? said = null);
 
     /// <summary>
     /// The directories <paramref name="commit"/> holds, from the repository's root: every tree, an empty one among them,

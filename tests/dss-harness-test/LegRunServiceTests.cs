@@ -454,6 +454,47 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
+    /// The tries made of a host whose connection was lost as it was asked before any leg's work are on the line of the leg placed there, and
+    /// in its records, once it answered; a leg placed elsewhere has none.
+    /// </summary>
+    [Fact]
+    public async Task AHostLostAsItWasAsked_AndAnsweringAgain_HasItsTriesOnTheLineOfTheLegPlacedThere()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var run = RunId.New();
+        HostOutage[] tried =
+        [
+            new(HostOutageStage.Ask, 1, null, LostCause, HostOutageCame.Lost),
+            new(HostOutageStage.Ask, 2, 5, null, HostOutageCame.StartedAgain),
+        ];
+        var inspector = new RecordingInspector(host => new HostReport
+        {
+            Host = host,
+            Os = host.Kind == HostKind.Local ? harness.Platform.PlatformKey : "linux",
+            Processor = host.Kind == HostKind.Local ? harness.Platform.Processor : "arm64",
+            Session = host.Kind == HostKind.Local ? null : Session(host),
+            Outages = host.Kind == HostKind.Local ? [] : tried,
+        });
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            inspector,
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
+            sync: SyncKit.ServiceDouble(),
+            hosts: Passing("arm", _ => Task.CompletedTask),
+            transports: FreshCopiesHolding(new CopyReading(run.Value, null, 0)),
+            runId: run);
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.Equal(tried, Outages(outcome, "arm"));
+        Assert.Empty(Outages(outcome, "native"));
+        Assert.Equal(tried.Select(LedgerReport.OutageJson), File.ReadAllLines(new LegRecords(RunDirectoryOf(outcome, json: true), "arm").Outages));
+    }
+
+    /// <summary>
     /// A sync whose ssh host was lost under it is recorded on every leg that works in that copy - each its own record of
     /// every try, the one wait said once for them all - and each runs once the copy is made.
     /// </summary>
@@ -1896,7 +1937,7 @@ public sealed partial class LegRunServiceTests
     /// <summary>
     /// The isolation of a leg whose work runs actions - its runner's, and each run check's runner's - is asked with what
     /// that work writes in the tree's configuration directory: each action's build directory for this run and this leg,
-    /// once, and nothing else of it.
+    /// once, and nothing else of it - and, on Windows, whose container does not run every program, with what the leg starts.
     /// </summary>
     [Fact]
     public async Task ALegRunningActions_AsksItsIsolationForEachActionsBuildDirectoryOfTheRun()
@@ -1916,7 +1957,7 @@ public sealed partial class LegRunServiceTests
             harness,
             OneLeg(harness),
             SshAndLocal(harness),
-            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy with { Actions = workload.Actions }, Isolation = held },
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy with { Actions = workload.Actions, Programs = ["git"] }, Isolation = held },
             work: work => new LegEntry { Leg = work.Leg.Name, Verdict = LegVerdict.Passed },
             runId: run);
 
@@ -1924,6 +1965,7 @@ public sealed partial class LegRunServiceTests
         Assert.Equal(
             [[Path.Combine(temp.Path, HarnessLayout.ActionBuildRelative("corpus", run.Value, "native")), Path.Combine(temp.Path, HarnessLayout.ActionBuildRelative("group/check", run.Value, "native"))]],
             held.Writes);
+        Assert.Equal(OperatingSystem.IsWindows() ? [new IsolatedStart("git", "the leg starts 'git'")] : [], Assert.Single(held.Starts));
     }
 
     /// <summary>
@@ -1960,12 +2002,16 @@ public sealed partial class LegRunServiceTests
         /// <summary>What each leg's work said it writes in its tree's configuration directory, as each asked.</summary>
         public List<IReadOnlyList<string>> Writes { get; } = [];
 
-        public Task<ExecutionIsolation> ForLegAsync(string legTree, IReadOnlyList<string> writes, CancellationToken cancellationToken)
+        /// <summary>What each leg's work said it starts, as each asked.</summary>
+        public List<IReadOnlyList<IsolatedStart>> Starts { get; } = [];
+
+        public Task<ExecutionIsolation> ForLegAsync(string legTree, IReadOnlyList<string> writes, IReadOnlyList<IsolatedStart> starts, CancellationToken cancellationToken)
         {
             lock (Asked)
             {
                 Asked.Add(legTree);
                 Writes.Add(writes);
+                Starts.Add(starts);
             }
 
             return Task.FromResult(answer);

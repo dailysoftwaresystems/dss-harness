@@ -161,6 +161,51 @@ public sealed class InputFingerprintTests
         Assert.Equal(InputFingerprint.AbsentContent, before.Files.Single().Content);
     }
 
+    /// <summary>
+    /// Whether a file is there is asked only of an input that could not be read: one that was read is, and asking each first
+    /// cost, over 100,000 of them on Windows, more than opening them. What is no file - a directory, nothing, nothing below a
+    /// file - is absent, never unread. Red where each input is asked before it is read.
+    /// </summary>
+    [Fact]
+    public async Task WhetherAnInputIsThere_IsAskedOnlyOfOneThatCouldNotBeRead()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var kinds = new KindsAsked(factory.FileSystem);
+        temp.WriteFile("a.txt", "a");
+        temp.WriteFile("directory/b.txt", "b");
+
+        var taken = await new InputFingerprint(kinds, factory.Platform, factory.Output)
+            .TakeAsync(temp.Path, ["a.txt", "directory", "directory/b.txt", "gone/c.txt", "missing.txt"], TestContext.Current.CancellationToken);
+
+        Assert.Empty(taken.Unreadable);
+        Assert.Equal(["directory", "gone/c.txt", "missing.txt"], taken.Files.Where(file => file.Content == InputFingerprint.AbsentContent).Select(file => file.Path));
+        Assert.Equal(
+            ["directory", "gone/c.txt", "missing.txt"],
+            kinds.Asked.Select(path => Path.GetRelativePath(temp.Path, path).Replace('\\', '/')).Distinct().Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>This machine's file system, keeping each path it is asked the kind of what is at.</summary>
+    private sealed class KindsAsked(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        /// <summary>The paths, in the order asked.</summary>
+        public List<string> Asked { get; } = [];
+
+        public override PathKind KindOf(string path)
+        {
+            Asked.Add(path);
+
+            return base.KindOf(path);
+        }
+
+        public override PathKind KindOf(string path, bool linkKind)
+        {
+            Asked.Add(path);
+
+            return base.KindOf(path, linkKind);
+        }
+    }
+
     [Fact]
     public async Task AnInputThatAppearedWhileTheTestsRan_IsAChange()
     {
@@ -736,8 +781,136 @@ public sealed class InputFingerprintTests
 
         kind.Sink!.Overflowed("Too many changes at once in directory.");
 
-        Assert.Equal("Too many changes at once in directory., and the input 'unread.txt' cannot be looked at again against how the work found it", watch.Failure);
+        Assert.Equal("Too many changes at once in directory, and the input 'unread.txt' cannot be looked at again against how the work found it", watch.Failure);
         Assert.Empty(watch.Changed);
+    }
+
+    /// <summary>
+    /// With macOS's own watch, an input whose mode is changed while the work runs, and one a hard link is made of, as a
+    /// build makes a script runnable or links an input into its output, leave the span as they always did: its change time
+    /// is another, and the watch told of it or the look says its mode or its links are. Red where a change time alone leaves
+    /// the span unanswered for, or only word of a write excuses it: macOS tells of none of a file a link is made of.
+    /// </summary>
+    /// <param name="linked">Whether a hard link is made of it, rather than its mode changed.</param>
+    /// <param name="last">Whether that is the last the work does, its end weighed at once, rather than word of it waited for.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(true, true)]
+    public async Task OnMacOs_AnInputMadeRunnableOrLinkedInTheRun_LeavesTheSpanAsItWas(bool linked, bool last)
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "Only a watch on macOS is held to what it told nothing of.");
+
+        using var temp = new TempDirectory();
+        Seed(temp);
+        temp.WriteFile("out/kept.txt", "kept");
+        var path = temp.Combine("config", "c.lang.json");
+        var fingerprint = Create();
+        var before = await fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
+
+        // Long enough for word of the seeding to have gone by, so that what is told of is what is done below.
+        await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+
+        var heard = new ConcurrentQueue<string>();
+        using var watch = Watching(() => fingerprint.Watch(temp.Path, Inputs, before, heard.Enqueue));
+
+        if (linked)
+        {
+            TestLinks.FileLink(temp.Combine("out", "c.lang.json"), path);
+        }
+        else if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(path, File.GetUnixFileMode(path) | UnixFileMode.UserExecute);
+        }
+
+        if (!last)
+        {
+            // Written after it, and heard after it.
+            temp.WriteFile("corpus/notes.txt", "beside an input");
+            await TestWaits.UntilAsync(() => heard.Contains("corpus/notes.txt"), TestContext.Current.CancellationToken, seen: () => string.Join(", ", heard));
+        }
+
+        var comparison = InputFingerprint.Compare(before, await fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken), watch);
+
+        Assert.Equal((InputChange.Unchanged, string.Empty), (comparison.Change, comparison.Detail));
+    }
+
+    /// <summary>
+    /// With macOS's own watch, an input written while the work runs counts though it was also linked or made runnable, and
+    /// though its old bytes and its old time were put back with that: its mode or its links excuse no write the watch heard of.
+    /// </summary>
+    /// <param name="linked">Whether a hard link is made of it, its bytes restored alone; else its old time is put back too, and it is made runnable.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnMacOs_AnInputWrittenAndMadeRunnableOrLinkedInTheRun_StillCounts(bool linked)
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "Only a watch on macOS is held to what it told nothing of.");
+
+        using var temp = new TempDirectory();
+        Seed(temp);
+        temp.WriteFile("out/kept.txt", "kept");
+        var path = temp.Combine("config", "c.lang.json");
+        var (bytes, written) = (await File.ReadAllBytesAsync(path, TestContext.Current.CancellationToken), File.GetLastWriteTimeUtc(path));
+        var fingerprint = Create();
+        var before = await fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
+        using var watch = Watching(() => fingerprint.Watch(temp.Path, Inputs, before));
+
+        await File.WriteAllTextAsync(path, "another", TestContext.Current.CancellationToken);
+
+        if (linked)
+        {
+            // Not waited for: its other time of last write tells it, heard or not.
+            await File.WriteAllBytesAsync(path, bytes, TestContext.Current.CancellationToken);
+            TestLinks.FileLink(temp.Combine("out", "c.lang.json"), path);
+        }
+        else if (!OperatingSystem.IsWindows())
+        {
+            await WaitForAsync(watch, "config/c.lang.json", TestContext.Current.CancellationToken);
+            await File.WriteAllBytesAsync(path, bytes, TestContext.Current.CancellationToken);
+            File.SetLastWriteTimeUtc(path, written);
+            File.SetUnixFileMode(path, File.GetUnixFileMode(path) | UnixFileMode.UserExecute);
+        }
+
+        var comparison = InputFingerprint.Compare(before, await fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken), watch);
+
+        Assert.Equal((InputChange.Moved, "1 input changed: config/c.lang.json"), (comparison.Change, comparison.Detail));
+    }
+
+    /// <summary>
+    /// With macOS's own watch, an input that another took the place of for a moment, by renames alone, and that is linked then, is
+    /// never believed to have held still: the watch tells its name, and its links excuse none of it.
+    /// </summary>
+    [Fact]
+    public async Task OnMacOs_AnInputSwappedByRenamesAndThenLinked_IsNeverBelieved()
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "Only a watch on macOS is held to what it told nothing of.");
+
+        using var temp = new TempDirectory();
+        Seed(temp);
+        temp.WriteFile("out/kept.txt", "kept");
+        temp.WriteFile("corpus/other.json", "another");
+        var (path, other, aside) = (temp.Combine("config", "c.lang.json"), temp.Combine("corpus", "other.json"), temp.Combine("corpus", "aside.json"));
+        var fingerprint = Create();
+        var before = await fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
+        var heard = new ConcurrentQueue<string>();
+        using var watch = Watching(() => fingerprint.Watch(temp.Path, Inputs, before, heard.Enqueue));
+
+        File.Move(path, aside);
+        File.Move(other, path);
+        File.Move(path, other);
+        File.Move(aside, path);
+
+        // Written after them, and heard after them.
+        temp.WriteFile("corpus/notes.txt", "beside an input");
+        await TestWaits.UntilAsync(() => heard.Contains("corpus/notes.txt"), TestContext.Current.CancellationToken, seen: () => string.Join(", ", heard));
+        TestLinks.FileLink(temp.Combine("out", "c.lang.json"), path);
+
+        var comparison = InputFingerprint.Compare(before, await fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken), watch);
+
+        // Counted where a look met the other in its place, in doubt where each came once it was back.
+        Assert.NotEqual(InputChange.Unchanged, comparison.Change);
     }
 
     /// <summary>
@@ -876,8 +1049,10 @@ public sealed class InputFingerprintTests
         linked.Linked = true;
         watch.Record(input);
 
-        Assert.Same(Assert.Single(untold.Raised), watch.Untold);
-        Assert.Same(watch.Untold, Assert.Throws<UntoldPathException>(() => InputFingerprint.Compare(before, before, watch)));
+        var kept = watch.Untold;
+
+        Assert.Same(Assert.Single(untold.Raised), kept);
+        Assert.Same(kept, Assert.Throws<UntoldPathException>(() => InputFingerprint.Compare(before, before, watch)));
     }
 
     /// <summary>
@@ -901,8 +1076,11 @@ public sealed class InputFingerprintTests
         linked.Linked = true;
         kind.Sink!.Overflowed("Too many changes at once in directory.");
 
-        Assert.Same(Assert.Single(untold.Raised), watch.Untold);
-        Assert.Same(watch.Untold, Assert.Throws<UntoldPathException>(() => InputFingerprint.Compare(before, before, watch)));
+        // Looked at as what the watch saw is asked, and once.
+        var kept = watch.Untold;
+
+        Assert.Same(Assert.Single(untold.Raised), kept);
+        Assert.Same(kept, Assert.Throws<UntoldPathException>(() => InputFingerprint.Compare(before, before, watch)));
     }
 
     /// <summary>A disk on which one file is said to be a link once <see cref="Linked"/> is set: by its standing and its kind.</summary>

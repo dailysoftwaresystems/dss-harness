@@ -4,6 +4,7 @@ using DssHarness.Core.Ci;
 using DssHarness.Core.Git;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Schemas;
@@ -59,6 +60,39 @@ public sealed class PublishStepRunnerTests
         Assert.True(pushed.Passed, pushed.Error);
         Assert.Single(mechanism.Profiles);
         Assert.Equal("""{"mode":"required","mechanism":"test","version":"1.0"}""", pushed.Output!["isolation"]!.ToJsonString());
+        Assert.Equal(await HeadAsync(kit), (await kit.Harness.RunGitAsync(remote.Path, ["--git-dir=.", "rev-parse", "refs/heads/work"], Token)).StandardOutput.Trim());
+    }
+
+    /// <summary>
+    /// Under a mechanism git neither commits nor pushes in, as Windows' container, a push no hook stands for is made by git
+    /// alone under required, its answer saying so - a commit's hook is none of a push's - and one a pre-push hook stands for is
+    /// refused naming it, with nothing pushed.
+    /// </summary>
+    [Fact]
+    public async Task WhereGitPushesNothingInside_APushWithNoHookIsMadeByGitAlone_AndOneWithAHookIsRefused()
+    {
+        using var temp = new TempDirectory();
+        using var remote = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await PushingToAsync(temp, remote);
+        var mechanism = new PassThroughMechanism() { AnchorCost = "git makes no lock file there" };
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(mechanism)), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var hooks = Directory.CreateDirectory(Path.Combine(kit.Main, ".git", "hooks")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(hooks, "pre-commit"), "#!/bin/sh\nexit 1\n", Token);
+        await File.WriteAllTextAsync(Path.Combine(hooks, "pre-push"), "#!/bin/sh\nexit 1\n", Token);
+
+        var refused = await Push(kit, isolation: isolation).RunAsync(await StartedHereAsync(kit, PushStep()), Token);
+
+        Assert.Equal((false, HarnessExit.ToolMissing), (refused.Passed, refused.Exit));
+        Assert.Contains($" and the push runs the hook '{Path.Combine(hooks, "pre-push")}', which nothing may run outside, so ", refused.Error, StringComparison.Ordinal);
+        Assert.Equal(string.Empty, (await kit.Harness.RunGitAsync(remote.Path, ["--git-dir=.", "for-each-ref", "refs/heads/work"], Token)).StandardOutput.Trim());
+
+        File.Delete(Path.Combine(hooks, "pre-push"));
+        var pushed = await Push(kit, isolation: isolation).RunAsync(await StartedHereAsync(kit, PushStep()), Token);
+
+        Assert.True(pushed.Passed, pushed.Error);
+        Assert.Empty(mechanism.Commands);
+        Assert.Equal("""{"mode":"required","none":"no hook of a push\u0027s is there, so git alone made the push, with every hook off: nothing the agents wrote ran"}""", pushed.Output!["isolation"]!.ToJsonString());
         Assert.Equal(await HeadAsync(kit), (await kit.Harness.RunGitAsync(remote.Path, ["--git-dir=.", "rev-parse", "refs/heads/work"], Token)).StandardOutput.Trim());
     }
 
@@ -685,6 +719,7 @@ public sealed class PublishStepRunnerTests
         return new PullRequestStepRunner(
             kit.Harness.ContextLoader,
             kit.Harness.Platform,
+            kit.Harness.OrchestrationStore,
             kit.Harness.GitClient,
             new GitPublisher(kit.Harness.GitClient, gh),
             kit.Harness.FileSystem,

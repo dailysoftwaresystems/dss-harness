@@ -1134,6 +1134,39 @@ public sealed class ProcessRunnerTests
         Assert.Equal("applied", result.TrimmedOutput);
     }
 
+    /// <summary>
+    /// What a session of Windows' ssh server left this process to tell its streams by reaches no child: Windows' own ssh would take it for its own there, and never
+    /// end. The value is one such a session left.
+    /// </summary>
+    [Fact]
+    public async Task WhatAnSshSessionLeftOfItsStreams_ReachesNoChild_AndSshEndsThere()
+    {
+        Environment.SetEnvironmentVariable(ProcessRunner.HandedStreamsVariable, "AAAAAAICAgA=");
+
+        try
+        {
+            var child = await CreateRunner().RunAsync(TestHost.ChildRequest("print-env", ProcessRunner.HandedStreamsVariable), TestContext.Current.CancellationToken);
+            Assert.Equal("<unset>", child.TrimmedOutput);
+            Assert.DoesNotContain(ProcessRunner.HandedStreamsVariable, ProcessRunner.Sees(new Dictionary<string, string?>()).Keys);
+
+            var ssh = Path.Combine(Environment.SystemDirectory, "OpenSSH", "ssh.exe");
+
+            if (File.Exists(ssh))
+            {
+                // It reads no configuration, looks no name up and connects to nothing. One that took what was left for its own would never end: it is ended then, and the row red.
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+                stop.CancelAfter(TestBound.Hang.Span);
+                var said = await CreateRunner().RunAsync(new ProcessRequest { FileName = ssh, Arguments = ["-F", "none", "-G", "--", "forge.example"], StandardInput = string.Empty }, stop.Token);
+                Assert.Equal(0, said.ExitCode);
+                Assert.Contains("hostname forge.example", said.StandardOutput, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(ProcessRunner.HandedStreamsVariable, null);
+        }
+    }
+
     [Fact]
     public async Task RunAsync_RemovesAnInheritedVariable_WhenGivenNull()
     {

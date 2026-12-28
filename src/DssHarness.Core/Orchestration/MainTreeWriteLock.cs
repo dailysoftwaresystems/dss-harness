@@ -11,8 +11,8 @@ namespace DssHarness.Core.Orchestration;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Every write the engine makes in the main tree - a fold, a deletion that folds, a refresh, a rebase, a commit step -
-/// takes it, from the measure its write is weighed by to its last write, and so does every write tool of a side-task's
+/// Every write the engine makes in the main tree - a fold, a deletion that folds, a refresh, a rebase, a commit step - and
+/// every hand-over of its uncommitted state to an agent - a making's, once its worktree is made, and a seed's - takes it, from the measure its write is weighed by to its last write, and so does every write tool of a side-task's
 /// agent, for the duration of the one write, and each leg of a side-task's leg tool call that works in the main tree,
 /// once its machine admits it, for its work - never while it waits for its slot, so a wait in the machine's queue never
 /// holds the folds back (<see cref="Runs.LegRunRequest.TreeHold"/>). A fold never weighs or writes a file a running
@@ -38,7 +38,7 @@ public static class MainTreeWriteLock
     public const string Prefix = "main-tree";
 
     /// <summary>What the engine's side of the lock names the other holder, as the step's record says it.</summary>
-    public const string WaitedOutOn = "a side-task's write or leg";
+    public const string WaitedOutOn = "a side-task's write or leg, or another command's or step's work in it";
 
     /// <summary>What a side-task's side of the lock names the other holder, as its chat says it.</summary>
     public const string WaitedOutOnFromSideTask = "a run writing the main tree";

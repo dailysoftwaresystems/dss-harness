@@ -143,7 +143,7 @@ public sealed class AdvisorRunner(
         // asking needs is.
         var advices = Path.Combine(layout.InstanceDirectory(fileSystem, call.Instance, call.Agent), AdviceDirectoryName);
 
-        if (AnsweredBefore(advices, call, providers, context) is { } answered)
+        if (await AnsweredBeforeAsync(advices, call, providers, context, cancellationToken).ConfigureAwait(false) is { } answered)
         {
             return answered;
         }
@@ -192,7 +192,6 @@ public sealed class AdvisorRunner(
         var at = agentRecord is { Reads: true } ? agentRecord.Base : null;
         string? reads = null;
         string? unread = null;
-        string? reading = null;
         IReadOnlyList<string> changed = [];
 
         // A step that works in no agent's tree is advised over a copy of the main tree's HEAD, which no fold writes; a commit
@@ -248,7 +247,7 @@ public sealed class AdvisorRunner(
                 // Who holds the room is told to the person alone, above: the recommendation's words are given to an advisor too.
                 unread = lacks is null ? ex.Message : $"there is no room for one on the disk, where {lacks.Unnamed}";
                 reads = $"No file of the repository, as no copy of its HEAD could be made: {Output.ReportText.Sentence(unread)} Say in your answer that you could not look.";
-                Read($"it read no file of the repository: {unread}");
+                fileSystem.WriteAllTextAtomic(Path.Combine(directory, ReadingFileName), $"it read no file of the repository: {unread}", cancellationToken);
                 return null;
             }
         }
@@ -406,15 +405,15 @@ public sealed class AdvisorRunner(
         counting(spend);
 
         // A commit step's advisor reads the live main checkout, which a fold may change meanwhile: one at work as it began, or one let through while it waited for room.
-        var live = workspace.Worktree is null && FlowClaims.AdvisedOnMain(TypeOf(layout, call)) ? workspace.MainCheckout : null;
-        var stood = live is null ? null : await LegTreeStand.OfAsync(gitClient, live, cancellationToken).ConfigureAwait(false);
+        // Kept before it starts, so an advice a crash left is held to it too.
+        if (workspace.Worktree is null && FlowClaims.AdvisedOnMain(TypeOf(layout, call)))
+        {
+            LegTreeStand.Keep(fileSystem, directory, await LegTreeStand.OfAsync(gitClient, workspace.MainCheckout, cancellationToken).ConfigureAwait(false));
+        }
 
         var result = await runner.RunAsync(request, spend, cancellationToken).ConfigureAwait(false);
 
-        if (live is not null && !(await LegTreeStand.OfAsync(gitClient, live, cancellationToken).ConfigureAwait(false) is { } stands && stands.HoldsAs(stood)))
-        {
-            Read("the main checkout changed while it advised, or git could not say that it did not: it may have read files as they were before");
-        }
+        var reading = await ReadingInAsync(directory, workspace.MainCheckout, cancellationToken).ConfigureAwait(false);
 
         if (result.Problem() is { } wrong)
         {
@@ -426,13 +425,6 @@ public sealed class AdvisorRunner(
         return advice is null
             ? NotObtained(result.Error ?? "the advisor's run ended without an answer")
             : SpentBy(advice with { Model = result.Model, Directory = directory, Tests = TestsIn(directory, context), Reading = reading }, spend);
-
-        // Kept beside the advice too, for one read back after a crash.
-        void Read(string said)
-        {
-            reading = said;
-            fileSystem.WriteAllTextAtomic(Path.Combine(directory, ReadingFileName), said, cancellationToken);
-        }
 
         FlowAdvice NotObtained(string why)
             => SpentBy(new(Answer: null, Why: null, Text: null, Model: result.Model, Directory: directory, NotObtained: why), spend);
@@ -453,6 +445,33 @@ public sealed class AdvisorRunner(
     public const string ReadingFileName = "reading.txt";
 
     /// <summary>
+    /// What is to be known of what the advisor of the advice in <paramref name="directory"/> read; null where there is nothing.
+    /// Where it read the live main checkout, that is held once to how it stood before the advisor started
+    /// (<see cref="LegTreeStand.Keep"/>): as the advisor ends, or as an advice a crash left is read back.
+    /// </summary>
+    /// <param name="directory">The advice's directory.</param>
+    /// <param name="main">The main checkout.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    private async Task<string?> ReadingInAsync(string directory, string main, CancellationToken cancellationToken)
+    {
+        var reading = Path.Combine(directory, ReadingFileName);
+        var stood = LegTreeStand.FileIn(directory);
+
+        if (fileSystem.StandsAtNameOrUnlooked(stood))
+        {
+            if (!(await LegTreeStand.OfAsync(gitClient, main, cancellationToken).ConfigureAwait(false) is { } stands && stands.HoldsAs(LegTreeStand.Read(fileSystem, directory))))
+            {
+                fileSystem.WriteAllTextAtomic(reading, "the main checkout changed while it advised, or git could not say that it did not: it may have read files as they were before", cancellationToken);
+            }
+
+            // Said, or nothing to say: what changes from here on is no matter of this advice.
+            fileSystem.DeleteFile(stood);
+        }
+
+        return fileSystem.IsFileOrUnlooked(reading) ? fileSystem.ReadAllText(reading) : null;
+    }
+
+    /// <summary>
     /// The advice of the newest asking for the very thing <paramref name="call"/> asks - its question's recommendation, or the
     /// weighing of one idea - whose advisor answered, whether the run was charged for it or not; null where none did. What it
     /// spent is said where its question does not say it yet. Whether one is charged is the engine's, whose measure says which
@@ -462,7 +481,8 @@ public sealed class AdvisorRunner(
     /// <param name="call">The asking.</param>
     /// <param name="providers">The providers whose prices the turns are counted at.</param>
     /// <param name="context">The repository, whose legs it may have tested.</param>
-    private FlowAdvice? AnsweredBefore(string advices, FlowAdvisorCall call, AgentProviders providers, HarnessContext context)
+    /// <param name="cancellationToken">Stops the reading.</param>
+    private async Task<FlowAdvice?> AnsweredBeforeAsync(string advices, FlowAdvisorCall call, AgentProviders providers, HarnessContext context, CancellationToken cancellationToken)
     {
         foreach (var directory in call.Left.Of(fileSystem, advices, call.QuestionId, call.Idea?.Place).Reverse())
         {
@@ -470,8 +490,7 @@ public sealed class AdvisorRunner(
             {
                 if (ResultIn(directory) is { } result && result.Problem() is null && AdviceOf(result, call) is { } read)
                 {
-                    var reading = Path.Combine(directory, ReadingFileName);
-                    var advice = read with { Model = result.Model, Directory = directory, Tests = TestsIn(directory, context), Reading = fileSystem.IsFileOrUnlooked(reading) ? fileSystem.ReadAllText(reading) : null };
+                    var advice = read with { Model = result.Model, Directory = directory, Tests = TestsIn(directory, context), Reading = await ReadingInAsync(directory, context.Layout.MainCheckoutRoot, cancellationToken).ConfigureAwait(false) };
                     return call.Charged.Contains(directory, StringComparer.Ordinal) ? advice : SpentBy(advice, SpendIn(directory, providers));
                 }
             }

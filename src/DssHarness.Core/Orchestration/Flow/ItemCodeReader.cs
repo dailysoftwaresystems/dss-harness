@@ -115,7 +115,8 @@ internal sealed class ItemCodeReader(ItemChanges changes, IGitClient git)
 
                             return ValueTask.CompletedTask;
                         },
-                        cancellationToken).ConfigureAwait(false);
+                        cancellationToken,
+                        changes.CharsetsOf(place, context)).ConfigureAwait(false);
                 }
 
                 var whole = hash.Content();

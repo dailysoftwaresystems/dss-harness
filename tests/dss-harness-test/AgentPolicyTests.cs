@@ -309,6 +309,23 @@ public sealed partial class AgentPolicyTests
     }
 
     /// <summary>
+    /// A submodule the plan has the agent's work change is written within the step's writes and no further; one inside it, or around it, that the plan names not stays refused, as a repository of its own.
+    /// </summary>
+    [Fact]
+    public void ASubmoduleTheWorkChanges_IsWrittenWithinTheStepsWrites_AndNoOther()
+    {
+        using var ground = Ground();
+        string At(params string[] parts) => Path.Combine([ground.Worktree, .. parts]);
+        var policy = ground.Policy(writes: ["lib/src/**", "outer/inner/**", "outer/other.c", "lib/deep/**"], submodules: [At("lib", "deep"), At("outer")], mended: [At("lib"), At("outer", "inner")]);
+
+        Assert.IsType<AgentPolicyAnswer.Allowed>(policy.Write(At("lib", "src", "one.c")));
+        Assert.IsType<AgentPolicyAnswer.Allowed>(policy.Write(At("outer", "inner", "one.c")));
+        Assert.Equal("the step's writes", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(At("lib", "other.c"))).Rule);
+        Assert.Equal("the submodules", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(At("lib", "deep", "one.c"))).Rule);
+        Assert.Equal("the submodules", Assert.IsType<AgentPolicyAnswer.Denied>(policy.Write(At("outer", "other.c"))).Rule);
+    }
+
+    /// <summary>
     /// Elsewhere than Windows a backslash is a character of a name, no separator: a name beside a writable root that begins
     /// with the root's own name and a backslash lies outside the root, and a write of it is refused.
     /// </summary>
@@ -1753,7 +1770,8 @@ public sealed partial class AgentPolicyTests
             TreeDirectories? writesTree = null,
             Func<IFileSystem, IFileSystem>? files = null,
             WindowsUserGround? windowsUser = null,
-            IReadOnlyList<string>? submodules = null)
+            IReadOnlyList<string>? submodules = null,
+            IReadOnlyList<string>? mended = null)
         {
             var ground = PolicyGrounds.Of(
                 worktree ?? Worktree,
@@ -1770,7 +1788,7 @@ public sealed partial class AgentPolicyTests
                 protectedPaths: protectedPaths,
                 stateDirectories: stateDirectories,
                 credentialPlaces: credentialPlaces,
-                writesTree: writesTree) with { Submodules = submodules ?? [] };
+                writesTree: writesTree) with { Submodules = submodules ?? [], MendedSubmodules = mended ?? [] };
 
             return new(
                 (files ?? (inner => new PassThroughFileSystem(inner)))(new PhysicalFileSystem(FilePermissionsFactory.Create())),

@@ -137,10 +137,20 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
 
         // A submodule's git directory itself, which no .git leads to from there: a repository with no work tree, as a git that
         // asks of it alone runs in it (GitClient.RunInRepositoryAsync).
-        return InModules(below, key)
-            ? new GitPinnedAt(new GitDirectoryPin(key, key, key) { Hidden = below.Hidden, Written = below.Written, GitMirrored = Recorded(below).GitMirrored, From = below }, null)
-            : Between(Recorded(below), key, fileSystem);
+        if (InModules(below, key))
+        {
+            return Alone(Recorded(below), key);
+        }
+
+        // One of a repository met on the way, which no launch pinned - an agent's whose work ran without the isolation - the same.
+        var met = Between(Recorded(below), key, fileSystem);
+
+        return met.Pin is { } own && InModules(own, key) ? Alone(own, key) : met;
     }
+
+    /// <summary>The submodule's git directory <paramref name="key"/> of the repository <paramref name="of"/> pins, as a tree of its own: its git directory mirrored where that one's is.</summary>
+    private static GitPinnedAt Alone(GitDirectoryPin of, string key)
+        => new(new GitDirectoryPin(key, key, key) { Hidden = of.Hidden, Written = of.Written, GitMirrored = of.GitMirrored, From = of.From ?? of }, null);
 
     /// <summary>
     /// <paramref name="pin"/> with its git directory mirrored as one the work writes where this process's launches pinned it
@@ -149,6 +159,15 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
     /// </summary>
     private GitDirectoryPin Recorded(GitDirectoryPin pin)
         => pin.GitMirrored || Records is not { } kept || kept.Seals(pin.CommonDirectory) ? pin : pin with { GitMirrored = true };
+
+    /// <summary>
+    /// Whether the tree whose root is <paramref name="directory"/> is pinned with a git directory no launch's work writes, and
+    /// is mirrored as one it writes only for work that ran without the isolation (<see cref="GitWorkRecords.UnsealedByWorkOutsideAlone"/>).
+    /// </summary>
+    /// <param name="directory">The directory git is run in.</param>
+    public bool MirroredForWorkOutsideAlone(string directory)
+        => !string.IsNullOrWhiteSpace(directory) && Pinned().TryGetValue(Key(directory), out var pin) && !pin.GitMirrored
+            && Records is { } kept && kept.UnsealedByWorkOutsideAlone(pin.CommonDirectory);
 
     /// <summary>
     /// Whether <paramref name="directory"/> is a pinned tree's root or a directory below one, by what the paths say alone:
@@ -308,10 +327,14 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null)
 
     /// <summary>
     /// Whether <paramref name="gitDirectory"/> is a submodule's, as <see cref="Seals"/> tells one, of a repository whose git
-    /// directory the work writes: asked in that directory, over a mirror of it, and never named to a git.
+    /// directory the work writes: asked in that directory, over a mirror of it, and never named to a git. The repository need
+    /// not be pinned itself: one that stands below a pinned tree, as an agent's does whose work ran without the isolation, is met
+    /// there as a git started in it meets it (<see cref="Above"/>).
     /// </summary>
     /// <param name="gitDirectory">A git directory, whole.</param>
-    public bool Mirrors(string gitDirectory) => ModulesPin(gitDirectory) is { GitMirrored: true };
+    /// <param name="fileSystem">Holds the directories on the way to it.</param>
+    public bool Mirrors(string gitDirectory, IFileSystem fileSystem)
+        => Above(gitDirectory, fileSystem).Pin is { GitMirrored: true } pin && string.Equals(pin.GitDirectory, Key(gitDirectory), PathCase.Compared) && string.Equals(pin.Tree, pin.GitDirectory, PathCase.Compared);
 
     /// <summary>The pin, as every process's launches record it, that keeps <paramref name="gitDirectory"/> in its modules directory, the deepest; null where none does.</summary>
     private GitDirectoryPin? ModulesPin(string gitDirectory)

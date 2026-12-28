@@ -42,6 +42,9 @@ internal sealed record BuildRecord(
     /// <summary>The record's name in a build directory.</summary>
     public const string FileName = ".harness-build";
 
+    /// <summary>The project the build was of, by its name: several can be built in one directory, and what one's build took up says nothing of another's. <see langword="null"/> where an earlier version recorded it.</summary>
+    public string? Project { get; init; }
+
     /// <summary>
     /// What the directory's files held together as the build finished; <see langword="null"/> for a build
     /// that never finished, whose directory could not then be read, or that an earlier version recorded.
@@ -100,6 +103,12 @@ internal sealed record BuildRecord(
     public IReadOnlyDictionary<string, string>? Configured { get; init; }
 
     /// <summary>
+    /// What the configuration had that configure given (<see cref="CMakeAdapter.Resolved"/>), by its hash: a value can be a secret. <see langword="null"/> where <see cref="Configured"/> is, and where an earlier
+    /// version recorded the build.
+    /// </summary>
+    public string? Resolved { get; init; }
+
+    /// <summary>
     /// The content hash of each source a CMake build generates outside its build directory
     /// (<see cref="CMakeToolchainReader.GeneratedOutside"/>), as the last build that ended left it, whole. What another
     /// leg's build generated there since is not what this one's did. Empty where there are none, or they could not be told.
@@ -154,6 +163,10 @@ internal sealed record BuildRecord(
 
     private const string BytesPrefix = "size ";
 
+    /// <summary>What the line naming the project starts with, a word before the name as every line of a name has.</summary>
+    private const string ProjectPrefix = "built ";
+    private const string OfProject = "for";
+
     /// <summary>What every line holding the hash of what the build was given starts with, its name after it.</summary>
     private const string GivenPrefix = "given ";
 
@@ -179,6 +192,9 @@ internal sealed record BuildRecord(
 
     /// <summary>What every line holding the hash of one of them starts with, its name after it.</summary>
     private const string ReadPrefix = "read ";
+
+    /// <summary>What the line holding the hash of what the configuration had that configure given starts with.</summary>
+    private const string ResolvedPrefix = "resolved ";
 
     private const string GeneratedPrefix = "generated ";
 
@@ -214,6 +230,11 @@ internal sealed record BuildRecord(
             text.Append(BytesPrefix).Append(bytes.ToString(CultureInfo.InvariantCulture)).Append('\n');
         }
 
+        if (Project is { Length: > 0 } project)
+        {
+            text.Append(ProjectPrefix).Append(OfProject).Append(' ').Append(Name(project)).Append('\n');
+        }
+
         Add(GivenPrefix, Given);
         Add(DefinedPrefix, Defined);
 
@@ -240,6 +261,11 @@ internal sealed record BuildRecord(
         {
             text.Append(ConfiguredPrefix).Append(Configured.Count.ToString(CultureInfo.InvariantCulture)).Append('\n');
             Add(ReadPrefix, Configured);
+        }
+
+        if (Resolved is { } resolved)
+        {
+            text.Append(ResolvedPrefix).Append(resolved).Append('\n');
         }
 
         Add(GeneratedPrefix, Generated);
@@ -269,6 +295,67 @@ internal sealed record BuildRecord(
                     .Replace("\r", "%0D", StringComparison.Ordinal)
                     .Replace("\n", "%0A", StringComparison.Ordinal);
     }
+
+    /// <summary>
+    /// What each of <paramref name="files"/> holds, by its hash, and of a directory, which names are in it:
+    /// <see cref="Absent"/> where one is not there, and <see cref="Untold"/> where it cannot be read.
+    /// </summary>
+    /// <param name="fileSystem">Reads them.</param>
+    /// <param name="root">The tree's root.</param>
+    /// <param name="files">Each as its tree names it, or whole.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    internal static async Task<IReadOnlyDictionary<string, string>> HeldAsync(
+        IFileSystem fileSystem,
+        string root,
+        IEnumerable<string> files,
+        CancellationToken cancellationToken)
+    {
+        var held = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (var file in files)
+        {
+            var whole = Path.Combine(root, file);
+
+            try
+            {
+                held[file] = NamesIn(fileSystem, whole) ?? (await FileContentHash.OfAsync(fileSystem, whole, cancellationToken).ConfigureAwait(false)).Content;
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is ArgumentException)
+            {
+                held[file] = NotHeld(ex);
+            }
+        }
+
+        return held;
+    }
+
+    /// <summary>What one holds, as <see cref="HeldAsync"/> says it, read at once: of the few and small a configure reads.</summary>
+    /// <param name="fileSystem">Reads it.</param>
+    /// <param name="whole">Where it is, whole.</param>
+    internal static string Held(IFileSystem fileSystem, string whole)
+    {
+        try
+        {
+            if (NamesIn(fileSystem, whole) is { } names)
+            {
+                return names;
+            }
+
+            using var stream = fileSystem.OpenRead(whole);
+            return FileContentHash.Spelt(FileContentHash.BytesOfStream(stream));
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is ArgumentException)
+        {
+            return NotHeld(ex);
+        }
+    }
+
+    private static string NotHeld(Exception ex) => ex is FileNotFoundException or DirectoryNotFoundException ? Absent : Untold;
+
+    /// <summary>The digest of the names in a directory; null of what is none.</summary>
+    private static string? NamesIn(IFileSystem fileSystem, string whole)
+        => !fileSystem.IsDirectoryOrUnlooked(whole) ? null
+            : FileContentHash.OfText(string.Join('\n', fileSystem.EnumerateFiles(whole, recursive: false).Concat(fileSystem.EnumerateDirectories(whole)).Select(Path.GetFileName).Order(StringComparer.Ordinal)));
 
     /// <summary>
     /// What the build that last finished in <paramref name="buildDirectory"/> recorded it came to, or
@@ -338,6 +425,7 @@ internal sealed record BuildRecord(
 
         var variant = next < lines.Count ? lines[next] : string.Empty;
         WrittenFile? newest = null;
+        string? project = null;
         long? bytes = null;
         var contents = new Dictionary<string, string>(StringComparer.Ordinal);
         var written = new Dictionary<string, DateTime>(StringComparer.Ordinal);
@@ -348,6 +436,7 @@ internal sealed record BuildRecord(
         int? treeCount = null;
         var links = new Dictionary<string, string>(StringComparer.Ordinal);
         var configured = new Dictionary<string, string>(StringComparer.Ordinal);
+        string? resolved = null;
         int? configuredCount = null;
         var generated = new Dictionary<string, string>(StringComparer.Ordinal);
         var unsaid = new Dictionary<string, HeldContent>(StringComparer.Ordinal);
@@ -362,6 +451,10 @@ internal sealed record BuildRecord(
                 && long.TryParse(line.AsSpan(BytesPrefix.Length), NumberStyles.None, CultureInfo.InvariantCulture, out var size))
             {
                 bytes = size;
+            }
+            else if (Split(line, ProjectPrefix) is (OfProject, var built))
+            {
+                project = built;
             }
             else if (Split(line, GivenPrefix) is (var hash, var name))
             {
@@ -398,6 +491,10 @@ internal sealed record BuildRecord(
             {
                 configured[readName] = readHash;
             }
+            else if (line.StartsWith(ResolvedPrefix, StringComparison.Ordinal) && FileContentHash.Spells(line.AsSpan(ResolvedPrefix.Length)))
+            {
+                resolved = line[ResolvedPrefix.Length..];
+            }
             else if (Split(line, GeneratedPrefix) is (var generatedHash, var generatedPath))
             {
                 generated[generatedPath] = generatedHash;
@@ -428,6 +525,7 @@ internal sealed record BuildRecord(
 
         return new BuildRecord(unordered, variant, newest, contents, written)
         {
+            Project = project,
             Bytes = bytes,
             Given = given,
             Defined = defined,
@@ -437,6 +535,7 @@ internal sealed record BuildRecord(
             Dated = dated,
             Links = links,
             Configured = configuredCount == configured.Count ? configured : null,
+            Resolved = resolved,
             Generated = generated,
             Unsaid = unsaid,
         };

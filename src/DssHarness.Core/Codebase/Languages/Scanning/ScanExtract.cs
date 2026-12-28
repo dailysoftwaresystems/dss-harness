@@ -1,4 +1,5 @@
 using System.Globalization;
+using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Core.Codebase.Languages.Scanning;
 
@@ -166,8 +167,304 @@ internal sealed class ScanExtract
         }
 
         _references.Add(new ExtractReference(from, kind, name, line) { Arity = arity, Qualifier = qualifier, Probe = probe, Around = Around, At = (int?)at });
+        _stood.Add(at ?? Here);
         return _references.Count - 1;
     }
+
+    /// <summary>The variables of the file a function gives a value by a name its reader makes no reference of, as Python's under a <c>global</c>, with where that stands.</summary>
+    private readonly List<(QualifiedName From, string Name, long At)> _givenBy = [];
+
+    /// <summary>Each call that registers a test or a group, from its first character to its last, and whether it is a group's.</summary>
+    private readonly List<(long Start, long End, bool Group)> _registered = [];
+
+    /// <summary>Where the code under way stood as each reference was made (<see cref="Here"/>).</summary>
+    private readonly List<long> _stood = [];
+
+    /// <summary>Where the code a reader reads stands: the token it is at, which the references made there are of.</summary>
+    public long Here { get; set; }
+
+    /// <summary>The statements of the file, as its reader tells them of its text, by the calls that register tests and groups, and by whether a name alone is one the repository gives it.</summary>
+    public Func<IReadOnlyList<(long Start, long End, bool Group)>, Func<string, bool>, ScanSteps>? Steps { get; set; }
+
+    /// <summary>What the variables of the file are made of as it is loaded: the variable, and where a part of what gives it a value stands.</summary>
+    private readonly List<(QualifiedName Variable, long Start, long End)> _made = [];
+
+    /// <summary>
+    /// For each of <paramref name="places"/>, in order, that stands in what a variable of the file is made of as it is loaded, those
+    /// variables, by id, once the extract is built (<see cref="Build"/>).
+    /// </summary>
+    public IReadOnlyDictionary<long, IReadOnlyList<QualifiedName>> MadeAt(IReadOnlyList<long> places)
+    {
+        var variables = new Dictionary<long, HashSet<QualifiedName>>();
+
+        foreach (var (variable, start, end) in _made)
+        {
+            for (var at = First(places, start); at < places.Count && places[at] < end; at++)
+            {
+                Work.Step();
+                (variables.TryGetValue(places[at], out var all) ? all : variables[places[at]] = []).Add(IdOf(variable));
+            }
+        }
+
+        return variables.ToDictionary(place => place.Key, place => (IReadOnlyList<QualifiedName>)[.. place.Value]);
+    }
+
+    /// <summary>The first of <paramref name="places"/>, which stand in order, at <paramref name="start"/> or past it, by its index; how many there are where none is.</summary>
+    private static int First(IReadOnlyList<long> places, long start)
+    {
+        var (low, high) = (0, places.Count);
+
+        while (low < high)
+        {
+            Work.Step();
+            var middle = (low + high) / 2;
+            (low, high) = places[middle] < start ? (middle + 1, high) : (low, middle);
+        }
+
+        return low;
+    }
+
+    /// <summary>Where the names stand that a reference surely gives a value (<see cref="ExtractReference.Gives"/>).</summary>
+    public IReadOnlySet<long> GivenAt => _givenAt;
+
+    private readonly HashSet<long> _givenAt = [];
+
+    /// <summary>Notes that the code of the node of <paramref name="from"/> gives the variable <paramref name="name"/> of the file a value at the character <paramref name="at"/>, where its reader makes no reference of it.</summary>
+    public void GivenBy(QualifiedName from, string name, long at) => _givenBy.Add((from, name, at));
+
+    /// <summary>
+    /// Notes the call, from the character <paramref name="start"/> to <paramref name="end"/>, that registers a test, whose functions
+    /// run later, or a <paramref name="group"/>, whose function runs as the file is loaded.
+    /// </summary>
+    public void Registers(long start, long end, bool group) => _registered.Add((start, end, group));
+
+    /// <summary>
+    /// Gives each node what its own code does of what the file declares (<see cref="ExtractNode.AtLoad"/>), each reference that
+    /// gives a value that it does, and each variable of the file what such code makes it of, now that all of the file is known:
+    /// nothing in a file with no test, which none of it is asked of.
+    /// </summary>
+    private void GiveLoads()
+    {
+        if (_references.Count == 0 || Steps is null || !_nodes.Any(node => node.Test || node.TestByType))
+        {
+            return;
+        }
+
+        var steps = Steps(_registered, Shown);
+
+        foreach (var (at, place) in _stood.Index())
+        {
+            if (_references[at].Kind == CodeEdgeKinds.Uses && steps.Gives(place) is true)
+            {
+                _references[at] = _references[at] with { Gives = true };
+                _givenAt.Add(place);
+            }
+        }
+
+        if (!_nodes.Any(IsLoaded))
+        {
+            return;
+        }
+
+        var members = new ExtractMembers(_nodes, _references);
+        var does = Does(steps, members);
+        var loaded = Loaded(does, members);
+        var calls = does.Where(one => one.Does.Said is null && loaded.Contains(one.From)).ToLookup(one => MemberOf(one.Does));
+        var order = _stood.Index().OrderBy(one => one.Item).ToList();
+        (IReadOnlyList<int>, IReadOnlyList<long>) stands = ([.. order.Select(one => one.Index)], [.. order.Select(one => one.Item)]);
+
+        // What one variable is made of is told once, however many statements give it a value.
+        var made = does.Where(one => one.Does.Said is not null && loaded.Contains(one.From))
+            .GroupBy(one => MemberOf(one.Does))
+            .ToDictionary(variable => variable.Key, variable => MadeOf(variable.Key, (members[variable.Key].FirstOrDefault(IsKept) ?? members[variable.Key].First()).Id, [.. variable]));
+
+        foreach (var node in does.GroupBy(one => one.From))
+        {
+            IReadOnlyList<ExtractLoaded> all = [.. node.Select(one => one.Does.Said is null ? one.Does : one.Does with
+            {
+                Said = steps.Said(one.At),
+                Of = loaded.Contains(one.From) ? made[MemberOf(one.Does)] : null,
+            }).Distinct()];
+            Change(node.Key, each => each with { AtLoad = all });
+        }
+
+        // A variable is made of the statements that give it a value as the file is loaded, of all that has a say in them
+        // (ScanSteps.Of), and, where one is a function's, of what each call of that at load gives it.
+        string? MadeOf(ExtractMember member, QualifiedName variable, IReadOnlyList<(QualifiedName From, ExtractLoaded Does, long At)> gives)
+        {
+            var through = new HashSet<ExtractMember>();
+            var places = gives.Select(one => one.At).ToList();
+            var from = new Queue<QualifiedName>(gives.Select(one => one.From).Distinct());
+
+            while (from.TryDequeue(out var holder))
+            {
+                Work.Step();
+
+                if (IsLoaded(Node(holder)) || !through.Add(members.Of(Node(holder))))
+                {
+                    continue;
+                }
+
+                foreach (var call in calls[members.Of(Node(holder))])
+                {
+                    Work.Step();
+                    places.Add(call.At);
+                    from.Enqueue(call.From);
+                }
+            }
+
+            var parts = steps.Of(places);
+            var told = new HashSet<int>();
+
+            foreach (var (start, end) in parts.SelectMany(steps.Places))
+            {
+                _made.Add((variable, start, end));
+
+                foreach (var reference in Standing(stands, start, end))
+                {
+                    if (_references[reference] is { Kind: CodeEdgeKinds.Calls or CodeEdgeKinds.Uses or CodeEdgeKinds.Instantiates or CodeEdgeKinds.References } its
+                        && its.From != variable && !its.Gives && !members.Of(its).Any(named => named == member || through.Contains(named)) && told.Add(reference))
+                    {
+                        _references.Add(its with { From = variable, Gives = false });
+                    }
+                }
+            }
+
+            var said = gives.Select(one => steps.Said(one.At)).ToHashSet(StringComparer.Ordinal);
+            var others = string.Join('\n', parts.Select(steps.Text).Where(text => text.Length > 0 && !said.Contains(text)).Distinct(StringComparer.Ordinal));
+            return others.Length == 0 ? null : FileContentHash.HalfOf(FileContentHash.OfText(others));
+        }
+    }
+
+    /// <summary>The nodes whose own code runs as the file is loaded: each group and each type, and each function of the file any of those calls.</summary>
+    private HashSet<QualifiedName> Loaded(IReadOnlyList<(QualifiedName From, ExtractLoaded Does, long At)> does, ExtractMembers members)
+    {
+        var calls = does.Where(one => one.Does.Said is null).ToLookup(one => one.From, one => MemberOf(one.Does));
+        var loaded = does.Select(one => one.From).Where(from => IsLoaded(Node(from))).ToHashSet();
+        var open = new Queue<QualifiedName>(loaded);
+        var called = new HashSet<ExtractMember>();
+
+        while (open.TryDequeue(out var from))
+        {
+            foreach (var function in calls[from].Where(called.Add).SelectMany(name => members[name]).Select(node => node.Id).Where(loaded.Add))
+            {
+                Work.Step();
+                open.Enqueue(function);
+            }
+        }
+
+        return loaded;
+    }
+
+    /// <summary>Whether the code of <paramref name="node"/> runs as its file is loaded: a group's of tests, or a type's body's, where the language runs that then (<see cref="BodiesRun"/>).</summary>
+    private bool IsLoaded(ExtractNode node) => node is { Test: true, SubKind: "testGroup" } || (BodiesRun && node.Kind == CodeNodeKinds.Type);
+
+    /// <summary>Whether a type's body runs as its file is loaded, as JavaScript's and Python's do.</summary>
+    public bool BodiesRun { get; set; }
+
+    /// <summary>The references that stand from <paramref name="start"/> to before <paramref name="end"/>, of <paramref name="stands"/>, in the order they stand.</summary>
+    private static IEnumerable<int> Standing((IReadOnlyList<int> References, IReadOnlyList<long> Places) stands, long start, long end)
+    {
+        for (var at = First(stands.Places, start); at < stands.Places.Count && stands.Places[at] < end; at++)
+        {
+            Work.Step();
+            yield return stands.References[at];
+        }
+    }
+
+    /// <summary>
+    /// What the code of each node that may run as the file is loaded does of what the file declares, in the order it is written, with
+    /// where: each variable it may give a value, by any shape that is not surely a read (<see cref="ScanSteps.Gives(long)"/>), and each
+    /// function it calls, or names and so may have called. None of what a test or a hook runs, which runs later.
+    /// </summary>
+    private List<(QualifiedName From, ExtractLoaded Does, long At)> Does(ScanSteps steps, ExtractMembers members)
+    {
+        var does = _givenBy.Select(given => (From: HolderOf(given.From), Does: new ExtractLoaded(given.Name, string.Empty), given.At)).ToList();
+
+        foreach (var (at, place) in _stood.Index())
+        {
+            Work.Step();
+            var its = _references[at];
+
+            if (its.From == _top || its.Kind is not (CodeEdgeKinds.Calls or CodeEdgeKinds.Uses or CodeEdgeKinds.Instantiates) || steps.RunsLater(place))
+            {
+                continue;
+            }
+
+            var gives = its.Kind == CodeEdgeKinds.Uses && steps.Gives(place) is not null;
+
+            foreach (var member in members.Of(its).Concat(members.Through(its, steps.Through(place)) is { } reached ? [reached] : []))
+            {
+                Work.Step();
+
+                var holder = Node(HolderOf(its.From));
+
+                // What a type's body gives the type itself changes with the type.
+                if (gives && members[member].Any(IsKept) && !(holder.Kind == CodeNodeKinds.Type && ExtractMembers.Own(holder.Qualified) == member.On))
+                {
+                    does.Add((holder.Id, new ExtractLoaded(member.Name, string.Empty) { On = member.On }, place));
+                }
+
+                // A variable may hold a function, or an object with some: what is written of it may run then.
+                does.Add((holder.Id, new ExtractLoaded(member.Name) { On = member.On }, place));
+            }
+        }
+
+        var doing = does.Where(one => one.Does.Said is not null).Select(one => one.From).ToHashSet();
+
+        // What the file's top does is a change of the file itself, and a variable whose own code does nothing is only named.
+        return [.. does.Where(one => one.From != _top && Node(one.From) is var node && (IsLoaded(node) || node is { Kind: CodeNodeKinds.Member, Test: false, Top: false })
+            && members[MemberOf(one.Does)].Any(member => one.Does.Said is not null || !ExtractMembers.IsVariable(member) || doing.Contains(member.Id))).Distinct().OrderBy(one => one.At)];
+    }
+
+    private static ExtractMember MemberOf(ExtractLoaded does) => new(does.On, does.Name);
+
+    /// <summary>The node whose code the code of <paramref name="from"/> runs with: the group a test is registered in, by what stands beside its functions, and the type whose body gives a member its value.</summary>
+    private QualifiedName HolderOf(QualifiedName from)
+        => (_givers ??= Givers()).TryGetValue(from, out var giver) ? giver : Node(from) is { Parent: { } parent } node && (node is { Test: true, SubKind: not "testGroup" } ? Node(parent) is { Test: true, SubKind: "testGroup" } : node.Kind == CodeNodeKinds.Member && !node.Test && ExtractMembers.IsVariable(node) && Node(parent).Kind == CodeNodeKinds.Type)
+            ? parent : from;
+
+    /// <summary>Whether <paramref name="node"/> holds a value the file's code finds there again by its name: a variable of the file's, or a type's own; a value's own is found through what holds that, which what changes it is made on.</summary>
+    private bool IsKept(ExtractNode node)
+        => ExtractMembers.IsVariable(node) && (StaticsUnmarked || node.Parent is not { } parent || Node(parent).Kind != CodeNodeKinds.Type || node.Modifiers.Any(modifier => modifier is CodeModifiers.Static or CodeModifiers.Constant));
+
+    /// <summary>Whether the language's own reader does not say which members are a type's own, as Python's does not (<see cref="CodeModifiers.Static"/>).</summary>
+    public bool StaticsUnmarked { get; set; }
+
+    /// <summary>The function each member of a type is first given a value in, where one of the type's is that: Python's <c>self.at = make()</c>.</summary>
+    private Dictionary<QualifiedName, QualifiedName>? _givers;
+
+    private Dictionary<QualifiedName, QualifiedName> Givers()
+    {
+        var givers = new Dictionary<QualifiedName, QualifiedName>();
+
+        foreach (var type in Work.Each(_nodes).Where(node => node.Kind == CodeNodeKinds.Member && node.Parent is { } parent && Node(parent).Kind == CodeNodeKinds.Type).GroupBy(node => node.Parent!))
+        {
+            ExtractNode? function = null;
+
+            foreach (var member in type.OrderBy(node => node.Start))
+            {
+                Work.Step();
+
+                if (!ExtractMembers.IsVariable(member))
+                {
+                    function = member;
+                }
+                else if (function is not null && member.Start > function.Start && member.Start <= function.End)
+                {
+                    givers[member.Id] = function.Id;
+                }
+            }
+        }
+
+        return givers;
+    }
+
+    /// <summary>Whether the repository gives the file what it calls <paramref name="name"/>: it declares it, or imports it of a file.</summary>
+    private bool Shown(string name)
+        => (_shown ??= [.. _nodes.Select(node => node.Name), .. _imports.Where(import => import.Form is CodeImportForms.Relative or CodeImportForms.Own).SelectMany(import => import.Show ?? [])]).Contains(name);
+
+    private HashSet<string>? _shown;
 
     /// <summary>The reference at <paramref name="at"/>, as added (<see cref="Reference"/>).</summary>
     public ExtractReference ReferenceAt(int at) => _references[at];
@@ -189,6 +486,7 @@ internal sealed class ScanExtract
     /// <summary>The extract, every node given its id: those with a body first, in the order they were added, then those without.</summary>
     public FileExtract Build()
     {
+        GiveLoads();
         var ids = new ExtractIds();
         var given = _given = [];
 

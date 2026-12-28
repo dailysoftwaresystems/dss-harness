@@ -49,6 +49,10 @@ public sealed class FlowResumeTests
         return (harness, layout, new FlowRunRecords(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of(run, definition)));
     }
 
+    /// <summary>The id the run's records know the step <paramref name="step"/> by, as its ledger of folds names it.</summary>
+    private static string IdOf(HarnessFactory harness, OrchestratorLayout layout, string step)
+        => harness.OrchestrationStore.ReadFlow(layout)!.Steps.Single(record => record.Step == step).Instance;
+
     /// <summary>What a run left, taken up under <paramref name="definition"/> as the repository's entry: the records read, reconciled, and handed back with the handoffs of its stopped steps.</summary>
     private static FlowResumeState TakeUp(HarnessFactory harness, OrchestratorLayout layout, WorkflowDefinition definition)
         => new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!);
@@ -7671,6 +7675,243 @@ public sealed class FlowResumeTests
         // knows what it answers and each attempt serves only its own.
         Assert.Equal([new FlowAnswerGiven("q1", "allow", Kind: "foldNewRows", Attempt: 1)], next.Answers["fold@2"]);
         Assert.Equal([new FlowAnswerGiven("q1", "allow", Kind: "foldNewRows", Attempt: 1)], harness.OrchestrationStore.ReadSpeltStepRecord(layout, Path.Combine(layout.InstanceDirectory("fold", "a1"), OrchestratorLayout.StepRecordFileName))!.Answers);
+    }
+
+    /// <summary>
+    /// A session that takes up a run whose fold was cut off as it wrote takes the part the main tree holds for the whole
+    /// nowhere: a create-agent, a build in it and a commit each wait for the fold's step by name - while that step's question waits for a person too, and in the
+    /// session that takes the answer - and start once it has ended, with no failure and no end by time. A create-agent that
+    /// hands its agent nothing goes on, as every other step does; and where no fold was cut off, they start beside the
+    /// question too.
+    /// </summary>
+    /// <param name="cutOff">Whether the fold was cut off as it wrote.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AStepThatTakesTheMainTree_WaitsForTheRestOfAFoldCutOff_AlsoWhileItAsksAPerson(bool cutOff)
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse("""
+            name: flow
+            maxOpenAgents: 4
+            steps:
+              - name: made
+                type: create-agent
+                agent: worker.md
+              - name: slow
+                type: pause
+                question: go on?
+                options: [go]
+                dependsOn: [made]
+              - name: late
+                type: create-agent
+                agent: worker.md
+                dependsOn: [slow]
+              - name: compiled
+                type: build
+                dependsOn: [slow]
+              - name: saved
+                type: commit
+                message: what the folds left
+                dependsOn: [slow]
+              - name: bare
+                type: create-agent
+                agent: worker.md
+                empty: true
+                dependsOn: [slow]
+              - name: fold
+                type: fold
+                of: made
+                dependsOn: [made]
+            """);
+        string[] takers = ["compiled", "late", "saved"];
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var killed = new Runner().Hold("fold");
+
+        using (records)
+        {
+            _ = TestAdvice.Coordinator(definition, killed, new RunnerFacts(), records: records).RunAsync(Token);
+            await killed.StartedAsync("fold");
+
+            // The crash, while the fold writes.
+        }
+
+        var lacking = FlowStepResult.Standing(new FlowDryRun(RequestStanding.NeedsConsent, [ConsentKind.FoldNewRows], [new FlowNamed(ConsentKind.FoldNewRows, ["row 12"])], [], "1 new row"));
+        var asking = new Runner().On("fold", _ => lacking);
+        var (_, _, second) = Records("r1", temp.Path, definition);
+
+        using (second)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, asking, new RunnerFacts(), resume: Taken(), records: second);
+
+            Assert.True(coordinator.TryAnswer("q1", "go", null, out _, FlowService.AnswerCommand));
+            Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
+            Assert.Equal(FlowInstanceState.Done, coordinator.Instances["bare"].State);
+            Assert.All(takers, name => Assert.Equal(cutOff ? FlowInstanceState.NotStarted : FlowInstanceState.Done, coordinator.Instances[name].State));
+        }
+
+        var said = harness.OrchestrationStore.ReadSpeltFlow(layout)!.Steps;
+        Assert.All(takers, name => Assert.Equal(cutOff ? [FlowWaits.RestOfFold("fold")] : [], said.Single(step => step.Instance == name).WaitsOn));
+
+        var answered = new Runner();
+        var (_, _, third) = Records("r1", temp.Path, definition);
+
+        using (third)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, answered, new RunnerFacts(), resume: Taken(), records: third);
+
+            Assert.True(coordinator.TryAnswer("q2", "allow", null, out _, FlowService.AnswerCommand));
+            Assert.Equal(FlowRunStatus.Done, (await coordinator.EndsAsync(Token)).Status);
+        }
+
+        Assert.Equal("fold", answered.Started[0]);
+        Assert.Equal(cutOff ? takers : [], answered.Started.Skip(1).Order(StringComparer.Ordinal));
+
+        FlowResumeState Taken() => TakeUp(harness, layout, definition) with { FoldsPartWay = cutOff ? [IdOf(harness, layout, "fold")] : [] };
+    }
+
+    /// <summary>
+    /// The answer <c>fix</c> to what a fold cut off asks sends it to the recovery, whose steps are told whose failure they put
+    /// right, the fold's: its create-agent starts though the main tree holds part of the fold, and the fold goes again after
+    /// it, before any step that waited for it - the same again where that visit asks too, its recovery told the visit that was
+    /// cut off as well. Red where the recovery waits for the fold: neither would ever start; where a build that waited goes
+    /// as the fold's failure is put right; or where the second recovery is told the last visit alone, and refused the part.
+    /// </summary>
+    [Fact]
+    public async Task AFoldCutOff_AnsweredFix_IsPutRightByAnAgentToldWhoseWorkThePartIs()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse("""
+            name: flow
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              maxVisits: 3
+              steps:
+                - name: mender
+                  type: create-agent
+                  agent: worker.md
+                - name: mend
+                  type: reason
+                  agent: mender
+                  prompt: mend.md
+                  outputs: mend.json
+                  dependsOn: [mender]
+            steps:
+              - name: made
+                type: create-agent
+                agent: worker.md
+              - name: fold
+                type: fold
+                of: made
+                dependsOn: [made]
+              - name: saved
+                type: commit
+                message: what the folds left
+                dependsOn: [fold]
+              - name: compiled
+                type: build
+                dependsOn: [made]
+            """);
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var killed = new Runner().Hold("fold");
+
+        using (records)
+        {
+            _ = TestAdvice.Coordinator(definition, killed, new RunnerFacts(), records: records).RunAsync(Token);
+            await killed.StartedAsync("fold");
+
+            // The crash, while the fold writes.
+        }
+
+        var conflicts = FlowStepResult.Standing(new FlowDryRun(RequestStanding.NeedsConsent, [ConsentKind.FoldNewRows], [new FlowNamed(ConsentKind.FoldNewRows, ["row 12"])], [], "1 new row"));
+        var folds = 0;
+        var mends = new List<IReadOnlyList<string>>();
+        var next = new Runner()
+            .On("fold", _ => folds++ < 2 ? conflicts : FlowStepResult.Ended(passed: true, HarnessExit.Success))
+            .On("mender", run =>
+            {
+                mends.Add([.. run.Mends]);
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success);
+            });
+        var (_, _, again) = Records("r1", temp.Path, definition);
+        var cut = IdOf(harness, layout, "fold");
+
+        using (again)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, next, new RunnerFacts(), resume: TakeUp(harness, layout, definition) with { FoldsPartWay = [cut] }, records: again);
+
+            Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
+            Assert.True(coordinator.TryAnswer("q1", "fix", "leave the new row out", out var problem, FlowService.AnswerCommand), problem);
+            Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
+            Assert.True(coordinator.TryAnswer("q2", "fix", "leave that one out too", out problem, FlowService.AnswerCommand), problem);
+            Assert.Equal(FlowRunStatus.Done, (await coordinator.EndsAsync(Token)).Status);
+        }
+
+        Assert.Equal([1, 2], mends.Select(told => told.Count));
+        Assert.All(mends, told => Assert.Contains(cut, told));
+        Assert.Equal(["fold", "recover.mender", "recover.mend", "fold+2", "recover+2.mender", "recover+2.mend", "fold+3"], next.Started.Take(7));
+        Assert.Equal(["compiled", "saved"], next.Started.Skip(7).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A failure that ends the run while the step of a fold cut off waits for its answer leaves nothing waiting on it: the
+    /// always step that takes the main tree runs, for that step goes no further in this session. Red where it waits on a step
+    /// nothing frees: it fails as one that could not start.
+    /// </summary>
+    [Fact]
+    public async Task AnAlwaysStep_NeverWaitsForAFoldCutOff_ThatTheRunsEndHolds()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: made
+                type: create-agent
+                agent: worker.md
+              - name: gate
+                type: pause
+                question: go on?
+                options: [go]
+                dependsOn: [made]
+              - name: broke
+                type: create-agent
+                agent: worker.md
+                empty: true
+                onFailure: stop
+                dependsOn: [gate]
+              - name: fold
+                type: fold
+                of: made
+                dependsOn: [made]
+              - name: last
+                type: build
+                always: true
+            """);
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var killed = new Runner().Hold("fold");
+
+        using (records)
+        {
+            _ = TestAdvice.Coordinator(definition, killed, new RunnerFacts(), records: records).RunAsync(Token);
+            await killed.StartedAsync("fold");
+
+            // The crash, while the fold writes.
+        }
+
+        var lacking = FlowStepResult.Standing(new FlowDryRun(RequestStanding.NeedsConsent, [ConsentKind.FoldNewRows], [new FlowNamed(ConsentKind.FoldNewRows, ["row 12"])], [], "1 new row"));
+        var next = new Runner().On("fold", _ => lacking).On("broke", _ => FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "it broke"));
+        var (_, _, again) = Records("r1", temp.Path, definition);
+
+        using (again)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, next, new RunnerFacts(), resume: TakeUp(harness, layout, definition) with { FoldsPartWay = [IdOf(harness, layout, "fold")] }, records: again);
+
+            Assert.True(coordinator.TryAnswer("q1", "go", null, out _, FlowService.AnswerCommand));
+            Assert.Equal(FlowRunStatus.Failed, (await coordinator.EndsAsync(Token)).Status);
+            Assert.Contains("last", next.Started);
+            Assert.Equal(FlowInstanceState.Done, coordinator.Instances["last"].State);
+        }
     }
 
     /// <summary>

@@ -318,6 +318,17 @@ public interface IBuildService
         IReadOnlyList<FileBefore> before,
         Func<IReadOnlyList<string>, IReadOnlyList<string>> runs,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Why the leg has to be built, as a clause, for what a changed file makes otherwise of its programs by more than a compile of it to be told, asked of the last build in its directory and running none: a command of
+    /// the build may take one in, or run a program that one may be compiled into; one may say how the build is made; what the commands take in is not read; or that build is not one of the tree's as it says now
+    /// what there is to build (<see cref="UnprovedAsync"/>), or there is none. <see langword="null"/> where that build tells of nothing a changed file makes otherwise so.
+    /// </summary>
+    /// <param name="config">The whole configuration.</param>
+    /// <param name="request">The leg's build, which is not made.</param>
+    /// <param name="before">What each changed file of the tree was.</param>
+    /// <param name="cancellationToken">Stops the reads.</param>
+    Task<string?> MayMakeOtherwiseAsync(HarnessConfig config, BuildRequest request, IReadOnlyList<FileBefore> before, CancellationToken cancellationToken = default);
 }
 
 /// <inheritdoc cref="IBuildService"/>
@@ -571,7 +582,7 @@ public sealed partial class BuildService(
 
         // Read before this build's record takes its place, and before its configure reads what the last one did.
         var last = BuildRecord.In(_fileSystem, buildDirectory);
-        var reads = await HeldAsync(request, last?.Configured?.Keys ?? [], cancellationToken).ConfigureAwait(false);
+        var reads = await BuildRecord.HeldAsync(_fileSystem, request.TreeRoot, last?.Configured?.Keys ?? [], cancellationToken).ConfigureAwait(false);
         (string Why, bool Changed)? outdated = null;
         IReadOnlyList<string> caches = [];
 
@@ -877,7 +888,11 @@ public sealed partial class BuildService(
 
             if (asked is not null && result.Passed && string.Equals(phase.Phase, CMakeAdapter.ConfigurePhase, StringComparison.Ordinal))
             {
-                recorded = recorded with { Configured = await ConfiguredAsync(request, buildDirectory, asked, reads, tree, cancellationToken).ConfigureAwait(false) };
+                recorded = recorded with
+                {
+                    Configured = await ConfiguredAsync(request, buildDirectory, asked, reads, tree, cancellationToken).ConfigureAwait(false),
+                    Resolved = CMakeAdapter.Resolved(config, request.Variant, request.Project, request.LegEnvironment.Configured),
+                };
             }
 
             if (!ReferenceEquals(known, recorded))
@@ -944,7 +959,15 @@ public sealed partial class BuildService(
                     ? adapter.FailedUnitsOf(new FailedBuild(result, phase.Arguments, request, buildDirectory, configured, _fileSystem, _platform.Current))
                     : null;
 
-                return await FinishAsync(stopped ?? result.Verdict(), null, units).ConfigureAwait(false);
+                var reached = stopped ?? result.Verdict();
+
+                // Inside the isolation a feed's sign-in is hidden, and NuGet says a bare refusal of it.
+                if (units is not null && adapter is DotnetAdapter && PhaseIsolation.Current is not null && PrivateFeed.SignInHidden(result) is { } hidden)
+                {
+                    reached = reached with { Detail = $"{reached.Detail}; {hidden}" };
+                }
+
+                return await FinishAsync(reached, null, units).ConfigureAwait(false);
             }
 
             // What an earlier build made is held to what this one has made since, and to what its rules make now: made
@@ -1200,7 +1223,7 @@ public sealed partial class BuildService(
                     recorded = recorded with
                     {
                         Generated = adapter is CMakeAdapter
-                            ? await HeldAsync(request, _toolchainReader.GeneratedOutside(request.Project, buildDirectory), cancellationToken).ConfigureAwait(false)
+                            ? await BuildRecord.HeldAsync(_fileSystem, request.TreeRoot, _toolchainReader.GeneratedOutside(request.Project, buildDirectory), cancellationToken).ConfigureAwait(false)
                             : recorded.Generated,
                     };
 
@@ -2138,7 +2161,7 @@ public sealed partial class BuildService(
             places.TryAdd(now.Real.PlaceOf(file), file);
         }
 
-        var held = await HeldAsync(request, reads.Select(read => At(now, places, read)).OfType<string>().Distinct(StringComparer.Ordinal), cancellationToken)
+        var held = await BuildRecord.HeldAsync(_fileSystem, request.TreeRoot, reads.Select(read => At(now, places, read)).OfType<string>().Distinct(StringComparer.Ordinal), cancellationToken)
             .ConfigureAwait(false);
 
         return now with
@@ -3121,7 +3144,7 @@ public sealed partial class BuildService(
             return null;
         }
 
-        var now = await HeldAsync(request, last.Generated.Keys, cancellationToken).ConfigureAwait(false);
+        var now = await BuildRecord.HeldAsync(_fileSystem, request.TreeRoot, last.Generated.Keys, cancellationToken).ConfigureAwait(false);
 
         return Changed(last.Generated, now) is { } generated
             ? $"a source that another build can have generated: '{generated}' is outside the build directory, and is not as the "
@@ -3182,7 +3205,7 @@ public sealed partial class BuildService(
         var names = files
             .Select(file => SpeltPath.Holds(request.TreeRoot, file, comparison) ? Below(request.TreeRoot, file, comparison) : file)
             .ToHashSet(StringComparer.Ordinal);
-        var now = await HeldAsync(request, names.Where(name => !before.ContainsKey(name)), cancellationToken).ConfigureAwait(false);
+        var now = await BuildRecord.HeldAsync(_fileSystem, request.TreeRoot, names.Where(name => !before.ContainsKey(name)), cancellationToken).ConfigureAwait(false);
 
         return names.ToDictionary(
             name => name,
@@ -3205,51 +3228,6 @@ public sealed partial class BuildService(
                 return true;
             }
         }
-    }
-
-    /// <summary>
-    /// What each of <paramref name="files"/> holds, by its hash, and of a directory, which names are in it:
-    /// <see cref="BuildRecord.Absent"/> where one is not there, and <see cref="BuildRecord.Untold"/> where it cannot be read.
-    /// </summary>
-    /// <param name="request">The leg's build.</param>
-    /// <param name="files">Each as its tree names it, or whole.</param>
-    /// <param name="cancellationToken">Stops the reading.</param>
-    private async Task<IReadOnlyDictionary<string, string>> HeldAsync(
-        BuildRequest request,
-        IEnumerable<string> files,
-        CancellationToken cancellationToken)
-    {
-        var held = new Dictionary<string, string>(StringComparer.Ordinal);
-
-        foreach (var file in files)
-        {
-            var whole = Path.Combine(request.TreeRoot, file);
-
-            try
-            {
-                if (_fileSystem.IsDirectoryOrUnlooked(whole))
-                {
-                    held[file] = Hashed(string.Join('\n', _fileSystem.EnumerateFiles(whole, recursive: false)
-                        .Concat(_fileSystem.EnumerateDirectories(whole))
-                        .Select(Path.GetFileName)
-                        .Order(StringComparer.Ordinal)));
-                }
-                else
-                {
-                    held[file] = (await FileContentHash.OfAsync(_fileSystem, whole, cancellationToken).ConfigureAwait(false)).Content;
-                }
-            }
-            catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-            {
-                held[file] = BuildRecord.Absent;
-            }
-            catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is ArgumentException)
-            {
-                held[file] = BuildRecord.Untold;
-            }
-        }
-
-        return held;
     }
 
     /// <summary><paramref name="path"/> from <paramref name="directory"/>, as a sentence spells it.</summary>
@@ -3386,7 +3364,7 @@ public sealed partial class BuildService(
 
         // Which tests there are can come of any file a configure read, wherever it is: this project's, and the last there,
         // which can be another's.
-        var held = await HeldAsync(request, (last.Configured?.Keys ?? []).Union(record.Configured?.Keys ?? [], StringComparer.Ordinal), cancellationToken).ConfigureAwait(false);
+        var held = await BuildRecord.HeldAsync(_fileSystem, request.TreeRoot, (last.Configured?.Keys ?? []).Union(record.Configured?.Keys ?? [], StringComparer.Ordinal), cancellationToken).ConfigureAwait(false);
 
         IEnumerable<string> Reread(IReadOnlyDictionary<string, string>? configured)
             => configured is null ? [] : Differing(configured, configured.Keys.ToDictionary(name => name, name => held[name], StringComparer.Ordinal));
@@ -4156,6 +4134,7 @@ public sealed partial class BuildService(
             files.ToDictionary(file => file.Path, file => file.Content, StringComparer.Ordinal),
             written)
         {
+            Project = request.Project.Name,
             Given = given,
             Tree = tree?.Files.ToDictionary(
                 file => file.Key,

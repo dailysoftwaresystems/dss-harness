@@ -1484,6 +1484,12 @@ public sealed record WorkflowStep
     /// <summary>The options of a pause step that end the loop it is directly in as it stands, its until still false.</summary>
     public IReadOnlyList<string> EndsTheLoop { get; init; } = [];
 
+    /// <summary>The options of a pause step that let the run change each submodule <see cref="Submodules"/> yields, where a person gives one.</summary>
+    public IReadOnlyList<string> Approves { get; init; } = [];
+
+    /// <summary>An expression yielding the submodules a pause step's question shows and <see cref="Approves"/> is of: a plan check's <c>submodules</c>.</summary>
+    public string? Submodules { get; init; } = null;
+
     /// <summary>An expression yielding a list of questions to show under the step's own.</summary>
     public string? Questions { get; init; } = null;
 

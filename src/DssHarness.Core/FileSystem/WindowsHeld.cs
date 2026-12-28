@@ -966,6 +966,14 @@ internal sealed class WindowsHeld : IHeldNative
 
     /// <inheritdoc/>
     /// <remarks>
+    /// Always, as the directory keeps it of the entry: of a file that a program still has open for writing, or that was
+    /// changed by another hard link of it, that is how it stood before - until the file is opened by that name and closed,
+    /// which measured brought each such listing up to date.
+    /// </remarks>
+    public bool ListsStandings => true;
+
+    /// <inheritdoc/>
+    /// <remarks>
     /// The entry opened relative to <paramref name="parent"/> as itself - a link not followed, no directory - for its
     /// attributes alone, and linked by that handle into the directory <paramref name="into"/> holds
     /// (<c>FileLinkInformation</c>), so no name on either way is looked up again.

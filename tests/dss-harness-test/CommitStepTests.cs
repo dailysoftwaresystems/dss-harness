@@ -20,7 +20,7 @@ namespace DssHarness.Tests;
 /// message is the template filled or its own; git refusing unstages what it staged; and what an attempt before left
 /// staged is settled first.
 /// </summary>
-public sealed class CommitStepTests : AsTheEngineRuns
+public sealed partial class CommitStepTests : AsTheEngineRuns
 {
     private static readonly WorkflowDefinition Definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
         name: flow
@@ -60,6 +60,39 @@ public sealed class CommitStepTests : AsTheEngineRuns
         Assert.Equal(new IsolatedWrite(kit.Main, Directory: true, Writable: true), Assert.Single(Assert.Single(mechanism.Profiles).Writes));
         Assert.Equal((IsolatedExecution.Hooks, kit.Main, false), (Assert.Single(under.Executions).Kind, under.Executions[0].WritableRoots[0], under.Executions[0].ReachesSshAgent));
         Assert.Equal("""{"mode":"required","mechanism":"test","version":"1.0"}""", ended.Output!["isolation"]!.ToJsonString());
+    }
+
+    /// <summary>
+    /// Under a mechanism in which git makes no commit, as Windows' container, a commit no hook stands for is made by git alone
+    /// under required, nothing of it started by the mechanism, and its answer says so; one a hook stands for is refused before
+    /// anything is staged, naming the hook. Red where the commit was let inside and ended at git's own lock file.
+    /// </summary>
+    [Fact]
+    public async Task WhereGitMakesNoCommitInside_ACommitWithNoHookIsMadeByGitAlone_AndOneWithAHookIsRefused()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        _ = await FoldedAsync(kit, "fold", ("a.txt", "folded\n"));
+        var mechanism = new PassThroughMechanism() { AnchorCost = "git makes no lock file there" };
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(mechanism)), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var hook = Path.Combine(Directory.CreateDirectory(Path.Combine(kit.Main, ".git", "hooks")).FullName, "pre-commit");
+        await File.WriteAllTextAsync(hook, "#!/bin/sh\nexit 1\n", Token);
+
+        var refused = await Runner(kit, isolation: isolation).RunAsync(Run(kit, Step(), "fold"), Token);
+
+        Assert.Equal((false, HarnessExit.ToolMissing), (refused.Passed, refused.Exit));
+        Assert.StartsWith($"'commit' is refused: agentPolicy.isolation is \"required\" and git makes no commit inside test's container, where it can make no lock file in a .git that holds a guarded place, and the commit runs the hook '{hook}', which nothing may run outside, so", refused.Error, StringComparison.Ordinal);
+        Assert.Empty((await kit.Harness.RunGitAsync(kit.Main, ["diff", "--cached", "--name-only"], Token)).StandardOutput.Trim());
+
+        File.Delete(hook);
+        var before = await HeadAsync(kit);
+        var ended = await Runner(kit, isolation: isolation).RunAsync(Run(kit, Step(), "fold", attempt: 2), Token);
+
+        Assert.True(ended.Passed, ended.Error);
+        Assert.NotEqual(before, await HeadAsync(kit));
+        Assert.Empty(mechanism.Commands);
+        Assert.Equal("""{"mode":"required","none":"no hook of a commit\u0027s is there, so git alone made the commit, with every hook off: nothing the agents wrote ran"}""", ended.Output!["isolation"]!.ToJsonString());
     }
 
     /// <summary>
@@ -1189,6 +1222,106 @@ public sealed class CommitStepTests : AsTheEngineRuns
     private static WorkflowStep Step() => new() { Name = "commit", Type = "commit", Message = "checkpoint" };
 
     /// <summary>
+    /// A commit of a path another fold wrote part of itself at is refused, naming that fold, its run and the path it has not
+    /// written, and how the fold is finished or taken back - never told to commit or restore the path - while the ledger holds
+    /// that fold writing, and still once its step settled it by what the tree held. It goes through once the rest is written,
+    /// once a person committed by hand what was written, where a person's answer left the fold's step out, and where the commit is of what puts
+    /// that very step right. Red where the
+    /// settled part is taken for the fold: the commit takes it into history.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "written")]
+    [InlineData(true, "written")]
+    [InlineData(true, "committed")]
+    [InlineData(true, "leftOut")]
+    [InlineData(true, "mended")]
+    public async Task ACommitOfAPathThatHoldsPartOfAnotherFold_IsRefused_UntilThatFoldIsWholeOrTakenAsItIs(bool settled, string ends)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        _ = await FoldedAsync(kit, "fold", ("a.txt", "folded\n"));
+        var ledger = Ledger(kit);
+        var cut = await ledger.IntendAsync(kit.Layout, kit.Main, "other", 1, "fold", "a2", new AgentPlanned([], [], [], [], null) { Written = ["a.txt", "b.txt"] }, FlowOwnChanges.None, OrchestrationKit.Spelt, Token);
+        await OrchestrationKit.WritingAsync(ledger, kit.Layout, kit.Main, cut);
+        OrchestrationKit.Write(kit.Main, "a.txt", "folded\nand part of the other\n");
+
+        if (settled)
+        {
+            _ = await ledger.SettleInterruptedAsync(kit.Layout, kit.Main, "other", Token);
+        }
+
+        var before = await HeadAsync(kit);
+        var refused = await Runner(kit).RunAsync(Run(kit, Step(), "fold"), Token);
+
+        Assert.Equal((false, HarnessExit.Refused, OutcomeCause.FoldUnfinished), (refused.Passed, refused.Exit, refused.Cause));
+        Assert.Contains($"part of fold '{cut}' of agent 'a2' of run '{OrchestrationKit.Orchestrator}', whose write ended part way: b.txt stands as before it", refused.Error, StringComparison.Ordinal);
+        Assert.Contains($"resume-orchestrator {OrchestrationKit.Orchestrator} goes on with the run, which folds the rest; to take the fold back instead, put a.txt back as before it", refused.Error, StringComparison.Ordinal);
+        Assert.Equal(before, await HeadAsync(kit));
+        Assert.Equal([" M a.txt"], await StatusAsync(kit));
+
+        switch (ends)
+        {
+            case "mended":
+                var mended = await Runner(kit).RunAsync(Run(kit, Step(), "fold", attempt: 2) with { Mends = ["other"] }, Token);
+                Assert.True(mended.Passed, mended.Error);
+                Assert.Empty(await StatusAsync(kit));
+                return;
+            case "written":
+                OrchestrationKit.Write(kit.Main, "b.txt", "two\nthe rest\n");
+                _ = await ledger.SettleInterruptedAsync(kit.Layout, kit.Main, "other", Token);
+                break;
+            case "committed":
+                await kit.GitAsync(kit.Main, "commit", "-m", "by hand", "a.txt");
+                break;
+            case "leftOut":
+                kit.Harness.OrchestrationStore.WriteStepRecord(
+                    Path.Combine(kit.Layout.InstanceDirectory(kit.Harness.FileSystem, "other", "a2"), OrchestratorLayout.StepRecordFileName),
+                    new FlowStepRecord("other", "other", false, "Skipped", 1, 1, [], [], "fold", SkippedBecause: "skipped by the answer to its bound"));
+                break;
+        }
+
+        var ended = await Runner(kit).RunAsync(Run(kit, Step(), "fold", attempt: 2), Token);
+
+        Assert.True(ended.Passed, ended.Error);
+        Assert.Equal(ends == "committed" ? [] : ends == "written" ? [" M b.txt"] : [], await StatusAsync(kit));
+    }
+
+    /// <summary>
+    /// A path git ignored as an earlier commit was made, and no longer does, is one the next commit takes: where another fold wrote part of itself with it, that commit
+    /// is refused as for any path. While git ignores it the part is in no commit, and stops none.
+    /// </summary>
+    [Fact]
+    public async Task APathNoLongerIgnored_ThatHoldsPartOfAnotherFold_RefusesTheCommit()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var exclude = Path.Combine(kit.Main, ".git", "info", "exclude");
+        var ruled = File.Exists(exclude) ? File.ReadAllText(exclude) : string.Empty;
+        Directory.CreateDirectory(Path.GetDirectoryName(exclude)!);
+        File.WriteAllText(exclude, ruled + "\ngen/\n");
+        _ = await FoldedAsync(kit, "fold", ("a.txt", "folded\n"), ("gen/table.h", "made\n"));
+        var ledger = Ledger(kit);
+        var cut = await ledger.IntendAsync(kit.Layout, kit.Main, "other", 1, "fold", "a2", new AgentPlanned([], [], [], [], null) { Written = ["gen/table.h", "b.txt"] }, FlowOwnChanges.None, OrchestrationKit.Spelt, Token);
+        await OrchestrationKit.WritingAsync(ledger, kit.Layout, kit.Main, cut);
+        OrchestrationKit.Write(kit.Main, "gen/table.h", "part of the other\n");
+
+        // Settled by what the tree held, so the part is what the ledger owes of the path: nothing but the check tells it is one.
+        _ = await ledger.SettleInterruptedAsync(kit.Layout, kit.Main, "other", Token);
+
+        var ignored = await Runner(kit).RunAsync(Run(kit, Step(), "fold"), Token);
+        Assert.True(ignored.Passed, ignored.Error);
+        Assert.Equal(["gen/table.h"], ignored.Output!["ignored"]!.AsArray().Select(path => (string?)path));
+
+        File.WriteAllText(exclude, ruled);
+        var head = await HeadAsync(kit);
+        var refused = await Runner(kit).RunAsync(Run(kit, Step(), "fold", attempt: 2), Token);
+
+        Assert.Equal(head, await HeadAsync(kit));
+        Assert.Equal((false, HarnessExit.Refused, OutcomeCause.FoldUnfinished), (refused.Passed, refused.Exit, refused.Cause));
+        Assert.StartsWith($"'commit' would commit gen/table.h, where the main tree holds part of fold '{cut}' ", refused.Error, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A commit takes the main tree's lock before its first read of the main tree's git, waiting out a side-task's write or
     /// command that holds it: nothing is staged or committed while the other side's hold stands, and once it lets go the
     /// commit is made and the step's output says what it waited out, beside what it committed.
@@ -1451,10 +1584,10 @@ public sealed class CommitStepTests : AsTheEngineRuns
             return inner.StageAsync(tree, present, deleted, limit, cancellationToken);
         }
 
-        public Task<string> CommitAsync(string tree, string messageFile, bool signOff, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken)
+        public Task<string> CommitAsync(string tree, string messageFile, bool signOff, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken, bool hooksOff = false)
         {
             limits.Add(limit);
-            return inner.CommitAsync(tree, messageFile, signOff, limit, isolation, cancellationToken);
+            return inner.CommitAsync(tree, messageFile, signOff, limit, isolation, cancellationToken, hooksOff);
         }
 
         public Task UnstageAsync(string tree, IReadOnlyList<string> paths, TimeSpan? limit, CancellationToken cancellationToken)
@@ -1463,8 +1596,23 @@ public sealed class CommitStepTests : AsTheEngineRuns
             return inner.UnstageAsync(tree, paths, limit, cancellationToken);
         }
 
-        public Task<bool> PushAsync(string tree, string remote, string commit, string branch, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken, Action? started = null)
+        public Task<bool> PushAsync(string tree, string remote, string commit, string branch, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken, Action? started = null, bool hooksOff = false)
             => throw new NotSupportedException("a commit pushes nothing");
+
+        public Task OnBranchAsync(string tree, string branch, bool made, TimeSpan? limit, CancellationToken cancellationToken)
+        {
+            limits.Add(limit);
+            return inner.OnBranchAsync(tree, branch, made, limit, cancellationToken);
+        }
+
+        public Task<GitRemoteHeads> HeadsAsync(string tree, string remote, CancellationToken cancellationToken)
+            => throw new NotSupportedException("a commit asks no remote");
+
+        public Task<string?> PushRefusedAsync(string tree, string remote, string commit, string branch, CancellationToken cancellationToken)
+            => throw new NotSupportedException("a commit asks no remote");
+
+        public Task<GitCommitsPullRequest?> PullRequestOfAsync(string directory, string repository, string commit, CancellationToken cancellationToken)
+            => throw new NotSupportedException("a commit asks no forge");
 
         public Task<GitPullRequest?> FindPullRequestAsync(string directory, GitPullRequestTarget target, TimeSpan? limit, CancellationToken cancellationToken)
             => throw new NotSupportedException("a commit opens nothing");

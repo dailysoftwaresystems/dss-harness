@@ -67,6 +67,7 @@ root.Subcommands.Add(ReadAnchorsCommand.Create());
 root.Subcommands.Add(CheckRootLitterCommand.Create());
 root.Subcommands.Add(FixLineEndingsCommand.Create());
 root.Subcommands.Add(CheckCiLegsCommand.Create());
+root.Subcommands.Add(FollowSubmodulesCommand.Create());
 root.Subcommands.Add(LegsCommand.Create());
 root.Subcommands.Add(InstallMissingToolsCommand.Create());
 root.Subcommands.Add(UpdateToolCommand.Create());

@@ -240,6 +240,8 @@ public static class ServiceRegistration
         }
 
         services.AddSingleton<PlanValidator>();
+        services.AddSingleton<PlanSubmodules>();
+        services.AddSingleton<IFollowSubmodulesService, FollowSubmodulesService>();
         services.AddSingleton<AgentTreeRooms>();
         services.AddSingleton<CreateAgentRunner>();
         services.AddSingleton<FlowLegTools>();

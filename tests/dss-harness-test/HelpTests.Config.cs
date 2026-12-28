@@ -545,7 +545,8 @@ public sealed partial class HelpTests
     /// for the names in them alone, so a build in another tree below the worktrees root is never heard, however many
     /// directories they lie in, through one inotify instance for the process; on Windows and macOS - and where inotify
     /// cannot be called directly, .NET's watcher standing in, said once - through one watch of the root, counting only what
-    /// names an input or a directory above one; and that an overflow has every input looked at again.
+    /// names an input or a directory above one; that an overflow has every input looked at again, and what a touch that was
+    /// undone comes to; and that macOS's silence is not believed.
     /// </summary>
     [Fact]
     public async Task ConfigTopic_SaysInputsAreWatchedOnlyAsDeepAsTheyLie()
@@ -560,8 +561,11 @@ public sealed partial class HelpTests
                 + "out is said as the limit it is (fs.inotify.max_user_watches). On Windows and macOS, and on Linux where inotify cannot "
                 + "be called directly - where .NET's watcher stands in, and the process says so once - a tree is one watch of its root, "
                 + "all the way down, and what it hears counts only where it names an input or a directory above one. Where events come "
-                + "faster than the system's buffer or queue holds them, every input is looked at again against how the work found it, "
-                + "and one that no longer stands so counts.",
+                + "faster than the system's buffer or queue holds them, every input is looked at again as the work ends against how the work found it, "
+                + "and one that no longer stands so counts. One that was touched meanwhile and stands as it did - its change time "
+                + "alone another, as a file moved aside and back or put back with its old time keeps - or a directory above it that "
+                + "was, leaves the leg unmeasured, naming it, and none touched leaves it as it was. On macOS, whose watch can hear "
+                + "nothing without saying so, what it told nothing of is looked at so after every run.",
             Prose.Words(result.StandardOutput),
             StringComparison.Ordinal);
     }

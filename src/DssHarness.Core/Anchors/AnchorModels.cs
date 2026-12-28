@@ -452,6 +452,12 @@ public sealed record AnchorBatchRequest(IReadOnlyList<AnchorRowDeclaration> Rows
     /// row of <see cref="Rows"/>: an agent's issues, whose record keeps what each call added and no row.
     /// </summary>
     public IReadOnlyList<AnchorComposedRow> Composed { get; init; } = [];
+
+    /// <summary>
+    /// Told each registry right before it is written, as git names it, with the SHA-256 of what it is to hold; a file failure it
+    /// raises fails the batch as a write that failed does, every registry put back. Null where nobody is told.
+    /// </summary>
+    public Action<string, string>? Writing { get; init; }
 }
 
 /// <summary>

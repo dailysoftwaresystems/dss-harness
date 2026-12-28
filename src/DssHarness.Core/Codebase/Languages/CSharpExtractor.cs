@@ -271,7 +271,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     /// <inheritdoc/>
     /// <remarks>
     /// A C# file may be built there where a project file says it takes it in, or may by what is not seen (<see cref="CSharpTakers"/>), and where a project's build references one through the link the file is met by
-    /// (<see cref="ExtractBuilt.Elsewhere"/>, or a reference the tree holds as a link), whose build may take in any file by it, beside its own folder too, or was not read, which may. A project's own file is one any may name.
+    /// (<see cref="ExtractBuilt.Elsewhere"/>, or a reference the tree holds as a link), whose build may take in any file by it, beside its own folder too, or was not read, which may; a file-based app is such a project as a project file's is. A project's own file is one any may name.
     /// </remarks>
     public Func<string, bool> MayTakeIn(CodeFilesStanding tree)
     {
@@ -279,7 +279,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         var takers = new Lazy<CSharpTakers>(() => TakersOf(tree));
         var links = new Lazy<HashSet<string>?>(() =>
         {
-            var builds = Work.Each(tree.Files).Where(IsProject).Select(path => tree.ExtractOf(path)?.Built).ToList();
+            var builds = Work.Each(tree.Files.Where(IsProject).Concat(tree.Projects.Where(CSharpApps.Is))).Select(path => tree.ExtractOf(path)?.Built).ToList();
             return builds.Exists(built => built?.References is null) ? null : builds.SelectMany(built => (built!.Elsewhere ?? []).Concat(built.References!.Where(path => tree.ExtractOf(path) is null))).Select(tree.LinkOf).OfType<string>().ToHashSet(tree.Paths);
         });
 

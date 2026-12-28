@@ -75,6 +75,9 @@ public sealed record BuildChanges(string? Why)
     /// <summary>Those of <see cref="Files"/> that neither side's configure read and no step takes in: who reads one, the build does not say.</summary>
     public IReadOnlyList<string> Unasked { get; init; } = [];
 
+    /// <summary>What of the build is not read that may take in a changed source, as a clause; null where nothing is. It leaves no test to run.</summary>
+    public string? NotRead { get; init; }
+
     /// <summary>What reads as one text of both sides: a text of the side before, or of this one, with each side's own places taken out of it.</summary>
     public Func<string, string> Said { get; init; } = text => text;
 

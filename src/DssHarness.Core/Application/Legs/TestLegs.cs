@@ -203,10 +203,36 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
                 Priority = request.Priority,
                 KeepGoing = request.KeepGoing,
             },
-            (work, token) => request.AskOn(work.Leg.Name) is { } nothing && _affected.SelectsNothing(nothing, work.Context.Config, work.Leg.HostTreeRoot, work.Leg.Leg)
-                ? Task.FromResult(NothingRuns(work, nothing))
-                : LegTestRun.RunAsync(_builds, _tests, _toolchains, work, filters, request, token),
+            async (work, token) =>
+            {
+                var (nothing, builtFor) = request.AskOn(work.Leg.Name) is { } ask ? await SelectsNothingAsync(work, ask, token).ConfigureAwait(false) : (null, null);
+
+                if (nothing is not null)
+                {
+                    return NothingRuns(work, nothing);
+                }
+
+                var entry = await LegTestRun.RunAsync(_builds, _tests, _toolchains, work, filters, request, token).ConfigureAwait(false);
+
+                // Built though none of its tests ran for it: said, so that nobody wonders at the build.
+                return builtFor is not null && entry.Verdict == LegVerdict.SkippedNotSelected ? entry with { Detail = $"{entry.Detail}; it was built to tell so, for {builtFor}" } : entry;
+            },
             cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary><paramref name="ask"/> where it selects nothing on the leg, so it is not built; else why it is built all the same, where its own build may say otherwise: its last one is asked, which runs none.</summary>
+    private async Task<(AffectedAsk? Nothing, string? BuiltFor)> SelectsNothingAsync(LegWork work, AffectedAsk ask, CancellationToken cancellationToken)
+    {
+        var (config, tree, leg) = (work.Context.Config, work.Leg.HostTreeRoot, work.Leg.Leg);
+
+        if (_affected.SelectsNothing(ask, config, tree, leg))
+        {
+            return (ask, null);
+        }
+
+        return _affected.AsksItsBuild(ask, config, tree, leg)
+            ? await _builds.MayMakeOtherwiseAsync(config, work.BuildRequest(), ask.Before, cancellationToken).ConfigureAwait(false) is { } why ? (null, why) : (ask, null)
+            : (null, null);
     }
 
     /// <summary>

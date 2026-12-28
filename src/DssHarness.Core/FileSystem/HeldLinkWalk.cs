@@ -697,8 +697,17 @@ internal abstract class HeldLinkWalk
 
                 return reach;
             }
-            catch
+            catch (Exception ended)
             {
+                if (ended is LinkCycleException round)
+                {
+                    round.Following = [.. _following.Select(link => link.Text)];
+                }
+                else if (ended is UntoldPathException untold)
+                {
+                    untold.Following = [.. _following.Select(link => link.Text)];
+                }
+
                 opened?.Dispose();
                 Let(at.Directory);
                 Let(at.Parent);

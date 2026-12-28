@@ -1473,12 +1473,25 @@ public sealed class FlowPlanPiecesTests
             }
         }
 
+        /// <summary>What is told of each wait asked (<see cref="TellsEachArmed"/>).</summary>
+        private Action? _told;
+
         /// <inheritdoc/>
-        public bool Holds(TimeSpan bound, DateTimeOffset at)
+        public bool Holds(IReadOnlyList<FlowClockWait> waits)
         {
             lock (_gate)
             {
-                return _held.Any(held => held.Due == bound);
+                // A wait passes as the test passes its length, whatever the time: one of its own stands for each.
+                return waits.GroupBy(wait => IHoldsTimers.ArmedFor(wait.Bound)).All(alike => alike.Count() <= _held.Count(held => IHoldsTimers.ArmedFor(held.Due) == alike.Key));
+            }
+        }
+
+        /// <inheritdoc/>
+        public void TellsEachArmed(Action told)
+        {
+            lock (_gate)
+            {
+                _told += told;
             }
         }
 
@@ -1493,13 +1506,16 @@ public sealed class FlowPlanPiecesTests
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             var held = new Held(this, callback, state, dueTime);
+            Action? told;
 
             lock (_gate)
             {
                 _held.Add(held);
                 _ = AskedOf(dueTime).TrySetResult();
+                told = _told;
             }
 
+            told?.Invoke();
             return held;
         }
 

@@ -71,6 +71,7 @@ public static partial class HarnessConfigValidator
 
         ValidateDefaults(config, problems);
         ValidateWorktrees(config.Worktrees, problems);
+        RequireRelativePaths(config.Submodules?.MayChange ?? [], "submodules.mayChange", problems);
         ValidateAnchors(config.Anchors, problems);
         ValidateMutations(config, problems);
         ValidateProjects(config, problems);

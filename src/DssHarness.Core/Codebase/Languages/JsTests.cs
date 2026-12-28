@@ -120,6 +120,19 @@ internal static class JsTests
         _ => null,
     };
 
+    /// <summary>The framework a package that depends on <paramref name="package"/> has its tests by; null where it is none's.</summary>
+    /// <param name="package">A package's name, as a <c>package.json</c> writes it.</param>
+    public static string? OfPackage(string package) => package == CodeTestFrameworks.Node || Framework(package) is not { } framework || framework == CodeTestFrameworks.Node ? null : framework;
+
+    /// <summary>
+    /// Whether a test or a group made by <paramref name="made"/>, the framework's own word, and written
+    /// <paramref name="written"/> - the name it is called by, then each member after it - is marked to run alone:
+    /// <c>it.only</c>, <c>describe.serial.only</c>, <c>fit</c>, <c>fdescribe</c>.
+    /// </summary>
+    /// <param name="made">The framework's word.</param>
+    /// <param name="written">The call's name and members, a dot between each.</param>
+    public static bool IsOnly(string made, string written) => made is "fit" or "fdescribe" || written.EndsWith(".only", StringComparison.Ordinal) || written.Contains(".only.", StringComparison.Ordinal);
+
     /// <summary>The framework whose package declares what stands in <paramref name="file"/>, a file of a <c>node_modules</c> with forward separators; null where it is none's.</summary>
     /// <param name="file">The file.</param>
     public static string? Declaring(string file)

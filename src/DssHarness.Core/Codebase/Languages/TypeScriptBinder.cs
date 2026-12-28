@@ -672,10 +672,13 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
                 {
                     var listing = await server.FilesOfAsync(files.FullOf(configuration), token).ConfigureAwait(false);
 
-                    // One with an error to tell lists files all the same, but what it extends may be gone and its options with it: no file is led to such a one.
-                    return listing.Said is { } said
+                    var listed = listing.Files.Select(files.PathOf).OfType<string>().ToHashSet(StringComparer.Ordinal);
+
+                    // One with an error of its own lists files all the same, but what it extends may be gone and its options with it: no file is led to such a one. An error in the
+                    // code of a file it lists, which stands from the root as the compiler runs there, says nothing of it.
+                    return listing.Said is { } said && !(listing.Faulty.Count > 0 && listing.Faulty.All(file => file is not null && listed.Contains(files.PathOf(file) ?? PathContainment.Forward(file))))
                         ? (null, TypeScriptServer.Unread(files.FullOf(configuration), said).Message.TrimEnd('.'))
-                        : (listing.Files.Select(files.PathOf).OfType<string>().ToHashSet(StringComparer.Ordinal), null);
+                        : (listed, null);
                 }
                 catch (ToolServerException ex)
                 {
@@ -920,7 +923,9 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
                     break;
 
                 default:
+                    var made = references.Count;
                     await ReferAsync(file, site, from!, answers[at], references, edges, marks, cancellationToken).ConfigureAwait(false);
+                    Loaded(file.Asked, site.At, references, made);
                     break;
             }
         }
@@ -946,6 +951,33 @@ internal sealed class TypeScriptBinder(TypeScriptServer server, TypeScriptFiles 
             Imports = [.. imports.Distinct()],
             Dynamic = [.. marks.Distinct().OrderBy(mark => mark.Line)],
         }).WithDigests(file.Whole);
+    }
+
+    /// <summary>
+    /// Says of the references from <paramref name="from"/> on, made of the name at <paramref name="at"/>, what the reading says as the file is
+    /// loaded: that each gives what it names a value there, or that a variable of the file is made of what it names.
+    /// </summary>
+    private static void Loaded(JsAsked asked, long at, List<ExtractReference> references, int from)
+    {
+        var past = references.Count;
+
+        foreach (var variable in asked.Given.Contains(at) ? [] : asked.Made.GetValueOrDefault(at) ?? [])
+        {
+            for (var index = from; index < past; index++)
+            {
+                Work.Step();
+
+                if (references[index].From != variable && references[index].Targets?.Contains(variable.Whole()) != true)
+                {
+                    references.Add(references[index] with { From = variable });
+                }
+            }
+        }
+
+        for (var index = from; index < past && asked.Given.Contains(at); index++)
+        {
+            references[index] = references[index] with { Gives = true };
+        }
     }
 
     /// <summary>

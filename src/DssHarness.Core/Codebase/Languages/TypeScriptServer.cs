@@ -308,11 +308,20 @@ internal sealed class TypeScriptServer : IAsyncDisposable
         // It ends 1 or 2 with an error to tell; any other end cut it off, whatever it wrote before.
         IReadOnlyList<string> listed = result is { TimedOut: false, ExitCode: 0 or 1 or 2 } ? [.. result.StandardOutput.Split('\n').Select(line => line.TrimEnd()).Where(IsFile)] : [];
 
-        return failed is null || listed.Count > 0 ? new(listed, failed) : throw Unread(configuration, failed);
+        return failed is null || listed.Count > 0
+            ? new(listed, failed) { Faulty = failed is null ? [] : [.. result!.StandardOutput.Split('\n').Where(line => line.Contains(Fault, StringComparison.Ordinal)).Select(FaultyFile)] }
+            : throw Unread(configuration, failed);
 
         // An error names its file first too, whole where the compiler ran from another drive.
-        static bool IsFile(string line) => Path.IsPathFullyQualified(line) && !line.Contains(": error TS", StringComparison.Ordinal);
+        static bool IsFile(string line) => Path.IsPathFullyQualified(line) && !line.Contains(Fault, StringComparison.Ordinal);
     }
+
+    /// <summary>What stands before the number of an error the command line tells, after where it found it.</summary>
+    private const string Fault = "error TS";
+
+    /// <summary>The file <paramref name="line"/>, an error the command line tells, was found in, <c>src/a.ts(3,5): error TS1005: ...</c>; null where it names none.</summary>
+    private static string? FaultyFile(string line)
+        => line.IndexOf("): " + Fault, StringComparison.Ordinal) is var end and > 0 && line.LastIndexOf('(', end) is var at and > 0 ? line[..at] : null;
 
     /// <summary>
     /// The files compiled with <paramref name="file"/> by the configuration at <paramref name="configuration"/>, whatever git ignores, as the compiler writes them: <c>tsserver</c> holds them already, and
@@ -919,4 +928,8 @@ internal sealed class TypeScriptServer : IAsyncDisposable
 /// <summary>The files a compiler lists of a configuration (<see cref="TypeScriptServer.FilesOfAsync"/>).</summary>
 /// <param name="Files">Them, full, as it writes them.</param>
 /// <param name="Said">The error it told beside them; null for none.</param>
-internal sealed record TypeScriptListing(IReadOnlyList<string> Files, string? Said);
+internal sealed record TypeScriptListing(IReadOnlyList<string> Files, string? Said)
+{
+    /// <summary>The file each error was found in, as the compiler writes it - from the folder it ran in, or whole -, null for one of no file: an option it does not take.</summary>
+    public IReadOnlyList<string?> Faulty { get; init; } = [];
+}

@@ -96,7 +96,9 @@ public sealed class ReviewDeltaStepRunner(IHarnessContextLoader contextLoader, I
         var within = run.Read is { } values && values.TryGetValue("within", out var named) && !named.IsMissing
             ? [.. (named.ToNode() as JsonArray ?? []).Select(ClassClosureReading.Text).OfType<string>()]
             : run.Step.Within?.Written ?? [];
-        var names = await git.ListNamesChangedBetweenAsync(main, from, to, cancellationToken).ConfigureAwait(false);
+        // What changed in a submodule the run committed in, file by file: a reviewer is told the file, never only that the submodule moved.
+        var tree = new TreeGit(git, store.ReadFolds(OrchestratorLayout.Of(context.Layout, place.Run))?.Submodules ?? []);
+        var names = await tree.ListNamesChangedBetweenAsync(main, from, to, cancellationToken).ConfigureAwait(false);
         var changed = names.Where(name => name.IsUtf8).Select(name => name.Text).ToList();
         var outside = FoldWithin.Outside(changed, within, place.Directories, platform.PathComparison).ToHashSet(StringComparer.Ordinal);
         var paths = changed.Where(path => !outside.Contains(path)).Order(StringComparer.Ordinal).ToList();
@@ -106,11 +108,11 @@ public sealed class ReviewDeltaStepRunner(IHarnessContextLoader contextLoader, I
             return new ReviewChange([], []);
         }
 
-        var was = await git.HeldAtAsync(main, from, paths, cancellationToken).ConfigureAwait(false);
-        var made = await git.HeldAtAsync(main, to, paths, cancellationToken).ConfigureAwait(false);
+        var was = await tree.HeldAtAsync(main, from, paths, cancellationToken).ConfigureAwait(false);
+        var made = await tree.HeldAtAsync(main, to, paths, cancellationToken).ConfigureAwait(false);
         var compared = await graph.CompareAsync(
             FlowGraphSyncs.RequestOf(context, place, $"{run.Spelling}:changes"),
-            [.. paths.Select(path => new CodeFileSides(path, SideOf(was, path), SideOf(made, path)))],
+            [.. paths.Select(path => new CodeFileSides(path, SideOf(tree, was, path), SideOf(tree, made, path)))],
             reach: true,
             cancellationToken).ConfigureAwait(false);
 
@@ -120,8 +122,9 @@ public sealed class ReviewDeltaStepRunner(IHarnessContextLoader contextLoader, I
 
         return ReviewChange.Of(compared, classes);
 
-        static CodeFileSide SideOf(IReadOnlyDictionary<string, GitHeld> held, string path)
+        static CodeFileSide SideOf(TreeGit tree, IReadOnlyDictionary<string, GitHeld> held, string path)
             => !held.TryGetValue(path, out var at) || at is { Blob: null, IsDirectory: false, Commit: null } || at.IsDirectory ? CodeFileSide.Nothing
+                : tree.RepositoryOf(path) is { } submodule ? new CodeFileSide.Unread($"it is in the submodule '{submodule}'")
                 : at.Blob is { } blob ? new CodeFileSide.Blob(blob)
                 : new CodeFileSide.Unread("it is a submodule's commit");
     }

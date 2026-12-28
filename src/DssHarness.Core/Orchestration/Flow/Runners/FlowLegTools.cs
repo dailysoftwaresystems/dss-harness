@@ -171,11 +171,11 @@ public sealed class FlowLegTools(
         var named = !writes && !at.LocalCopy && at.Ground.StepStart is not null;
         IReadOnlyList<string> writable = writes ? [at.Tree, .. at.Ground.WritableRoots] : [.. at.Ground.WritableRoots.Where(root => !PathCase.Comparer.Equals(root, at.Tree)), .. named ? [AgentScratch.Of(at.Tree)] : Array.Empty<string>()];
 
-        Func<CancellationToken, Task<ExecutionIsolation>> isolate = token => isolation.ForExecutionAsync(at.Context.Config, ExecutionGrounds.OfProgram(at.Context.Config, main, at.Tree, writable), main, token);
+        Func<string?, CancellationToken, Task<ExecutionIsolation>> isolate = (program, token) => isolation.ForExecutionAsync(at.Context.Config, ExecutionGrounds.OfProgram(at.Context.Config, main, at.Tree, writable, program), main, token);
 
         if (!writes && !named)
         {
-            using var held = await isolate(cancellationToken).ConfigureAwait(false);
+            using var held = await isolate(null, cancellationToken).ConfigureAwait(false);
 
             if (held.ForProcess is null)
             {

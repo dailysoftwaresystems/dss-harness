@@ -23,6 +23,7 @@ internal sealed class StreamedText : IDisposable
     private readonly Stream _stream;
     private readonly string _path;
     private readonly RunningHash? _hash;
+    private readonly string? _unread;
     private readonly Decoder _decoder;
     private readonly bool _utf16;
     private readonly byte[] _block = new byte[Block];
@@ -37,11 +38,12 @@ internal sealed class StreamedText : IDisposable
     /// <summary>How many of the bytes after the mark were handed to the decoder before the block being decoded: where a byte that does not decode stands.</summary>
     private long _decoded;
 
-    private StreamedText(Stream stream, string path, RunningHash? hash, Encoding encoding, byte[] head, int preamble, int read)
+    private StreamedText(Stream stream, string path, RunningHash? hash, Encoding encoding, byte[] head, int preamble, int read, string? unread)
     {
         _stream = stream;
         _path = path;
         _hash = hash;
+        _unread = unread;
         Encoding = encoding;
         Mark = head[..preamble];
         _decoder = encoding.GetDecoder();
@@ -87,8 +89,9 @@ internal sealed class StreamedText : IDisposable
     /// <param name="path">The file, as a refusal names it.</param>
     /// <param name="hash">Takes every byte read into a digest; null where none is asked for.</param>
     /// <param name="cancellationToken">Stops the read.</param>
+    /// <param name="unread">Why it is no text where a byte of it forms no character, as its reader knows it (<see cref="CharsetStream"/>); null for that byte's own.</param>
     /// <exception cref="StreamedTextUnreadException">It is binary: a NUL among its first bytes, where it is no UTF-16 by its mark.</exception>
-    public static async Task<StreamedText> OpenAsync(Stream stream, string path, RunningHash? hash, CancellationToken cancellationToken)
+    public static async Task<StreamedText> OpenAsync(Stream stream, string path, RunningHash? hash, CancellationToken cancellationToken, string? unread = null)
     {
         ArgumentNullException.ThrowIfNull(stream);
         ArgumentNullException.ThrowIfNull(path);
@@ -101,7 +104,7 @@ internal sealed class StreamedText : IDisposable
             read += got;
         }
 
-        return Opened(stream, path, hash, head, read);
+        return Opened(stream, path, hash, head, read, unread);
     }
 
     /// <summary>Lets go of the digest; the stream is its caller's.</summary>
@@ -195,7 +198,7 @@ internal sealed class StreamedText : IDisposable
     }
 
     /// <summary>The text of a stream whose first <paramref name="read"/> bytes are <paramref name="head"/>: its encoding read from them, and binary refused.</summary>
-    private static StreamedText Opened(Stream stream, string path, RunningHash? hash, byte[] head, int read)
+    private static StreamedText Opened(Stream stream, string path, RunningHash? hash, byte[] head, int read, string? unread = null)
     {
         var (encoding, preamble) = TextPages.EncodingOf(head.AsSpan(0, Math.Min(read, 4)));
 
@@ -206,7 +209,7 @@ internal sealed class StreamedText : IDisposable
             throw new StreamedTextUnreadException(path, binary: true, EncodedText.BinaryWhy);
         }
 
-        return new StreamedText(stream, path, hash, encoding, head, preamble, read);
+        return new StreamedText(stream, path, hash, encoding, head, preamble, read, unread);
     }
 
     /// <summary>Hands the characters decoded and not yet taken to <paramref name="buffer"/>: how many.</summary>
@@ -262,9 +265,9 @@ internal sealed class StreamedText : IDisposable
         catch (DecoderFallbackException ex)
         {
             // Where the byte stands is counted from the first after the mark, as a whole text's reading counts it.
-            throw new StreamedTextUnreadException(_path, binary: false, _utf16
+            throw new StreamedTextUnreadException(_path, binary: false, _unread ?? (_utf16
                 ? EncodedText.NotUtf16Why
-                : EncodedText.NotUtf8Why(Utf8Text.NotUtf8(_decoded + used + ex.Index, ex.BytesUnknown?.FirstOrDefault() ?? 0)));
+                : EncodedText.NotUtf8Why(Utf8Text.NotUtf8(_decoded + used + ex.Index, ex.BytesUnknown?.FirstOrDefault() ?? 0))));
         }
 
         _decoded += bytes.Length;

@@ -702,6 +702,11 @@ public sealed class HostCommandRunner(IProcessRunner processRunner) : IHostComma
         {
             StandardInput = command.StandardInput,
             HoldStandardInputOpen = command.HoldStandardInputOpen,
+
+            // One whose input is held is stopped by that: by the stop written on it, or its end. An interruption typed at the
+            // terminal ended ssh with it on Linux and macOS, before the stop was sent, and the run went on at the host. It
+            // stays at the terminal, where a second ssh of a ProxyJump, which is given none of these options, may ask.
+            IgnoresInterruption = command.HoldStandardInputOpen && connection.Host.Kind == HostKind.Ssh,
             StandardInputBeat = command.StandardInputBeat,
             StandardInputLines = command.StandardInputLines,
             Timeout = command.Timeout,

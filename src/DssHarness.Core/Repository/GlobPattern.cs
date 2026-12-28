@@ -505,6 +505,14 @@ public sealed class GlobPattern
     internal static bool IsChoice(string entry) => GlobPlaces.Holds(entry);
 
     /// <summary>
+    /// The path every file <paramref name="entry"/> names lies at or beneath: the names it begins with before the first that holds a wildcard, a choice or a
+    /// class, the entry itself where it holds none of them; empty for the root.
+    /// </summary>
+    /// <param name="entry">The entry, from the root, with forward separators.</param>
+    internal static string Begins(string entry)
+        => entry.IndexOfAny(['*', '?', '{', '[']) is var wild and >= 0 ? entry[..Math.Max(0, entry.LastIndexOf('/', wild))] : entry;
+
+    /// <summary>
     /// Whether <paramref name="entry"/>, a pattern written for this tool, stands for more than the path it is written as: it
     /// holds a wildcard (<see cref="IsPattern"/>), a choice or a class.
     /// </summary>

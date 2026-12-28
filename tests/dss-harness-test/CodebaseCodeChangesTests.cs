@@ -427,6 +427,7 @@ public sealed class CodebaseCodeChangesTests
     [InlineData("a.js", "import { x } from './b.js';\nexport function add(one) {\n  return one + 1;\n}\nexport function take(one) { return one; }\n", "import { x, y } from './b.js';\n// Adds.\nexport function add(one)\n{\n  /* so */\n  return one\n    + 1;\n}\nexport function take(one) { return one; }\n", "")]
     [InlineData("a.js", "export function add(one) {\n  return one + 1;\n}\nexport function take(one) { return one; }\n", "export function add(one) {\n  return one + 2;\n}\nexport function take(one) { return one; }\n", "add")]
     [InlineData("a.js", "export function add(one) {\n  return one;\n}\n", "export function add(one) {\n  return\n  one;\n}\n", "add")]
+    [InlineData("a.js", "export function add(one, two) {\n  one = two\n  ++one\n}\n", "export function add(one, two) {\n  one = two++\n  one\n}\n", "add")]
     [InlineData("a.ts", "export function add(one: number): number {\n  return one + 1;\n}\n", "/** Adds. */\nexport function add(\n  one: number): number {\n  return one + 1;\n}\n", "")]
     [InlineData("a.ts", "export function add(one: number): number {\n  return one + 1;\n}\n", "export function add(one: string): number {\n  return one + 1;\n}\n", "add")]
     [InlineData("a.php", "<?php\nnamespace Shop;\nuse Shop\\One;\nfunction add($one) { return $one + 1; }\nfunction take($one) { return $one; }\n", "<?php\nnamespace Shop;\nuse Shop\\Two;\nuse Shop\\One;\n# Adds.\nfunction add($one)\n{\n    return $one + 1; // So.\n}\nfunction take($one) { return $one; }\n", "")]

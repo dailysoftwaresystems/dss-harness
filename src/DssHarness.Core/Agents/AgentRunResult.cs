@@ -210,7 +210,8 @@ public sealed record AgentFallbackCredit(string Token, bool PrefillClaim);
 /// <summary>The agent's answer to the handoff turn, or why there is none.</summary>
 /// <param name="Answer">The answer, masked; null where the agent gave none.</param>
 /// <param name="WhyNone">Why there is none; null where it answered.</param>
-public sealed record AgentHandoff(string? Answer = null, string? WhyNone = null)
+/// <param name="FromRefused">Whether it was taken from the notes of an answer the client refused by the step's schema.</param>
+public sealed record AgentHandoff(string? Answer = null, string? WhyNone = null, bool FromRefused = false)
 {
     /// <summary>There is an answer.</summary>
     public bool Answered => Answer is not null;

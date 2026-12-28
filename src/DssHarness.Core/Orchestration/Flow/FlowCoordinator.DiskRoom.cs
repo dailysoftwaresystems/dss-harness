@@ -135,7 +135,31 @@ public sealed partial class FlowCoordinator
         if (_freesNothing)
         {
             _freesNothing = false;
-            _runnerFacts.TreeRoom!.Works(atWork: true);
+            _runnerFacts.TreeRoom?.Works(atWork: true);
+        }
+    }
+
+    /// <summary>Whether something of the run at work may free room on the disk: false where all that runs waits for some itself (<see cref="FlowStepRun.OthersFreeTheDisk"/>). Read by those steps off the loop.</summary>
+    private bool _somethingFreesTheDisk = true;
+
+    /// <summary>
+    /// Tells the run's own steps that wait for the room of a copy, and others of the machine, whether anything of the run at work may free some: a step or an advisor that waits for room itself
+    /// frees none, or it and another - of this run or another's - would wait for each other for ever.
+    /// </summary>
+    private void TellWhatFreesTheDisk()
+    {
+        var frees = _advising.Any(static asking => !asking.WaitsForTheDisk) || OwedAWake().Any() || _kept.Running.Any(static step => step.Hold?.On is not [{ } wait] || !FlowWaits.IsOfTheDisk(wait));
+
+        Volatile.Write(ref _somethingFreesTheDisk, frees);
+
+        if (frees)
+        {
+            FreesAgain();
+        }
+        else if (!_freesNothing)
+        {
+            _freesNothing = true;
+            _runnerFacts.TreeRoom?.Works(atWork: false);
         }
     }
 

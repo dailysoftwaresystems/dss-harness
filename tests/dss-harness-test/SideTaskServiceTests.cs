@@ -423,6 +423,8 @@ public sealed class SideTaskServiceTests
     /// </summary>
     private sealed class EmptyGraph : DssHarness.Core.Codebase.ICodebaseGraphService
     {
+        public Func<string, Func<DssHarness.Core.FileSystem.CharacterSet?>?> CharsetsOf(DssHarness.Core.Codebase.CodebaseGraphSync request) => _ => null;
+
         public Task<DssHarness.Core.Codebase.CodebaseGraphSynced> SyncAsync(
             DssHarness.Core.Codebase.CodebaseGraphSync request,
             CancellationToken cancellationToken = default)
@@ -1064,6 +1066,8 @@ public sealed class SideTaskServiceTests
     /// </summary>
     private sealed class AskedGraph(DssHarness.Core.Codebase.ICodebaseGraphService inner, Action<CancellationToken> asked) : DssHarness.Core.Codebase.ICodebaseGraphService
     {
+        public Func<string, Func<DssHarness.Core.FileSystem.CharacterSet?>?> CharsetsOf(DssHarness.Core.Codebase.CodebaseGraphSync request) => inner.CharsetsOf(request);
+
         public Task<DssHarness.Core.Codebase.CodebaseGraphSynced> SyncAsync(DssHarness.Core.Codebase.CodebaseGraphSync request, CancellationToken cancellationToken = default)
             => inner.SyncAsync(request, cancellationToken);
 
@@ -1202,6 +1206,8 @@ public sealed class SideTaskServiceTests
     /// </summary>
     private sealed class UnopenableGraph(Exception failure, Action? syncing = null) : DssHarness.Core.Codebase.ICodebaseGraphService
     {
+        public Func<string, Func<DssHarness.Core.FileSystem.CharacterSet?>?> CharsetsOf(DssHarness.Core.Codebase.CodebaseGraphSync request) => _ => null;
+
         public Task<DssHarness.Core.Codebase.CodebaseGraphSynced> SyncAsync(DssHarness.Core.Codebase.CodebaseGraphSync request, CancellationToken cancellationToken = default)
         {
             syncing?.Invoke();

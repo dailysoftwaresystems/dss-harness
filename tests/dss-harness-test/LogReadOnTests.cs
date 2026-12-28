@@ -142,14 +142,19 @@ public sealed class LogReadOnTests
     }
 
     /// <summary>The file system, counting the bytes read of every file.</summary>
-    private sealed class BytesRead(IFileSystem inner) : PassThroughFileSystem(inner)
+    internal sealed class BytesRead(IFileSystem inner) : PassThroughFileSystem(inner)
     {
         public long Count { get; set; }
 
         public override Stream OpenRead(string path) => new Counting(base.OpenRead(path), this);
 
+        /// <summary>Where the file counted stands: an agent's read is decided again by that.</summary>
+        public override string FinalPathOf(Stream opened) => base.FinalPathOf(opened is Counting counting ? counting.Inner : opened);
+
         private sealed class Counting(Stream stream, BytesRead files) : Stream
         {
+            internal Stream Inner => stream;
+
             public override bool CanRead => true;
 
             public override bool CanSeek => true;

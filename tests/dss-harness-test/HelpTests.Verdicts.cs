@@ -396,7 +396,8 @@ public sealed partial class HelpTests
 
     /// <summary>
     /// The verdicts topic says a leg whose inputs cannot be watched is unmeasured with none of its work run, in the words
-    /// its line opens with, read from the code; and that a watch lost while the work ran ends it unmeasured as it ends.
+    /// its line opens with, read from the code; and that a watch lost while the work ran, or an
+    /// input touched in its silence, ends it unmeasured as it ends.
     /// </summary>
     [Fact]
     public async Task VerdictsTopic_SaysALegWhoseInputsCannotBeWatched_IsUnmeasuredWithNoneOfItsWorkRun()
@@ -407,7 +408,9 @@ public sealed partial class HelpTests
             "A leg whose inputs cannot be watched - the machine refusing the watch as its work was to begin - is unmeasured with no "
                 + $"phase of it run: '{InputsUnwatchedException.Opening.TrimEnd()}' and the machine's reason. Run first and called unmeasured "
                 + "after, the whole of the work was spent to learn what was known before it began. A watch that started and was lost "
-                + "while the work ran still leaves it unmeasured, as the work ends.",
+                + "while the work ran still leaves it unmeasured, as the work ends, and so does an input, or a directory above one, "
+                + "touched while the watch dropped events or - on macOS - told nothing of it, and standing as it did since: what the "
+                + "work read meanwhile cannot be told, so run again.",
             said,
             StringComparison.Ordinal);
     }

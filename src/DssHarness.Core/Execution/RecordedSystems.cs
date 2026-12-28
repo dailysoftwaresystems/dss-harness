@@ -65,7 +65,9 @@ public static class BesideRecord
     /// - or, for a file in a tree's harness directory itself (<see cref="InSyncPieces"/>), in its sync pieces directory, where
     /// one stands, as every file beside such a record is kept there: git ignores the run lock and a copy's marker by their
     /// names alone, and tracks the configuration, so a temporary beside one was listed by any status asked as it was
-    /// written, an agent made then given the lock's temporary as work of the main tree's.
+    /// written, an agent made then given the lock's temporary as work of the main tree's. init's managed block now keeps every
+    /// temporary's name out of git, wherever it lies (<see cref="TemporaryBeside.IgnoreRule"/>); this holds for a tree whose block
+    /// an earlier release wrote.
     /// </summary>
     /// <param name="path">The file written.</param>
     internal static string TemporaryOf(string path)

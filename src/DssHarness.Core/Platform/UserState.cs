@@ -85,9 +85,10 @@ public static class UserState
     /// <summary>
     /// The isolation's own directory of this process on this machine, which holds the caches of what runs inside it, each
     /// launch's temporary directory and the directories a leg's work starts what runs outside it from: under the directory
-    /// <see cref="Variable"/> names, where it names one, on every system; else under the user's cache directory - on
-    /// Windows <c>LOCALAPPDATA</c> where it names one whole, else <c>AppData\Local</c> in the home; elsewhere
-    /// <c>XDG_CACHE_HOME</c> where it names one whole, else the home's own cache directory, macOS's the Library's. What every
+    /// <see cref="Variable"/> names, where it names one, on every system; else on Windows in the home itself
+    /// (<c>.dssharness-isolation</c>), for Windows lets nothing inside its process container write below <c>AppData</c>, a
+    /// place it is granted there or not - measured on 10.0.26300, but for Temp and Packages - and elsewhere under the user's
+    /// cache directory: <c>XDG_CACHE_HOME</c> where it names one whole, else the home's own cache directory, macOS's the Library's. What every
     /// process of the account must share - the lock of every mirror's place and the record of what each launch's work
     /// writes - is kept in the account's instead (<see cref="AccountIsolationDirectory"/>), which no variable moves.
     /// </summary>
@@ -105,7 +106,12 @@ public static class UserState
             return Path.Combine(given, IsolationDirectoryName);
         }
 
-        var named = environment(platform == PlatformId.Windows ? "LOCALAPPDATA" : "XDG_CACHE_HOME");
+        if (platform == PlatformId.Windows)
+        {
+            return Path.Combine(home, "." + IsolationDirectoryName);
+        }
+
+        var named = environment("XDG_CACHE_HOME");
 
         return Path.Combine(named is { Length: > 0 } && Path.IsPathFullyQualified(named) ? named : CacheBelow(home, platform), IsolationDirectoryName);
     }
@@ -117,7 +123,7 @@ public static class UserState
     /// never <see cref="Variable"/>, <c>XDG_CACHE_HOME</c>, <c>LOCALAPPDATA</c> or <c>HOME</c>, which each process is given
     /// its own of. Every process of the account finds the same one, whatever environment it was started with, so what they
     /// must share is kept in it: the lock of every mirror's place and the record of what each launch's work writes
-    /// (<see cref="Git.GitWorkRecords"/>). It is <see cref="IsolationDirectory"/> where no variable moves that one.
+    /// (<see cref="Git.GitWorkRecords"/>), which nothing inside writes. On Linux and macOS it is <see cref="IsolationDirectory"/> where no variable moves that one.
     /// <see langword="null"/> where the system keeps no home for the account.
     /// </summary>
     /// <param name="host">This machine: the account's home and its system.</param>
@@ -128,6 +134,21 @@ public static class UserState
         return host.AccountHome is { } home && Path.IsPathFullyQualified(home)
             ? Path.Combine(CacheBelow(home, host.Current), IsolationDirectoryName)
             : null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="directory"/> is where Windows lets nothing inside its process container write, granted there or
+    /// not: below <c>AppData</c> in the home, but for <c>Local\Temp</c> and <c>Local\Packages</c>.
+    /// </summary>
+    /// <param name="home">The user's home.</param>
+    /// <param name="directory">The directory, whole.</param>
+    internal static bool IsBelowAppData(string home, string directory)
+    {
+        var data = Path.Combine(home, "AppData");
+
+        return Below(data) && !Below(Path.Combine(data, "Local", "Temp")) && !Below(Path.Combine(data, "Local", "Packages"));
+
+        bool Below(string place) => directory.StartsWith(place + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>The cache directory <paramref name="platform"/> keeps below the home <paramref name="home"/> by default.</summary>

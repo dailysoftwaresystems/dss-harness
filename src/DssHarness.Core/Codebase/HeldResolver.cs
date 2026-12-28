@@ -1,3 +1,5 @@
+using DssHarness.Core.FileSystem;
+
 namespace DssHarness.Core.Codebase;
 
 /// <summary>
@@ -33,6 +35,9 @@ internal sealed class HeldResolver(ICodeGraphResolver inner) : ICodeGraphResolve
     public IReadOnlyList<string> Reads => inner.Reads;
 
     /// <inheritdoc/>
+    public IReadOnlyList<string> SaysCharsetsOf => inner.SaysCharsetsOf;
+
+    /// <inheritdoc/>
     public bool IsProjectFile(CodeGraphFile file) => inner.IsProjectFile(file);
 
     /// <inheritdoc/>
@@ -59,6 +64,9 @@ internal sealed class HeldResolver(ICodeGraphResolver inner) : ICodeGraphResolve
 
     /// <inheritdoc/>
     public Task<CodeGraphReading?> ReadingAsync(string root, CancellationToken cancellationToken = default) => Decided.ReadingAsync(root, cancellationToken);
+
+    /// <inheritdoc/>
+    public CharacterSet? CharsetOf(string root, string? main, string place, bool isKept) => inner.CharsetOf(root, main, place, isKept);
 
     /// <inheritdoc/>
     public void Dropped(string place) => inner.Dropped(place);

@@ -4387,7 +4387,9 @@ public sealed class FlowPlanToldTests
     /// stands as it was recorded then once the later attempt's own runner says the same. Red where a message of an attempt
     /// that is over is passed by before what its prompt told is read, or is recorded of the visit it was given, which a later
     /// one took the place of - no record of the visit that stands is written then, so the telling reaches the disk only with
-    /// that visit's next change, its attempt's start (FlowCoordinator.TakeMessage).
+    /// that visit's next change, its attempt's start (FlowCoordinator.TakeMessage). What that runner spent meanwhile is charged
+    /// by the same visit: red where it is charged by the one it was given, whose record the other's is written over, so the run's
+    /// spend is more than its steps' records hold and a resume, which sums them, loses it.
     /// </summary>
     /// <param name="drawnAgain">Whether the step was drawn again as a new visit before the first runner ended.</param>
     [Theory]
@@ -4407,15 +4409,17 @@ public sealed class FlowPlanToldTests
         var second = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var clock = new TimerClock([TimeSpan.FromMinutes(1), DssHarness.Core.Execution.PointOfNoReturn.SafePauseDrain]);
         var breaks = 0;
+        IFlowRunEvents? outliving = null;
 
         var runner = BesideAfterAnUpdate(FlowStepResult.Ended(passed: true, HarnessExit.Success), out var plan, out var watch);
         var first = new StepStarts.Gate<FlowStepResult>(runner.Starts);
         _ = runner
             .OnAsync("beside", async (run, cancellationToken) =>
             {
-                // The first attempt's runner hears no stop and goes on; a later one runs until the run is stopped.
+                // The first attempt's runner hears no stop and goes on, then spends and ends; a later one runs until the run is stopped.
                 if (run.Attempt == 1)
                 {
+                    outliving = run.Events;
                     return await first.Hand().ConfigureAwait(false);
                 }
 
@@ -4458,6 +4462,7 @@ public sealed class FlowPlanToldTests
 
             // The first runner ends: what its prompt told is recorded before the second attempt starts, which says nothing yet.
             told.Looks = true;
+            outliving!.Used(new FlowTurnSpend(new DssHarness.Core.Agents.AgentUsage(100, 0, 0, 0, 0, 0), 40));
             first.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
             Assert.Equal(2, await second.Task.WaitAsync(Bound, Token));
             await UntilAsync(() => harness.OrchestrationStore.ReadSpeltTold(layout, "planning.beside") is not null, "what the first attempt's prompt told was never recorded");
@@ -4473,6 +4478,10 @@ public sealed class FlowPlanToldTests
 
             // The write that put it on the disk was the telling's own, the second attempt still to start.
             Assert.Equal(nameof(FlowInstanceState.NotStarted), told.Stood);
+
+            var flow = harness.OrchestrationStore.ReadSpeltFlow(layout)!;
+            var spent = flow.Steps.Single(step => step.Instance == "planning.beside").Measure!.EntryOf(1)!;
+            Assert.Equal((40, 40, null), (flow.Spent.Usd, spent.Usd, spent.SpendOwed));
         }
 
         bool WaitsOnTheClaim() => harness.OrchestrationStore.ReadSpeltFlow(layout)!.Steps.Single(step => step.Instance == "planning.beside") is { State: nameof(FlowInstanceState.NotStarted), WaitsOn: ["a claim"] };

@@ -44,8 +44,8 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             $"commit a submodule's new commit in the main tree, and {AgentService.RebaseCommand} brings it to a live agent. {AgentService.RefreshCommand} and "
-            + $"{AgentService.SeedCommand} hand over nothing of one. An agent reads a submodule and builds with it, and does not change it: its file tools refuse a "
-            + $"write there, no fold takes one, and what a program changed there {AgentService.FoldCommand} names, file by file, and leaves; "
+            + $"{AgentService.SeedCommand} hand over nothing of one. An agent reads a submodule and builds with it, and changes one only where its work names a path in it: in any other its file tools refuse a "
+            + $"write, no fold takes one, and what a program changed there {AgentService.FoldCommand} names, file by file, and leaves; "
             + $"{AgentService.RebaseCommand} names what it discards where a submodule moves or goes.",
             help,
             StringComparison.Ordinal);
@@ -59,10 +59,20 @@ public sealed partial class HelpTests
         Assert.Contains($"DssHarness fetches no submodule. Run this in the main checkout before a run: ```bash {Brings} ```", readme, StringComparison.Ordinal);
         Assert.Contains(
             $"What a program changed there `{AgentService.FoldCommand}` names, file by file, and leaves; `{AgentService.RebaseCommand}` names what it discards where a "
-            + "submodule moves or goes. To change a submodule, commit and push in its own "
-            + "repository, then commit the new commit in the main tree.",
+            + "submodule moves or goes.",
             readme,
             StringComparison.Ordinal);
+
+        // What a run does that changes one, and what a person does after: the command that follows a squash among it.
+        Assert.Contains("A run may change any submodule its approved plan names - a work item owns a path that spells the submodule's own; **/*.c names none", help, StringComparison.Ordinal);
+        Assert.Contains("by its remote, and your answer approves those alone. Where work made later - a further round's, the recovery's, a plan update's - names another,", help, StringComparison.Ordinal);
+        Assert.Contains("an unattended run stops and asks at the first step that names one.", help, StringComparison.Ordinal);
+        Assert.Contains("**an unattended run stops and asks at the first step that names one**", readme, StringComparison.Ordinal);
+        Assert.Contains("No step commits, pushes or opens a pull request in a submodule nobody approved, or whose remote", help, StringComparison.Ordinal);
+        Assert.Contains("No step commits, pushes or opens a pull request in a submodule nobody approved, or whose remote has changed since.", readme, StringComparison.Ordinal);
+        Assert.Contains("The run merges neither. A squash or a rebase of a submodule's pull request makes its commit another one: run 'dssharness follow-submodules' then", help, StringComparison.Ordinal);
+        Assert.Contains("Merge the submodule's pull request before the main one. A merge commit keeps the commit the main branch records.", readme, StringComparison.Ordinal);
+        Assert.Contains("```json \"submodules\": { \"mayChange\": [\"libs/parser\"] } ```", readme, StringComparison.Ordinal);
     }
 
     /// <summary>

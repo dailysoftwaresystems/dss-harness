@@ -58,7 +58,7 @@ public sealed class MxcProcessContainer(string version, (string Program, IReadOn
     public const string AnchorReadAlone =
         "every directory above a guarded place whose own directory is written is read alone - nothing is made or removed "
         + "directly inside it - for MXC meets a place by its path and refuses no rename alone: git makes no lock file in a "
-        + ".git, or a linked worktree's directory under it, that holds a sealed place, so git add, commit, fetch and push - and a run's commit and push steps - fail there";
+        + ".git, or a linked worktree's directory under it, that holds a sealed place, so git add, commit, fetch and push fail there";
 
     /// <summary>
     /// What MXC writes of each start to Windows event tracing, which nothing turns off, as help says it - the README and the
@@ -105,6 +105,29 @@ public sealed class MxcProcessContainer(string version, (string Program, IReadOn
 
     /// <summary>MXC gives every container a temporary directory of its own, removed with it.</summary>
     public bool OwnTemp => true;
+
+    /// <inheritdoc/>
+    public IReadOnlyDictionary<string, string> Settings => DotnetInContainer.Settings;
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> ArgumentsOf(string program, IReadOnlyList<string> arguments) => DotnetInContainer.Arguments(program, arguments);
+
+    /// <summary>What Windows ends a program with whose library did not start (<see cref="Platform.WindowsContainerHost.LibraryNotStarted"/>), as the programs that start one write it.</summary>
+    private static readonly string[] NotStarted = [Platform.WindowsContainerHost.LibraryNotStarted, "-1073741502", "3221225794"];
+
+    /// <inheritdoc/>
+    public string? Unstarted(int exitCode, IEnumerable<string> lines)
+    {
+        ArgumentNullException.ThrowIfNull(lines);
+
+        const string Why = "Windows' container is why: it loads each program at a new address, where a program of Git Bash's, bash and sh among them, does not start (0xC0000142). "
+            + "A step that starts none, by cmd, PowerShell, node or dotnet, runs in it; WSL 2, where bubblewrap isolates, runs them all";
+
+        return exitCode == unchecked((int)0xC0000142) ? $"its program could not start: {Why}"
+            : lines.FirstOrDefault(line => NotStarted.Any(code => line.Contains(code, StringComparison.OrdinalIgnoreCase))) is { } said
+            ? $"a program it started could not start, as it says in '{said.Trim()}': {Why}"
+            : null;
+    }
 
     /// <inheritdoc/>
     public IsolatedCommand Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)

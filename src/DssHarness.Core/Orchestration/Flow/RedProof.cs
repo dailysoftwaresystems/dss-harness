@@ -417,6 +417,9 @@ public sealed record RedProofAsk(FlowRunPlace Place, HarnessContext Context, str
     /// </summary>
     public required FlowRunHeld Held { get; init; }
 
+    /// <summary>The room on the disk the copy its red tests are run again in takes; null where none is asked for.</summary>
+    public StepCopyRoom? Room { get; init; }
+
     /// <summary>The run's work items.</summary>
     public FlowItems Items => Held.Items;
 
@@ -1324,7 +1327,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
                     return (null, "the tree stands on no commit, so no copy of it could be made");
                 }
 
-                view = await owner._copies.ViewAsync(layout, ask.Context.Layout.MainCheckoutRoot, ask.Tree, ask.Agent, commit, without, AnchorIdRules.From(ask.Context.Config.Anchors), cancellationToken).ConfigureAwait(false);
+                view = await owner._copies.ViewAsync(layout, ask.Context.Layout.MainCheckoutRoot, ask.Tree, ask.Agent, commit, without, AnchorIdRules.From(ask.Context.Config.Anchors), cancellationToken, ask.Room).ConfigureAwait(false);
             }
             catch (Exception refused) when (refused is ProgramStartException || (KnownCauses.Answerable(refused) && KnownCauses.RefusalOfTheRun(refused) is null))
             {

@@ -533,7 +533,7 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             $"{OrchestratorLayout.OwnChangesDirectoryName}/<id>.jsonl what one fold's write wrote into the main tree, written down as it goes: a line for each path with "
-                + "what it left there, and one more before it records what both trees hold as shared;",
+                + "what it left there, one before each merge and each registry with what it is to leave, and one more before it records what both trees hold as shared;",
             orchestrators,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -635,9 +635,9 @@ public sealed partial class HelpTests
             workflows,
             StringComparison.Ordinal);
         Assert.Contains(
-            "The commands commit, push and pull-request run are a closed list - git --literal-pathspecs add -- (15 minutes); "
+            "The commands commit, push and pull-request run are a closed list - git branch --no-track -- (15 minutes); git symbolic-ref HEAD (15 minutes); git --literal-pathspecs add -- (15 minutes); "
                 + "git --literal-pathspecs rm --cached --ignore-unmatch -q -- (15 minutes); git --literal-pathspecs reset -q -- (15 minutes); "
-                + "git commit --cleanup=whitespace -F (15 minutes); git push --porcelain (5 minutes); "
+                + "git commit --cleanup=whitespace -F (15 minutes); git ls-remote --symref (5 minutes); git push --porcelain (5 minutes); "
                 + "gh pr list --state open --json number,url,isCrossRepository (5 minutes); gh pr create (5 minutes) - each given the step's "
                 + $"timeoutMinutes where it says one, else its own; one past it is not done ({HarnessExit.Incomplete}), and the step runs "
                 + "again, a commit's set left staged settled by its next attempt.",
@@ -999,7 +999,7 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "validate-plan checks the work items its items yields and answers ok, problems, the items and existingTests - the test units the items name that are there before any is built, every one but those an item lists in newTests - never a failure: at least one item, and as many as the work needs - no count is refused, for a round runs its items in waves of the run's maxOpenAgents;",
+            "validate-plan checks the work items its items yields and answers ok, problems, the items and existingTests - the test units the items name that are there before any is built, every one but those an item lists in newTests - with submodules, each the items change and the repository its branch is pushed to, which the plan's approval shows - never a failure. Where something you alone can put right keeps the run from changing one - it is not here, stands at another commit, has no remote or one of more than one repository, or its remote cannot be reached, takes no push from you or names no default branch - the check asks you (submoduleKept): retry, once it is put right, without, which makes it a problem of the plan, or abort ('help orchestrator'); at least one item, and as many as the work needs - no count is refused, for a round runs its items in waves of the run's maxOpenAgents;",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -1135,7 +1135,7 @@ public sealed partial class HelpTests
                 + "A question raised while the run is pausing says its recommendation is deferred, and once the pause is complete - whatever asked for it - every open question "
                 + "still owing its recommendation is advised before the session ends. "
                 + "The budget's own question asks whether to spend more, so no advisor is asked about it: it says so, and is put to the person as it is; an idea a person types meanwhile, to it or to another, is weighed, the answer saying first that this costs beyond the budget. The advisor is not asked where the recommendation is there already: an agent's own questions carry theirs within them - "
-                + "a step's own agent's, and a pause step's that shows an upstream step's questions - the engine gives its own to buildOutputs, compilerId and the failure of a step "
+                + "a step's own agent's, and a pause step's that shows an upstream step's questions - the engine gives its own to buildOutputs, compilerId, submodule, submoduleKept and the failure of a step "
                 + "the configuration is to put right, and a disagreement has that of the step that judged it; nor is it asked where the run's input or its configuration answers, which no person is asked. ",
             prose,
             StringComparison.Ordinal);

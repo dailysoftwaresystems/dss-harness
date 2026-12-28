@@ -201,8 +201,7 @@ internal sealed record ClangOptions
                 continue;
             }
 
-            if ((cl ? word.Length > 1 && word[0] is '/' or '-' && word.AsSpan(1).StartsWith(SourceCharset, StringComparison.Ordinal) ? word[(SourceCharset.Length + 1)..] : null
-                : word.StartsWith(InputCharset, StringComparison.Ordinal) ? word[InputCharset.Length..] : null) is { } name && ClangCharsets.Of(name) is { } known)
+            if (SetIn(word, cl) is { } name && ClangCharsets.Of(name) is { } known)
             {
                 charset = known.CodePage == System.Text.Encoding.UTF8.CodePage ? null : known.WebName;
                 continue;
@@ -254,27 +253,76 @@ internal sealed record ClangOptions
         }
     }
 
+    /// <summary>What <paramref name="word"/> names the character set of the sources by, as cl or as gcc is told it; null of any other word.</summary>
+    private static string? SetIn(string word, bool cl)
+        => cl ? word.Length > 1 && word[0] is '/' or '-' && word.AsSpan(1).StartsWith(SourceCharset, StringComparison.Ordinal) ? word[(SourceCharset.Length + 1)..] : null
+            : word.StartsWith(InputCharset, StringComparison.Ordinal) ? word[InputCharset.Length..] : null;
+
+    /// <summary>The character set <paramref name="command"/> says the sources are in, whatever else it holds, by a name .NET has of it, or the word that names one this tool does not know; neither where it says none, or UTF-8.</summary>
+    internal static (string? Charset, string? Unknown) CharsetOf(IReadOnlyList<string> command, bool cl)
+        => command.LastOrDefault(word => SetIn(word, cl) is not null) is not { } word ? (null, null)
+            : ClangCharsets.Of(SetIn(word, cl)!) is not { } known ? (null, word)
+            : (known.CodePage == System.Text.Encoding.UTF8.CodePage ? null : known.WebName, null);
+
     /// <summary>The directories <paramref name="given"/>, options let through, have clang look for headers in.</summary>
     internal static IEnumerable<string> IncludedBy(IReadOnlyList<string> given, bool cl)
-    {
-        IReadOnlyList<string> ofCl = ["external:I", "imsvc", "I"];
-        IReadOnlyList<string> ofClang = ["isystem", "iquote", "idirafter", "I"];
+        => PathsIn(given, cl, ["external:I", "imsvc", "I"], ["isystem", "iquote", "idirafter", "I"]).Select(path => given[path.At][path.From..]);
 
+    /// <summary>
+    /// <paramref name="given"/>, options let through, each path one of them takes put where <paramref name="at"/> says: by which option it is of alone, so what only looks like a path - a define's
+    /// value - stays as it is written.
+    /// </summary>
+    internal static IReadOnlyList<string> Placed(IReadOnlyList<string> given, bool cl, Func<string, string> at)
+    {
+        ArgumentNullException.ThrowIfNull(given);
+        ArgumentNullException.ThrowIfNull(at);
+
+        List<string> placed = [.. given];
+
+        foreach (var (word, from) in PathsIn(given, cl, ["external:I", "imsvc", "FI", "I"], ["isystem", "isysroot", "iquote", "idirafter", "iframework", "-sysroot=", "-sysroot", "I", "F"]))
+        {
+            placed[word] = given[word][..from] + at(given[word][from..]);
+        }
+
+        // A header to include first, as it is handed to clang's own reading.
+        for (var word = 1; word + 2 < given.Count; word++)
+        {
+            if (given[word] == "-include" && given[word - 1] == Handed && given[word + 1] == Handed)
+            {
+                placed[word + 2] = at(given[word + 2]);
+            }
+        }
+
+        return placed;
+    }
+
+    private const string Handed = "-Xclang";
+
+    /// <summary>Where the value of each option of <paramref name="given"/> that begins as one of <paramref name="ofCl"/>, or of <paramref name="ofClang"/>, does stands: its word, and where in that it begins.</summary>
+    private static IEnumerable<(int At, int From)> PathsIn(IReadOnlyList<string> given, bool cl, IReadOnlyList<string> ofCl, IReadOnlyList<string> ofClang)
+    {
         for (var at = 0; at < given.Count; at++)
         {
             // What clang-cl is told as clang itself writes it is read as clang's.
             var isClangs = cl && given[at].Length > 1 && given[at].AsSpan(1).StartsWith(Clangs, StringComparison.Ordinal);
             var word = isClangs ? given[at][(Clangs.Length + 1)..] : given[at];
 
+            // A name to define, and a word handed on, begin no path.
+            if (word is "-D" or "-U" or Handed || (cl && word is ("/D" or "/U")))
+            {
+                at++;
+                continue;
+            }
+
             if (word.Length > 1 && word[0] is '-' or '/' && (cl && !isClangs ? ofCl : ofClang).FirstOrDefault(option => word.AsSpan(1).StartsWith(option, StringComparison.Ordinal)) is { } name)
             {
                 if (word.Length > name.Length + 1)
                 {
-                    yield return word[(name.Length + 1)..];
+                    yield return (at, given[at].Length - word.Length + name.Length + 1);
                 }
                 else if (at + 1 < given.Count)
                 {
-                    yield return given[++at];
+                    yield return (++at, 0);
                 }
             }
         }

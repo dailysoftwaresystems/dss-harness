@@ -250,6 +250,7 @@ internal sealed class PythonReading
         FunctionValue = "function-value",
         ComputedExports = "computed-exports",
         Unclosed = "unclosed",
+        UnclosedOnItsLine = "unclosed-on-its-line",
         RefusedEscape = "refused-escape",
         UnreadHead = "unread-head",
         FoundDeclarations = "found-declarations",
@@ -345,6 +346,12 @@ internal sealed class PythonReading
     /// it stands in binds at the module's top where it is called (<see cref="TopNames"/>).
     /// </summary>
     private readonly List<string> _declaredGlobal = [];
+
+    /// <summary>Those names, each once.</summary>
+    private readonly HashSet<string> _globals = new(StringComparer.Ordinal);
+
+    /// <summary>Where a function's statement gives a value to a name some <c>global</c> of the file declares, by the target's token: the module's variable, where the function binds none of its own.</summary>
+    private readonly HashSet<int> _givenGlobal = [];
 
     /// <summary>
     /// The first place the file's code may bind a name at the module's top that no statement of it says, and what it holds there
@@ -554,6 +561,9 @@ internal sealed class PythonReading
         _collectedFile = _pytestFile || UnittestFile(name);
         _paths = new PythonPaths(_extract, path, _pytestFile, Words, names => _reading is { } run ? Named(names, run) : null, declared => _classes.Contains(declared) || _functions.Contains(declared));
         (_lineOf, _lineStarts, _blockEnd) = Lines();
+        _extract.BodiesRun = true;
+        _extract.StaticsUnmarked = true;
+        _extract.Steps = (_, _) => ScanSteps.OfLines(_text, (start, end) => PythonLexer.Scan(_scan.Source, start, end, _text.Lines, _text.Closes), _lineStarts, _blockEnd);
     }
 
     /// <summary>
@@ -712,7 +722,7 @@ internal sealed class PythonReading
             CaseFixtures();
         }
 
-        UnclosedMarks.Add(_extract, _scan, Unclosed);
+        UnclosedMarks.Add(_extract, _scan, Unclosed, UnclosedOnItsLine);
         RunBefore();
 
         // A Python name is bound by the module's own names and its imports, or not at all: the repository's declarations are not
@@ -1226,7 +1236,7 @@ internal sealed class PythonReading
         if (word == "for")
         {
             var end = ScanCalls.TopLevel(_scan, _scan.Next(keyword), colon, "in", null);
-            Keep(_scan.Next(keyword), end < colon ? end : colon);
+            KeepTargets(_scan.Next(keyword), end < colon ? end : colon);
         }
         else if (word == "case" && frame.Parent is not null)
         {
@@ -1256,11 +1266,42 @@ internal sealed class PythonReading
             // with ... as name, except ... as name: the name is bound, no value the code reads.
             if (Is(index, "as") && _scan.IsName(_scan.Next(index)))
             {
-                Keep(_scan.Next(index), _scan.Next(_scan.Next(index)));
+                KeepTargets(_scan.Next(index), _scan.Next(_scan.Next(index)));
             }
         }
 
         Walk(Suite(colon, to, Column(at)).Statements, frame);
+    }
+
+    /// <summary>
+    /// Keeps the names a loop's or a <c>with</c>'s targets from <paramref name="from"/> to <paramref name="to"/> bind, which the code
+    /// reads no value of; one an element or a member is given of is read, and one some <c>global</c> declares left to the run of the
+    /// code, which says what it is given.
+    /// </summary>
+    private void KeepTargets(int from, int to)
+    {
+        for (var index = from; index < to && index < _scan.Count; index = _scan.Next(index))
+        {
+            if (!_scan.IsName(index) || _scan.Is(_scan.Previous(index), "."))
+            {
+                continue;
+            }
+
+            var next = _scan.Next(index);
+
+            if (_scan.Is(next, "[") || _scan.Is(next, "."))
+            {
+                index = _scan.Is(next, "[") ? Math.Max(_scan.Past(next) - 1, next) : next;
+            }
+            else if (_globals.Contains(Text(index)))
+            {
+                _givenGlobal.Add(index);
+            }
+            else
+            {
+                Keep(index, next);
+            }
+        }
     }
 
     /// <summary>
@@ -1364,6 +1405,7 @@ internal sealed class PythonReading
                     if (_scan.IsName(index))
                     {
                         _declaredGlobal.Add(Text(index));
+                        _globals.Add(Text(index));
                     }
                 }
             }
@@ -1569,7 +1611,15 @@ internal sealed class PythonReading
                 }
                 else if (local)
                 {
-                    Keep(target.At, _scan.Next(target.At));
+                    // A name a global statement declares is left to the run of the function's code, which says what it is given.
+                    if (_globals.Contains(Text(target.At)))
+                    {
+                        _givenGlobal.Add(target.At);
+                    }
+                    else
+                    {
+                        Keep(target.At, _scan.Next(target.At));
+                    }
                 }
                 else
                 {
@@ -3872,20 +3922,19 @@ internal sealed class PythonReading
         {
             if (_scan.IsName(next))
             {
-                bound.Add(Text(next));
-                return next;
+                // as kept.at, and as kept[0], bind none.
+                if (!_scan.Is(_scan.Next(next), ".") && !_scan.Is(_scan.Next(next), "["))
+                {
+                    bound.Add(Text(next));
+                    return next;
+                }
+
+                return at;
             }
 
             if ((_scan.Is(next, "(") || _scan.Is(next, "[")) && _scan.Match(next) is var close and > 0)
             {
-                for (var index = _scan.Next(next); index < close; index = _scan.Next(index))
-                {
-                    if (_scan.IsName(index) && !Words.Contains(Text(index)))
-                    {
-                        bound.Add(Text(index));
-                    }
-                }
-
+                BindNames(_scan.Next(next), close, bound);
                 return close;
             }
 
@@ -3895,15 +3944,37 @@ internal sealed class PythonReading
         // for: its targets to the in, at any depth.
         var stop = Math.Min(ScanCalls.TopLevel(_scan, next, to, "in", null), to);
 
-        for (var index = next; index < stop && index < _scan.Count; index = _scan.Next(index))
+        BindNames(next, stop, bound);
+        return stop - 1;
+    }
+
+    /// <summary>
+    /// The names the targets from <paramref name="from"/> to <paramref name="to"/> bind, at any depth, added to
+    /// <paramref name="bound"/>: each written alone, and none an element or a member is given of, as in <c>for kept[0], at in</c>,
+    /// nor what says which that is.
+    /// </summary>
+    private void BindNames(int from, int to, HashSet<string> bound)
+    {
+        for (var index = from; index < to && index < _scan.Count; index = _scan.Next(index))
         {
-            if (_scan.IsName(index) && !Words.Contains(Text(index)))
+            if (!_scan.IsName(index) || Words.Contains(Text(index)))
+            {
+                continue;
+            }
+
+            var past = _scan.Next(index);
+
+            if (!_scan.Is(past, "[") && !_scan.Is(past, ".") && !_scan.Is(past, "("))
             {
                 bound.Add(Text(index));
+                continue;
+            }
+
+            for (; past < to && (_scan.Is(past, "[") || _scan.Is(past, ".") || _scan.Is(past, "(")); past = _scan.Next(index))
+            {
+                index = _scan.Is(past, ".") ? _scan.Next(past) : Math.Max(_scan.Past(past) - 1, past);
             }
         }
-
-        return stop - 1;
     }
 
     /// <summary>
@@ -4067,6 +4138,7 @@ internal sealed class PythonReading
                 continue;
             }
 
+            _extract.Here = run.Text.Scan[run.At].Start;
             run.At = CallAt(run, owner, runs) + 1;
         }
     }
@@ -4227,6 +4299,17 @@ internal sealed class PythonReading
             return scan.Is(next, "(") ? scan.CloseOf(next) - 1 : at;
         }
 
+        // mode = ..., and mode, count = ..., of a variable of the module the function's global names: given a value, and read by none of it.
+        if (scan == _scan && _givenGlobal.Contains(at))
+        {
+            if (!Local(word, bound) && key != _module && !_extract.Around)
+            {
+                _extract.GivenBy(key, word, scan[at].Start);
+            }
+
+            return at;
+        }
+
         // The name of a keyword argument - f(owner=x) - names no declaration: the value is the code's.
         if (scan.Is(next, "=") && !Words.Contains(word))
         {
@@ -4368,6 +4451,7 @@ internal sealed class PythonReading
             var classed = called && (qualifier is { Kind: CodeQualifierKinds.Type } || (qualifier is { Kind: CodeQualifierKinds.Prefix } && through is { Kind: not BindingKind.Module }));
             Reference(key, makes ? CodeEdgeKinds.Instantiates : CodeEdgeKinds.Calls, target, line, makes || classed ? null : called ? ScanCalls.CallArity(scan, after, scan.CloseOf(after), PythonMemberCalls) : 1, qualifier,
                 probe: decorates && through is { Bare: true }, at: scan[last].Start);
+
         }
         else if (chain.Count == 1)
         {
@@ -4588,11 +4672,11 @@ internal sealed class PythonReading
     /// read as what it reaches (<paramref name="through"/>), whatever it is, <c>CONFIG</c> and <c>MAX_RETRIES</c> as much as a class,
     /// qualified as <see cref="AloneQualifier"/> says.
     /// </summary>
-    private void ReadAlone(string word, Binding? through, bool mine, ScanToken token, QualifiedName key)
+    private int ReadAlone(string word, Binding? through, bool mine, ScanToken token, QualifiedName key)
     {
         var target = through is { Kind: not BindingKind.Module } ? through.Name : word;
         var type = through is null && Capital(target) && _classes.Contains(target);
-        Reference(key, type ? CodeEdgeKinds.References : CodeEdgeKinds.Uses, target, token.Line, qualifier: AloneQualifier(through, mine), at: token.Start);
+        return Reference(key, type ? CodeEdgeKinds.References : CodeEdgeKinds.Uses, target, token.Line, qualifier: AloneQualifier(through, mine), at: token.Start);
     }
 
     /// <summary>

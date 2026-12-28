@@ -1099,7 +1099,7 @@ public sealed class FlowIdeasTests
     {
         string[] yesNo = [.. WorkflowValidator.QuestionKinds.Where(kind => kind != "pause" && FlowQuestions.TypeOf(kind, null, FlowQuestions.OptionsOf(kind, null)) == FlowQuestions.YesNo)];
 
-        Assert.Equal(["openAgents", "runBudget", "compilerId"], yesNo);
+        Assert.Equal(["openAgents", "runBudget", "compilerId", "submodule"], yesNo);
         Assert.Equal(FlowQuestions.How, FlowQuestions.TypeOf("pause", new WorkflowStep { Name = "s" }, ["yes", "no"]));
         Assert.Equal(FlowQuestions.YesNo, FlowQuestions.TypeOf("pause", new WorkflowStep { Name = "s", QuestionType = "yesNo" }, ["yes", "no", "abort"]));
         Assert.Equal(
@@ -1280,7 +1280,7 @@ public sealed class FlowIdeasTests
         Assert.All(kinds, kind => Assert.False(FlowQuestions.TakesAPlan(kind, FlowQuestions.YesNo), kind));
         Assert.Equal(
             [],
-            WorkflowValidator.AnswersOf.Keys.Except(kinds).Concat([FlowQuestions.BuildOutputs, FlowQuestions.CompilerId]).Where(kind => FlowQuestions.TakesAPlan(kind, FlowQuestions.How)));
+            WorkflowValidator.AnswersOf.Keys.Except(kinds).Concat([FlowQuestions.BuildOutputs, FlowQuestions.CompilerId, FlowQuestions.Submodule, FlowQuestions.SubmoduleKept]).Where(kind => FlowQuestions.TakesAPlan(kind, FlowQuestions.How)));
 
         string Offered(string kind, params string[] answers)
             => string.Join(' ', FlowQuestions.WithAPlan(kind, [.. answers.Select(answer => new FlowQuestionOption(answer, "it does"))]).Select(option => option.Answer));

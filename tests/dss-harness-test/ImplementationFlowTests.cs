@@ -639,20 +639,8 @@ public sealed partial class ImplementationFlowTests
     }
 
     /// <summary>Waits, a little at a time, for <paramref name="done"/>, and fails the test when it does not come within <see cref="Bound"/>.</summary>
-    private static async Task WhenAsync(Func<bool> done, Func<string>? said = null)
-    {
-        for (var waited = 0; waited < Bound.Span / Poll && !done(); waited++)
-        {
-            await Task.Delay(Poll, Token);
-        }
-
-        // The diagnostic is read only once the wait has failed: read on every wait, it reads the run's files while the
-        // engine writes them and can fail a wait that was met.
-        if (!done())
-        {
-            Assert.Fail($"{said?.Invoke() ?? "what was waited for did not happen"} within {Bound.Span}");
-        }
-    }
+    private static Task WhenAsync(Func<bool> done, Func<string>? said = null, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(done))] string what = "")
+        => TestWaits.UntilAsync(done, Token, seen: said, bound: Bound, what: what);
 
     /// <summary>The scripted agents: every request kept, answering by the definition each step works as.</summary>
     private sealed class Scripted : IAgentRunner

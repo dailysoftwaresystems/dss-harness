@@ -132,7 +132,8 @@ public sealed class CheckoutGraph(
                 new AgentFiles(git, files),
                 files,
                 CodebaseGraphService.PlacesOf(files, platform, _request.Tree, _request.WorktreesRoot, policy: null),
-                new CodebaseGraphCheckAgain(ViewAsync, _views));
+                new CodebaseGraphCheckAgain(ViewAsync, _views),
+                charsetsOf: () => graph.CharsetsOf(_request));
         }
         else
         {

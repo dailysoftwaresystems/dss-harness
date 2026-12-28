@@ -184,6 +184,11 @@ public static partial class HelpTopics
         builder.AppendLine("build line's inputs, and what built them recorded, as a unit built from a");
         builder.AppendLine("precompiled header is through the object compiling it. Another object's record");
         builder.AppendLine("never excuses it: an older build, or a compiler cache, may have written that one.");
+        builder.AppendLine("gcc records none for an assembler's .s, which it does not preprocess: such a zero");
+        builder.AppendLine("is excused where nothing in the source can take another file in, by .include,");
+        builder.AppendLine(".incbin or a macro, for nothing records that one. Apple's clang records the");
+        builder.AppendLine("source, but not what those take in, which is not told: name it .S and use");
+        builder.AppendLine("#include, and either compiler records it.");
         builder.AppendLine("How each object is built is read as ninja reads it, across the files build.ninja");
         builder.AppendLine("includes - CMake keeps its rules in CMakeFiles/rules.ninja - with its escapes");
         builder.AppendLine("undone and its variables evaluated, so its command is the one cl was given.");
@@ -287,7 +292,11 @@ public static partial class HelpTopics
             + $"of how the work finished - is tried again {HostOutages.Chained(LedgerReport.FormatDuration)}, each wait said as it "
             + "begins, as a warning naming the legs that wait: the leg's run there - a build "
             + "and its tests, a clean, a sweep - its check before this machine takes its slot, the sync of its copy and of the "
-            + "copy its own copy is kept in, and the read of a log brought back. A run is taken up where it was - reattached "
+            + "copy its own copy is kept in, and the read of a log brought back; and so is what a host is asked before any leg's work "
+            + "there - which shell answers, where its programs are, what its DssHarness says - asked again from its start, the wait naming the "
+            + "host, and hosts lost at once waiting beside each other. A host that never answers at first is not: only its "
+            + $"wakeWaitSeconds waits for it. Nor is one lost while {ToolPackage.Id} was being installed or updated there, which may go on "
+            + "there still: it is lost for the command. A run is taken up where it was - reattached "
             + "where it went on, its result read where it ended meanwhile, started again from its start where nothing of it "
             + "runs - each said, and a try that found it going on or ended and handed on lines of it, or its end, starts the "
             + "waits over, so a connection that comes and goes is followed for as long as the run lasts; one that handed on "
@@ -311,7 +320,7 @@ public static partial class HelpTopics
             + "recorded as final with what ended it, never counted as a time the host was lost. A command stopped while a leg waits to try its host again ends the wait at once, with no try after "
             + "it, the stop the leg's last try; its run there stays held until its hold ends, or until this machine next asks "
             + "that host a run of the same leg in the same copy, or one into the same room (below). Lost on every try, the leg is "
-            + $"skipped-unavailable, every try said, and the run exits {HarnessExit.Incomplete} where nothing failed. Each try is on "
+            + $"skipped-unavailable, every try said, and the run exits {HarnessExit.Incomplete} where nothing failed, though no other leg ran. Each try is on "
             + "the leg's line - 'lost the host twice (sync started-again, run reattached), its tries in ...' - beneath it "
             + "in --json, as outages: its stage ("
             + Names.All(HostOutageWords.StageWords)
@@ -598,6 +607,7 @@ public static partial class HelpTopics
         builder.AppendLine($"  {HarnessExit.Incomplete,3}  legs: the legs that answered can run, and a host did not answer");
         builder.AppendLine("       a command that runs legs: a leg's ssh host was lost on every try, and nothing failed");
         builder.AppendLine($"  {LegsExit.Unavailable,3}  legs, sync: a leg named with --legs cannot run, or no selected leg can");
+        builder.AppendLine($"  {HarnessExit.Incomplete,3}  legs, sync: so, and a host of such a leg was lost as it was asked: run it again");
         builder.AppendLine($"  {HarnessExit.InternalError,3}  legs, sync: whether a leg can run was never established, through a defect in this tool");
         builder.AppendLine($"  {LegExit.InputsMoved,3}  sync: a file of the tree or of a copy could not be read, written or removed, here or at a host,");
         builder.AppendLine("       whichever way it was carried: synced, pulled - named or listed - or an artifact carried");

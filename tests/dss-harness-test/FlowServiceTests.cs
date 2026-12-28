@@ -76,6 +76,8 @@ public sealed class FlowServiceTests
             }
         }
 
+        TestStands.KeepRunsOf(harness, temp.Path);
+
         return (new Repository(harness, temp), new SteppedRunner());
     }
 
@@ -256,6 +258,88 @@ public sealed class FlowServiceTests
         runner.On("replan", FlowStepResult.Ended(passed: true, 0, output: new JsonObject { ["items"] = new JsonArray("one"), ["scope"] = new JsonArray() }));
         runner.On("planupdate", FlowStepResult.Ended(passed: true, 0, output: new JsonObject { ["items"] = new JsonArray("two"), ["scope"] = new JsonArray() }));
         runner.On("itemcheck", FlowStepResult.Ended(passed: true, 0, output: new JsonObject { ["items"] = new JsonArray("one") }));
+    }
+
+    /// <summary>
+    /// A run taken up whose ledger says a fold of it was cut off as it wrote - the main tree holds one of its two files -
+    /// folds again before any other step that takes the main tree, a commit declared before it among them. Red where the
+    /// service hands its engine no such fold, or one by a name its engine does not know it by: the commit goes first, and takes
+    /// the part for the whole.
+    /// </summary>
+    /// <param name="cutOff">Whether a fold was cut off.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARunTakenUpAfterAFoldCutOff_FoldsAgainBeforeAnyStepThatTakesTheMainTree(bool cutOff)
+    {
+        var (repository, runner) = await RepositoryAsync(
+            """
+            name: flow
+            steps:
+              - name: made
+                type: create-agent
+                agent: worker
+              - name: gate
+                type: pause
+                question: go on?
+                options: [go]
+                dependsOn: [made]
+              - name: saved
+                type: commit
+                message: what the folds left
+                dependsOn: [gate]
+              - name: fold
+                type: fold
+                of: made
+                dependsOn: [made]
+            """,
+            files: new Dictionary<string, string> { ["agents/worker.md"] = "---\nname: worker\ndescription: works\n---\nYou work.\n" });
+        using var disposed = repository;
+        var service = Service(repository.Harness, runner);
+        runner.On("fold", FlowStepResult.Standing(new FlowDryRun(RequestStanding.NeedsConsent, [ConsentKind.FoldNewRows], [new FlowNamed(ConsentKind.FoldNewRows, ["row 12"])], [], "1 new row")));
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+
+        if (cutOff)
+        {
+            var flow = store.ReadFlow(run)!;
+            var ledger = new FoldLedger(store, repository.Harness.FileSystem, TimeProvider.System);
+            var id = await ledger.IntendAsync(
+                run,
+                repository.Path,
+                flow.Steps.Single(step => step.Step == "fold").Instance,
+                1,
+                "fold",
+                "worker",
+                new AgentPlanned([], [], [], [], null) { Written = ["file.txt", "other.txt"] },
+                FlowOwnChanges.None,
+                FlowInstanceTree.Of(flow),
+                Token);
+            await OrchestrationKit.WritingAsync(ledger, run, repository.Path, id);
+            await File.WriteAllTextAsync(Path.Combine(repository.Path, "file.txt"), "content\nfolded\n", Token);
+        }
+
+        // The gate answered, the commit alone is free to go; and once the fold is let go on, it goes before the commit.
+        await AnsweredAsync("pause", "go");
+        Assert.Equal(cutOff ? ["made", "fold"] : ["made", "fold", "saved"], runner.Started);
+
+        runner.On("fold", FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        await AnsweredAsync("foldNewRows", "allow");
+        Assert.Equal(cutOff ? ["made", "fold", "fold", "saved"] : ["made", "fold", "saved", "fold"], runner.Started);
+
+        async Task AnsweredAsync(string kind, string answer)
+            => _ = await service.AnswerAsync(
+                repository.Path,
+                "r1",
+                answer,
+                store.ReadSpeltQuestions(run)!.Open.Single(asked => asked.Kind == kind).Id,
+                text: null,
+                textFile: null,
+                again: false,
+                json: false,
+                cancellationToken: Token).WaitAsync(Bound, Token);
     }
 
     /// <summary>Drives the paused run of <paramref name="service"/> on by answering every pause it reaches, one answer a session, until it is done.</summary>
@@ -12144,6 +12228,27 @@ public sealed class FlowServiceTests
                 (HarnessExit.Refused, "run 'r1' holds no state; its engine ended before it took the pause, which was taken back, so nothing was paused"),
                 (outcome.ExitCode, outcome.Message));
             Assert.Equal((false, (RunOwner?)null), (File.Exists(run.StopFile), store.ReadOwner(run)));
+        }
+
+        /// <summary>
+        /// A wait of a row over a run that meets its bound says the run with it: where it stands, each step's state, the last of
+        /// its events and what of this process's children lives, for the machine it did not end on is seldom at hand.
+        /// </summary>
+        [Fact]
+        public async Task AWaitThatMeetsItsBound_SaysHowTheRunsStand()
+        {
+            var (repository, service, runner) = await ServiceAsync();
+            using var disposed = repository;
+
+            Script(runner);
+            _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+            var never = new TaskCompletionSource();
+
+            var ended = await Assert.ThrowsAsync<TimeoutException>(() => never.Task.WaitAsync(TestBound.Of(TimeSpan.FromMilliseconds(1)), Token));
+
+            Assert.Contains($"run 'r1': {nameof(FlowRunStatus.Done)}; one {nameof(FlowInstanceState.Done)}, two {nameof(FlowInstanceState.Done)}\n{{", ended.Message, StringComparison.Ordinal);
+            Assert.Contains("processes this one started that run: ", ended.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("not told", ended.Message, StringComparison.Ordinal);
         }
 
         /// <summary>

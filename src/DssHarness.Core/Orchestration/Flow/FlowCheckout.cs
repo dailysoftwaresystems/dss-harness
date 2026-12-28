@@ -153,18 +153,24 @@ public sealed record FlowCheckout(
     /// <param name="platform">The system git runs on, which says how it reads the remote's address (<see cref="GitRemotes.ForgeAddress"/>).</param>
     /// <param name="cancellationToken">Cancels the git processes.</param>
     /// <exception cref="HarnessException">Git could not answer (<see cref="GitFailure.Exit"/>).</exception>
-    public static async Task<FlowCheckout> ReadAsync(IGitClient gitClient, string root, WorkflowDefinition definition, IHostPlatform platform, CancellationToken cancellationToken)
+    public static Task<FlowCheckout> ReadAsync(IGitClient gitClient, string root, WorkflowDefinition definition, IHostPlatform platform, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+
+        return ReadAsync(gitClient, root, PushRemoteOf(definition), platform, cancellationToken);
+    }
+
+    /// <summary>Reads the checkout at <paramref name="root"/>, its remote <paramref name="named"/> where one is named.</summary>
+    internal static async Task<FlowCheckout> ReadAsync(IGitClient gitClient, string root, string? named, IHostPlatform platform, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(gitClient);
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
-        ArgumentNullException.ThrowIfNull(definition);
 
         var branch = await gitClient.GetBranchAsync(root, cancellationToken).ConfigureAwait(false);
         var merging = (await gitClient.ListMergeHeadsAsync(root, cancellationToken).ConfigureAwait(false)).Count > 0;
         var (status, head) = await gitClient.ReadStatusAtHeadAsync(root, cancellationToken).ConfigureAwait(false);
         var remotes = await gitClient.ListRemotesAsync(root, cancellationToken).ConfigureAwait(false);
 
-        var named = PushRemoteOf(definition);
         var tracked = branch is null ? null : await gitClient.TrackedRemoteAsync(root, branch, cancellationToken).ConfigureAwait(false);
         // A branch may track a branch of this repository itself ('.'), which is no remote a pull request is opened on.
         var remote = named

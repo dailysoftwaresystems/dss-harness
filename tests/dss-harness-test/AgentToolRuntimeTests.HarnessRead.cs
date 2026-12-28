@@ -219,6 +219,7 @@ public sealed partial class AgentToolRuntimeTests
         {
             ("export-workflow", "it writes a file"),
             ("write-anchor", "it writes the tree, which the file tools do"),
+            ("follow-submodules", "it commits and pushes, with the person's own credential"),
             ("check-ci-legs", "it reaches GitHub with the person's own credential, and a run's ci-read and ci-wait steps read CI"),
             ("init", "it reads a credential slot or writes this tool's own state or install, which a person runs"),
             (SideTaskService.RunCommand, SideTaskService.NoAgentStartsOne),

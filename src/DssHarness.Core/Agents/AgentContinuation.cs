@@ -1888,6 +1888,23 @@ public sealed class AgentContinuation(IFileSystem fileSystem, Output.IHarnessOut
     }
 
     /// <summary>
+    /// Items of an attempt word for word, every one of them - what a compaction keeps of a conversation a handoff covers
+    /// (<see cref="AgentCompaction"/>): what the engine said before the first iteration, then each as <see cref="WordForWord"/>
+    /// gives it.
+    /// </summary>
+    /// <param name="read">The items.</param>
+    /// <param name="places">How the step is told where a call's whole result is.</param>
+    internal static string EveryWord(AgentAttemptItems read, KeptPlaces places)
+    {
+        ArgumentNullException.ThrowIfNull(read);
+        ArgumentNullException.ThrowIfNull(places);
+
+        var (iterations, before) = IterationsOf(read, places, copies: null);
+
+        return string.Join(NL + NL, iterations.Select(iteration => IterationSaid(iteration.Turn, iterations[^1].Turn, iteration.Text)).Prepend(before?.Trim()).OfType<string>()).TrimEnd();
+    }
+
+    /// <summary>
     /// Every iteration of an attempt's items, oldest first, word for word: one per message of the agent's - its text, its
     /// thinking, each call it made answered by the stream - and what the engine said after it, for the agent read that
     /// before its next message, so it belongs where it sits; and what the engine said before the first of them, which is
@@ -1918,7 +1935,12 @@ public sealed class AgentContinuation(IFileSystem fileSystem, Output.IHarnessOut
                 continue;
             }
 
-            var message = item.Agent!;
+            // A handoff is no iteration: whoever tells the work gives it of its own.
+            if (item.Agent is not { } message)
+            {
+                continue;
+            }
+
             var one = new StringBuilder();
 
             if (message.Thinking is { Length: > 0 } thinking)

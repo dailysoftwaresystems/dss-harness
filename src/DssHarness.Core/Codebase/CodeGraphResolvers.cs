@@ -211,6 +211,22 @@ public interface ICodeGraphResolver
     Task<CodeGraphReading?> ReadingAsync(string root, CancellationToken cancellationToken = default) => Task.FromResult<CodeGraphReading?>(null);
 
     /// <summary>
+    /// The languages whose files' character set the builds of a tree say (<see cref="CharsetOf"/>); empty where nothing it asks says one.
+    /// </summary>
+    IReadOnlyList<string> SaysCharsetsOf => [];
+
+    /// <summary>
+    /// What the builds of the tree at <paramref name="root"/> say of the character set of its files, asked where a file of <see cref="SaysCharsetsOf"/> is neither UTF-8 nor UTF-16 by its mark, or was read by what it
+    /// said before, and never of another tree; at most once a sync. What it keeps of the builds' answer it answers by while they stand as they did.
+    /// </summary>
+    /// <param name="root">The tree's root.</param>
+    /// <param name="main">The main checkout's root, whose builds may say it while the tree has none of its own (<see cref="CodeGraphTree.Main"/>); null where the tree is it.</param>
+    /// <param name="place">Where it keeps what it asks of the tree (<see cref="CodeGraphTree.Place"/>).</param>
+    /// <param name="isKept">Whether what the builds answer is kept there: not by one who asks beside the tree's syncs, holding none of its records.</param>
+    /// <returns>One set, or why none is told; null where nothing it asks says one.</returns>
+    CharacterSet? CharsetOf(string root, string? main, string place, bool isKept) => null;
+
+    /// <summary>
     /// Forgets all it holds in memory of the tree at <paramref name="place"/> (<see cref="CodeGraphTree.Place"/>), whose records
     /// the service takes out - a view dropped (<see cref="ICodebaseGraphService.DropViewAsync"/>), or a graph a person asks to be made again whole (<see cref="CodebaseGraphSync.Rebuild"/>), whose tree is bound again after - so what a resolver keeps
     /// grows with the trees the graph holds, never with the history of those it held. Told before the place's folder is
@@ -598,6 +614,12 @@ public sealed record CodeGraphTree(string Root, string Place, IReadOnlyDictionar
     public CodeGraphMadeFrom? MadeFrom { get; init; }
 
     /// <summary>
+    /// The main checkout's root, full, where the tree is another worktree of it: a resolver whose files only a build says the compile of may read that checkout's, never run nor write there, where the tree
+    /// has none of its own. Null of the main checkout's own tree.
+    /// </summary>
+    public string? Main { get; init; }
+
+    /// <summary>
     /// How the tree was when the graph was last bound, as its records or this process hold it (<see cref="CodeGraphBefore"/>):
     /// what its files are now is held to it, file by file, so a resolver binds what changed and what that may bind
     /// otherwise, in the process that bound the tree before and in any after it alike. Null where no bind of it is known.
@@ -835,6 +857,12 @@ public sealed record CodeGraphVersion(CodeGraphTree Tree, CodeGraphTree Side, IR
     /// that may see one of its own is bound.
     /// </summary>
     public Func<string, FileExtract?>? Was { get; init; }
+
+    /// <summary>
+    /// The files of the tree whose last bind says one of those keys (<see cref="LinkKeyHash.Bound"/>), those of which nothing tells what it says under the key of that, so that a choice by what a file is bound to reads the
+    /// extracts of those alone; one the version holds may say another thing than it did. Null, or answering null, where what is kept beside the extracts does not tell, and each is read.
+    /// </summary>
+    internal Func<IReadOnlyCollection<uint>, IReadOnlySet<string>?>? Saying { get; init; }
 }
 
 /// <summary>What a version of some of a tree's files holds of one of them: one of the three kinds below, and no other.</summary>
@@ -1006,6 +1034,9 @@ public static class CodeGraphResolverMarks
     /// it is one of its file as it is loaded. No want of a binding, so none of <see cref="IsOne"/>.
     /// </summary>
     public const string UsesUntold = "uses-untold";
+
+    /// <summary>A file the graph reads as UTF-8, which its bytes are, though its build names another character set: its names are bound as they are, and what it writes that is not ASCII may be other characters to the build. No want of a binding, so none of <see cref="IsOne"/>.</summary>
+    public const string OtherCharset = "another-character-set";
 
     /// <summary>
     /// What each kind says of where it is - of the whole file (<see cref="IsWholeFile"/>), of a line otherwise: the one list

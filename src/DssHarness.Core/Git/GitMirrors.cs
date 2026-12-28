@@ -840,7 +840,7 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
             // an agent's repository does, whose worktrees/ the isolation made empty to seal it.
             if (lists is true && pin.GitMirrored && mirror.LeavesARecordOut())
             {
-                return new GitMet(null, NoWorktree(arguments, directory));
+                return new GitMet(null, NoWorktree(arguments, directory)) { WorktreesUntold = true };
             }
 
             if (InMirror(directory) is not { } asked)
@@ -2098,10 +2098,20 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
                 say(NotCarried(tree, left));
             }
 
-            if (leftOut.Count > 0)
+            // A submodule's or a linked worktree's git directory is left out of every mirror, and is asked over its own or not at
+            // all: no news to anyone. What else is, is said once for each set of it, as a question's is (LeftOutSaid).
+            var unmet = leftOut.Where(left => left.Why != TreeMirror.OthersOut).ToList();
+            var told = string.Join('\n', unmet.Select(left => $"{left.Path}\0{left.Why}"));
+
+            if (!string.Equals(told, held.UnmetTold, StringComparison.Ordinal))
             {
-                say($"git met none of the {leftOut.Count} entries of '{tree}' its mirror leaves out, which stay as they are: "
-                    + string.Join(", ", leftOut.Select(left => $"'{left.Path}' ({left.Why})")));
+                held.UnmetTold = told;
+
+                if (unmet.Count > 0)
+                {
+                    say($"git met none of the {unmet.Count} entries of '{tree}' its mirror leaves out, which stay as they are: "
+                        + string.Join(", ", unmet.Select(left => $"'{left.Path}' ({left.Why})")));
+                }
             }
 
             return null;
@@ -2533,6 +2543,9 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
         /// <summary>What was left out when it was last said, each entry by its path and why, joined; null before any.</summary>
         public string? Told { get; set; }
 
+        /// <summary>What a writer met none of when it was last said (<see cref="Back"/>), each entry by its path and why, joined; null before any.</summary>
+        public string? UnmetTold { get; set; }
+
         /// <summary>What the configurations the tool made did not carry when it was last said (<see cref="Narrowed"/>), joined; null before any.</summary>
         public string? NarrowedTold { get; set; }
     }
@@ -2566,6 +2579,9 @@ internal sealed class Stamped
 /// <param name="Refused">Why it runs nowhere, said whole; null where it runs.</param>
 internal readonly record struct GitMet(GitOver? Over, string? Refused)
 {
+    /// <summary>Whether it is refused for the records of the linked worktrees alone, which the mirror leaves out as the work's to write.</summary>
+    public bool WorktreesUntold { get; init; }
+
     /// <summary>The arguments it runs with instead of those asked (<see cref="GitMirrors.Staged"/>); null where those.</summary>
     public IReadOnlyList<string>? Arguments { get; init; }
 

@@ -33,12 +33,15 @@ public sealed class ClangResolverTests
     /// <summary>What a row does to the tree once it is listed, before clang reads it.</summary>
     private Action _meanwhile = () => { };
 
+    /// <summary>What another does to the main checkout's build as it is read for a worktree.</summary>
+    private Action _lentRead = () => { };
+
     private ClangResolver Resolver(ClangInstall? clang, IProcessRunner? runner = null)
         => ClangTrees.Resolver(clang, runner, asked =>
         {
             _asked.Add([.. asked.Select(Path.GetFileName).Order(StringComparer.Ordinal)!]);
             _meanwhile();
-        }, (what, name, length) => _touched.Add((what, name, length)), () => { _holding(); return new MemoryStream(); });
+        }, (what, name, length) => _touched.Add((what, name, length)), () => { _holding(); return new MemoryStream(); }, lentRead: () => _lentRead());
 
     private static void Compiles(CodebaseGraphTree tree, string build, params (string File, string[] Options)[] files)
         => tree.Write($"build/{build}/compile_commands.json", ClangTrees.CompilesOf(tree.Tree, files));
@@ -193,6 +196,72 @@ public sealed class ClangResolverTests
     }
 
     /// <summary>
+    /// A source that takes in a C++20 module, by a macro too, is what the machine lacks to read, whichever way it says so, and every test that may use what changed runs: of a module's interface, of the file of its bodies, of a file of C beside them. A module's interface that takes in none is
+    /// read, or lacked too where its own statement of the module is what clang refuses, as Apple's does and any does of an older C++; and a source broken by itself stays one clang refuses, though it names a value <c>module</c> or takes a module in under a condition that does not hold.
+    /// </summary>
+    [Fact]
+    public async Task ASourceThatTakesInAModule_IsLackedToRead_AndOneBrokenByItselfIsNot()
+    {
+        using var tree = await TreeAsync(
+            ("cart.cppm", "export module cart;\nexport int total();\nexport int first() { return 1; }\n"), ("cart.cpp", "module cart;\nint total() { return 1; }\n"), ("plain.c", "int plain(void) { return 1; }\n"),
+            ("uses.cpp", "import\n  cart;\nint main() { return total(); }\n"), ("vector.cpp", "import <vector>;\nint vector() { return 1; }\n"),
+            ("beside.cpp", "#define REGISTER(name)\nREGISTER(cart)\nimport cart;\nint beside() { return total(); }\n"), ("named.cpp", "#define SHOP(name) name\nimport SHOP(cart);\nint named() { return total(); }\n"),
+            ("takes.hpp", "#define TAKES_CART \\\n  import cart\n"), ("macro.cpp", "#include \"takes.hpp\"\nTAKES_CART;\nint macro() { return total(); }\n"),
+            ("bad.cpp", "#ifdef TAKES\nimport cart;\n#endif\n#define LOAD(module) load(module)\nint module = 1;\nint bad() { return missing(1) + LOAD(1); }\n"), ("brokencart.cppm", "export module broken;\nexport int broken() { return missing(1); }\n"),
+            ("older.cppm", "export module older;\nexport int older() { return 1; }\n"), ("global.cppm", "module;\nint above();\nexport module global;\nexport int global() { return above(); }\n"));
+
+        Compiles(tree, "x", [.. new[] { "cart.cppm", "cart.cpp", "uses.cpp", "vector.cpp", "beside.cpp", "named.cpp", "macro.cpp", "bad.cpp", "brokencart.cppm" }.Select(file => (file, (string[])["-x", "c++", "-std=c++20"])), .. new[] { "older.cppm", "global.cppm" }.Select(file => (file, (string[])["-x", "c++", "-std=c++17"])), ("plain.c", [])]);
+
+        foreach (var file in (string[])["cart.cpp", "uses.cpp", "vector.cpp", "beside.cpp", "named.cpp", "macro.cpp"])
+        {
+            Assert.EndsWith("; it takes in a C++20 module, which this tool does not read yet", (await OfAsync(tree, file)).Lack?.Why, StringComparison.Ordinal);
+        }
+
+        // Read as an older C++ no clang knows a module, and Apple's knows none of C++20 either.
+        const string IsOfOne = "; it is of a C++20 module, which this clang does not read as it is compiled";
+
+        foreach (var file in (string[])["older.cppm", "global.cppm"])
+        {
+            Assert.EndsWith(IsOfOne, (await OfAsync(tree, file)).Lack?.Why, StringComparison.Ordinal);
+        }
+
+        var cart = await OfAsync(tree, "cart.cppm");
+        var reads = cart.Lack is null;
+
+        if (reads)
+        {
+            Assert.Empty(Marks(cart));
+        }
+        else
+        {
+            Assert.True(OperatingSystem.IsMacOS(), cart.Lack!.Why);
+            Assert.EndsWith(IsOfOne, cart.Lack.Why, StringComparison.Ordinal);
+            Assert.EndsWith(IsOfOne, (await OfAsync(tree, "brokencart.cppm")).Lack?.Why, StringComparison.Ordinal);
+        }
+
+        foreach (var file in reads ? (string[])["bad.cpp", "brokencart.cppm"] : ["bad.cpp"])
+        {
+            var broken = await OfAsync(tree, file);
+
+            Assert.Null(broken.Lack);
+            Assert.True(broken.Dynamic.Single(mark => mark.Kind == CodeGraphResolverMarks.Unbound).ToolFailed);
+            var said = Assert.Single(Marks(broken));
+
+            Assert.True(said.Contains("use of undeclared identifier 'missing'", StringComparison.Ordinal), $"{file}: {said}");
+        }
+
+        var queries = await CodebaseGraphToolTests.QueriesAsync(tree);
+
+        foreach (var (path, id) in ((string, string)[])[("cart.cppm", "cpp:first()"), ("cart.cpp", "cpp:total()"), ("plain.c", "c:plain")])
+        {
+            var unstated = Assert.Single(CodebaseAffected.Of(queries, [new GraphAffecting(path) { Id = id }], []).Unstated);
+
+            Assert.Equal([path], unstated.Files);
+            Assert.Equal(["c", "cpp"], unstated.Languages.Order(StringComparer.Ordinal));
+        }
+    }
+
+    /// <summary>
     /// What GoogleTest's environment calls and what a program's own <c>main</c> does choose the tests of the programs their files are built into, those of a library it links among them, and of a
     /// file no build compiles, and none of another program's: told by CMake's own answer, read again with no source asked again as it configures anew. A library a program may open, a
     /// source no program holds, one not read and a build that lists its compiles alone say no program, so every test is chosen.
@@ -340,11 +409,165 @@ public sealed class ClangResolverTests
 
         Assert.Empty(Marks(file));
         Assert.Contains("4 calls plain -> cpp:plain()", Said(file));
+        Assert.Contains("4 calls word -> cpp:word()", Said(file));
+
+        // The one file is UTF-8 though its build names another set, which is said of it and nowhere else.
+        Assert.Equal([(1, CodeGraphResolverMarks.OtherCharset)], file.Dynamic.Select(mark => (mark.Line, mark.Kind)));
+        Assert.Empty((await OfAsync(tree, "word.hpp")).Dynamic);
 
         _asked.Clear();
         await tree.SyncAsync();
         Assert.Empty(_asked);
     }
+
+    /// <summary>
+    /// A file that is no UTF-8 is read in the character set its tree's builds name: a change of a function of it chooses the tests of that one, its body is served as it is written, and an edit of it writes it back in
+    /// the set, or is refused for a letter the set does not hold. One read in a set that does not hold a byte of it is not read, naming that.
+    /// </summary>
+    [Theory]
+    [InlineData("CP932", "shift_jis", "\u8868", new byte[] { 0x95, 0x5C })]
+    [InlineData("CP1252", "windows-1252", "\u00e9", new byte[] { 0xE9 })]
+    public async Task AFileOfAnotherCharacterSet_IsReadInTheOneItsBuildsName(string given, string set, string character, byte[] bytes)
+    {
+        using var tree = await CharsetTreeAsync(bytes, given);
+        await tree.SyncAsync();
+        var queries = await CodebaseGraphToolTests.QueriesAsync(tree);
+
+        Assert.Equal((CodeFileStates.Parsed, set), (queries.Files["src/shop.hpp"].State, queries.Files["src/shop.hpp"].Charset));
+        Assert.Null(queries.Files["tests/shop_test.cpp"].Charset);
+
+        var tool = CodebaseGraphToolTests.Tool(tree, queries);
+        Assert.Contains($"\"{character}\"", (await CodebaseGraphToolTests.AskAsync(tool, """{"op":"body","symbols":["one"]}""")).Text, StringComparison.Ordinal);
+        Assert.Equal(
+            $"'src/shop.hpp' is not changed: line 2 holds '\uD55C' (U+D55C), which '{set}', the character set the tree's builds name, does not hold",
+            (await CodebaseGraphToolTests.AskAsync(tool, $$"""{"op":"edit","symbol":"one","hash":"#{{queries.Card("cpp:one()").Hash}}","text":"// \uD55C"}""")).Text.TrimEnd());
+        Assert.Equal(Shop(bytes), await File.ReadAllBytesAsync(Path.Combine(tree.Tree, "src", "shop.hpp"), TestContext.Current.CancellationToken));
+
+        _ = await CodebaseGraphToolTests.AskAsync(tool, $$"""{"op":"edit","symbol":"one","hash":"#{{queries.Card("cpp:one()").Hash}}","text":"inline const char* one() { return \"{{character}}{{character}}\"; }"}""");
+        Assert.Equal(Shop([.. bytes, .. bytes]), await File.ReadAllBytesAsync(Path.Combine(tree.Tree, "src", "shop.hpp"), TestContext.Current.CancellationToken));
+
+        tree.WriteBytes("src/shop.hpp", Shop(bytes, two: 3));
+        var answer = (await OlderSideTests.AskAsync(tree, "src/shop.hpp")).Answer;
+
+        Assert.Empty(answer.Lacking);
+        Assert.Equal(["Shop.Two"], answer.Tests.Select(reached => reached.Test.Qualified));
+    }
+
+    /// <summary>
+    /// What the builds name of the character set is told of what is kept of their answer while they stand as they did, and a file read in one is read again where they name another, though it did not move: in none
+    /// where they name none, or several, or one that does not hold a byte of it, each said with why.
+    /// </summary>
+    [Fact]
+    public async Task AFileOfAnotherCharacterSet_IsReadAgain_WhereItsBuildsNameAnother()
+    {
+        using var tree = await CharsetTreeAsync([0xE9], "CP1252");
+        await tree.SyncAsync();
+        Assert.Equal("windows-1252", (await ShopAsync()).Charset);
+
+        // Kept beside the binding, and answered by while the builds stand: what is written there is what is said.
+        var kept = Assert.Single(Directory.GetFiles(tree.Request().Run.GraphDirectory, "charset", SearchOption.AllDirectories));
+        var before = await File.ReadAllTextAsync(kept, TestContext.Current.CancellationToken);
+        await File.WriteAllTextAsync(kept, before.Replace("=windows-1252", "=iso-8859-1", StringComparison.Ordinal), TestContext.Current.CancellationToken);
+        await tree.SyncAsync();
+        Assert.Equal("iso-8859-1", (await ShopAsync()).Charset);
+
+        CompilesIn(tree, "x", "CP1251");
+        await tree.SyncAsync();
+        Assert.Equal("windows-1251", (await ShopAsync()).Charset);
+
+        CompilesIn(tree, "y", "CP1252");
+        await tree.SyncAsync();
+        Assert.Equal((CodeFileStates.Unreadable, null), ((await ShopAsync()).State, (await ShopAsync()).Charset));
+        Assert.EndsWith("; the builds of its tree name several character sets, 'windows-1251', 'windows-1252'", (await ShopAsync()).Why, StringComparison.Ordinal);
+
+        Directory.Delete(Path.Combine(tree.Tree, "build", "y"), recursive: true);
+        CompilesIn(tree, "x", null);
+        await tree.SyncAsync();
+        Assert.EndsWith("; no build of its tree names the character set it is written in", (await ShopAsync()).Why, StringComparison.Ordinal);
+
+        CompilesIn(tree, "x", "CP932");
+        await tree.SyncAsync();
+        Assert.EndsWith("; nor is it 'shift_jis', the character set the tree's builds name", (await ShopAsync()).Why, StringComparison.Ordinal);
+
+        async Task<CodeGraphFileEntry> ShopAsync() => (await CodebaseGraphToolTests.QueriesAsync(tree)).Files["src/shop.hpp"];
+    }
+
+    /// <summary>
+    /// A build that has written no list of its compiles yet names no set until it writes one, which the next sync reads; and one whose list cannot be read is why none is told, of the header it leaves unread, for that
+    /// sync alone.
+    /// </summary>
+    [Fact]
+    public async Task ABuildsList_NotWrittenYetOrNotRead_IsReadBySyncsAfter()
+    {
+        using var tree = await CharsetTreeAsync([0xE9], null);
+        var list = Path.Combine(tree.Tree, "build", "x", "compile_commands.json");
+        File.Delete(list);
+        await tree.SyncAsync();
+        Assert.EndsWith("; no build of its tree names the character set it is written in", (await ShopAsync()).Why, StringComparison.Ordinal);
+
+        CompilesIn(tree, "x", "CP1252");
+
+        using (Unreadable(list))
+        {
+            await tree.SyncAsync();
+            var why = (await ShopAsync()).Why;
+            Assert.Contains("; what character set its tree's builds name is not known: ", why, StringComparison.Ordinal);
+            Assert.Contains("compile_commands.json", why, StringComparison.Ordinal);
+        }
+
+        await tree.SyncAsync();
+        Assert.Equal("windows-1252", (await ShopAsync()).Charset);
+
+        async Task<CodeGraphFileEntry> ShopAsync() => (await CodebaseGraphToolTests.QueriesAsync(tree)).Files["src/shop.hpp"];
+    }
+
+    /// <summary>The file at <paramref name="path"/> kept from every reader while it is held: opened by this process alone on Windows, and with no right to read it elsewhere, where an open file keeps no other from it.</summary>
+    private static IDisposable Unreadable(string path)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.None);
+        }
+
+        var mode = File.GetUnixFileMode(path);
+        File.SetUnixFileMode(path, UnixFileMode.None);
+        return new Given(path, mode);
+    }
+
+    /// <summary>The rights of a file, given back at its end.</summary>
+    private sealed class Given(string path, UnixFileMode mode) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(path, mode);
+            }
+        }
+    }
+
+    /// <summary>A tree whose header holds <paramref name="bytes"/>, in no UTF-8, and is compiled with the character set <paramref name="charset"/>.</summary>
+    internal async Task<CodebaseGraphTree> CharsetTreeAsync(byte[] bytes, string? charset)
+    {
+        var tree = await TreeAsync(
+            ("src/shop.hpp", "\n"),
+            ("tests/shop_test.cpp", "#include <gtest/gtest.h>\n#include \"../src/shop.hpp\"\nTEST(Shop, One) { EXPECT_EQ(1, sizeof(one())); }\nTEST(Shop, Two) { EXPECT_EQ(2, two()); }\n"));
+        tree.WriteBytes("src/shop.hpp", Shop(bytes));
+        await tree.CommitAsync();
+
+        foreach (var (path, text) in ClangFrameworks.Headers)
+        {
+            tree.Write($"build/frameworks/{path}", text);
+        }
+
+        CompilesIn(tree, "x", charset);
+        return tree;
+    }
+
+    internal static byte[] Shop(byte[] bytes, int two = 2) => [.. "#pragma once\ninline const char* one() { return \""u8, .. bytes, .. System.Text.Encoding.UTF8.GetBytes($"\"; }}\ninline int two() {{ return {two}; }}\n")];
+
+    internal static void CompilesIn(CodebaseGraphTree tree, string build, string? charset)
+        => Compiles(tree, build, ("tests/shop_test.cpp", ["-isystem", Path.Combine(tree.Tree, "build", "frameworks"), .. charset is null ? (string[])[] : [$"-finput-charset={charset}"]]));
 
     /// <summary>
     /// A file no build compiles that writes a macro's name uses what the macro's text names, however many macros on, and is said of an answer that gives some callers, as one that writes the name is; an
@@ -443,6 +666,51 @@ public sealed class ClangResolverTests
         tree.Write("one.h", "inline int one() { return 2; }\n");
         Assert.Empty(Marks(await OfAsync(tree, "two.cpp")));
         Assert.Equal(["one.cpp three.cpp two.cpp", "one.cpp two.cpp"], _asked.Select(files => string.Join(' ', files)));
+    }
+
+    /// <summary>
+    /// What a file names of a library is the same wherever the library stands - a template of it given a type of the file's own unnamed namespace, what its template runs of the tree given that, a macro and a
+    /// function only its own file sees -, and two headers of one name are two, each by its path below the directory it is looked for in.
+    /// </summary>
+    [Fact]
+    public async Task WhatALibraryDeclares_IsNamedAlike_WhereverTheLibraryStands()
+    {
+        using var first = new TempDirectory();
+        using var second = new TempDirectory();
+        using var third = new TempDirectory();
+
+        foreach (var system in (TempDirectory[])[first, second])
+        {
+            system.WriteFile("lib/a/each.hpp", "#pragma once\n#define EACH(x) each(x)\ntemplate <class T> struct Held { T value; };\ntemplate <class T> int each(T t) { return t.run(); }\nstatic int own() { return 1; }\n");
+            system.WriteFile("lib/b/each.hpp", "#pragma once\nstatic int own(int x) { return x; }\n");
+        }
+
+        // One a directory says nothing of the folder of.
+        third.WriteFile("each.hpp", "#pragma once\nstatic int own(long x) { return 2; }\n");
+        using var tree = await TreeAsync(("a.cpp", """
+            #include <a/each.hpp>
+            #include <b/each.hpp>
+            #include <each.hpp>
+            int helper() { return 1; }
+            namespace { struct Shop { int run() { return helper(); } }; }
+            int use() { Held<Shop> held; return each(Shop()) + EACH(held.value) + own() + own(1) + own(1L); }
+
+            """));
+
+        async Task<string> GivenAsync(TempDirectory system)
+        {
+            Compiles(tree, "x", ("a.cpp", ["-isystem", system.Combine("lib"), "-isystem", third.Path]));
+            await tree.SyncAsync();
+            return string.Join('\n', (await OfAsync(tree, "a.cpp")).References.Select(reference => $"{reference.From.Whole()} {reference.Kind} {reference.Name} -> {string.Join(' ', reference.Targets ?? [])}"));
+        }
+
+        var given = await GivenAsync(first);
+
+        Assert.Equal(given, await GivenAsync(second));
+        Assert.Equal(2, _asked.Count);
+        Assert.DoesNotContain(Path.GetFileName(first.Path), given, StringComparison.Ordinal);
+        Assert.Contains("cpp:use() calls own -> outside:each.hpp:c:@F@own#@a/each.hpp outside:each.hpp:c:@F@own#I#@b/each.hpp outside:each.hpp:c:@F@own#L#@each.hpp", given, StringComparison.Ordinal);
+        Assert.Contains("cpp:use() instantiates Held -> outside:each.hpp:c:@S@Held>#$a.cpp@aN@S@Shop@a/each.hpp", given, StringComparison.Ordinal);
     }
 
     /// <summary>What gives a library's template a lambda is the code it was where a line above it is edited, though clang names that template by the place the lambda begins at.</summary>
@@ -1265,6 +1533,257 @@ public sealed class ClangResolverTests
         Assert.Equal(
             [("cpp:Shape.twice(signed)const", "cpp:Shape.twice(int)const"), ("cpp:helper(signed)", "cpp:helper(int)"), ("cpp:other.helper(signed)", "cpp:other.helper(int)")],
             (await OfAsync(tree, "shape.h")).Edges!.Where(edge => edge.Kind == CodeEdgeKinds.Declares).Select(edge => (edge.From, edge.To)).Order());
+    }
+
+    /// <summary>
+    /// A worktree with no build of its own has its files read as the main checkout's build compiles them, each path of that checkout at its own place, while that build is configured from what stands in the
+    /// worktree too: said once, and a source it does not compile, and one it has read a file of that checkout by a define, are said to be told by nothing.
+    /// </summary>
+    [Fact]
+    public async Task AWorktreeWithNoBuild_IsReadAsTheMainCheckoutsCompilesIt_WhileItIsConfiguredFromTheSameFiles()
+    {
+        const string Main = "#include \"shape.h\"\nint use(const Shape& s) { return s.area(); }\n";
+        var config = Config("Debug");
+        var variant = VariantOf(config);
+        var lacking = $"; the main checkout's build is not taken for it, as 'build/{variant}' ";
+
+        using var tree = await TreeAsync(
+            ("include/shape.h", Header), ("CMakeLists.txt", "project(shop)\n"), ("main.cpp", Main),
+            ("names.cpp", "#include NAMES\nint named() { return Shape{}.area(); }\n"),
+            ("shape.cpp", "#include \"shape.h\"\nint Shape::area() const { return 1; }\n"));
+        var place = Path.Combine(tree.Tree, "build");
+        Directory.Delete(place, recursive: true);
+
+        string At(string path) => Path.Combine(tree.Tree, path).Replace('\\', '/');
+
+        void Configured(int configure, string? project)
+            => ConfiguredBy(tree, config, configure, project, $"-I{At("include")} -DNAMES=\\\"{At("include/shape.h")}\\\"", ["main.cpp", "names.cpp", "shape.cpp"]);
+
+        Configured(1, "project(shop)\n");
+        var worktree = await tree.WorktreeAsync("one");
+        CodebaseGraphTree.WriteIn(worktree, HarnessLayout.ConfigFileRelative, config);
+        CodebaseGraphTree.WriteIn(worktree, "include/shape.h", Header + "\n// edited\n");
+        CodebaseGraphTree.WriteIn(worktree, "new.cpp", "int added() { return 1; }\n");
+        await tree.SyncAsync();
+
+        // The worktree's own files, with its own header, by the compile that is the main checkout's.
+        var synced = await tree.SyncViewAsync("one", worktree);
+        var queries = await ViewAsync();
+
+        Assert.Equal(["2 calls area -> cpp:Shape.area()const", "2 references Shape -> cpp:Shape"], Said(queries.ExtractOf("main.cpp")!));
+        Assert.Contains($"1 {CodeGraphResolverMarks.Unbound}: {ClangResolver.NotCompiled}", Marks(queries.ExtractOf("new.cpp")!));
+        Assert.Contains(synced.Notes, note => note.Contains($"C and C++ are read as the main checkout's build 'build/{variant}' compiles the same project, configured from the same files, as this tree has no build of its own yet", StringComparison.Ordinal));
+
+        // A define is no option's path: what it names whole is the main checkout's, and is said.
+        Assert.Equal(
+            $"'names.cpp' is not told: the main checkout's build has it read that checkout's own 'include/shape.h', by the whole path of it; run 'dssharness build --legs <leg>' in the tree once",
+            queries.ExtractOf("names.cpp")!.Lack!.Why);
+
+        // Said once.
+        CodebaseGraphTree.WriteIn(worktree, "main.cpp", Main + "\n");
+        Assert.DoesNotContain((await tree.SyncViewAsync("one", worktree)).Notes, note => note.Contains("main checkout's build", StringComparison.Ordinal));
+
+        // Only what a configure is given of the configuration counts.
+        CodebaseGraphTree.WriteIn(worktree, HarnessLayout.ConfigFileRelative, Config("Debug", "\"defaults\":{\"testCores\":2},"));
+        _ = await tree.SyncViewAsync("one", worktree);
+        Assert.Empty(Marks((await ViewAsync()).ExtractOf("main.cpp")!));
+        CodebaseGraphTree.WriteIn(worktree, HarnessLayout.ConfigFileRelative, Config("Release"));
+        await LacksAsync(lacking + "was configured otherwise than '.harness-config/config.json' says here");
+        CodebaseGraphTree.WriteIn(worktree, HarnessLayout.ConfigFileRelative, config);
+
+        // One made anew as it is read, whole again though it is, is none that was read.
+        _lentRead = () =>
+        {
+            _lentRead = () => { };
+            Configured(5, "project(shop)\n");
+        };
+        await LacksAsync("; the main checkout's build is not taken for it, as it was made anew, or taken away, as it was read");
+        _lentRead = () => Directory.Delete(place, recursive: true);
+        await LacksAsync("; the main checkout's build is not taken for it, as it was made anew, or taken away, as it was read");
+        _lentRead = () => { };
+
+        // One made anew as clang reads what it names is taken for nothing either, and what stands then is read at the next sync.
+        Configured(3, "project(shop)\n");
+        _meanwhile = () => Configured(4, "project(shop)\n");
+        _ = await tree.SyncViewAsync("one", worktree);
+        _meanwhile = () => { };
+        Assert.Equal(
+            $"'main.cpp' is not told: {ClangLent.Moved}; run 'dssharness build --legs <leg>' in the tree once",
+            (await ViewAsync()).ExtractOf("main.cpp")!.Lack!.Why);
+        _asked.Clear();
+        _ = await tree.SyncViewAsync("one", worktree);
+        Assert.Equal(["main.cpp", "names.cpp", "shape.cpp"], Assert.Single(_asked));
+        Assert.Empty(Marks((await ViewAsync()).ExtractOf("main.cpp")!));
+
+        // One that is being configured does not say by what, and one of another file is another project's.
+        Configured(6, null);
+        await LacksAsync(lacking + "does not say by which files it was configured, as one that is being made does not");
+        Configured(7, "project(shop)\n# otherwise\n");
+        await LacksAsync(lacking + "was configured from another 'CMakeLists.txt'");
+
+        // The worktree's own counts as soon as it is there.
+        Configured(8, "project(shop)\n");
+        CodebaseGraphTree.WriteIn(worktree, $"build/x/{ClangCompiles.FileName}", ClangTrees.CompilesOf(worktree, ("new.cpp", [])));
+        _ = await tree.SyncViewAsync("one", worktree);
+        queries = await ViewAsync();
+
+        Assert.Empty(Marks(queries.ExtractOf("new.cpp")!));
+        Assert.Contains($"1 {CodeGraphResolverMarks.Unbound}: {ClangResolver.NotCompiled}", Marks(queries.ExtractOf("main.cpp")!));
+
+        async Task<CodebaseGraphQueries> ViewAsync() => new((await tree.CheckAsync("one", worktree)).Read);
+
+        async Task LacksAsync(string why)
+        {
+            _ = await tree.SyncViewAsync("one", worktree);
+            Assert.Equal(ClangResolver.NoBuild + why, (await ViewAsync()).ExtractOf("main.cpp")!.Lack!.Why);
+        }
+    }
+
+    private static string Config(string type, string more = "")
+        => """{"version":1,MORE"toolchains":{"cc":{"generator":"Ninja","env":{"CC":"cc","CXX":"c++"}}},"buildConfigs":{"debug":{"cmakeBuildType":"TYPE"}},"projects":[{"name":"shop","type":"cmake"}],"legs":{"native":{"os":"linux","processor":"x86_64","config":"debug","toolchain":"cc"}}}"""
+            .Replace("MORE", more, StringComparison.Ordinal).Replace("TYPE", type, StringComparison.Ordinal);
+
+    private static string ResolvedOf(string config)
+        => JsonConfigStore.Parse(config, "config.json") is var read && VariantKey.For(read, read.Legs["native"], "linux") is var key ? CMakeAdapter.Resolved(read, key, read.Projects[0], new Dictionary<string, string>()) : string.Empty;
+
+    private static string VariantOf(string config) => JsonConfigStore.Parse(config, "config.json") is var read ? VariantKey.For(read, read.Legs["native"], "linux").DirectoryName : string.Empty;
+
+    /// <summary>A build of the main checkout's as CMake answers of it, configured the <paramref name="configure"/>th time from <paramref name="project"/>; null of one that does not say from what. <paramref name="local"/>: what a <c>local.cmake</c> holds it was configured from too.</summary>
+    private static void ConfiguredBy(CodebaseGraphTree tree, string config, int configure, string? project, string options, string[] sources, bool isGivenKept = true, string? local = null)
+    {
+        foreach (var (path, text) in ClangTrees.Answers(tree.Tree, configure, options, ("shop", "EXECUTABLE", sources, [])))
+        {
+            tree.Write($"build/{VariantOf(config)}/{path}", text);
+        }
+
+        tree.Write($"build/{VariantOf(config)}/{BuildRecord.FileName}", new BuildRecord(null, "tree", null, new Dictionary<string, string>(), new Dictionary<string, DateTime>())
+        {
+            Configured = project is null ? null : new[] { ("CMakeLists.txt", project), ("local.cmake", local) }.Where(file => file.Item2 is not null).ToDictionary(file => file.Item1, file => FileContentHash.OfText(file.Item2!)),
+            Resolved = isGivenKept ? ResolvedOf(config) : null,
+        }.Write());
+    }
+
+    /// <summary>A tree whose build names <paramref name="charset"/>, and a worktree of it with no build of its own, configured from the same files: <c>src/shop.hpp</c> holds <paramref name="bytes"/> in both, which the graph has read. <paramref name="isGivenKept"/>: whether the build says what its configure was given.</summary>
+    internal async Task<(CodebaseGraphTree Tree, string Worktree)> UnbuiltWorktreeAsync(byte[] bytes, string? charset, bool isGivenKept = true)
+    {
+        const string Project = "project(shop)\n";
+        var config = Config("Debug");
+        var tree = await TreeAsync(("CMakeLists.txt", Project), ("src/shop.hpp", "\n"), ("main.cpp", "#include \"src/shop.hpp\"\nint main() { return two(); }\n"));
+        tree.WriteBytes("src/shop.hpp", Shop(bytes));
+        await tree.CommitAsync();
+        Directory.Delete(Path.Combine(tree.Tree, "build"), recursive: true);
+        ConfiguredBy(tree, config, 1, Project, charset is null ? "-DSHOP" : $"-finput-charset={charset}", ["main.cpp"], isGivenKept);
+        var worktree = await tree.WorktreeAsync("one");
+        CodebaseGraphTree.WriteIn(worktree, HarnessLayout.ConfigFileRelative, config);
+        await tree.SyncAsync();
+        _ = await tree.SyncViewAsync("one", worktree);
+        return (tree, worktree);
+    }
+
+    /// <summary>
+    /// A worktree with no build of its own reads a file that is no UTF-8 in the character set the main checkout's build names, where that is configured from the same files, and says why it is not read where
+    /// that build is not taken; what is kept of it falls once that build is made anew, or the worktree has one of its own.
+    /// </summary>
+    [Fact]
+    public async Task AWorktreeWithNoBuild_IsReadInTheCharacterSetTheMainCheckoutsBuildNames()
+    {
+        const string Project = "project(shop)\n", Local = "set(HERE 1)\n", Not = "; the tree has no build that names the character set it is written in, and the main checkout's is not taken for it, as ";
+        var config = Config("Debug");
+
+        using var tree = await TreeAsync(("CMakeLists.txt", Project), ("src/shop.hpp", "\n"), ("main.cpp", "#include \"src/shop.hpp\"\nint main() { return two(); }\n"));
+        tree.WriteBytes("src/shop.hpp", Shop([0xE9]));
+        tree.Write(".gitignore", "build/\nlocal.cmake\n");
+        await tree.CommitAsync();
+        Directory.Delete(Path.Combine(tree.Tree, "build"), recursive: true);
+        Configured(1, "CP1252");
+
+        var worktree = await tree.WorktreeAsync("one");
+        CodebaseGraphTree.WriteIn(worktree, "local.cmake", Local);
+        CodebaseGraphTree.WriteIn(worktree, HarnessLayout.ConfigFileRelative, config);
+        await File.WriteAllBytesAsync(Path.Combine(worktree, "src", "shop.hpp"), Shop([0xE9], two: 3), TestContext.Current.CancellationToken);
+        await tree.SyncAsync();
+
+        Assert.Equal((CodeFileStates.Parsed, "windows-1252"), await ShopAsync());
+        Assert.Contains("\"\u00e9\"", (await CodebaseGraphToolTests.AskAsync(CodebaseGraphToolTests.Tool(tree, await ViewAsync()), """{"op":"body","symbols":["one"]}""")).Text, StringComparison.Ordinal);
+
+        // Kept, and answered by while that build stands and is taken: what is written there is what is said.
+        foreach (var kept in Directory.GetFiles(tree.Request().Run.GraphDirectory, "charset", SearchOption.AllDirectories))
+        {
+            await File.WriteAllTextAsync(kept, (await File.ReadAllTextAsync(kept, TestContext.Current.CancellationToken)).Replace("=windows-1252", "=iso-8859-1", StringComparison.Ordinal), TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal((CodeFileStates.Parsed, "iso-8859-1"), await ShopAsync());
+
+        Configured(2, "CP1251");
+        Assert.Equal((CodeFileStates.Parsed, "windows-1251"), await ShopAsync());
+
+        CodebaseGraphTree.WriteIn(worktree, HarnessLayout.ConfigFileRelative, Config("Release"));
+        await LacksAsync($"{Not}'build/{VariantOf(config)}' was configured otherwise than '.harness-config/config.json' says here");
+        CodebaseGraphTree.WriteIn(worktree, HarnessLayout.ConfigFileRelative, config);
+        CodebaseGraphTree.WriteIn(worktree, "CMakeLists.txt", Project + "# more\n");
+        await LacksAsync($"{Not}'build/{VariantOf(config)}' was configured from another 'CMakeLists.txt'");
+        CodebaseGraphTree.WriteIn(worktree, "CMakeLists.txt", Project);
+
+        // One that could not be read says so for that sync alone, though it stands as it did after: one git ignores, for a sync has git read each other file.
+        using (Unreadable(Path.Combine(worktree, "local.cmake")))
+        {
+            await LacksAsync($"{Not}'build/{VariantOf(config)}' was configured from 'local.cmake', which could not be read here");
+        }
+
+        Assert.Equal((CodeFileStates.Parsed, "windows-1251"), await ShopAsync());
+
+        // Another length or time of any part of a second is another file.
+        var stood = Path.Combine(worktree, "CMakeLists.txt");
+        var written = File.GetLastWriteTimeUtc(stood);
+        CodebaseGraphTree.WriteIn(worktree, "CMakeLists.txt", Project.Replace("shop", "shed", StringComparison.Ordinal));
+        File.SetLastWriteTimeUtc(stood, written.AddTicks(written.Ticks % TimeSpan.TicksPerSecond < TimeSpan.TicksPerSecond / 2 ? 100_000 : -100_000));
+        await LacksAsync($"{Not}'build/{VariantOf(config)}' was configured from another 'CMakeLists.txt'");
+        CodebaseGraphTree.WriteIn(worktree, "CMakeLists.txt", Project);
+        Assert.Equal((CodeFileStates.Parsed, "windows-1251"), await ShopAsync());
+
+        // One made anew as it is read says nothing, and is read at the next sync.
+        Configured(3, "CP1252");
+        _lentRead = () =>
+        {
+            _lentRead = () => { };
+            Configured(4, "CP1252");
+        };
+        await LacksAsync($"; what character set its tree's builds name is not known: {ClangLent.Moved}");
+        Assert.Equal((CodeFileStates.Parsed, "windows-1252"), await ShopAsync());
+
+        // One not taken that names no set is as none, but where it is made anew as it is read, which is read at the next sync.
+        CodebaseGraphTree.WriteIn(worktree, "CMakeLists.txt", Project + "# more\n");
+        ConfiguredBy(tree, config, 5, Project, "-DSHOP", ["main.cpp"]);
+        await LacksAsync($"; {CharacterSet.Unnamed}");
+        ConfiguredBy(tree, config, 6, Project, "-DSHOP", ["main.cpp"]);
+        _lentRead = () =>
+        {
+            _lentRead = () => { };
+            ConfiguredBy(tree, config, 7, Project, "-DSHOP", ["main.cpp"]);
+        };
+        await LacksAsync($"{Not}'build/{VariantOf(config)}' was configured from another 'CMakeLists.txt'");
+        await LacksAsync($"; {CharacterSet.Unnamed}");
+
+        // The worktree's own counts as soon as it is there.
+        CodebaseGraphTree.WriteIn(worktree, $"build/x/{ClangCompiles.FileName}", ClangTrees.CompilesOf(worktree, ("main.cpp", ["-finput-charset=CP1251"])));
+        Assert.Equal((CodeFileStates.Parsed, "windows-1251"), await ShopAsync());
+
+        void Configured(int configure, string charset) => ConfiguredBy(tree, config, configure, Project, $"-finput-charset={charset}", ["main.cpp"], local: Local);
+
+        async Task<CodebaseGraphQueries> ViewAsync() => new((await tree.CheckAsync("one", worktree)).Read);
+
+        async Task<(string State, string? Charset)> ShopAsync()
+        {
+            _ = await tree.SyncViewAsync("one", worktree);
+            var shop = (await ViewAsync()).Files["src/shop.hpp"];
+            return (shop.State, shop.Charset);
+        }
+
+        async Task LacksAsync(string why)
+        {
+            Assert.Equal((CodeFileStates.Unreadable, null), await ShopAsync());
+            Assert.EndsWith(why, (await ViewAsync()).Files["src/shop.hpp"].Why, StringComparison.Ordinal);
+        }
     }
 
     /// <summary>

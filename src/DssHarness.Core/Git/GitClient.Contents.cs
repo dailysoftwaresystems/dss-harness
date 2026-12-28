@@ -18,7 +18,7 @@ public sealed record GitContentPair(string Path, GitContentSide? Before, GitCont
 /// <summary>The diff of contents no tree of the repository holds.</summary>
 public sealed partial class GitClient
 {
-    public Task DiffContentsAsync(string directory, IReadOnlyList<GitContentPair> pairs, Func<string, CancellationToken, ValueTask> line, CancellationToken cancellationToken = default)
+    public Task DiffContentsAsync(string directory, IReadOnlyList<GitContentPair> pairs, Func<string, CancellationToken, ValueTask> line, CancellationToken cancellationToken = default, Func<string, Func<CharacterSet?>?>? charsetOf = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         ArgumentNullException.ThrowIfNull(pairs);
@@ -59,11 +59,9 @@ public sealed partial class GitClient
 
             Ensure(result, what);
 
-            using var reader = new StreamReader(_fileSystem.OpenRead(diff), Encoding.UTF8, detectEncodingFromByteOrderMarks: false);
-
-            await foreach (var read in RecordsAsync(reader, '\n', cancellationToken).ConfigureAwait(false))
+            await foreach (var (_, text) in DiffedAsync(diff, charsetOf, cancellationToken).ConfigureAwait(false))
             {
-                await TheirsAsync(async () => await line(read.EndsWith('\r') ? read[..^1] : read, cancellationToken).ConfigureAwait(false)).ConfigureAwait(false);
+                await TheirsAsync(async () => await line(text.EndsWith('\r') ? text[..^1] : text, cancellationToken).ConfigureAwait(false)).ConfigureAwait(false);
             }
 
             return true;

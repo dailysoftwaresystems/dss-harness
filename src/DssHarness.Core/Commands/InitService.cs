@@ -160,6 +160,10 @@ public sealed class InitService(
                 HarnessLayout.ActionScratchIgnoreRule(HarnessLayout.ActionArtifactsDirectoryName),
                 [$"{HarnessLayout.RunnerActionsDirectoryRelative}/{folder}/{HarnessLayout.ActionArtifactsDirectoryName}/{any}"],
                 Ignores: true),
+
+            // The temporary each whole write of the tool makes beside the file it writes, wherever in the tree that is - a
+            // registry, this very file, what a fold brings -, there for a moment, or left by a process that was killed.
+            new(TemporaryBeside.IgnoreRule, [TemporaryBeside.For(any, []), TemporaryBeside.For($"{folder}/{any}", [])], Ignores: true),
         ];
 
         // A slot's contents ignored, and its placeholder kept. Asked about a file there and a file in a

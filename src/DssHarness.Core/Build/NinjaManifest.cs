@@ -149,9 +149,16 @@ public sealed class NinjaManifest
             return Read(fileSystem, directory, system);
         }
 
+        return Of(MakeCompiles.EdgesIn(fileSystem, directory));
+    }
+
+    /// <summary>A manifest of <paramref name="edges"/> alone.</summary>
+    /// <param name="edges">Its steps.</param>
+    internal static NinjaManifest Of(IReadOnlyList<NinjaEdge> edges)
+    {
         var manifest = new NinjaManifest();
 
-        foreach (var edge in Work.Each(MakeCompiles.EdgesIn(fileSystem, directory)))
+        foreach (var edge in Work.Each(edges))
         {
             manifest._lines.Add(edge);
 

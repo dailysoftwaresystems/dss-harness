@@ -179,11 +179,12 @@ public sealed partial class AgentToolRuntime
     /// <param name="full">The file, absolute.</param>
     /// <param name="again">Whether a file whose declarations moved is checked again by the graph here, on its own.</param>
     /// <param name="cancellationToken">Stops the reading of the file.</param>
-    private async Task<GraphFileDeclarations?> DeclarationsAsync(string full, bool again, CancellationToken cancellationToken)
+    /// <param name="charsets">What says the character set of each file by its absolute path, asked once for a call that reads several (<see cref="CharsetsNow"/>); null of a call that reads this one alone.</param>
+    private async Task<GraphFileDeclarations?> DeclarationsAsync(string full, bool again, CancellationToken cancellationToken, Func<string, Func<CharacterSet?>?>? charsets = null)
         => _run.Graph is { Tool: { } tool } && tool.PathOf(full) is { } relative
             ? again
                 ? await tool.DeclarationsAsync(relative, cancellationToken).ConfigureAwait(false)
-                : await tool.ConfirmedDeclarationsAsync(relative, cancellationToken).ConfigureAwait(false)
+                : await tool.ConfirmedDeclarationsAsync(relative, cancellationToken, charsets is null ? null : _ => charsets(full)).ConfigureAwait(false)
             : null;
 
     /// <summary>
@@ -195,10 +196,93 @@ public sealed partial class AgentToolRuntime
     /// <exception cref="AgentReadRefusedException">The open file stands where the reader may not read.</exception>
     /// <exception cref="InvalidDataException">The file does not read as text.</exception>
     private Task<(TextPagesKept Kept, string? Note)> ViewedAsync(string full, CancellationToken cancellationToken)
-        => _results.LaidAsync(full, new KeptResults.PagesLay(PageKey.Of(AgentTools.ViewFile, new JsonObject { ["path"] = full }), $"{AgentTools.ViewFile} {Said(full)}", Numbered: true), OpenToView, blocked: false, keptBeside: false, cancellationToken);
+        => _results.LaidAsync(full, new KeptResults.PagesLay(PageKey.Of(AgentTools.ViewFile, new JsonObject { ["path"] = full, ["charset"] = TurnedOf(full)?.Set }), $"{AgentTools.ViewFile} {Said(full)}", Numbered: true), OpenToView, blocked: false, keptBeside: false, cancellationToken);
 
-    /// <summary>A file a view reads opened as itself, where it stands decided again as a read before a byte is read (<see cref="AgentFiles.OpenedOrRefused(string, Func{string, AgentPolicyAnswer.Denied?})"/>).</summary>
-    private Stream OpenToView(string file) => _host.Files.OpenedOrRefused(file, opened => OpenedPlace(opened, write: false).Denied);
+    /// <summary>
+    /// A file a view reads opened as itself, where it stands decided again as a read before a byte is read (<see cref="AgentFiles.OpenedOrRefused(string, Func{string, AgentPolicyAnswer.Denied?})"/>): its own bytes, or the
+    /// UTF-8 its text was turned into where it is of another character set (<see cref="TurnedOf"/>).
+    /// </summary>
+    private Stream OpenToView(string file)
+    {
+        var turned = TurnedOf(file);
+        var plain = OpenPlain(file);
+
+        if (turned is null)
+        {
+            return plain;
+        }
+
+        plain.Dispose();
+        return new MemoryStream(turned.Utf8, writable: false);
+    }
+
+    private Stream OpenPlain(string file) => _host.Files.OpenedOrRefused(file, opened => OpenedPlace(opened, write: false).Denied);
+
+    /// <summary>What says the character set of the file at <paramref name="full"/>, there or not, where its bytes do not: its run's graph, of a file of the tree the graph is of; null where nothing does.</summary>
+    private Func<CharacterSet?>? CharsetOf(string full) => CharsetsNow()(full);
+
+    /// <summary>What says the character set of each file, by its absolute path, as <see cref="CharsetOf"/> does, for one call that reads several (<see cref="CodebaseGraphTool.CharsetsNow"/>).</summary>
+    private Func<string, Func<CharacterSet?>?> CharsetsNow()
+    {
+        if (_run.Graph?.Tool is not { } tool)
+        {
+            return _ => null;
+        }
+
+        var charsets = tool.CharsetsNow();
+        return full => tool.PathOf(full) is { } relative ? charsets(relative) : null;
+    }
+
+    /// <summary>
+    /// The text of the file at <paramref name="full"/> turned from another character set, with the set it is in, which its pages are kept by, for they are laid over the text turned; null of one that is read as it is. The
+    /// file is read through to tell once for as long as it stands as it did, so a page of one read as it is costs its own bytes. Of the files turned the text of the last is kept, while the builds name its set: its pages
+    /// cost no reading of it again, and going from one such file to another costs each its size.
+    /// </summary>
+    private TurnedFile? TurnedOf(string full)
+    {
+        if (CharsetOf(full) is not { } said)
+        {
+            return null;
+        }
+
+        var standing = _host.FileSystem.StandingOf(full);
+
+        if (standing is not null)
+        {
+            if (_readAsItIs.TryGetValue(full, out var was) && was == standing)
+            {
+                return null;
+            }
+
+            if (_turned is { } last && last.Full == full && last.Standing == standing && last.Set == said()?.Name)
+            {
+                return last;
+            }
+        }
+
+        using var plain = OpenPlain(full);
+
+        if (CharsetStream.Turned(plain, full, said) is not { } turned)
+        {
+            if (standing is not null)
+            {
+                _readAsItIs[full] = standing;
+            }
+
+            return null;
+        }
+
+        var made = new TurnedFile(full, standing, turned.Set, turned.Utf8);
+        _turned = made;
+        return made;
+    }
+
+    /// <summary>A file of another character set as it was turned into UTF-8.</summary>
+    /// <param name="Full">The file, absolute.</param>
+    /// <param name="Standing">How it stood before it was read; null where that was not told, and it is turned again.</param>
+    /// <param name="Set">Its character set.</param>
+    /// <param name="Utf8">Its text.</param>
+    private sealed record TurnedFile(string Full, FileStanding? Standing, string Set, byte[] Utf8);
 
     /// <summary>The <paramref name="page"/> of a file's pages, its header saying how to ask for the next; a page past the last refused with the file's range.</summary>
     private async Task<Answer> PageOfAsync(TextPagesKept kept, long page, string? note, CancellationToken cancellationToken)
@@ -539,11 +623,13 @@ public sealed partial class AgentToolRuntime
         var directory = alone ? Path.GetDirectoryName(full)! : full;
         var own = HarnessOwnFiles.Below(_run.Ground!, full, _host.Platform.PathComparison);
 
+        var charsets = CharsetsNow();
+
         // The files taken: the one the path names, or of the directory's those the glob takes and that are not the harness's own.
         Task<AgentSearch> Searched(Func<string, bool> take, Func<AgentSearchHit, CancellationToken, ValueTask> found)
             => alone
-                ? _host.Files.SearchFileAsync(full, pattern.IsMatch, take, context, MayRead, MayReadOpened, found, cancellationToken)
-                : _host.Files.SearchAsync(directory, pattern.IsMatch, take, context, MayRead, MayReadOpened, found, read: null, cancellationToken);
+                ? _host.Files.SearchFileAsync(full, pattern.IsMatch, take, context, MayRead, MayReadOpened, found, cancellationToken, file => charsets(Path.Combine(directory, file)))
+                : _host.Files.SearchAsync(directory, pattern.IsMatch, take, context, MayRead, MayReadOpened, found, read: null, cancellationToken, file => charsets(Path.Combine(directory, file.Replace('/', Path.DirectorySeparatorChar))));
 
         // Where the run has a graph, each hit inside a declaration of a file it parsed is shown under that declaration -
         // the innermost that holds the hit's line, as the file stands now - its line said as the graph names a node, the
@@ -599,7 +685,7 @@ public sealed partial class AgentToolRuntime
             if (held.Count == 0 || !string.Equals(held[^1], hit.Path, StringComparison.Ordinal))
             {
                 held.Add(hit.Path);
-                declarations = tool is null ? null : await DeclarationsAsync(Path.Combine(directory, hit.Path.Replace('/', Path.DirectorySeparatorChar)), again: false, token).ConfigureAwait(false);
+                declarations = tool is null ? null : await DeclarationsAsync(Path.Combine(directory, hit.Path.Replace('/', Path.DirectorySeparatorChar)), again: false, token, charsets).ConfigureAwait(false);
                 under = null;
 
                 if (declarations is { Moved: > 0 } && tool!.ChecksAgain)
@@ -638,7 +724,7 @@ public sealed partial class AgentToolRuntime
                     if (!string.Equals(file, hit.Path, StringComparison.Ordinal))
                     {
                         file = hit.Path;
-                        declarations = await DeclarationsAsync(Path.Combine(directory, hit.Path.Replace('/', Path.DirectorySeparatorChar)), again: false, token).ConfigureAwait(false);
+                        declarations = await DeclarationsAsync(Path.Combine(directory, hit.Path.Replace('/', Path.DirectorySeparatorChar)), again: false, token, charsets).ConfigureAwait(false);
                         under = null;
                     }
 

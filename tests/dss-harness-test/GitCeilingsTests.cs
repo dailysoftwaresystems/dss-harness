@@ -585,6 +585,40 @@ public sealed class GitCeilingsTests
         return (harness, main, worktree);
     }
 
+    /// <summary>
+    /// A process started in a tree the tool takes away again - beneath a worktrees root, or in an orchestrator's records - has Node keep no compiled code, which would
+    /// stay in the machine's temporary folder by that tree's paths; one in the main checkout, and one whose request names the cache's folder or the
+    /// variable itself, is given nothing.
+    /// </summary>
+    [Fact]
+    public async Task AProcessInATreeTakenAwayAgain_HasNodeKeepNoCompiledCode()
+    {
+        using var temp = new TempDirectory();
+        var (harness, main, worktree) = await MadeAsync(temp, repository: true);
+        var below = Path.Combine(worktree, "web");
+        var copy = Path.Combine(main, ".orchestrators", "o1", "temp", "sweep-1", "web");
+        Directory.CreateDirectory(below);
+        Directory.CreateDirectory(copy);
+
+        Assert.Equal("1", await SaidAsync(worktree));
+        Assert.Equal("1", await SaidAsync(below));
+        Assert.Equal("1", await SaidAsync(copy));
+        Assert.Equal(string.Empty, await SaidAsync(main));
+        Assert.Equal(string.Empty, await SaidAsync(below, ("NODE_COMPILE_CACHE", "kept")));
+        Assert.Equal("0", await SaidAsync(below, ("NODE_DISABLE_COMPILE_CACHE", "0")));
+
+        async Task<string> SaidAsync(string directory, params (string Name, string Value)[] given)
+        {
+            var environment = given.ToDictionary(one => one.Name, one => (string?)one.Value, StringComparer.Ordinal);
+            var said = await harness.ProcessRunner.RunAsync(
+                new ProcessRequest { FileName = "git", Arguments = ["-c", "alias.said=!echo \"[$NODE_DISABLE_COMPILE_CACHE]\"", "said"], WorkingDirectory = directory, Environment = environment },
+                Token);
+
+            Assert.True(said.ExitCode == 0, said.StandardError);
+            return said.StandardOutput.Trim().Trim('[', ']');
+        }
+    }
+
     /// <summary>The main checkout's HEAD, what its index holds and what a person changed in it.</summary>
     private static async Task<string> StandsAsync(HarnessFactory harness, string main)
         => string.Join(

@@ -472,7 +472,7 @@ internal static class MakeCompiles
     internal static string TargetsOf(string directory) => Path.Combine(directory, CMakeBuilds.OwnDirectoryName, CMakeBuilds.TargetsFileName);
 
     /// <summary>The directory of each target of the build in <paramref name="directory"/>, whole: none, where nothing has been generated yet.</summary>
-    private static IEnumerable<string> TargetsIn(IFileSystem fileSystem, string directory)
+    internal static IEnumerable<string> TargetsIn(IFileSystem fileSystem, string directory)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);

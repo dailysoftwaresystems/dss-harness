@@ -35,12 +35,25 @@ internal sealed class KeptCopy(IWorktreeService worktrees, IFileSystem fileSyste
     /// <param name="commit">The commit, whole.</param>
     /// <param name="cancellationToken">Stops the wait for the lock, and git.</param>
     /// <param name="room">Claims the room on the disk it takes, asked where one is made and an old one is out of the way; null where none is asked for.</param>
+    /// <param name="waits">Waits where the room is short, the main tree's lock let go of meanwhile, for a fold frees some too; null where a copy short of room is refused.</param>
     /// <exception cref="HarnessException">It could not be made, by the code its making answered, or the disk has no room for it (<see cref="HarnessExit.Refused"/>).</exception>
-    public async Task StandAsync(string main, string copy, string commit, CancellationToken cancellationToken, Func<CancellationToken, Task<(TreeRoomShort? Short, IDisposable Claim)>>? room = null)
+    public async Task StandAsync(string main, string copy, string commit, CancellationToken cancellationToken, Func<CancellationToken, Task<(TreeRoomShort? Short, IDisposable Claim)>>? room = null, RoomWait? waits = null)
+    {
+        while (await StoodAsync(main, copy, commit, room, cancellationToken).ConfigureAwait(false) is { } lacks)
+        {
+            if (waits is null || !await waits.AgainAsync(lacks, cancellationToken).ConfigureAwait(false))
+            {
+                throw new HarnessException(HarnessExit.Refused, $"The copy {what} was not made of commit {ReportText.Commit(commit)}, for want of room on the disk: {ReportText.Sentence(lacks.Said)}");
+            }
+        }
+    }
+
+    /// <summary>Has the copy stand once: null where it does, and what it is short of, nothing made, where the disk has no room for it.</summary>
+    private async Task<TreeRoomShort?> StoodAsync(string main, string copy, string commit, Func<CancellationToken, Task<(TreeRoomShort? Short, IDisposable Claim)>>? room, CancellationToken cancellationToken)
     {
         if (Ready(await worktrees.FindCopyAsync(main, copy, cancellationToken).ConfigureAwait(false), copy, commit))
         {
-            return;
+            return null;
         }
 
         using (await MainTreeWriteLock.TakeAsync(main, cancellationToken).ConfigureAwait(false))
@@ -50,7 +63,7 @@ internal sealed class KeptCopy(IWorktreeService worktrees, IFileSystem fileSyste
 
             if (Ready(found, copy, commit))
             {
-                return;
+                return null;
             }
 
             if (found is { Branch: null, Commit: not null, LockReason: null } && fileSystem.KindOf(Path.Combine(copy, ".git")) == PathKind.File)
@@ -59,7 +72,7 @@ internal sealed class KeptCopy(IWorktreeService worktrees, IFileSystem fileSyste
 
                 if (moved.Succeeded)
                 {
-                    return;
+                    return null;
                 }
 
                 cold = moved.Outcome.Message.TrimEnd('.');
@@ -81,7 +94,14 @@ internal sealed class KeptCopy(IWorktreeService worktrees, IFileSystem fileSyste
                 output.Warn(command, $"the copy {what} is made again{again}: {cold}");
             }
 
-            using var claimed = room is null ? null : await ClaimedAsync(room).ConfigureAwait(false);
+            var (lacks, claimed) = room is null ? (null, null) : await ClaimedAsync(room).ConfigureAwait(false);
+            using var held = claimed;
+
+            if (lacks is not null)
+            {
+                return lacks;
+            }
+
             var made = await worktrees.CreateCopyAsync(main, copy, commit, cancellationToken).ConfigureAwait(false);
 
             if (!made.Succeeded)
@@ -90,9 +110,11 @@ internal sealed class KeptCopy(IWorktreeService worktrees, IFileSystem fileSyste
                     made.Outcome,
                     $"The copy {what} could not be made of commit {ReportText.Commit(commit)}: {ReportText.Sentence(made.Outcome.Message)}");
             }
+
+            return null;
         }
 
-        async Task<IDisposable> ClaimedAsync(Func<CancellationToken, Task<(TreeRoomShort? Short, IDisposable Claim)>> ask)
+        async Task<(TreeRoomShort? Short, IDisposable? Claim)> ClaimedAsync(Func<CancellationToken, Task<(TreeRoomShort? Short, IDisposable Claim)>> ask)
         {
             // What an old one takes is free once it is gone; one that cannot be taken away is said by the making, which tries it too.
             if (fileSystem.StandsAtNameOrUnlooked(copy))
@@ -100,15 +122,7 @@ internal sealed class KeptCopy(IWorktreeService worktrees, IFileSystem fileSyste
                 _ = await worktrees.RemoveCopyAsync(main, copy).ConfigureAwait(false);
             }
 
-            var (lacks, claim) = await ask(cancellationToken).ConfigureAwait(false);
-
-            if (lacks is null)
-            {
-                return claim;
-            }
-
-            claim.Dispose();
-            throw new HarnessException(HarnessExit.Refused, $"The copy {what} was not made of commit {ReportText.Commit(commit)}, for want of room on the disk: {ReportText.Sentence(lacks.Said)}");
+            return await ask(cancellationToken).ConfigureAwait(false);
         }
     }
 

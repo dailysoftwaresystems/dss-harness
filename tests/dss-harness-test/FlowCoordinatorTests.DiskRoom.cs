@@ -32,7 +32,7 @@ public sealed partial class FlowCoordinatorTests
         """;
 
     /// <summary>A disk with room for so many worktrees, what is claimed of it counted beside what is on it.</summary>
-    private sealed class Trees(int room) : IAgentTreeRoom
+    internal sealed class Trees(int room) : IAgentTreeRoom
     {
         private readonly Lock _gate = new();
         private readonly HashSet<string> _claimed = new(StringComparer.Ordinal);
@@ -42,6 +42,28 @@ public sealed partial class FlowCoordinatorTests
 
         /// <summary>Whether the run was last told at work.</summary>
         public bool AtWork { get; private set; }
+
+        /// <summary>What the run said of itself, and what a row waits for it to say, in order: whichever comes first makes the place, and a wait has it as it is said, before the run can be seen to have gone quiet.</summary>
+        private readonly List<TaskCompletionSource<bool>> _told = [];
+
+        private int _said;
+        private int _read;
+
+        /// <summary>The next thing the run says of itself: whether it is at work. The row fails, saying <paramref name="never"/>, where the run goes quiet without it.</summary>
+        public RunWait<bool> Told(StepStarts starts, string never) => starts.Until(Place(ref _read).Task, never);
+
+        private TaskCompletionSource<bool> Place(ref int at)
+        {
+            lock (_gate)
+            {
+                if (at == _told.Count)
+                {
+                    _told.Add(new());
+                }
+
+                return _told[at++];
+            }
+        }
 
         /// <summary>How often the room was asked for since others came to hold it, or let it go.</summary>
         public int Asked { get; private set; }
@@ -87,6 +109,8 @@ public sealed partial class FlowCoordinatorTests
             {
                 AtWork = atWork;
             }
+
+            Place(ref _said).TrySetResult(atWork);
         }
 
         public TreeRoomShort? Short()
@@ -338,5 +362,56 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal(freed ? ["make-x"] : [], runner.Started);
         Assert.Equal(freed ? null : $"it could not start: it waits on {ShortOfRoom}, and nothing left in the run frees it", coordinator.Instances["make-x"].Error);
         Assert.False(trees.AtWork);
+    }
+
+    /// <summary>
+    /// A step that waits, while it runs, for room for a copy of its own frees none: while another of the run works, it is told that something may free some; once all that runs
+    /// waits so, it is told that nothing does, and other runs that this one frees nothing. Red where a step that waits counts as at work: two would wait for each other for ever.
+    /// </summary>
+    [Fact]
+    public async Task AStepThatWaitsForItsCopysRoom_IsNothingThatFreesSome()
+    {
+        var definition = Parse("""
+            name: flow
+            maxParallelProcesses: 2
+            steps:
+              - name: one
+                type: check-mutations
+                base: HEAD
+              - name: two
+                type: check-mutations
+                base: HEAD
+            """);
+        var cancel = TestContext.Current.CancellationToken;
+        var trees = new Trees(1);
+        var runner = new FakeRunner();
+        var (first, second) = (runner.Hold("one"), runner.Hold("two"));
+        var records = new Snapshots(runner.Starts);
+        var coordinator = TestAdvice.Coordinator(definition, runner, new DiskFacts(trees), new TimerClock(), records: records);
+        var waits = records.SeenAsync(snapshot => snapshot.Steps.Any(step => step is { Instance: "one", WaitsOn: [ShortOfRoom] }));
+
+        var session = coordinator.RunAsync(cancel);
+        await runner.StartedAsync("one", session);
+        await runner.StartedAsync("two", session);
+        Assert.True(await trees.Told(runner.Starts, "the run never said that it is at work"));
+        var (one, two) = (runner.Runs.Single(run => run.Step.Name == "one"), runner.Runs.Single(run => run.Step.Name == "two"));
+
+        one.Events.Held([ShortOfRoom], []);
+        _ = await waits;
+        Assert.True(one.OthersFreeTheDisk!());
+        Assert.True(trees.AtWork);
+
+        two.Events.Held([ShortOfRoom], []);
+        Assert.False(await trees.Told(runner.Starts, "the run never said that nothing of it is at work"));
+        Assert.False(one.OthersFreeTheDisk());
+        Assert.False(two.OthersFreeTheDisk!());
+
+        two.Events.Held([], []);
+        Assert.True(await trees.Told(runner.Starts, "the run never said that it is at work"));
+        Assert.True(one.OthersFreeTheDisk());
+
+        first.Done();
+        second.Done();
+        Assert.Equal(FlowRunStatus.Done, (await coordinator.Ends(session)).Status);
     }
 }

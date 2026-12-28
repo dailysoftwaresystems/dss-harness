@@ -169,6 +169,12 @@ public sealed record HostReport
     /// </summary>
     public int HoldAwakeSeconds { get; init; }
 
+    /// <summary>
+    /// Each try made of the host where its connection was lost under what it was asked (<see cref="HostOutageStage.Ask"/>),
+    /// in order: on the line of each leg that asked for it; empty where it never was, and for this machine.
+    /// </summary>
+    public IReadOnlyList<HostOutage> Outages { get; init; } = [];
+
     /// <summary>How to reach DssHarness there; <see langword="null"/> for this machine and for a host that is unavailable.</summary>
     public HostSession? Session { get; init; }
 }
@@ -359,13 +365,93 @@ public sealed class HostInspector(
     }
 
     /// <summary>
-    /// A WSL distribution or an ssh host is reached first, so that a host that cannot be reached at all
-    /// is reported as that, and never as a host missing something nobody could look for.
+    /// Measures a host reached through a transport, asked again from its first question on the one schedule each time its ssh
+    /// connection is lost under one (<see cref="HostOutages.StageAsync{T}"/>): nothing asked changes anything there but
+    /// bringing DssHarness to this build, which is not done twice (<see cref="ChangedAsync"/>). One lost for good is said so,
+    /// after whatever bringing it here took, and never as a host whose DssHarness did not answer.
     /// </summary>
     private async Task<HostReport> InspectRemoteAsync(
         HarnessContext context,
         HostId host,
         HostQuestions questions,
+        CancellationToken cancellationToken)
+    {
+        var outages = new List<HostOutage>();
+        var taken = new Taken();
+        HostReport? refused = null;
+
+        try
+        {
+            var asked = await HostOutages.StageAsync(
+                new HostStage(
+                    HostOutageStage.Ask,
+                    host,
+                    new HostWork($"what {host} is asked before a leg runs there"),
+                    line => _output?.Warn(ToolPackage.Command, line),
+                    outages.Add)
+                {
+                    MadeAgain = "is asked again from its start",
+                },
+                async token =>
+                {
+                    var report = await InspectOnceAsync(context, host, questions, taken, lostBefore: outages.Count > 0, token).ConfigureAwait(false);
+
+                    // A later try that met what no waiting changes ends the asking, recorded with what ended it.
+                    if (outages.Count > 0 && report.Reason is { } why)
+                    {
+                        refused = report;
+                        throw HostOutages.Unreported(why, string.Empty, new HostCallEnd.Ended(why.TrimEnd('.')));
+                    }
+
+                    return report;
+                },
+                _clock ?? TimeProvider.System,
+                cancellationToken).ConfigureAwait(false);
+
+            return HostOutages.Describe(outages, record: null) is { } lost ? asked with { Outages = outages, Actions = [.. asked.Actions, lost] } : asked;
+        }
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex) && refused is not null && HostOutages.UnreportedIn(ex) is not null)
+        {
+            return refused with { Outages = outages };
+        }
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex) && HostOutages.LeftLost(outages))
+        {
+            var spent = HostOutages.Spent(outages);
+
+            return new HostReport
+            {
+                Host = host,
+                Reason = taken.Said is { } brought ? $"{brought}, then {spent}" : spent,
+                Actions = taken.Said is { } since ? [Unanswered(since)] : [],
+                Outages = outages,
+            };
+        }
+    }
+
+    /// <summary>What bringing DssHarness on a host to this build took, kept over every try of asking it.</summary>
+    private sealed class Taken
+    {
+        /// <summary>What it took, as a line says it; <see langword="null"/> where it took nothing.</summary>
+        public string? Said { get; set; }
+    }
+
+    /// <summary>What bringing DssHarness on a host to this build took, where the host has not answered as that build since.</summary>
+    private string Unanswered(string brought) => $"{brought}, and it has not answered as {_identity.Current.Version} since";
+
+    /// <summary>
+    /// Measures a host reached through a transport, once. A WSL distribution or an ssh host is reached first, so that a host
+    /// that cannot be reached at all is reported as that, and never as a host missing something nobody could look for.
+    /// </summary>
+    /// <exception cref="HarnessException">
+    /// The host's connection was lost (<see cref="HostOutages.LostAsking"/>): under a question, or, where a try before this one
+    /// lost it (<paramref name="lostBefore"/>), as it was never connected to again.
+    /// </exception>
+    private async Task<HostReport> InspectOnceAsync(
+        HarnessContext context,
+        HostId host,
+        HostQuestions questions,
+        Taken taken,
+        bool lostBefore,
         CancellationToken cancellationToken)
     {
         var opened = await _connector.ConnectAsync(context, host, [DotnetProgram], cancellationToken).ConfigureAwait(false);
@@ -390,12 +476,22 @@ public sealed class HostInspector(
 
         if (opened.Connection is not { } connection)
         {
+            if (opened.Lost is { } lost)
+            {
+                throw HostOutages.LostAsking(new HostCallEnd.Lost(lost, Unreached: false));
+            }
+
+            if (lostBefore && opened.Unreached)
+            {
+                throw HostOutages.LostAsking(new HostCallEnd.Lost(opened.Problem.TrimEnd('.'), Unreached: true));
+            }
+
             return found with { Reason = opened.Problem };
         }
 
         try
         {
-            var prepared = await PrepareAsync(found, connection, questions, cancellationToken).ConfigureAwait(false);
+            var prepared = await PrepareAsync(found, connection, questions, taken, cancellationToken).ConfigureAwait(false);
 
             // Reached here, and nowhere else, so a host is held when the command ends however the command
             // then ended - a sibling host whose measuring failed included.
@@ -423,6 +519,7 @@ public sealed class HostInspector(
         HostReport found,
         HostConnection connection,
         HostQuestions questions,
+        Taken taken,
         CancellationToken cancellationToken)
     {
         var root = _identity.Current;
@@ -479,7 +576,9 @@ public sealed class HostInspector(
             return found with { Reason = reason };
         }
 
-        return await AskAsync(found, brought, connection, windowsHost, questions, root, cancellationToken).ConfigureAwait(false);
+        taken.Said = brought ?? taken.Said;
+
+        return await AskAsync(found, taken.Said, connection, windowsHost, questions, root, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -603,7 +702,8 @@ public sealed class HostInspector(
         var directory = string.Join(separator, ToolPackage.TrialFromHome(version));
         var kept = $"{ToolPackage.Id} {installed} there was left as it is";
         var dotnet = connection.Spell(DotnetProgram);
-        var put = await RunAsync(connection, dotnet, ToolPackage.TrialArguments(version, directory), cancellationToken).ConfigureAwait(false);
+        var trying = $"as {ToolPackage.Id} {version} was being tried there";
+        var put = await ChangedAsync(connection, dotnet, ToolPackage.TrialArguments(version, directory), trying, cancellationToken).ConfigureAwait(false);
 
         if (!put.Succeeded)
         {
@@ -612,8 +712,8 @@ public sealed class HostInspector(
                 : HostProbes.Failure($"{kept}: putting {version} beside it to try it failed; a host runs only a version published on nuget.org", put, connection);
         }
 
-        var started = await RunAsync(connection, directory + separator + ToolPackage.ProgramOn(windowsHost), ["--version"], cancellationToken).ConfigureAwait(false);
-        var over = await RunAsync(connection, dotnet, ToolPackage.TrialOverArguments(directory), cancellationToken).ConfigureAwait(false);
+        var started = await ChangedAsync(connection, directory + separator + ToolPackage.ProgramOn(windowsHost), ["--version"], trying, cancellationToken).ConfigureAwait(false);
+        var over = await ChangedAsync(connection, dotnet, ToolPackage.TrialOverArguments(directory), trying, cancellationToken).ConfigureAwait(false);
 
         if (!over.Succeeded)
         {
@@ -627,10 +727,11 @@ public sealed class HostInspector(
 
     /// <summary>Runs <c>dotnet tool install</c> or <c>update</c> for exactly <paramref name="version"/>, from nuget.org alone.</summary>
     private Task<ProcessResult> RunToolCommandAsync(HostConnection connection, string verb, string version, CancellationToken cancellationToken)
-        => RunAsync(
+        => ChangedAsync(
             connection,
             connection.Spell(DotnetProgram),
             ToolPackage.ChangeArguments(verb, version),
+            verb == "install" ? $"as {ToolPackage.Id} {version} was being installed there" : $"as {ToolPackage.Id} was being updated to {version} there",
             cancellationToken);
 
     /// <summary>Asks DssHarness on the host which build it is and what the host is, and checks the build is this machine's.</summary>
@@ -660,7 +761,7 @@ public sealed class HostInspector(
         CancellationToken cancellationToken)
     {
         // Until the host answers as this build, an install or update there is one it has not answered as since.
-        var unread = brought is null ? found : found with { Actions = [.. found.Actions, $"{brought}, and it has not answered as {root.Version} since"] };
+        var unread = brought is null ? found : found with { Actions = [.. found.Actions, Unanswered(brought)] };
 
         // Why the host cannot take legs, after whatever bringing it to this build took.
         HostReport Stopped(HostReport report, string why) => report with { Reason = brought is null ? why : $"{brought}, then {why}" };
@@ -701,7 +802,7 @@ public sealed class HostInspector(
 
         try
         {
-            answer = await RunAsync(connection, toolPath, [HostAgentProtocol.CommandName], cancellationToken, HostAgentProtocol.Input(request), holdOpen: true)
+            answer = await StartedAsync(connection, toolPath, [HostAgentProtocol.CommandName], cancellationToken, HostAgentProtocol.Input(request), holdOpen: true)
                 .ConfigureAwait(false);
         }
         catch (HarnessException ex) when (KnownCauses.Answerable(ex) && HostConnector.Unreached(ex) is { } unreached)
@@ -723,6 +824,12 @@ public sealed class HostInspector(
             // What a call made before this one said is ahead of the marker as the shell's words are.
             EarlierError = served.Length < answer.StandardError.Length ? string.Empty : answer.EarlierError,
         };
+
+        // Read once what a profile said is cut away, since it is quoted: a connection that ended is no tool that did not answer.
+        if (HostOutages.LostUnder(answer, connection) is { } lost)
+        {
+            throw HostOutages.LostAsking(lost);
+        }
 
         if (!answer.Succeeded)
         {
@@ -1083,11 +1190,26 @@ public sealed class HostInspector(
     }
 
     /// <summary>
+    /// Asks the host by <paramref name="program"/> what changes nothing there, waited for to its end
+    /// (<see cref="StartedAsync"/>): lost under it, the host is asked again (<see cref="HostOutages.AnsweredAsync"/>).
+    /// </summary>
+    private Task<ProcessResult> RunAsync(HostConnection connection, string program, IReadOnlyList<string> arguments, CancellationToken cancellationToken, ChildInput? input = null)
+        => HostOutages.AnsweredAsync(StartedAsync(connection, program, arguments, cancellationToken, input), connection);
+
+    /// <summary>
+    /// Runs <paramref name="program"/>, which changes the tool on the host, waited for to its end (<see cref="StartedAsync"/>).
+    /// The host lost under it is lost for this command: nothing here can ask whether the change goes on there still, so it is
+    /// not begun again beside itself, and what was under way (<paramref name="doing"/>) is said with the loss.
+    /// </summary>
+    private Task<ProcessResult> ChangedAsync(HostConnection connection, string program, IReadOnlyList<string> arguments, string doing, CancellationToken cancellationToken)
+        => HostOutages.AnsweredAsync(StartedAsync(connection, program, arguments, cancellationToken), connection, doing);
+
+    /// <summary>
     /// Runs <paramref name="program"/> on the host, waited for to its end (<see cref="ProgramWait"/>): an install of the
     /// tool on a slow link, or a host whose witnesses take minutes, is waited for and told every few minutes, and only the
     /// person's stop - or ssh's own bounds, which the host's settings give - ends it.
     /// </summary>
-    private Task<ProcessResult> RunAsync(
+    private Task<ProcessResult> StartedAsync(
         HostConnection connection,
         string program,
         IReadOnlyList<string> arguments,

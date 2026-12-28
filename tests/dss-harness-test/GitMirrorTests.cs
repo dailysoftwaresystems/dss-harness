@@ -1306,6 +1306,11 @@ public sealed class GitMirrorTests
         Assert.Equal([staged, staged], requests.Select(request => request.Environment!["GIT_INDEX_FILE"]).ToArray());
         Assert.False(File.Exists(staged));
 
+        // Said once for what is left out, however many writers meet it.
+        await git.RunAsync(tree, ["--literal-pathspecs", "commit", "-am", "x"], cancellationToken: token);
+        Assert.Equal(2, mirrors.LetGo(tree));
+        output.Received(1).Warn("git", Arg.Is<string>(line => line.Contains("its mirror leaves out, which stay as they are", StringComparison.Ordinal)));
+
         requests.Clear();
         var said = "'p', which 'git --literal-pathspecs add -- p' names, is or may hold an entry the mirror of the tree leaves out, which git over it would stage as removed: it is refused";
 
@@ -1315,7 +1320,7 @@ public sealed class GitMirrorTests
         Assert.Equal(said, answered.StandardError);
         output.Received(1).Warn("git", said);
         Assert.Empty(requests);
-        Assert.Equal(2, mirrors.LetGo(tree));
+        Assert.Equal(3, mirrors.LetGo(tree));
     }
 
     /// <summary>
@@ -3719,6 +3724,90 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
+    /// A git directory a launch seals below the tree its work writes, as a toolchain's is, stays sealed, by the work of others in what
+    /// it holds of theirs too - a linked worktree's git directory, a submodule's. Every other launch over that tree still
+    /// unseals it: one without the isolation, one that names the directory, or anything of git's own in it, one that writes the
+    /// tree and seals nothing, of this process before or after or of another, and one recorded by a version that did not say
+    /// which it names.
+    /// </summary>
+    [Theory]
+    [InlineData("toolchain", true)]
+    [InlineData("linked worktree", true)]
+    [InlineData("submodule", true)]
+    [InlineData("no isolation", false)]
+    [InlineData("itself", false)]
+    [InlineData("objects", false)]
+    [InlineData("hooks", false)]
+    [InlineData("config", false)]
+    [InlineData("refs", false)]
+    [InlineData("the tree, no seal, after", false)]
+    [InlineData("the tree, no seal, before", false)]
+    [InlineData("above the tree, no seal, after", false)]
+    [InlineData("the tree, no seal, another process", false)]
+    [InlineData("an older version", false)]
+    public void ASealBelowAPlaceTheSameLaunchWrites_Holds_AndNoOtherLaunchIsSpokenForByIt(string beside, bool seals)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var file = temp.Combine("records", GitWorkRecords.FileName);
+        var running = new HashSet<int> { 41, 42 };
+        var records = new GitWorkRecords(harness.FileSystem, new Launching(41, running), file);
+        var other = new GitWorkRecords(harness.FileSystem, new Launching(42, running), file);
+        var git = harness.FileSystem.ResolveLinks(Directory.CreateDirectory(temp.Combine("r", "main", ".git")).FullName);
+        var tree = Path.GetDirectoryName(git)!;
+
+        if (beside == "the tree, no seal, before")
+        {
+            records.Record([], [tree]);
+        }
+
+        records.Record([git], [tree, temp.Combine("cache")]);
+
+        switch (beside)
+        {
+            case "linked worktree":
+                records.Record([git], [Path.Combine(tree, "linked"), Path.Combine(git, "worktrees", "linked")]);
+                break;
+            case "submodule":
+                records.Record([git], [Path.Combine(tree, "lib"), Path.Combine(git, "modules", "lib")]);
+                break;
+            case "no isolation":
+                records.Record([], writes: null);
+                break;
+            case "itself":
+                records.Record([], [tree, git]);
+                break;
+            case "objects" or "hooks" or "config" or "refs":
+                records.Record([git], [Path.Combine(git, beside, "of")]);
+                break;
+            case "the tree, no seal, after":
+                records.Record([], [tree]);
+                break;
+            case "above the tree, no seal, after":
+                records.Record([], [Path.GetDirectoryName(tree)!]);
+                break;
+            case "the tree, no seal, another process":
+                other.Record([], [tree]);
+                break;
+            case "an older version":
+                var read = JsonStateFile.Read<GitWorkRecordFile>(harness.FileSystem, file)!;
+                JsonStateFile.Write(harness.FileSystem, file, new GitWorkRecordFile([.. read.Records.Select(record => record with { NamesGit = false })]), TestContext.Current.CancellationToken);
+                break;
+        }
+
+        Assert.Equal((seals, seals), (records.Seals(git), other.Seals(git)));
+
+        // A launch that seals it later speaks for itself alone, of the git directories it holds of others' too.
+        records.Record([git], [tree]);
+        Assert.Equal(seals, records.Seals(git));
+
+        if (beside is "itself" or "no isolation")
+        {
+            Assert.Equal((false, false), (records.Seals(Path.Combine(git, "modules", "lib")), records.Seals(Path.Combine(git, "worktrees", "x"))));
+        }
+    }
+
+    /// <summary>
     /// A git directory whose walk meets a place it cannot see past is raised as the records are asked whether every launch
     /// seals it, naming the place: never weighed as it is spelt, which a link past that place may lead away from.
     /// </summary>
@@ -5719,7 +5808,7 @@ public sealed class GitMirrorTests
 
             // Asked of its git directory alone, as a deletion asks what is nowhere else: over its mirror too, and what the main
             // checkout's reaches is somewhere.
-            Assert.Equal((false, true), (pins.Seals(modules), pins.Mirrors(modules)));
+            Assert.Equal((false, true), (pins.Seals(modules), pins.Mirrors(modules, harness.FileSystem)));
             Assert.Equal(2, await pinned.CountRepositoryCommitsAsync(modules, ["HEAD"], token));
             Assert.Equal(0, await pinned.CountRepositoryCommitsAsync(modules, ["HEAD", "--not", "--tags"], token, await RefCommits.OfRepositoryAsync(pinned, Path.Combine(main, Path.GetRelativePath(tree, modules)), token)));
             Assert.False(File.Exists(marker), $"a git of the tool's in '{at}' ran the filter its configuration names");

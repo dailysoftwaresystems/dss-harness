@@ -286,6 +286,9 @@ public sealed class CodebaseAffected
             }
         }
 
+        var silenced = CodebaseAffectedSilenced.Of(before, after, changes);
+        var reading = CodebaseAffectedLoaded.Of(before, after, changes);
+
         return new GraphBefore([.. changes.Distinct().Select(Was)], steps) { Revision = CodeGraphLinker.Revision, Extractors = GraphBefore.ThisBuild, Lacking = Lacking() };
 
         // What was lacking before, whether or not it is now: what the changes came to through it no later view can say, which may bind it again.
@@ -298,7 +301,7 @@ public sealed class CodebaseAffected
         {
             var begins = now.Began(change).Select(step => step.To).ToHashSet(StringComparer.Ordinal);
 
-            return new GraphWas(change, IsHeld(before, change), [.. then.Began(change).Select(Now).Where(step => !begins.Contains(step.To))]);
+            return new GraphWas(change, IsHeld(before, change), [.. then.Began(change).Select(Now).Where(step => !begins.Contains(step.To)), .. (silenced.GetValueOrDefault(change) ?? []).Select(CodebaseAffectedPlaces.OfSilenced), .. (reading.GetValueOrDefault(change) ?? []).Select(CodebaseAffectedPlaces.OfReading)]);
         }
     }
 
@@ -801,7 +804,7 @@ public sealed class CodebaseAffected
         var places = new List<(string Place, string File)>();
         var globs = new Dictionary<string, List<(GlobPattern Glob, string File)>>(comparer);
 
-        foreach (var path in Work.Each(queries.NodesOf(CodeNodeKinds.Project).SelectMany(queries.PartsOf).Select(part => part.Path).Concat(queries.Files.Where(SaysWhatProjectsTakeIn).Select(file => file.Key)).Distinct(StringComparer.Ordinal)))
+        foreach (var path in Work.Each(CodebaseAffectedLacks.FilesOfProjects(queries).Concat(queries.Files.Where(SaysWhatProjectsTakeIn).Select(file => file.Key)).Distinct(StringComparer.Ordinal)))
         {
             if (queries.ExtractOf(path) is not { } extract)
             {

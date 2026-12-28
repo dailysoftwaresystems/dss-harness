@@ -1,9 +1,11 @@
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Orchestration;
+using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Worktrees;
+using NSubstitute;
 
 namespace DssHarness.Tests;
 
@@ -377,6 +379,263 @@ public sealed class AgentSubmoduleTests
         Assert.Equal("the item's", File.ReadAllText(Path.Combine(kit.Main, "own.txt")).Trim());
         Assert.Equal("lib", File.ReadAllText(Path.Combine(kit.Main, "lib", "lib.txt")).Trim());
     }
+
+    /// <summary>
+    /// A fold takes what an agent changed in a submodule its work may change into the main checkout's own checkout of it, as it takes any file: one inside another too, what is changed,
+    /// new and gone; and leaves what was changed in any other. Folded again, there is nothing more, and a further change goes in over the first.
+    /// </summary>
+    [Fact]
+    public async Task AFold_TakesWhatWasChangedInASubmoduleItsWorkMayChange_IntoTheMainCheckoutsOwn()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        using var elsewhere = new TempDirectory();
+        await AddAsync(kit, kit.Main, await RepositoryAsync(kit, elsewhere, "lib", await RepositoryAsync(kit, elsewhere, "deep")), await RepositoryAsync(kit, elsewhere, "other"));
+        await UpdateAsync(kit, kit.Main);
+        var tree = await kit.CreateAgentAsync("builder");
+        _ = kit.Harness.OrchestrationStore.UpdateAgent(kit.Layout, "builder", record => record with { Mends = ["lib", "lib/deep"] });
+        OrchestrationKit.Write(tree, "lib/lib.txt", "mended\n");
+        OrchestrationKit.Write(tree, "lib/src/new.txt", "new\n");
+        File.Delete(Path.Combine(tree, "lib", "deep", "deep.txt"));
+        OrchestrationKit.Write(tree, "lib/deep/made.txt", "made\n");
+        OrchestrationKit.Write(tree, "other/other.txt", "left\n");
+        OrchestrationKit.Write(tree, "own.txt", "the item's\n");
+
+        var folded = await kit.FoldAsync("builder", apply: true);
+
+        Assert.True(folded.Succeeded, OrchestrationKit.Describe(folded));
+        Assert.StartsWith("folded agent 'builder' of 'o1': wrote 4 path(s) into the main tree, removed 1 ", folded.Message, StringComparison.Ordinal);
+        Assert.Equal(["submodule 'other' holds what no fold takes, as it is a repository of its own: other.txt"], folded.Details!.Where(line => line.StartsWith("submodule ", StringComparison.Ordinal)));
+        Assert.Equal(("mended", "new", "made"), (Held("lib/lib.txt"), Held("lib/src/new.txt"), Held("lib/deep/made.txt")));
+        Assert.False(File.Exists(Path.Combine(kit.Main, "lib", "deep", "deep.txt")));
+        Assert.Equal("other", Held("other/other.txt"));
+
+        // Each repository says its own files changed, and none a commit: what is committed is the commit step's.
+        Assert.Equal([" M lib.txt", "?? src/new.txt"], await StatusAsync("lib"));
+        Assert.Equal([" D deep.txt", "?? made.txt"], await StatusAsync("lib/deep"));
+        Assert.Equal(["lib/deep/deep.txt", "lib/deep/made.txt", "lib/lib.txt", "lib/src/new.txt", "own.txt"], [.. kit.Harness.OrchestrationStore.ReadSeed(kit.Layout, "builder")!.Weighed.Order(StringComparer.Ordinal)]);
+
+        var again = await kit.FoldAsync("builder", apply: false);
+        Assert.StartsWith("dry run: folding agent 'builder' of 'o1' writes 0 path(s) into the main tree, removes 0 ", again.Message, StringComparison.Ordinal);
+
+        OrchestrationKit.Write(tree, "lib/lib.txt", "mended twice\n");
+        Assert.True((await kit.FoldAsync("builder", apply: true)).Succeeded);
+        Assert.Equal("mended twice", Held("lib/lib.txt"));
+
+        string Held(string path) => File.ReadAllText(Path.Combine(kit.Main, path)).Trim();
+
+        async Task<IReadOnlyList<string>> StatusAsync(string path)
+            => [.. (await kit.Harness.RunGitAsync(Path.Combine(kit.Main, path), ["status", "--porcelain", "--untracked-files=all"], Token)).StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line.TrimEnd('\r'))];
+    }
+
+    /// <summary>
+    /// What both trees changed in a submodule is weighed as in the main tree: one file by two hands is refused, and merged where that is asked and clean, from the version the submodule's
+    /// own commit holds. Red where git is asked of the main tree for it, which holds no such file.
+    /// </summary>
+    [Fact]
+    public async Task AFileOfASubmoduleBothTreesChanged_IsRefused_AndMergedWhereItIsAsked()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        using var elsewhere = new TempDirectory();
+        var lib = await RepositoryAsync(kit, elsewhere, "lib");
+        OrchestrationKit.Write(lib, "many.txt", "one\ntwo\nthree\nfour\nfive\nsix\nseven\n");
+        await kit.Harness.CommitAllAsync(lib, "lines", Token);
+        await AddAsync(kit, kit.Main, lib);
+        var tree = await kit.CreateAgentAsync("builder");
+        _ = kit.Harness.OrchestrationStore.UpdateAgent(kit.Layout, "builder", record => record with { Mends = ["lib"] });
+        OrchestrationKit.Write(tree, "lib/many.txt", "ONE\ntwo\nthree\nfour\nfive\nsix\nseven\n");
+        OrchestrationKit.Write(kit.Main, "lib/many.txt", "one\ntwo\nthree\nfour\nfive\nsix\nSEVEN\n");
+
+        var refused = await kit.FoldAsync("builder", apply: true);
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Contains("lib/many.txt", OrchestrationKit.Describe(refused), StringComparison.Ordinal);
+
+        var merged = await kit.FoldAsync("builder", apply: true, new FoldAllowances { Merge = ["lib/many.txt"] });
+        Assert.True(merged.Succeeded, OrchestrationKit.Describe(merged));
+        Assert.Equal("ONE two three four five six SEVEN", string.Join(' ', File.ReadAllLines(Path.Combine(kit.Main, "lib", "many.txt"))));
+    }
+
+    /// <summary>
+    /// A move of an agent's base to one that records another commit of a submodule it changed is refused while its work there is in no fold, each file named; once the new commit holds that work
+    /// it moves, and the submodule stands at that commit.
+    /// </summary>
+    [Fact]
+    public async Task ARebase_LosesNoWorkInASubmoduleItsWorkMayChange()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        using var elsewhere = new TempDirectory();
+        await AddAsync(kit, kit.Main, await RepositoryAsync(kit, elsewhere, "lib"));
+        await kit.GitAsync(Path.Combine(kit.Main, "lib"), "config", "user.name", "T");
+        await kit.GitAsync(Path.Combine(kit.Main, "lib"), "config", "user.email", "t@test.invalid");
+        var tree = await kit.CreateAgentAsync("builder");
+        _ = kit.Harness.OrchestrationStore.UpdateAgent(kit.Layout, "builder", record => record with { Mends = ["lib"] });
+        OrchestrationKit.Write(tree, "lib/lib.txt", "mended\n");
+        OrchestrationKit.Write(kit.Main, "lib/beside.txt", "a person's\n");
+        await CommittedAsync("beside");
+
+        var refused = await RebaseAsync();
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Contains("the move would lose its work there. Nothing was changed.", refused.Message, StringComparison.Ordinal);
+        Assert.Contains("  lib/lib.txt", refused.Details!);
+        Assert.Equal("mended", File.ReadAllText(Path.Combine(tree, "lib", "lib.txt")).Trim());
+
+        Assert.True((await kit.FoldAsync("builder", apply: true)).Succeeded);
+        await CommittedAsync("the mend");
+        var moved = await RebaseAsync();
+
+        Assert.True(moved.Succeeded, OrchestrationKit.Describe(moved));
+        Assert.Equal(await HeadAsync(kit, Path.Combine(kit.Main, "lib")), await HeadAsync(kit, Path.Combine(tree, "lib")));
+        Assert.Equal(("mended", "a person's"), (File.ReadAllText(Path.Combine(tree, "lib", "lib.txt")).Trim(), File.ReadAllText(Path.Combine(tree, "lib", "beside.txt")).Trim()));
+
+        async Task CommittedAsync(string message)
+        {
+            await kit.Harness.CommitAllAsync(Path.Combine(kit.Main, "lib"), message, Token);
+            await kit.GitAsync(kit.Main, "add", "lib");
+            await kit.Harness.CommitAllAsync(kit.Main, message, Token);
+        }
+
+        Task<CommandOutcome> RebaseAsync() => kit.Harness.AgentService.RebaseAsync(kit.Main, OrchestrationKit.Orchestrator, "builder", new RebaseRequest(), apply: true, Token);
+    }
+
+    /// <summary>
+    /// A plan's check names each submodule its items own paths of, by the repository its mend goes to and with no sign-in, for the person who approves it; and says what keeps this run from
+    /// changing one: it stands at another commit than recorded, it has no remote, or it is not here. A plan that owns no path of one is told so, and no other submodule is named.
+    /// </summary>
+    [Fact]
+    public async Task APlansCheck_NamesTheSubmodulesItChanges_ByTheirRepository_AndWhatKeepsTheRunFromIt()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        using var elsewhere = new TempDirectory();
+        await AddAsync(kit, kit.Main, await RepositoryAsync(kit, elsewhere, "lib"), await RepositoryAsync(kit, elsewhere, "other"));
+        var (gone, main) = (false, (string?)"main");
+        var lib = Path.Combine(kit.Main, "lib");
+        await kit.GitAsync(lib, "remote", "set-url", "origin", "https://me:secret@forge.example/team/lib.git");
+        var context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
+
+        // The forge's repository is not asked: the one here that stands for it takes the push.
+        var publisher = CommitStepTests.Answers<DssHarness.Core.Git.IGitPublisher>.Over(kit.Harness.GitPublisher, (method, given) => gone || !Equals(given[0], lib) ? null
+            : method == nameof(DssHarness.Core.Git.IGitPublisher.PushRefusedAsync) ? Task.FromResult<string?>(null)
+            : method == nameof(DssHarness.Core.Git.IGitPublisher.HeadsAsync) ? Task.FromResult(new DssHarness.Core.Git.GitRemoteHeads(new Dictionary<string, string>(), main))
+            : null);
+        // ssh is this row's own, for the machine's reads a configuration of the person's: work-forge is an alias of the forge there, elsewhere another host's.
+        var askedOfSsh = new List<string>();
+        var ssh = Substitute.For<IProcessRunner>();
+        ssh.Locate("ssh").Returns(HostDoubles.Found("ssh"));
+        ssh.RunAsync(Arg.Any<ProcessRequest>(), Arg.Any<CancellationToken>()).Returns(call =>
+        {
+            askedOfSsh.Add(call.Arg<ProcessRequest>().Arguments[^1]);
+            return Task.FromResult(HostResults.Ok($"hostname {(askedOfSsh[^1] == "work-forge" ? "forge.example" : "other.example")}\n"));
+        });
+        var checks = new PlanSubmodules(kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.Platform, publisher, new DssHarness.Core.Git.SshHostNames(ssh));
+
+        async Task<(string Said, IReadOnlyList<string> Kept, IReadOnlyList<string> Problems)> OfAsync(string owned, bool looked = true)
+        {
+            var found = await checks.OfAsync([System.Text.Json.Nodes.JsonNode.Parse($$"""{"name": "a", "ownedPaths": ["{{owned}}", "src/**"]}""")], context, "r1", looked, Token);
+            return (PlanSubmodules.Said(found.Named), found.Kept, found.Problems);
+        }
+
+        var sound = await OfAsync("lib/src/**");
+        Assert.Equal(
+            "Beside this repository it changes a submodule, which gets a branch and a pull request of its own: 'lib', which is forge.example/team/lib. "
+                + "The title and the commit messages go there as they are written; nothing else there names this repository.",
+            sound.Said);
+        Assert.Empty(sound.Problems.Concat(sound.Kept));
+        Assert.Equal("It changes this repository alone.", (await OfAsync("**/*.c")).Said);
+
+        // Asked, the remote is left as it was; one that cannot be reached, or lets this user write nothing, is said before an agent is paid for.
+        gone = true;
+        // The step asks a person of it at once; told to do without, it is a problem the plan is made anew for.
+        var check = new PlanCheckRunner(kit.Harness.ContextLoader, kit.Harness.Platform, new PlanValidator(kit.Harness.FileSystem, kit.Harness.PathBudget, kit.Harness.Platform), checks);
+        await kit.GitAsync(lib, "remote", "set-url", "origin", Path.Combine(elsewhere.Path, "gone"));
+        var place = new FlowRunPlace(kit.Main, OrchestrationKit.Orchestrator, null, WorkflowFileParser.Parse("workflows/flow/flow.yml", "name: flow\nsteps:\n  - name: check\n    type: validate-plan\n    items: plan.items\n"));
+        var run = new FlowStepRun(
+            new() { Name = "check", Type = "validate-plan", Items = "plan.items" }, "check", 1, FlowValue.Missing, null, null, [], FlowRunEvents.None,
+            Place: place,
+            Read: new Dictionary<string, FlowValue> { ["items"] = FlowValue.Of(System.Text.Json.Nodes.JsonNode.Parse("""[{"name": "a", "ownedPaths": ["lib/a.c"]}]""")) }) { Held = SpeltRun.HeldOf(place) };
+        var asked = (await check.RunAsync(run, Token)).Asked!;
+        Assert.Equal((FlowQuestions.SubmoduleKept, "retry, without, abort"), (asked.Kind, string.Join(", ", asked.Options)));
+        Assert.StartsWith("'check': this run cannot change what the plan names. Submodule 'lib', which a work item owns paths of, cannot be pushed to by this user, as its remote 'origin' answered when asked: ", asked.Problem, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain((await check.AnswerProblemsAsync(run, Token)), problem => problem.Contains("submodule", StringComparison.Ordinal));
+        var without = await check.RunAsync(run with { Answers = [new("q1", FlowQuestions.Without, null, FlowQuestions.SubmoduleKept, 1)] }, Token);
+        Assert.Contains(without.Output!["problems"]!.AsArray(), problem => problem!.GetValue<string>().EndsWith(". A person was asked, and has the plan do without it", StringComparison.Ordinal));
+        Assert.False((bool)without.Output["ok"]!);
+        await kit.GitAsync(lib, "remote", "set-url", "origin", "https://me:secret@forge.example/team/lib.git");
+
+        Assert.DoesNotContain("asks", (await kit.Harness.RunGitAsync(Path.Combine(elsewhere.Path, "lib"), ["for-each-ref"], Token)).StandardOutput, StringComparison.Ordinal);
+        await kit.GitAsync(lib, "remote", "set-url", "origin", Path.Combine(elsewhere.Path, "gone"));
+        Assert.StartsWith("submodule 'lib', which a work item owns paths of, cannot be pushed to by this user, as its remote 'origin' answered when asked: ", Assert.Single((await OfAsync("lib/a.c")).Kept), StringComparison.Ordinal);
+        var ahead = await OfAsync("lib/a.c", looked: false);
+        Assert.Empty(ahead.Kept.Concat(ahead.Problems));
+        await kit.GitAsync(lib, "remote", "set-url", "origin", "https://me:secret@forge.example/team/lib.git");
+        gone = false;
+
+        // One repository alone, which its remote names by whichever transport, and which says what its default branch is.
+        async Task<string> KeptAsync(params string[] push)
+        {
+            foreach (var (address, add) in push.Select((address, at) => (address, at > 0)))
+            {
+                await kit.GitAsync(lib, ["remote", "set-url", .. add ? ["--add"] : Array.Empty<string>(), "--push", "origin", address]);
+            }
+
+            var kept = string.Join("|", (await OfAsync("lib/a.c")).Kept);
+            await kit.GitAsync(lib, "config", "--unset-all", "remote.origin.pushurl");
+            return kept;
+        }
+
+        Assert.Equal(string.Empty, await KeptAsync("git@forge.example:team/lib.git"));
+        Assert.Empty(askedOfSsh);
+        Assert.Equal(string.Empty, await KeptAsync("git@work-forge:team/lib.git"));
+        Assert.Contains("is fetched from forge.example/team/lib and pushed to elsewhere/team/lib", await KeptAsync("git@elsewhere:team/lib.git"), StringComparison.Ordinal);
+        Assert.Equal(["work-forge", "elsewhere"], askedOfSsh);
+        Assert.Equal(
+            "submodule 'lib', which a work item owns paths of, has no one repository to go to: its remote 'origin' is fetched from forge.example/team/lib and pushed to forge.example/me/lib: give it one repository for both",
+            await KeptAsync("https://forge.example/me/lib.git"));
+        Assert.Equal(
+            "submodule 'lib', which a work item owns paths of, has no one repository to go to: its remote 'origin' is pushed to 2 addresses at once, and a run writes in one repository alone: leave one of those git remote get-url --push --all origin lists",
+            await KeptAsync("https://forge.example/team/lib.git", "https://forge.example/me/lib.git"));
+        main = null;
+        Assert.Equal(
+            "submodule 'lib', which a work item owns paths of, cannot be pushed to by a run: its remote 'origin' does not say which branch is its default, which no run writes: name one there",
+            Assert.Single((await OfAsync("lib/a.c")).Kept));
+        main = "main";
+
+        // submodules.mayChange narrows which: any where it is left out, those it names, or none.
+        Assert.True(SubmoduleMends.May(null, "lib"));
+        Assert.True(SubmoduleMends.May(new() { MayChange = ["lib/"] }, "lib"));
+        Assert.False(SubmoduleMends.May(new() { MayChange = [] }, "lib"));
+        context = context with { Config = System.Text.Json.JsonSerializer.Deserialize<DssHarness.Core.Configuration.HarnessConfig>("""{"submodules": {"mayChange": ["other"]}}""", DssHarness.Core.Configuration.JsonConfigOptions.Default)! };
+        Assert.Equal("submodule 'lib', which a work item owns paths of, is none this repository lets a run change: submodules.mayChange names 'other'", Assert.Single((await OfAsync("lib/a.c")).Problems));
+        context = await kit.Harness.ContextLoader.LoadAsync(kit.Main, Token);
+
+        await kit.GitAsync(lib, "-c", "user.name=T", "-c", "user.email=t@test.invalid", "commit", "--quiet", "--allow-empty", "-m", "newer");
+        Assert.StartsWith("submodule 'lib', which a work item owns paths of, stands in the main checkout at ", Assert.Single((await OfAsync("lib/a.c")).Kept), StringComparison.Ordinal);
+
+        await kit.GitAsync(Path.Combine(kit.Main, "other"), "remote", "remove", "origin");
+        Assert.Equal("submodule 'other', which a work item owns paths of, has nowhere its mend can be pushed to: it has no remote", Assert.Single((await OfAsync("other")).Kept));
+    }
+
+    /// <summary>A path names the innermost submodule it lies in or is, by what stands before its first wildcard; a pattern of any depth names none.</summary>
+    /// <param name="write">The path a work item owns.</param>
+    /// <param name="named">The submodule it names; none where null.</param>
+    [Theory]
+    [InlineData("lib", "lib")]
+    [InlineData("lib/", "lib")]
+    [InlineData("lib/src/a.c", "lib")]
+    [InlineData("lib/src/*.c", "lib")]
+    [InlineData("lib/*.c", "lib")]
+    [InlineData("lib/deep/a.c", "lib/deep")]
+    [InlineData("lib/{a,b}.c", "lib")]
+    [InlineData("lib/a}b.c", "lib")]
+    [InlineData("a}b.c", null)]
+    [InlineData("library/a.c", null)]
+    [InlineData("li*/a.c", null)]
+    [InlineData("**/*.c", null)]
+    [InlineData("a.c", null)]
+    public void APathNamesTheInnermostSubmoduleItLiesIn(string write, string? named)
+        => Assert.Equal(named is null ? [] : [named], SubmoduleMends.Of([write], ["lib", "lib/deep"]));
 
     /// <summary>
     /// An agent's worktree is deleted with its submodules where nothing in one is found nowhere else, and the refs that kept

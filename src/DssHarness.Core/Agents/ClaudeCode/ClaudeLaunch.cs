@@ -195,6 +195,9 @@ public static class ClaudeLaunch
             // Where Claude Code keeps its memory of the working directory is named in its own prompt, before the text appended
             // to it: left there, no two agents, each in a tree of its own, would read that text from the provider's cache.
             "--exclude-dynamic-system-prompt-sections",
+
+            // The settings turn the person's hooks off, and no setting of a launch an administrator's: each that runs is said.
+            "--include-hook-events",
         ]);
 
         if (run.Output is { } output)

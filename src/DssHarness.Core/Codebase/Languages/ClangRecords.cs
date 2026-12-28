@@ -526,25 +526,28 @@ internal sealed class ClangRecords(IFileSystem files, CodeGraphTree tree, IReadO
     /// <summary>The first <c>#include</c> of <paramref name="record"/> clang found nothing for, and whether a file of the tree bears that name; null of none.</summary>
     internal (string File, bool Held)? Lacks(ClangUnitRecord record) => record.Missing.Count > 0 ? (record.Missing[0], _named.Value[NameOfFile(record.Missing[0])].Any()) : null;
 
+    /// <summary>Each file that is none of the graph's of the list <paramref name="outside"/> names (<see cref="ClangUnitRecord.Outside"/>), whole; none where it does not read, whose units are asked again.</summary>
+    internal IReadOnlyList<string> OutsideFiles(string outside) => OutsideOf(outside)?.Files ?? [];
+
     /// <summary>How the files outside the tree kept by the name <paramref name="outside"/> stand, and the directories they are in: told once, however many units read them; null where the list is not kept whole.</summary>
-    private (string Stands, IReadOnlyList<string> Directories, IReadOnlySet<string> Names)? OutsideOf(string outside)
+    private (string Stands, IReadOnlyList<string> Files, IReadOnlyList<string> Directories, IReadOnlySet<string> Names)? OutsideOf(string outside)
     {
         if (outside.Length == 0)
         {
-            return (string.Empty, [], new HashSet<string>());
+            return (string.Empty, [], [], new HashSet<string>());
         }
 
         if (!_outside.TryGetValue(outside, out var told))
         {
             _outside[outside] = told = Held("outside", outside, ClangShare.Texts) is { } read
-                ? (Digest(read.Select(Standing).Concat(Bearing(read))), [.. read.Select(file => Path.GetDirectoryName(file)).OfType<string>().Distinct(StringComparer.Ordinal)], read.Select(NameOfFile).ToHashSet(StringComparer.OrdinalIgnoreCase))
+                ? (Digest(read.Select(Standing).Concat(Bearing(read))), read, [.. read.Select(file => Path.GetDirectoryName(file)).OfType<string>().Distinct(StringComparer.Ordinal)], read.Select(NameOfFile).ToHashSet(StringComparer.OrdinalIgnoreCase))
                 : null;
         }
 
         return told;
     }
 
-    private readonly Dictionary<string, (string Stands, IReadOnlyList<string> Directories, IReadOnlySet<string> Names)?> _outside = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string Stands, IReadOnlyList<string> Files, IReadOnlyList<string> Directories, IReadOnlySet<string> Names)?> _outside = new(StringComparer.Ordinal);
 
     private string Standing(string file)
     {

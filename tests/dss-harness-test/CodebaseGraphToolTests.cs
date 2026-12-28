@@ -226,7 +226,7 @@ public sealed partial class CodebaseGraphToolTests
     /// where <paramref name="sync"/> - each check it makes, by the files it names, added to <paramref name="checks"/> where
     /// one is given; its places <paramref name="places"/>' to decide where they are given, the rules then theirs.
     /// </summary>
-    internal static CodebaseGraphTool Tool(CodebaseGraphTree tree, CodebaseGraphQueries queries, Func<string, bool>? mayRead = null, Func<string, AgentPolicyAnswer>? mayWrite = null, bool sync = true, GraphNearness? near = null, GraphPageStore? pages = null, IFileSystem? files = null, Core.Execution.ILineMask? mask = null, Func<GraphTextPages?>? pack = null, Func<GraphTextPages?>? changes = null, Func<int, GraphMapPage>? map = null, List<IReadOnlyList<string>>? checks = null, DecidedPlaces? places = null)
+    internal static CodebaseGraphTool Tool(CodebaseGraphTree tree, CodebaseGraphQueries queries, Func<string, bool>? mayRead = null, Func<string, AgentPolicyAnswer>? mayWrite = null, bool sync = true, GraphNearness? near = null, GraphPageStore? pages = null, IFileSystem? files = null, Core.Execution.ILineMask? mask = null, Func<GraphTextPages?>? pack = null, Func<GraphTextPages?>? changes = null, Func<int, GraphMapPage>? map = null, List<IReadOnlyList<string>>? checks = null, DecidedPlaces? places = null, Action? charsetsAsked = null, CodebaseGraphSync? asks = null)
     {
         // The rules are given a place by its path relative to the tree, whether it is asked by its path or stands open where its links led.
         string[] roots = [queries.Tree, tree.Harness.FileSystem.ResolveLinks(queries.Tree)];
@@ -258,7 +258,12 @@ public sealed partial class CodebaseGraphToolTests
             mask,
             pack,
             changes,
-            map);
+            map,
+            () =>
+            {
+                charsetsAsked?.Invoke();
+                return tree.Service.CharsetsOf(asks ?? tree.Request());
+            });
     }
 
     /// <summary>A C# file of 222 lines, past the narrowing's bound.</summary>

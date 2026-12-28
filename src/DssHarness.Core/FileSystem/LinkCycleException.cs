@@ -18,4 +18,10 @@ public sealed class LinkCycleException(string path, string step)
 {
     /// <summary>The link met again, by its path as the walk reached it.</summary>
     public string Step { get; } = step;
+
+    /// <summary>
+    /// The links being followed as the walk ended, each by its path as the walk reached it: what stands at any of them says
+    /// where the path leads, so whoever may write one may lead it anywhere. Set by the walk; none where no walk raised this.
+    /// </summary>
+    public IReadOnlyList<string> Following { get; internal set; } = [];
 }

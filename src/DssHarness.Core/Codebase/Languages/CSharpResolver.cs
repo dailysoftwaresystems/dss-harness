@@ -11,6 +11,7 @@ using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
+using DssHarness.Core.Walks;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 
@@ -85,7 +86,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
     private readonly Dictionary<string, Seen> _seen = new(StringComparer.Ordinal);
 
     /// <summary>The revision of how a project's record and key are made: one made by another is made again.</summary>
-    public const int Revision = 22;
+    public const int Revision = 23;
 
     /// <summary>What begins the settings a bound extract is named with (<see cref="CodeGraphIds.ExtractName"/>): its projects' key follows.</summary>
     public const string Tag = "bound:";
@@ -238,13 +239,17 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
     public string ProjectEnding => ProjectFileEnding;
 
     /// <inheritdoc/>
-    /// <remarks>The .NET SDK, where a project's file is among the files and no <c>dotnet</c> is on this machine's PATH.</remarks>
+    /// <remarks>The .NET SDK, where a project's file or a file-based app is among the files and no <c>dotnet</c> is on this machine's PATH.</remarks>
     public Task<IReadOnlyList<ExtractLack>> LackingAsync(string root, IReadOnlyList<string> files, CancellationToken cancellationToken = default)
-        => Task.FromResult(Lacking(runner, files));
+        => LackingAsync(runner, fileSystem, root, files, cancellationToken);
 
-    /// <summary>What binding the projects among <paramref name="files"/> lacks here: the .NET SDK, where there is a project and <paramref name="runner"/> finds no <c>dotnet</c>.</summary>
-    internal static IReadOnlyList<ExtractLack> Lacking(IProcessRunner runner, IReadOnlyList<string> files)
-        => files.Any(file => file.EndsWith(ProjectFileEnding, StringComparison.OrdinalIgnoreCase)) && runner.Locate(CSharpProjects.Dotnet).Found == Hosts.ProgramFound.Nowhere
+    /// <summary>
+    /// What binding the projects among <paramref name="files"/>, of the tree at <paramref name="root"/>, lacks here: the .NET SDK, where there is a project and <paramref name="runner"/> finds no <c>dotnet</c>. A file-based app is told by its
+    /// text, so where no project file is among them each C# file is read by <paramref name="fileSystem"/> up to the first that is one, on a machine without the SDK alone.
+    /// </summary>
+    internal static async Task<IReadOnlyList<ExtractLack>> LackingAsync(IProcessRunner runner, IFileSystem fileSystem, string root, IReadOnlyList<string> files, CancellationToken cancellationToken)
+        => runner.Locate(CSharpProjects.Dotnet).Found == Hosts.ProgramFound.Nowhere
+            && (files.Any(file => file.EndsWith(ProjectFileEnding, StringComparison.OrdinalIgnoreCase)) || await CSharpApps.AnyAsync(fileSystem, files.Where(CSharpApps.Is).Select(file => Full(root, file)), cancellationToken).ConfigureAwait(false))
                 ? [new ExtractLack(CSharpExtractor.Name, $"the .NET SDK, which binds it, is not installed here: install it from https://dotnet.microsoft.com/download, so that '{CSharpProjects.Dotnet}' is on PATH")]
                 : [];
 
@@ -325,7 +330,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         var ofNoTree = standing is null && onDisk.Value.Read.Writing is not null && onDisk.Value.Index?.Tree is null;
         var keptOfAnother = KeptOfAnother(tree, standing, onDisk);
         var (root, place) = (tree.Root, tree.Place);
-        var listing = new Listing(root, tree.Entries, paths) { Place = place };
+        var listing = new Listing(root, tree.Entries, paths) { Place = place, Main = tree.Main };
         var compilations = Compilations(tree, paths);
         SeenOf(place).Unread(store.GraphResolvedUnread(UnreadMarks(place)).Values);
 
@@ -508,7 +513,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
                 return (null, WholeOtherTree);
             }
 
-            var made = new Listing(root, entries, paths) { Place = place };
+            var made = new Listing(root, entries, paths) { Place = place, Main = tree.Main };
 
             if (!made.Take(changed, tree.Entries, out _))
             {
@@ -1117,6 +1122,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         var compiling = compilations.Compiling([.. listing.Projects.Select(project => records[project].Read)], written);
         var generation = new Generation(this, fileSystem, store, place, listing, compilations, compiling, records, entries);
         await generation.RunAsync(cancellationToken).ConfigureAwait(false);
+        SayLent(request, generation);
         var stands = await generation.HeldToAsync(request.Tree, cancellationToken).ConfigureAwait(false);
 
         foreach (var project in listing.Projects)
@@ -1231,6 +1237,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         var compiling = compilations.Compiling(planned, state.Writers);
         var generation = new Generation(this, fileSystem, store, place, listing, compilations, compiling, those, entries);
         await generation.RunAsync(cancellationToken).ConfigureAwait(false);
+        SayLent(request, generation);
         var stands = await generation.HeldToAsync(request.Tree, cancellationToken).ConfigureAwait(false);
 
         foreach (var project in those.Keys)
@@ -1379,6 +1386,9 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         /// (<see cref="Tag"/>). False where that does not tell, and the extract is asked.
         /// </summary>
         public Func<string, bool> Standing { get; init; } = _ => false;
+
+        /// <summary>The files whose extract held says one of those keys (<see cref="CodeGraphVersion.Saying"/>); null where nothing tells but the extracts.</summary>
+        public Func<IReadOnlyCollection<uint>, IReadOnlySet<string>?>? Saying { get; init; }
 
         /// <summary>
         /// Whether what the files that moved show now is told by their binding alone, a compiler that is another than this one's having read them: null where it is told
@@ -1674,7 +1684,15 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             cancellationToken.ThrowIfCancellationRequested();
             var every = compiling.Compile(seeing).Where(build => seeing.Contains(build.Project)).ToList();
             sourced = new CSharpSourced(every, root, state.Repository, state.Paths);
-            var seen = every.SelectMany(build => build.Compilation?.SyntaxTrees ?? []).Select(tree => new CSharpReach.Seen(PathOf(tree), SurfaceOf(tree))).ToList();
+            List<SyntaxTree> trees = [.. every.SelectMany(build => build.Compilation?.SyntaxTrees ?? [])];
+
+            // The choice asks each file every name it writes, so each is read whole here, side by side.
+            foreach (var (tree, surface) in SideBySide.Each([.. Work.Each(trees.Distinct()).Where(tree => !surfaces.ContainsKey(tree))], tree => (tree, CSharpSurface.ReadWhole(((CSharpSyntaxTree)tree).GetCompilationUnitRoot(cancellationToken))), cancellationToken))
+            {
+                surfaces[tree] = surface;
+            }
+
+            var seen = trees.Select(tree => new CSharpReach.Seen(PathOf(tree), surfaces[tree])).ToList();
 
             // What the compiler of a build reads of the change: its own sources, and what is declared by each compilation it is given, never what one of those is given itself.
             var showing = every.Where(build => those.Contains(build.Project)).ToList();
@@ -1682,7 +1700,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             var meeting = shows.Contains(null) ? files
                 : every.Where(build => build.Compilation is { } one && (shows.Contains(one) || one.References.OfType<CompilationReference>().Any(given => shows.Contains(given.Compilation))))
                     .SelectMany(build => build.Compilation!.SyntaxTrees).Select(PathOf).OfType<string>().ToHashSet(StringComparer.Ordinal);
-            asked = reach.Files(every, seen, files, meeting, known, PathOf, cancellationToken);
+            asked = reach.Files(every, seen, files, meeting, known, PathOf, cancellationToken, binding.Saying);
         }
 
         binding.Files.UnionWith(asked is null ? files : asked.Where(files.Contains));
@@ -1691,9 +1709,6 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         return true;
 
         string? PathOf(SyntaxTree tree) => sourced!.PathOf(tree);
-
-        CSharpSurface SurfaceOf(SyntaxTree tree)
-            => surfaces.TryGetValue(tree, out var surface) ? surface : surfaces[tree] = new CSharpSurface(((CSharpSyntaxTree)tree).GetCompilationUnitRoot());
     }
 
     /// <summary>
@@ -2048,7 +2063,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
 
         var (tree, entries, root, place) = (version.Tree, version.Side.Entries, version.Tree.Root, version.Tree.Place);
         var paths = PathCase.In(fileSystem, root);
-        var listing = new Listing(root, tree.Entries, paths) { Place = place };
+        var listing = new Listing(root, tree.Entries, paths) { Place = place, Main = tree.Main };
 
         if (ReadIndex(place, paths, out _) is not { } index)
         {
@@ -2143,7 +2158,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             var (compiling, plans) = await PlannedAsync(compilations).ConfigureAwait(false);
 
             // The files the side's projects compile, among those the side holds.
-            var (side, linked) = (new Listing(root, entries, paths) { Place = place }, version.Side.Linked(Bindings));
+            var (side, linked) = (new Listing(root, entries, paths) { Place = place, Main = tree.Main }, version.Side.Linked(Bindings));
             state.Link(version.Texts.Keys.ToHashSet(StringComparer.Ordinal), linked);
 
             foreach (var full in moved.Union(run, paths))
@@ -2174,6 +2189,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             var binding = new Binding(paths)
             {
                 Standing = path => !version.Texts.ContainsKey(path) && tree.Entries.GetValueOrDefault(path)?.Settings?.StartsWith(Tag, StringComparison.Ordinal) == true,
+                Saying = version.Saying,
             };
 
             foreach (var full in sharing)
@@ -4009,6 +4025,13 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             }
         }
 
+        // And what each app it refers to, and each file that one includes, says of a build: its project is made of those too.
+        foreach (var taken in read.Referred.SelectMany(listing.AppsOf))
+        {
+            Work.Step();
+            digest.Append("referred\0").Append(taken).Append('\0').Append(listing.AppAt(taken)).Append('\n');
+        }
+
         // Each file an item of its builds names, of every item type its project and its imports declare, as the one rule
         // says it (ItemFile): one the tree lists by its blob (its own folder's are digested whole); a project of the tree's
         // file by its blob, as the project it is; one the tree does not list - outside it, or kept out of its listing - by
@@ -4763,6 +4786,15 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
     /// </summary>
     private static IEnumerable<string> Analyzers(CSharpCommandLineArguments parsed) => parsed.AnalyzerReferences.Select(analyzer => Path.GetFullPath(analyzer.FilePath, parsed.BaseDirectory!));
 
+    /// <summary>Says which generators of the repository's own <paramref name="generation"/> ran as the main checkout's build made them: by a bind that ran them alone.</summary>
+    private static void SayLent(CodeGraphResolveRequest request, Generation generation)
+    {
+        if (generation.Lent.Count > 0)
+        {
+            request.MadeAnew($"{Output.Names.All([.. generation.Lent])} ran as the main checkout's build made {(generation.Lent.Count == 1 ? "it" : "them")}, of the same sources, as no build of this tree made {(generation.Lent.Count == 1 ? "it" : "them")} yet");
+        }
+    }
+
     /// <summary>
     /// For each build of <paramref name="commandLines"/>, every generator its analyzers declare, and each analyzer it runs that
     /// cannot be read, with why - named from the tree's root as <paramref name="listing"/> spells it where it is below it: read
@@ -4782,13 +4814,14 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             {
                 Work.Step();
 
-                var (generators, why) = reader.DeclaredAt(analyzer);
+                var (stands, otherwise) = listing.StandingFor(fileSystem, analyzer);
+                var (generators, why) = reader.DeclaredAt(stands ?? analyzer);
 
                 if (generators is null)
                 {
                     // One of the tree's own is what a build of the repository's writes, which no sync runs.
                     var own = listing.PathOf(analyzer);
-                    unread.Add($"its analyzer '{own ?? analyzer}' {why}{(own is not null && why == CSharpGenerators.NoFile ? $", for no sync builds a generator of the repository's: a build of its project does, and {CSharpLeftOut.NextSync}" : string.Empty)}");
+                    unread.Add($"its analyzer '{own ?? analyzer}' {why}{(own is not null && why == CSharpGenerators.NoFile ? $", for no sync builds a generator of the repository's: a build of its project does, and {CSharpLeftOut.NextSync}{(otherwise is null ? string.Empty : $"; the main checkout's is not taken for it, as {otherwise}")}" : string.Empty)}");
                     continue;
                 }
 
@@ -4833,6 +4866,9 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         private readonly Dictionary<string, string?> _holds = new(compilations.Paths);
         private readonly Dictionary<CSharpPlanned, (string? Metadata, string? File, string? Why)> _metadata = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<string, string> _contents = new(compilations.Paths);
+
+        /// <summary>Each analyzer of the tree's own that a run was given the main checkout's of (<see cref="Listing.StandingFor"/>), by its path from the root.</summary>
+        public SortedSet<string> Lent { get; } = new(StringComparer.Ordinal);
 
         /// <summary>Each project's record before this bind made anything of it.</summary>
         private readonly Dictionary<string, CSharpProjectRecord> _before = new(records, StringComparer.Ordinal);
@@ -4935,6 +4971,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
                 }
 
                 Wrote.Add(project);
+                Lent.UnionWith(Analyzers(commandLines[at]).Where(analyzer => listing.StandingFor(files, analyzer).File is not null).Select(analyzer => $"'{listing.PathOf(analyzer) ?? analyzer}'"));
 
                 foreach (var input in InputsOf(commandLines[at]))
                 {
@@ -4984,6 +5021,11 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             {
                 Work.Step();
                 Id("analyzer", analyzer);
+
+                if (listing.StandingFor(files, analyzer).File is { } lent)
+                {
+                    given[analyzer] = lent;
+                }
             }
 
             foreach (var to in compiling.ReferencesOf(record.Read.Project, build, parsed))
@@ -5599,6 +5641,9 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
 
         /// <summary>Each file-based app of the tree, by its path from the root, with the digest of what it says of its build (<see cref="CodeGraphFileEntry.App"/>).</summary>
         private readonly Dictionary<string, string> _apps = new(StringComparer.Ordinal);
+
+        /// <summary>The same by each folder they lie below (<see cref="AppsBelow"/>); null until one is asked of.</summary>
+        private Dictionary<string, List<string>>? _appsBelow;
         private readonly Dictionary<string, (string? Id, string? Unread)> _assemblies;
         private readonly Dictionary<string, (string? Id, string? Unread)> _contents;
 
@@ -5976,6 +6021,49 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             return _apps.GetValueOrDefault(path);
         }
 
+        /// <summary>
+        /// Each file of the tree with directives of a file-based app that <paramref name="named"/>, a full path, names: itself, or, where it holds a wildcard, each below the folder that is written before the first one, in order - which of
+        /// them it takes in is the SDK's to say, and one beside that moves asks once more than is needed, never once less.
+        /// </summary>
+        public IEnumerable<string> AppsOf(string named)
+        {
+            var wild = named.AsSpan().IndexOfAny('*', '?');
+
+            if (wild < 0)
+            {
+                return PathOf(named) is { } path && _apps.ContainsKey(path) ? [path] : [];
+            }
+
+            // Asked of a name in that folder, which the root's own path is none of.
+            return PathOf(Path.Combine(Path.GetDirectoryName(named[..wild] + "_")!, "_")) is { } within ? AppsBelow(CodeGraphIds.DirectoryOf(within)) : [];
+        }
+
+        /// <summary>Each file with such directives below <paramref name="folder"/>, in order; every folder's made at once, a step for each folder a file lies below.</summary>
+        private IReadOnlyList<string> AppsBelow(string folder)
+        {
+            if (_appsBelow is null)
+            {
+                _appsBelow = new(_blobs.Comparer);
+
+                foreach (var path in _apps.Keys.Order(StringComparer.Ordinal))
+                {
+                    for (var end = path.LastIndexOf('/'); ; end = path.LastIndexOf('/', end - 1))
+                    {
+                        Work.Step();
+                        var above = end > 0 ? path[..end] : string.Empty;
+                        (_appsBelow.TryGetValue(above, out var held) ? held : _appsBelow[above] = []).Add(path);
+
+                        if (end <= 0)
+                        {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            return _appsBelow.TryGetValue(folder, out var below) ? below : [];
+        }
+
         /// <summary>The path and blob of the file of the tree at <paramref name="path"/>; null where the tree lists none there.</summary>
         public string? Line(string path)
         {
@@ -6047,6 +6135,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         /// </summary>
         public void Forget()
         {
+            _lent = null;
             _assemblies.Clear();
             _contents.Clear();
             _forgotten.Clear();
@@ -6083,8 +6172,22 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             Read(Input(assembly ? AssemblyInput : ContentInput, path));
             var ids = assembly ? _assemblies : _contents;
 
-            return ids.TryGetValue(path, out var known) ? known : ids[path] = Looked(fileSystem, path, assembly);
+            return ids.TryGetValue(path, out var known) ? known : ids[path] = Looked(fileSystem, assembly ? StandingFor(fileSystem, path).File ?? path : path, assembly);
         }
+
+        /// <summary>The main checkout's root, where the tree is another worktree of it (<see cref="CodeGraphTree.Main"/>); null of its own.</summary>
+        public string? Main { get; init; }
+
+        private CSharpLent? _lent;
+
+        /// <summary>
+        /// What stands in for the assembly at <paramref name="path"/> of the tree's own that no build of the tree made yet: the main checkout's, or why that is not taken (<see cref="CSharpLent.Of"/>).
+        /// Neither where the assembly is there, is none of the tree's, or the main checkout has none.
+        /// </summary>
+        public (string? File, string? Why) StandingFor(IFileSystem fileSystem, string path)
+            => Main is { } main && !fileSystem.IsFileOrUnlooked(path) && CSharpBinder.PathOf(_root, path, Paths) is { } own
+                ? (_lent ??= new(fileSystem, _root, main, _files, _projectFolders, Paths)).Of(own)
+                : (null, null);
 
         /// <summary>
         /// Whether the id it looked up of any of <paramref name="paths"/> by its content (<see cref="IdOf"/>) is not the file's as
@@ -6282,7 +6385,7 @@ public sealed record CSharpProjectRecord(int Schema, string Project, string Inpu
             : string.IsNullOrWhiteSpace(Inputs) ? "it names no digest of what its build tool read"
             : string.IsNullOrWhiteSpace(Outside) ? "it names no digest of what its compilation reads outside the tree"
             : Read is null ? "it holds no reading of its build tool's"
-            : Watched is null || Generators is null || Generated is null || Emitted is null || Writes is null || Read.Builds is null
+            : Watched is null || Read.Referred is null || Read.Referred.Any(file => file is null) || Generators is null || Generated is null || Emitted is null || Writes is null || Read.Builds is null
                 || Read.Builds.Any(build => build?.ItemFiles is null || build.Untold is null || build.Unmade is null || (build.ItemTypes is { } types && (types.Types is null || types.Imports is null || types.Computed is null || types.Unrun is null || types.Probed is null || types.Unset is null)))
                 || Generators.Any(build => build?.Declared is null || build.Unread is null)
                 || Generated.Any(made => made?.Generated?.Files is null || made.Generated.Without is null || made.Generated.Without.Any(left => left is null))
