@@ -141,6 +141,9 @@ public sealed class CypressShards : ITestShardStrategy
     };
 
     /// <inheritdoc/>
+    public bool FailsWith(int? code) => code > 0;
+
+    /// <inheritdoc/>
     public string Runner => "Cypress";
 
     /// <inheritdoc/>

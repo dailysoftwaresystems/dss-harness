@@ -77,6 +77,9 @@ public sealed class TestingPlatformShards : ITestShardStrategy
             + "the tests started, which the record MSBuild wrote as they started must say the same of";
 
     /// <inheritdoc/>
+    public bool FailsWith(int? code) => code == TestFailed;
+
+    /// <inheritdoc/>
     /// <remarks>All it reads is read of the run as it ended (<see cref="Beyond"/>).</remarks>
     public Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken) => Task.FromResult(Beyond(ended));
 

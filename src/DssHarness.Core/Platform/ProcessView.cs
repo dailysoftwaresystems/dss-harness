@@ -24,7 +24,8 @@ public interface IProcessView
     /// Asked where this process sees every process. <see langword="null"/> where a process could not be read, which may be the one asked after.
     /// </summary>
     /// <param name="processId">The id as the process inside read its own.</param>
-    IReadOnlyList<int>? Here(int processId);
+    /// <param name="view">The view it was recorded from (<see cref="Own"/>): two isolations number their processes alike.</param>
+    IReadOnlyList<int>? Here(int processId, string view);
 }
 
 /// <inheritdoc cref="IProcessView"/>
@@ -44,15 +45,34 @@ public sealed class ProcessView : IProcessView
     /// <inheritdoc/>
     public string? Own => This.Value;
 
-    /// <inheritdoc/>
-    public IReadOnlyList<int>? Here(int processId) => OperatingSystem.IsLinux() ? Among(Processes, processId, File.ReadAllText) : [processId];
+    /// <summary>What stands in a view of Linux's between the number of the process table and the user whose isolation it is.</summary>
+    private const char OfUser = '-';
 
-    /// <summary><see cref="Here"/> among the processes <paramref name="processes"/> publishes, each status read by <paramref name="read"/>.</summary>
+    /// <inheritdoc/>
+    public IReadOnlyList<int>? Here(int processId, string view)
+        => OperatingSystem.IsLinux() ? Among(Processes, processId, view, new Published(File.ReadAllText, TableOf, UnixFiles.OwnerOf)) : [processId];
+
+    /// <summary>How what the system publishes of a process is read, each by a path of it.</summary>
+    /// <param name="Read">Reads a file.</param>
+    /// <param name="Table">The number of the process table of the process whose directory it is given; <see langword="null"/> where it has ended.</param>
+    /// <param name="Owner">The user a directory is; <see langword="null"/> where the system does not say.</param>
+    internal readonly record struct Published(Func<string, string> Read, Func<string, string?> Table, Func<string, long?> Owner);
+
+    /// <summary>
+    /// <see cref="Here"/> among the processes <paramref name="processes"/> publishes: those of the very table the view names. A process whose status or table cannot be read and which is
+    /// another user's than the view's is none of that isolation's: a status is hidden where the system shows a user its own alone, a table from all who may not trace the process.
+    /// </summary>
     /// <param name="processes">The directory they are published in.</param>
     /// <param name="processId">The id as the process inside read its own.</param>
-    /// <param name="read">Reads a file.</param>
-    internal static IReadOnlyList<int>? Among(string processes, int processId, Func<string, string> read)
+    /// <param name="view">The view it was recorded from.</param>
+    /// <param name="published">Reads what is published there.</param>
+    internal static IReadOnlyList<int>? Among(string processes, int processId, string view, Published published)
     {
+        if (view.Split(OfUser) is not [var table, var said] || !long.TryParse(said, NumberStyles.None, CultureInfo.InvariantCulture, out var user))
+        {
+            return null;
+        }
+
         var ids = new List<int>();
 
         try
@@ -60,7 +80,7 @@ public sealed class ProcessView : IProcessView
             foreach (var directory in Directory.EnumerateDirectories(processes))
             {
                 if (int.TryParse(Path.GetFileName(directory), NumberStyles.None, CultureInfo.InvariantCulture, out _)
-                    && StatusOf(directory, read) is { } status && IdHere(status, processId) is { } id)
+                    && IdOf(directory, processId, table, user, published) is { } id)
                 {
                     ids.Add(id);
                 }
@@ -89,16 +109,28 @@ public sealed class ProcessView : IProcessView
             ? id
             : null;
 
-    /// <summary>The status of the process whose directory is <paramref name="directory"/>; <see langword="null"/> where it has ended since it was listed.</summary>
-    private static string? StatusOf(string directory, Func<string, string> read)
+    /// <summary>
+    /// The id here of the process whose directory is <paramref name="directory"/>, where <paramref name="table"/> names it <paramref name="processId"/>; <see langword="null"/> where it is
+    /// none such, has ended since it was listed, or cannot be read and is no process of <paramref name="user"/>'s.
+    /// </summary>
+    private static int? IdOf(string directory, int processId, string table, long user, Published published)
     {
         try
         {
-            return read(Path.Join(directory, "status"));
+            return IdHere(published.Read(Path.Join(directory, "status")), processId) is { } id && published.Table(directory) == table ? id : null;
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException || (ex is IOException && ex.HResult == NoSuchProcess))
         {
             return null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            if (published.Owner(directory) is { } owner && owner != user)
+            {
+                return null;
+            }
+
+            throw;
         }
     }
 
@@ -108,7 +140,7 @@ public sealed class ProcessView : IProcessView
             : null;
 
     /// <summary>
-    /// The process table bubblewrap gave what runs inside it, by the kernel's own number of it: the first process of such a table is bubblewrap itself. A
+    /// The process table bubblewrap gave what runs inside it, by the kernel's own number of it, and the user whose isolation it is: the first process of such a table is bubblewrap itself. A
     /// table of its own alone says nothing: every WSL distribution has one, which sees all of that system.
     /// </summary>
     [UnsupportedOSPlatform("windows")]
@@ -116,8 +148,8 @@ public sealed class ProcessView : IProcessView
     {
         try
         {
-            return File.ReadAllText($"{Processes}/1/comm").Trim() == IsolationPlatform.BubblewrapProgram && UnixFiles.LinkBytesOf($"{Processes}/self/ns/pid") is { } table
-                ? new string([.. Encoding.ASCII.GetString(table).Where(char.IsAsciiDigit)])
+            return File.ReadAllText($"{Processes}/1/comm").Trim() == IsolationPlatform.BubblewrapProgram && TableOf($"{Processes}/self") is { } table
+                ? string.Create(CultureInfo.InvariantCulture, $"{table}{OfUser}{UnixFiles.OwnerOf($"{Processes}/self")}")
                 : null;
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
@@ -126,6 +158,11 @@ public sealed class ProcessView : IProcessView
             return null;
         }
     }
+
+    /// <summary>The kernel's number of the process table of the process whose directory is <paramref name="directory"/>; <see langword="null"/> where it has ended.</summary>
+    [UnsupportedOSPlatform("windows")]
+    private static string? TableOf(string directory)
+        => UnixFiles.LinkBytesOf($"{directory}/ns/pid") is { } table ? new string([.. Encoding.ASCII.GetString(table).Where(char.IsAsciiDigit)]) : null;
 
     /// <summary>Windows' app container, as the token of what runs inside one says it.</summary>
     private static class WindowsContainer

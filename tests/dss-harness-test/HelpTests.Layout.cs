@@ -34,7 +34,7 @@ public sealed partial class HelpTests
         var result = HelpText.Of("layout");
 
         Assert.Contains(
-            "Each names its run too, in its first line, 'run <id>', and as runId in --json, however it ended: a run refused "
+            "Each names its run too, and as runId in --json, however it ended - in its first line, 'run <id>', at a terminal, with --verbose and beside --json, and elsewhere in the path of its records, or in that line where it ends naming none, or once it has gone on for a minute: a run refused "
             + "before it had a directory keeps no records, and is cited by that id alone.",
             Prose.Words(result.StandardOutput),
             StringComparison.Ordinal);
@@ -112,12 +112,12 @@ public sealed partial class HelpTests
         var result = HelpText.Of("layout");
 
         Assert.Contains(
-            "Each leg that kept records has a line of its own naming its directory and the logs in it - 'logs of <leg>[ on <host>]' - in the run's closing lines, from the run's directory where it is below it, and, of a run of several legs, whole as its verdict is said; and as records and the phase logs as logs in --json, a host's paths with its home written as ~",
+            "A run of one leg ends on one line that names the log of the phase that did not pass, or else the run's directory. Of several, each leg that kept records has a line of its own naming its directory and the logs in it - 'logs of <leg>[ on <host>]' - in the run's closing lines, from the run's directory where it is below it, and, at a terminal, whole as its verdict is said; and as records and the phase logs as logs in --json, a host's paths with its home written as ~",
             Prose.Words(result.StandardOutput),
             StringComparison.Ordinal);
         Assert.Contains(
             "whatever it reached, the line the host answered is kept there as a ledger of the one leg (`<leg>/host-ledger.json`), naming "
-                + "where its records and logs are on the host, named in the closing lines and on its line as `hostLedger`.",
+                + "where its records and logs are on the host, named in the closing lines of a run of several legs and on its line as `hostLedger`.",
             Prose.Document("README.md"),
             StringComparison.Ordinal);
         Assert.Contains(
@@ -129,7 +129,7 @@ public sealed partial class HelpTests
                 + "The log of the phase such a leg did not pass is brought back as it ends, into this run's records beside a local leg's ('<leg>/<phase>.log'), and the leg's --json names it as logBroughtBack; "
                 + "one that cannot be brought back is said on the leg's progress, and named on no line. Whatever such a leg reached, the line its "
                 + $"host answered is kept there too, as a ledger of the one leg ('<leg>/{LegRecords.HostLedgerFile}'), naming where its records and "
-                + "each log are on the host as the host spells them; the closing lines name it ('ledger of <leg> from <host>: <file>'), and --json "
+                + "each log are on the host as the host spells them; the closing lines of a run of several name it ('ledger of <leg> from <host>: <file>'), and --json "
                 + "as hostLedger.",
             Prose.Words(result.StandardOutput),
             StringComparison.Ordinal);

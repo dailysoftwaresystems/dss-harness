@@ -91,6 +91,9 @@ public sealed partial class CtestShards : ITestShardStrategy
     internal const string NamesNothing = "its command names by its path no program CMake makes and no file of the tree";
 
     /// <inheritdoc/>
+    public bool FailsWith(int? code) => code == 8;
+
+    /// <inheritdoc/>
     public string Runner => Ctest.Program;
 
     /// <inheritdoc/>

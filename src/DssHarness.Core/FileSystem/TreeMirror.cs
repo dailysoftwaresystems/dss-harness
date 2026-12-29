@@ -662,7 +662,7 @@ internal sealed partial class TreeMirror : IDisposable
     /// told regular by <see cref="SyncGit"/> - never by a path the work wrote. Compared
     /// first by how it stands - which inode, how long, its times - and, where that moved, by its bytes: a copy is made only
     /// where the bytes differ from those the copy was made from, so an index git rewrote with the same bytes is not copied
-    /// again. A copy newly made is said fresh (<see cref="IndexCopy.Fresh"/>), for the owner to refresh once in place, as
+    /// again. A copy has the time of last write of the index it was made from, never a later one, for git weighs each file's time against it. One newly made is said fresh (<see cref="IndexCopy.Fresh"/>), for the owner to refresh once in place, as
     /// the link moved every file's change time; where the tree has no index, none is in the mirror, and git reads an empty
     /// one there as it would in the tree.
     /// </summary>
@@ -704,7 +704,8 @@ internal sealed partial class TreeMirror : IDisposable
 
         if (!same)
         {
-            own.Write(Index, stream => stream.Write(bytes), waits: false);
+            // By the index's own time git tells an entry it must read by content, one written no earlier than the index: a copy younger than it would have git trust such an entry.
+            own.Write(Index, stream => stream.Write(bytes), written: standing.Written, waits: false);
             _takenHash = hash;
         }
 

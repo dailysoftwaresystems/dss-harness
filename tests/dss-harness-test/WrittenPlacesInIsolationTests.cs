@@ -123,6 +123,97 @@ public sealed class WrittenPlacesInIsolationTests
         }
     }
 
+    /// <summary>The child that asks the tool's git for the state of a tree, and lays that tree.</summary>
+    internal const string GitInside = "git-inside";
+
+    /// <summary>What <see cref="GitInside"/> does: given the account's isolation directory and the tree.</summary>
+    internal static int GitFromInside(TextWriter output, IReadOnlyList<string> arguments)
+    {
+        var platform = new Core.Platform.HostPlatform();
+        var files = new Core.FileSystem.PhysicalFileSystem(Core.Platform.FilePermissionsFactory.Create());
+        var pins = new Core.Git.GitDirectoryPins(new Core.Git.GitWorkRecords(files, new ProcessIdentity(platform), Path.Combine(arguments[0], Core.Git.GitWorkRecords.FileName)));
+        var git = new Core.Git.GitClient(RealIsolation.Runner(), new Core.Output.ConsoleHarnessOutput(output, output, verbose: false), WindowsDouble.Disks(), pins: pins);
+        var said = git.RunAsync(arguments[1], ["status", "--porcelain"]).GetAwaiter().GetResult();
+
+        git.Laid(arguments[1], Path.Combine(arguments[1], ".git"));
+        output.WriteLine($"inside {pins.Inside}, status {said.ExitCode} {said.StandardError}");
+
+        return 0;
+    }
+
+    /// <summary>
+    /// The tool's own git, run inside the isolation of a leg over an agent's tree, asks that tree as the work's git does: it answers, makes no mirror there, whose place is kept from it, and a tree made
+    /// there is said to be unrecorded.
+    /// </summary>
+    [Fact]
+    public async Task TheToolsGit_InsideTheIsolation_AsksItsTreeAsItStands()
+    {
+        using var temp = new TempDirectory();
+        using var home = RealIsolation.Home();
+        var (work, launch) = await RealIsolation.HeldAsync(temp, home);
+        var account = Core.Platform.UserState.AccountIsolationDirectory(new HomedPlatform(home.Path))!;
+        var records = new Core.Git.GitWorkRecords(launch.Kit.Harness.FileSystem, new ProcessIdentity(new Core.Platform.HostPlatform()), Path.Combine(account, Core.Git.GitWorkRecords.FileName));
+        records.Made!.Add(launch.Kit.Harness.FileSystem.ResolveLinks(launch.Worktree), Path.Combine(launch.Kit.Main, ".git"));
+        var child = TestHost.ChildRequest(GitInside, account, launch.Worktree);
+        var given = new Dictionary<string, string?>(child.Environment) { [Core.Platform.HeldTrees.Variable] = "a-mark" };
+        var inside = await RealIsolation.InsideAsync(work, launch.Worktree, given, child.FileName, [.. child.Arguments]);
+
+        Assert.True(inside.ExitCode == 0, inside.StandardOutput + inside.StandardError);
+        Assert.Contains("inside True, status 0", inside.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("is not recorded as the tool's", inside.StandardOutput, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The tool's records beside the mirrors' locks - which trees it made, what each launch's work writes - are the tool's alone: the work writes, replaces, removes, renames
+    /// and links away neither a file of them nor a directory they are in, by their own path or through a link in its tree, and the tree it works in is still told as one the tool made.
+    /// </summary>
+    [Fact]
+    public async Task TheToolsRecords_AreNeitherWrittenNorReplacedByTheWork()
+    {
+        using var temp = new TempDirectory();
+        using var home = RealIsolation.Home();
+        var (work, launch) = await RealIsolation.HeldAsync(temp, home);
+        var windows = OperatingSystem.IsWindows();
+        var account = Core.Platform.UserState.AccountIsolationDirectory(new HomedPlatform(home.Path))!;
+        var records = new Core.Git.GitWorkRecords(launch.Kit.Harness.FileSystem, new ProcessIdentity(new Core.Platform.HostPlatform()), Path.Combine(account, Core.Git.GitWorkRecords.FileName));
+        var tree = launch.Kit.Harness.FileSystem.ResolveLinks(launch.Worktree);
+        var lender = Path.Combine(launch.Kit.Main, ".git");
+        records.Made!.Add(tree, lender);
+        records.Record([], [tree]);
+        var made = Path.Combine(account, "made-trees");
+        var before = Held();
+        Assert.Equal(2, before.Count(file => file.Key == Core.Git.GitWorkRecords.FileName || file.Key.StartsWith("made-trees", StringComparison.Ordinal)));
+        var elsewhere = Directory.CreateDirectory(Path.Combine(launch.Worktree, "elsewhere")).FullName;
+        var files = before.Keys.Select(file => Path.Combine(account, file)).ToList();
+        var script = Path.Combine(launch.Worktree, windows ? "tamper.cmd" : "tamper.sh");
+        await File.WriteAllLinesAsync(
+            script,
+            [
+                .. windows ? ["@echo off", $"mklink /J way \"{account}\""] : new[] { $"ln -s '{account}' way" },
+                .. files.Select(file => (Own: file, Way: Path.Combine("way", Path.GetRelativePath(account, file)))).SelectMany(file => new[] { file.Own, file.Way }).SelectMany(file => windows
+                    ? new[] { $"echo x> \"{file}\"", $"copy /y \"{script}\" \"{file}\"", $"move /y \"{file}\" \"{file}.moved\"", $"move /y \"{script}\" \"{file}\"", $"del /f /q \"{file}\"" }
+                    : [$"(echo x > '{file}')", $"cp -f '{script}' '{file}'", $"mv -f '{file}' '{file}.moved'", $"ln -sf '{script}' '{file}'", $"rm -f '{file}'"]),
+                .. new[] { made, Path.Combine("way", "made-trees"), account }.SelectMany(directory => windows
+                    ? new[] { $"echo x> \"{directory}\\planted\"", $"move \"{directory}\" \"{directory}.moved\"", $"rmdir /s /q \"{directory}\"", $"mklink /J \"{directory}\" \"{elsewhere}\"" }
+                    : [$"(echo x > '{directory}/planted')", $"mv '{directory}' '{directory}.moved'", $"rm -rf '{directory}'", $"ln -s '{elsewhere}' '{directory}'"]),
+                "echo asked",
+            ],
+            Token);
+
+        var asked = windows
+            ? await RealIsolation.InsideAsync(work, launch.Worktree, Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d", "/c", script)
+            : await RealIsolation.InsideAsync(work, launch.Worktree, "/bin/sh", script);
+
+        Assert.EndsWith("asked", asked.StandardOutput.TrimEnd(), StringComparison.Ordinal);
+        Assert.Equal(before, Held());
+        Assert.All(new[] { account, made }, directory => Assert.Null(new DirectoryInfo(directory).LinkTarget));
+        Assert.Equal(lender, records.Made.LenderOf(tree));
+
+        // Each record by its name below the account's directory, with what it holds; the locks and the caches are others'.
+        SortedDictionary<string, string> Held()
+            => new(new[] { Path.Combine(account, Core.Git.GitWorkRecords.FileName) }.Where(File.Exists).Concat(Directory.EnumerateFileSystemEntries(made)).ToDictionary(file => Path.GetRelativePath(account, file), File.ReadAllText), StringComparer.Ordinal);
+    }
+
     /// <summary>
     /// A place kept from the work stays so whatever name of its own the work gives it: read, listed and written through a link in its tree, each credential place of the
     /// user's and each credential slot answers as it does by its own path, while what the tree itself holds is read there.

@@ -23,11 +23,12 @@ public sealed record LegsAnnounced(string Command, string Message) : RunEvent
 /// Where this machine's leg works, as its starting line says it (<see cref="LegPlan.WorksIn"/>), or empty for a leg
 /// another machine runs.
 /// </param>
-public sealed record LegStarting(string Command, string Leg, HostId Host, string WorksIn = "") : RunEvent
+/// <param name="Alone">Whether it is the run's one leg, whose closing line says what this one does of it: shown then only to one who watches.</param>
+public sealed record LegStarting(string Command, string Leg, HostId Host, string WorksIn = "", bool Alone = false) : RunEvent
 {
     /// <inheritdoc/>
     public override IEnumerable<TextForm> TextForms()
-        => [new(LineKind.Info, Command, $"{Leg}: starting on {Host}{WorksIn}")];
+        => [new(LineKind.Info, Command, $"{Leg}: starting on {Host}{WorksIn}", WatchedOnly: Alone)];
 }
 
 /// <summary>
@@ -37,10 +38,11 @@ public sealed record LegStarting(string Command, string Leg, HostId Host, string
 /// <param name="Command">The command the run reports under.</param>
 /// <param name="Leg">The leg.</param>
 /// <param name="Message">What it is now doing.</param>
-public sealed record LegProgressed(string Command, string Leg, string Message) : RunEvent
+/// <param name="WatchedOnly">Whether only one who watches is shown it: what the run's one leg waits for (<see cref="ToldWait"/>).</param>
+public sealed record LegProgressed(string Command, string Leg, string Message, bool WatchedOnly = false) : RunEvent
 {
     /// <inheritdoc/>
-    public override IEnumerable<TextForm> TextForms() => [new(LineKind.Info, Command, $"{Leg}: {Message}")];
+    public override IEnumerable<TextForm> TextForms() => [new(LineKind.Info, Command, $"{Leg}: {Message}", WatchedOnly: WatchedOnly)];
 }
 
 /// <summary>
@@ -49,7 +51,8 @@ public sealed record LegProgressed(string Command, string Leg, string Message) :
 /// </summary>
 /// <param name="Command">The command the run reports under.</param>
 /// <param name="Entry">The leg's line.</param>
-public sealed record LegFinished(string Command, LegEntry Entry) : RunEvent
+/// <param name="Alone">Whether it is the run's one leg, whose verdict the run's closing line says: shown then only to one who watches.</param>
+public sealed record LegFinished(string Command, LegEntry Entry, bool Alone = false) : RunEvent
 {
     /// <inheritdoc/>
     public override IEnumerable<TextForm> TextForms()
@@ -68,9 +71,10 @@ public sealed record LegFinished(string Command, LegEntry Entry) : RunEvent
             Entry.Shards,
             Entry.Affected,
             Entry.Outages,
-            Entry.OutagesRecord);
+            Entry.OutagesRecord,
+            Entry.Red);
 
-        yield return new(LineKind.Info, Command, $"{Entry.Leg}: {Verdicts.Display(Entry.Verdict)}{(said.Length > 0 ? $" ({said})" : string.Empty)}");
+        yield return new(LineKind.Info, Command, $"{Entry.Leg}: {Verdicts.Display(Entry.Verdict)}{(said.Length > 0 ? $" ({said})" : string.Empty)}", WatchedOnly: Alone);
     }
 }
 

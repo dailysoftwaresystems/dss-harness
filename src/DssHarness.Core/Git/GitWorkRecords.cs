@@ -71,6 +71,19 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
     /// <param name="isolationDirectory">The account's isolation directory (<see cref="UserState.AccountIsolationDirectory"/>).</param>
     public static string LocksIn(string isolationDirectory) => Path.Combine(isolationDirectory, LocksName);
 
+    /// <summary>Makes the directory the mirrors' locks are kept in (<see cref="Locks"/>), where no launch has made it yet.</summary>
+    /// <exception cref="HarnessException">It could not be made.</exception>
+    internal void MakeLocks()
+    {
+        if (Locks is { } locks)
+        {
+            MachineWideFile.Written($"The directory of the mirrors' locks '{locks}'", "No git runs over a tree the tool made until it can be.", () => fileSystem.CreateDirectory(locks));
+        }
+    }
+
+    /// <summary>The record of the trees the tool made, beside this file; null where no file can be named.</summary>
+    internal MadeTrees? Made { get; } = file is null ? null : new MadeTrees(fileSystem, Path.Combine(Path.GetDirectoryName(file)!, MadeTrees.DirectoryName));
+
     /// <summary>
     /// The file, as <see cref="UserState.AccountIsolationDirectory"/> places it - by the account's home as the system keeps
     /// it, never by a variable of this process's; null where the system keeps no home for the account.

@@ -20,6 +20,12 @@ public readonly record struct CiLine(NumberedLine Line, bool Marked, int? StepEx
 {
     /// <summary>Whether a step's own output begins below it: the title the runner folds what it runs under (<c>Run ...</c>).</summary>
     public bool StepBegins { get; init; }
+
+    /// <summary>Whether a fold of the log ends here: after a step's title, the end of what the runner says it runs under.</summary>
+    public bool FoldEnds { get; init; }
+
+    /// <summary>Whether the forge marked it an error, whatever printed it: what a step says itself failed it, but for the line it ends on.</summary>
+    public bool SaysWhy { get; init; }
 }
 
 /// <summary>
@@ -88,7 +94,7 @@ public static class CiLog
 
         if (Group.IsMatch(line) || line.StartsWith(EchoOpens, StringComparison.Ordinal) && line.EndsWith(EchoCloses, StringComparison.Ordinal))
         {
-            return new CiLine(new NumberedLine(number, number, string.Empty), false) { StepBegins = line.StartsWith(StepTitle, StringComparison.Ordinal) };
+            return new CiLine(new NumberedLine(number, number, string.Empty), false) { StepBegins = line.StartsWith(StepTitle, StringComparison.Ordinal), FoldEnds = line.StartsWith("##[endgroup]", StringComparison.Ordinal) };
         }
 
         if (Annotation.Match(line) is not { Success: true } annotation)
@@ -103,7 +109,7 @@ public static class CiLog
                 ? code
                 : null;
 
-        return new CiLine(new NumberedLine(number, number, text), true, stepExit);
+        return new CiLine(new NumberedLine(number, number, text), true, stepExit) { SaysWhy = stepExit is null && annotation.Groups["kind"].Value == "error" };
     }
 }
 

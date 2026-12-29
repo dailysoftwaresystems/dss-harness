@@ -5,6 +5,7 @@ using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Waiting;
 
 namespace DssHarness.Core.Worktrees;
 
@@ -598,12 +599,15 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             _fileSystem.CopyFile(sparse, Path.Combine(gitDirectory, "info", "sparse-checkout"));
         }
 
+        _gitClient.Laid(path, common);
+
         return null;
     }
 
     /// <summary>
     /// Has git make the repository at <paramref name="path"/>, by <c>git init</c>: in place, or - of a copy, whose place a leg may have run over in this process, where git
-    /// over the leg's tree is let make no repository again - in a new directory beside it, what git made there moved in beside what stands. Why git could not; null where it did.
+    /// over the leg's tree is let make no repository again - in a new directory beside it, what git made there moved in beside what stands,
+    /// a scanner's or an indexer's hold of what was just made waited for (<see cref="FileHolds.Move"/>). Why git could not; null where it did.
     /// </summary>
     private async Task<string?> MadeByGitAsync(WorktreeAddress address, string path, string format, CancellationToken cancellationToken)
     {
@@ -612,7 +616,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
 
         if (address.IsCopy)
         {
-            UnfollowedFiles.DeleteDirectory(_fileSystem, parent, at);
+            FileHolds.DeleteDirectory(_fileSystem, parent, at, Waits.Told, TimeProvider.System, cancellationToken);
             UnfollowedFiles.CreateDirectory(_fileSystem, parent, at);
         }
 
@@ -635,7 +639,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             {
                 foreach (var name in _fileSystem.EnumerateNames(Path.Combine(at, ".git")).ToList())
                 {
-                    UnfollowedFiles.Move(_fileSystem, parent, Path.Combine(at, ".git", name), Path.Combine(path, ".git", name), replace: false);
+                    FileHolds.Move(_fileSystem, parent, Path.Combine(at, ".git", name), Path.Combine(path, ".git", name), Waits.Told, TimeProvider.System, cancellationToken);
                 }
             }
 
@@ -645,7 +649,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         {
             if (address.IsCopy)
             {
-                UnfollowedFiles.DeleteDirectory(_fileSystem, parent, at);
+                FileHolds.DeleteDirectory(_fileSystem, parent, at, Waits.Told, TimeProvider.System, cancellationToken);
             }
         }
     }
@@ -885,6 +889,8 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         {
             _fileSystem.DeleteDirectory(path);
         }
+
+        _gitClient.TakenAway(path);
     }
 
     /// <summary>What <c>git config --null --get-regexp</c> answered, by key: the last of a key's values, which is the one git reads.</summary>

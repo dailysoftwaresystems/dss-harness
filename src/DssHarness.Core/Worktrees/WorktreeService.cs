@@ -543,6 +543,11 @@ public sealed class WorktreeService(
         finally
         {
             SessionTrees.Forget(path);
+
+            if (!_fileSystem.StandsAtNameOrUnlooked(path))
+            {
+                _gitClient.TakenAway(path);
+            }
         }
     }
 
@@ -2915,7 +2920,7 @@ public sealed class WorktreeService(
         // What ran in it may have left a tag, a branch or a setting, which would make a test of the next view answer otherwise than in a new tree.
         try
         {
-            modules.PutBack(path, listed);
+            await modules.PutBackAsync(path, listed, cancellationToken).ConfigureAwait(false);
 
             if (await new AgentRepositories(_gitClient, _fileSystem).PutBackAsync(mainCheckoutRoot, address, path, commit, cancellationToken).ConfigureAwait(false) is { } unlaid)
             {

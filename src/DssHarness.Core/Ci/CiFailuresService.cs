@@ -28,19 +28,27 @@ public sealed record CiFailuresRequest(string StartDirectory)
 
 /// <summary>One thing red checks failed by, said once however many of them it failed.</summary>
 /// <param name="Test">The test that failed, by the id its framework gives it; null for an error no test said.</param>
-/// <param name="Outcome">How the test ended - <c>failed</c>, <c>errored</c>, <c>timedOut</c>, <c>crashed</c> - or <c>error</c>.</param>
+/// <param name="Outcome">How the test ended - <c>failed</c>, <c>errored</c>, <c>timedOut</c>, <c>crashed</c> - or <c>error</c>; or <see cref="Running"/>.</param>
 /// <param name="Message">What it said, whole; null where it said nothing.</param>
 /// <param name="At">The first line of the repository's own its stack names, as <c>file:line</c>; null where none does.</param>
 /// <param name="In">Each job it failed, by its place in <see cref="CiFailuresReport.Jobs"/>, with the id of the item of the job's digest it is.</param>
-public sealed record CiFailure(string? Test, string Outcome, string? Message, string? At, IReadOnlyList<(int Job, string Item)> In);
+public sealed record CiFailure(string? Test, string Outcome, string? Message, string? At, IReadOnlyList<(int Job, string Item)> In)
+{
+    /// <summary>The outcome of what is no failure: a test last said to be running in a job that ended with no word of its tests' end.</summary>
+    public const string Running = "running";
+}
 
 /// <summary>One red check, with where its log is and what is said of it beside what failed in it.</summary>
 /// <param name="Check">The check, as the wait for a commit's checks reads it.</param>
 /// <param name="Id">The number its items and its log are named by - its job's, else its check run's; null for a commit status.</param>
 /// <param name="Log">The file its log is kept in; null where there is none.</param>
 /// <param name="FailedTests">How many tests its log says failed.</param>
-/// <param name="LastLines">The last lines up to where its last step failed, where nothing in it says a test or an error; empty where one does.</param>
-public sealed record CiFailedJob(CiRedCheck Check, long? Id, string? Log, int FailedTests, IReadOnlyList<string> LastLines);
+/// <param name="LastLines">The last lines up to where its last step failed, but for the rows of tests that passed or were skipped, where nothing in it says a test or an error; empty where one does.</param>
+public sealed record CiFailedJob(CiRedCheck Check, long? Id, string? Log, int FailedTests, IReadOnlyList<string> LastLines)
+{
+    /// <summary>What the step it failed in says itself failed it, each line it marked an error; empty where it marked none, where the step was cut off, or where <see cref="LastLines"/> is.</summary>
+    public IReadOnlyList<string> SaidWhy { get; init; } = [];
+}
 
 /// <summary>What <c>read-ci-failures</c> found.</summary>
 /// <param name="Reading">The checks, as they stood when they were read.</param>
@@ -137,17 +145,25 @@ public sealed class CiFailuresService(
             }
 
             // A job no test of which failed is said by its errors - a compiler's, a package manager's, a script's - and one that
-            // printed none this tool reads by the last lines up to where it failed.
-            var errors = tests.Count > 0 || kept.Digest is null
+            // printed none this tool reads by the last lines up to where it failed. One whose program a signal ended says so
+            // beside its failed tests, which are not why it ended, and names the tests that still ran as it was last heard of.
+            var errors = kept.Digest is null
                 ? []
-                : kept.Digest.Diagnostics.Index().Where(one => one.Item.Severity == "error").ToList();
+                : kept.Digest.Diagnostics.Index().Where(one => one.Item.Severity == "error" && (tests.Count == 0 || one.Item.Tool == ShellSignalParser.Tool)).ToList();
+            var running = errors.Count == 0 ? [] : kept.Digest!.Diagnostics.Index().Where(one => one.Item.Code == DotNetTestParser.RunningCode).ToList();
 
             foreach (var (at, error) in errors)
             {
                 Say(new CiFailure(null, "error", $"{error.Tool}{(error.Code is { } code ? $" {code}" : string.Empty)}: {error.Message}", ResultDigest.PlaceSaid(error), []), ResultDigest.ItemIds.Diagnostic(at));
             }
 
-            jobs.Add(new CiFailedJob(check, id, kept.Log, tests.Count, tests.Count == 0 && errors.Count == 0 ? LastLines(kept.Text) : []));
+            foreach (var (at, still) in running)
+            {
+                Say(new CiFailure(null, CiFailure.Running, still.Message, null, []), ResultDigest.ItemIds.Diagnostic(at));
+            }
+
+            var (last, why) = tests.Count == 0 && errors.Count == 0 ? LastLines(kept.Text) : ([], []);
+            jobs.Add(new CiFailedJob(check, id, kept.Log, tests.Count, last) { SaidWhy = why });
 
             void Say(CiFailure failure, string item)
             {
@@ -256,36 +272,75 @@ public sealed class CiFailuresService(
             : throw new HarnessException(HarnessExit.Refused, $"'{named}' names no commit here, so CI was NOT read. This is not a pass.");
     }
 
-    /// <summary>What the step a job failed in printed, up to the line the forge ends it with, its last page where that is longer; of a log with no such line, its last step's.</summary>
-    private static IReadOnlyList<string> LastLines(string? log)
+    /// <summary>
+    /// What the step a job failed in printed, up to the line the forge ends it with, its last page where that is longer - of a
+    /// log with no such line, its last step's - with no row of a test that passed or was skipped, which says nothing of why; and
+    /// the lines of it that step marked an error itself, every one, where the step ended with a code of its own.
+    /// </summary>
+    private static (IReadOnlyList<string> Last, IReadOnlyList<string> Why) LastLines(string? log)
     {
         if (log is null)
         {
-            return [];
+            return ([], []);
         }
 
-        var last = new LastLinesRing(PhaseResult.TailRoom);
-        IReadOnlyList<string>? marked = null;
+        var step = new Step();
+        (IReadOnlyList<string>, IReadOnlyList<string>)? marked = null;
 
-        foreach (var line in CiLog.Of(log))
+        foreach (var text in TestRows.Without(Printed()))
         {
-            // A step that failed said why in its own output: what the steps before it printed is no part of it.
-            if (line.StepBegins)
+            if (!string.IsNullOrWhiteSpace(text))
             {
-                last = new LastLinesRing(PhaseResult.TailRoom);
+                step.Last.Add(text);
             }
 
-            if (PhaseParsers.AsRead(line.Line.Text) is { } text && !string.IsNullOrWhiteSpace(text))
+            if (step.Ends)
             {
-                last.Add(text);
-            }
-
-            if (line.StepExit is not null)
-            {
-                marked = last.ToList();
+                marked = (step.Last.ToList(), step.Why);
+                step.Ends = false;
             }
         }
 
-        return marked ?? last.ToList();
+        // A step the runner never ended with a code was cut off, by a limit of time or somebody's word, and what is marked an
+        // error in it is the runner's word of that: where it hung stands in its last lines.
+        return marked ?? (step.Last.ToList(), []);
+
+        // Each line as the parsers read it. A step that failed said why in its own output: what the steps before it printed, and
+        // what the runner says it runs under, is no part of it.
+        IEnumerable<string> Printed()
+        {
+            var titled = false;
+
+            foreach (var line in CiLog.Of(log))
+            {
+                if (line.StepBegins || (titled && line.FoldEnds))
+                {
+                    step = new Step();
+                    titled = line.StepBegins;
+                }
+
+                var text = PhaseParsers.AsRead(line.Line.Text);
+
+                if (line.SaysWhy)
+                {
+                    step.Why.Add(text);
+                }
+
+                step.Ends = line.StepExit is not null;
+
+                yield return text;
+            }
+        }
+    }
+
+    /// <summary>What a step of a job is read to have printed so far.</summary>
+    private sealed class Step
+    {
+        public LastLinesRing Last { get; } = new(PhaseResult.TailRoom);
+
+        public List<string> Why { get; } = [];
+
+        /// <summary>Whether the line just read is the one the forge ends the step with.</summary>
+        public bool Ends { get; set; }
     }
 }

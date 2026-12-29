@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Ci;
 using DssHarness.Core.Configuration;
@@ -9,7 +10,7 @@ namespace DssHarness.Tests;
 
 /// <summary>
 /// read-ci-failures says what a commit's red checks failed by, as they stand when it is typed: each thing that failed once,
-/// however many jobs it failed, never a job's log - which it keeps whole - and one failure whole by the name it gave it.
+/// however many rows of it and jobs it failed, never a job's log - which it keeps whole - and one failure whole by the name it gave it.
 /// </summary>
 public sealed class CiFailuresServiceTests : IDisposable
 {
@@ -41,31 +42,128 @@ public sealed class CiFailuresServiceTests : IDisposable
 
         var outcome = CiFailuresReports.Render(await service.ReadAsync(new CiFailuresRequest(_repository.Path) { Commit = "HEAD" }, Token), json: false);
 
-        Assert.Equal((CiExit.LegRed, $"{Commit}: 4 check(s), 2 red, 1 green, 1 still to end"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal((CiExit.LegRed, $"{Commit}: 2 cause(s) in 2 red check(s)"), (outcome.ExitCode, outcome.Message));
         Assert.Equal(
             [
-                "App.Tests.RatesTests.Holds failed",
+                $"{Commit}: 4 check(s), 2 red, 1 green, 1 still to end",
+                "",
+                "App.Tests.RatesTests.Holds failed at tests/Rates.cs:45",
                 "  Assert.Equal() Failure: Values differ",
                 "  Expected: 1",
                 "  Actual:   2",
-                "  at tests/Rates.cs:45",
-                "  in test (linux) [11/f1]",
-                "  in test (windows) [12/f1]",
+                "  in test (linux | windows) [11/f1]",
                 "",
-                "App.Tests.Paths.Keeps failed",
+                "App.Tests.Paths.Keeps failed at tests/Rates.cs:7",
                 "  of linux",
-                "  at tests/Rates.cs:7",
                 "  in test (linux) [11/f2]",
                 "  of windows",
-                "  at tests/Rates.cs:7",
                 "  in test (windows) [12/f2]",
                 "",
                 $"logs, whole, each by its job's number: {Kept()}",
-                "more of one: dssharness read-ci-failures --item 11/f1",
+                "one item whole: dssharness read-ci-failures --item 11/f1",
             ],
             outcome.Data);
         Assert.Contains("running... 684 completed", File.ReadAllText(Path.Combine(Kept(), "test (linux).11.log")), StringComparison.Ordinal);
         Assert.Equal("*\n", File.ReadAllText(_repository.Combine(".harness-config", "runs", ".gitignore")));
+    }
+
+    /// <summary>
+    /// The rows of one theory that failed alike at one place are one cause: the first with its message, how many more, every job,
+    /// and the items each is read whole by; a row that failed elsewhere is a cause of its own.
+    /// </summary>
+    [Fact]
+    public async Task TheRowsOfATheoryThatFailedAtOnePlace_AreOneCause_EachReachedByItsItem()
+    {
+        var service = await ServiceAsync(
+            [Job(11, "all / test (linux, 1/2)"), Job(12, "all / test (mac, 2/2)")],
+            new Dictionary<long, string>
+            {
+                [11] = Log("/home/runner/work/app/app/", ("App.Tests.Rates.Holds(at: 1)", "1 is not 2", 45), ("App.Tests.Rates.Holds(at: 2)", "2 is not 3", 45), ("App.Tests.Rates.Holds(at: 3)", "elsewhere", 9), ("App.Tests.Rates.Holds(at: 4)", "4 is not 5", 45)),
+                [12] = Log("/Users/runner/work/app/app/", ("App.Tests.Rates.Holds(at: 1)", "1 is not 2", 45), ("App.Tests.Rates.Holds(at: 9)", "9 is not 10", 45)),
+            });
+
+        var outcome = CiFailuresReports.Render(await service.ReadAsync(new CiFailuresRequest(_repository.Path), Token), json: false);
+
+        Assert.Equal(
+            [
+                "App.Tests.Rates.Holds(at: 1) failed at tests/Rates.cs:45, and so did 3 other row(s) of it",
+                "  1 is not 2",
+                "  in all / test (linux, 1/2 | mac, 2/2) [11/f1-f2,f4, 12/f2]",
+                "",
+                "App.Tests.Rates.Holds(at: 3) failed at tests/Rates.cs:9",
+                "  elsewhere",
+                "  in all / test (linux, 1/2) [11/f3]",
+                "",
+            ],
+            outcome.Data.Skip(2).Take(8));
+        Assert.EndsWith(": 2 cause(s) in 2 red check(s)", outcome.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A job a signal ended says so first - which, its exit code and the command - and the tests that still ran as it was last
+    /// heard of, never the rows of tests that passed or were skipped; one that failed tests before says both. A job whose step
+    /// says itself why it failed is said by that alone, and what a runner prints of how it starts a step is none of it.
+    /// </summary>
+    [Fact]
+    public async Task AJobASignalEnded_SaysWhichSignal_AndWhatStillRan_AndOneThatSaysWhyItself_IsSaidByThat()
+    {
+        const string Died = "/home/runner/work/_temp/a.sh: line 21:  1630 Bus error: 10           \"$suite\" --timeout 70m";
+        const string Ran = "[slow] still running after 2m 00s: App.Tests.Slow.Waits(of: 2) (app-test.dll|net11.0|x64)";
+        var service = await ServiceAsync(
+            [Job(31, "test (mac)"), Job(32, "test (linux)"), Job(33, "result"), Job(34, "tools")],
+            new Dictionary<long, string>
+            {
+                [31] = Lines("##[group]Run set -e", "shell: bash", "##[endgroup]", "[slow] still running after 1m 00s: App.Tests.Rates.Holds (app-test.dll|net11.0|x64)", Ran, "passed App.Tests.Rates.Holds (61s)", "skipped App.Tests.Windows.Only (0ms)", "  Only Windows has it.", Died, "##[error]Process completed with exit code 138."),
+                [32] = Log("/home/runner/work/app/app/", ("App.Tests.Rates.Holds", "1 is not 2", 45)).Replace("Test run summary: Failed!", Died, StringComparison.Ordinal).Replace("exit code 2.", "exit code 135.", StringComparison.Ordinal),
+                [33] = Lines("##[group]Run ./result", "shell: bash", "env:", "  RUN: 7", "##[endgroup]", "test: failure, so the result is failure", "##[error]the result is failing: test failure", "##[error]Process completed with exit code 1."),
+                [34] = Lines("##[group]Run ./fetch", "shell: bash", "##[endgroup]", "passed App.Tests.Rates.Holds (61s)", "skipped App.Tests.Windows.Only (0ms)", "  Only Windows has it.", "no room left", "##[error]Process completed with exit code 3."),
+            });
+
+        var outcome = CiFailuresReports.Render(await service.ReadAsync(new CiFailuresRequest(_repository.Path), Token), json: false);
+
+        Assert.Equal(
+            [
+                "App.Tests.Rates.Holds failed at tests/Rates.cs:45",
+                "  1 is not 2",
+                "  in test (linux) [32/f1]",
+                "",
+                "test (mac):",
+                "  shell: a program was ended by SIGBUS (Bus error), exit code 138: \"$suite\" --timeout 70m [31/d2]",
+                "  still running after 2m 00s, when last said: App.Tests.Slow.Waits(of: 2) [31/d1]",
+                "",
+                "test (linux):",
+                "  shell: a program was ended by SIGBUS (Bus error), exit code 135: \"$suite\" --timeout 70m [32/d1]",
+                "",
+                "red: result, no failed test [33]",
+                "  the result is failing: test failure",
+                "",
+                "red: tools, no failed test [34]",
+                "  no room left",
+                "  Process completed with exit code 3.",
+                "",
+            ],
+            outcome.Data.Skip(2).Take(18));
+
+        using var document = JsonDocument.Parse(CiFailuresReports.Render(await service.ReadAsync(new CiFailuresRequest(_repository.Path), Token), json: true).Data[0]);
+
+        Assert.Equal(["error", "failed", "error"], document.RootElement.GetProperty("failures").EnumerateArray().Select(failure => failure.GetProperty("outcome").GetString()));
+        Assert.Equal("still running after 2m 00s, when last said: App.Tests.Slow.Waits(of: 2)", Assert.Single(document.RootElement.GetProperty("running").EnumerateArray()).GetProperty("message").GetString());
+    }
+
+    /// <summary>A job cut off at its time limit, or cancelled, is said by the last lines it printed, where it hung - never by the runner's word of the cut alone.</summary>
+    /// <param name="cut">What the runner marks an error as it cuts the step off.</param>
+    [Theory]
+    [InlineData("The operation was canceled.")]
+    [InlineData("The action 'Test' has timed out after 60 minutes.")]
+    public async Task AJobCutOff_IsSaidByWhereItHung(string cut)
+    {
+        var service = await ServiceAsync(
+            [Job(41, "test (mac)")],
+            new Dictionary<long, string> { [41] = Lines("##[group]Run ./suite", "shell: bash", "##[endgroup]", "waits for the lock of 'shop'", $"##[error]{cut}") });
+
+        var outcome = CiFailuresReports.Render(await service.ReadAsync(new CiFailuresRequest(_repository.Path), Token), json: false);
+
+        Assert.Equal(["red: test (mac), no failed test [41]", "  waits for the lock of 'shop'", $"  {cut}"], outcome.Data.Skip(2).Take(3));
     }
 
     /// <summary>
@@ -273,7 +371,7 @@ public sealed class CiFailuresServiceTests : IDisposable
             [
                 $"\u001b[31mfailed\u001b[m {failure.Test} \u001b[90m(1s 2ms)\u001b[m",
                 .. failure.Message.Split('\n').Select((line, at) => $"{(at == 0 ? "\u001b[31m" : string.Empty)}  {line}"),
-                $"\u001b[m\u001b[90m    at {failure.Test}() in {checkout}tests{(checkout[^1])}Rates.cs:{failure.Line}\u001b[90m",
+                $"\u001b[m\u001b[90m    at {failure.Test.Split('(')[0]}() in {checkout}tests{(checkout[^1])}Rates.cs:{failure.Line}\u001b[90m",
                 "    at System.Reflection.MethodBaseInvoker.InvokeWithNoArgs(Object obj, BindingFlags invokeAttr)",
             ]),
             "\u001b[mTest run summary: Failed!",

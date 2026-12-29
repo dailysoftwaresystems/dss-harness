@@ -132,6 +132,27 @@ public interface ITestShardStrategy
     Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken) => Task.FromResult<string?>(Untold ?? $"{Runner} defines nothing that tells a run that failed by its red tests alone from one that failed beside them too");
 
     /// <summary>
+    /// Whether how a run of its runner that failed ended, as <paramref name="ended"/> says, shows that more failed than the red
+    /// tests its reports name: an exit code it never ends with where a test failed, or a failure its report names outside its
+    /// tests. False where nothing shows it, which is no word that nothing more failed (<see cref="BeyondAsync"/>).
+    /// </summary>
+    /// <param name="ended">How the run ended, and what it was started as.</param>
+    bool ShowsMore(RedRunEnded ended)
+    {
+        ArgumentNullException.ThrowIfNull(ended);
+
+        return !FailsWith(ended.ExitCode);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="code"/> is one its runner ends with where a test failed, whatever else it may end with it for: a
+    /// run that ended with any other was ended by something else - a crash, a fatal error, a usage error. 1, unless a strategy
+    /// says otherwise.
+    /// </summary>
+    /// <param name="code">The code; <see langword="null"/> where it ended with none of its own.</param>
+    bool FailsWith(int? code) => code == 1;
+
+    /// <summary>
     /// How many tests a run of its runner that printed <paramref name="output"/> was to run, as its runner said as it
     /// collected them: how many its reports are to hold an outcome of, where which tests the run was dealt is not listed - a
     /// leg's whole command run as one process (<see cref="RedRunEnded.Reported"/>); <see langword="null"/> where it said none

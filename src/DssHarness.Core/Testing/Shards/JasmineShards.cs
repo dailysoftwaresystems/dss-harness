@@ -97,6 +97,9 @@ public sealed class JasmineShards : ITestShardStrategy
     private const string Stops = "with which it stops at its first failure, and a shard would report fewer than it was dealt";
 
     /// <inheritdoc/>
+    public bool FailsWith(int? code) => code == Failed;
+
+    /// <inheritdoc/>
     public string Runner => "jasmine";
 
     /// <inheritdoc/>
@@ -121,6 +124,14 @@ public sealed class JasmineShards : ITestShardStrategy
 
     /// <summary>What the line jasmine says its own version on begins with, before jasmine-core's.</summary>
     private const string VersionLine = "jasmine v";
+
+    /// <inheritdoc/>
+    public bool ShowsMore(RedRunEnded ended)
+    {
+        ArgumentNullException.ThrowIfNull(ended);
+
+        return ended.ExitCode != Failed || (ended.Unreported is null && FailedOutside(ended).Names.Count > 0);
+    }
 
     /// <inheritdoc/>
     public async Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken)
@@ -153,10 +164,18 @@ public sealed class JasmineShards : ITestShardStrategy
             return $"jasmine ends {Failed} where a spec failed, and {unreported}";
         }
 
-        var outside = new List<string>();
-        var unread = ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Tests.Root, ended.Report, stream => outside.AddRange(Named(stream, Outside)));
+        var (outside, unread) = FailedOutside(ended);
 
         return (unread ?? (outside.Count > 0 ? $"its run failed outside its specs too, in {ReportText.Apart(outside)}" : null)) is { } why ? $"jasmine ends {Failed} where a spec failed, and {why}" : null;
+    }
+
+    /// <summary>What the report of a run names as failed outside its specs, and why it could not be read, where it could not.</summary>
+    private static (IReadOnlyList<string> Names, string? Unread) FailedOutside(RedRunEnded ended)
+    {
+        var names = new List<string>();
+        var unread = ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Tests.Root, ended.Report, stream => names.AddRange(Named(stream, Outside)));
+
+        return (names, unread);
     }
 
     /// <summary>What the reporter's report names by <paramref name="property"/>, each by its value, in its order.</summary>

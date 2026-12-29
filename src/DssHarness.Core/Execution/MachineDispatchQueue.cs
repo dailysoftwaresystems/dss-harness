@@ -1048,9 +1048,12 @@ public sealed class MachineDispatchQueue(
     {
         if (bytes > expected)
         {
-            _output.Info(
+            // For one who watches: a program that reads the run's answer has nothing to do by it.
+            _output.Publish(new TextLine(
+                LineKind.Info,
                 CommandName,
-                $"leg '{place.Entry.Leg}' took ~{DiskSpace.Size(bytes)} of the memory at most, where its runs before took ~{DiskSpace.Size(expected.Value)}: its next start is weighed by the more.");
+                $"leg '{place.Entry.Leg}' took ~{DiskSpace.Size(bytes)} of the memory at most, where its runs before took ~{DiskSpace.Size(expected.Value)}: its next start is weighed by the more.",
+                WatchedOnly: true));
         }
 
         Peaks.Record(NameOf(place), place.Entry.Tree, bytes, whole, _clock.GetUtcNow());

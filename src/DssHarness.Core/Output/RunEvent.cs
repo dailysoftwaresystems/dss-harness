@@ -39,7 +39,12 @@ public enum LineKind
 /// <param name="Command">The command the line names, where the line is one of the harness's own; <see langword="null"/> for a line that carries none.</param>
 /// <param name="Text">The line's own text: the message for a line of the harness's own, the line as it was given for a child's.</param>
 /// <param name="VerboseOnly">Whether the line is shown only when verbose.</param>
-public readonly record struct TextForm(LineKind Kind, string? Command, string Text, bool VerboseOnly = false);
+/// <param name="WatchedOnly">
+/// Whether the line is shown only to one who watches the command run - at a terminal, or on standard error beside a document -
+/// or when verbose: what tells that the work goes on, where the line it ends on says all a program that reads it needs.
+/// </param>
+/// <param name="UnwatchedOnly">Whether the line is shown only where a line for one who watches is not.</param>
+public readonly record struct TextForm(LineKind Kind, string? Command, string Text, bool VerboseOnly = false, bool WatchedOnly = false, bool UnwatchedOnly = false);
 
 /// <summary>
 /// What happened while this tool ran, typed, in the order it happened: what a front end subscribes to beside the lines

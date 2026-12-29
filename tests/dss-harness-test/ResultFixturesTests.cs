@@ -27,13 +27,13 @@ public sealed class ResultFixturesTests
 
     /// <summary>
     /// The bytes every fixture's digest said for a model costs, in all: pinned, so a change that grows or shrinks them is
-    /// seen. 29,694 since a root says each fact once; 31,663 since a fixture whose root costs more than its whole log is
+    /// seen. 30,996 since the log of a CI job a signal ended is among them; 29,694 since a root says each fact once; 31,663 since a fixture whose root costs more than its whole log is
     /// handed the whole log alone; 33,418 since a
     /// model is handed the root - the first problem whole and a short row for every other item - where the four, the counts
     /// by code and file and the last unparsed lines were 39,561; that was 39,563 until the msbuild fixture's first error,
     /// said once to a model, read "(printed twice)" for "(printed 2 times)" (ReportText.Times).
     /// </summary>
-    private const int HeldBytes = 29_694;
+    private const int HeldBytes = 30_996;
 
     /// <summary>Every fixture's directory: one tool's output, its <c>expect.json</c> and its <c>digest.json</c> inside.</summary>
     private static IReadOnlyList<string> Fixtures =>

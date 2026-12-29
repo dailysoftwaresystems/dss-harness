@@ -2880,6 +2880,10 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     public Task<GitCommandResult> MakeRepositoryAsync(string directory, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
         => InterceptedAsync(directory, arguments, cancellationToken, () => inner.MakeRepositoryAsync(directory, arguments, Token(cancellationToken)));
 
+    public void Laid(string tree, string lender) => inner.Laid(tree, lender);
+
+    public void TakenAway(string tree) => inner.TakenAway(tree);
+
     public Task<GitCommandResult> RunInRepositoryAsync(string gitDirectory, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
         => InterceptedAsync(gitDirectory, arguments, cancellationToken, () => inner.RunInRepositoryAsync(gitDirectory, arguments, Token(cancellationToken)));
 

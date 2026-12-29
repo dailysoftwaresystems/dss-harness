@@ -818,7 +818,7 @@ public sealed partial class CliEndToEndTests
             },
         });
 
-        var inPlace = await CliRunner.RunAsync(["run", "format", "--legs", "native", "-C", temp.Path], token);
+        var inPlace = await CliRunner.RunAsync(["run", "format", "--legs", "native", "-C", temp.Path, "--verbose"], token);
 
         Assert.Equal(HarnessExit.Success, inPlace.ExitCode);
         Assert.Contains($"native: starting on local, in '{temp.Path}' itself", inPlace.StandardOutput, StringComparison.Ordinal);
@@ -863,13 +863,13 @@ public sealed partial class CliEndToEndTests
             PredefinedRunners = { ["probe"] = new RunnerConfig { Phases = [new RunnerPhase { Name = "look", Command = ["dotnet", "--version"] }] } },
         });
 
-        var inPlace = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "--in-place", "-C", temp.Path], token);
+        var inPlace = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "--in-place", "-C", temp.Path, "--verbose"], token);
 
         Assert.True(inPlace.ExitCode == HarnessExit.Success, $"exit {inPlace.ExitCode}: {inPlace.StandardError}");
         Assert.Contains($"native: starting on local, in '{temp.Path}' itself", inPlace.StandardOutput, StringComparison.Ordinal);
         Assert.Empty(Directory.GetDirectories(Path.Combine(temp.Path, HarnessLayout.LegsDirectoryName)));
 
-        var asKeyed = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "-C", temp.Path], token);
+        var asKeyed = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "-C", temp.Path, "--verbose"], token);
 
         Assert.True(asKeyed.ExitCode == HarnessExit.Success, $"exit {asKeyed.ExitCode}: {asKeyed.StandardError}");
         Assert.Contains("native: starting on local, in its copy '", asKeyed.StandardOutput, StringComparison.Ordinal);
@@ -985,7 +985,7 @@ public sealed partial class CliEndToEndTests
             },
         });
 
-        var inPlace = await CliRunner.RunAsync(["run", "format", "--legs", "emu", "-C", temp.Path], token);
+        var inPlace = await CliRunner.RunAsync(["run", "format", "--legs", "emu", "-C", temp.Path, "--verbose"], token);
 
         Assert.Equal(HarnessExit.Success, inPlace.ExitCode);
         Assert.Contains($"emu: starting on local, in '{temp.Path}' itself", inPlace.StandardOutput, StringComparison.Ordinal);
@@ -1122,7 +1122,7 @@ public sealed partial class CliEndToEndTests
 
         temp.WriteFile(Path.Combine(HarnessLayout.DirectoryName, HarnessLayout.SyncedCopyMarkerName), "{}");
 
-        var run = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "-C", temp.Path], token);
+        var run = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "-C", temp.Path, "--verbose"], token);
 
         Assert.Equal(HarnessExit.Success, run.ExitCode);
         Assert.Contains($"native: starting on local, in '{temp.Path}' itself", run.StandardOutput, StringComparison.Ordinal);
@@ -1385,7 +1385,36 @@ public sealed partial class CliEndToEndTests
             TestContext.Current.CancellationToken);
 
         Assert.Equal(HarnessExit.Success, result.ExitCode);
-        Assert.Contains("1 leg(s) passed", result.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("run: OK - native passed", result.StandardOutput, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The records a run's text names open from where the command was typed: from the tree's top where it was typed there, and
+    /// whole where it was typed below the top, or elsewhere with -C.
+    /// </summary>
+    /// <param name="typedIn">Where it was typed, from the tree's top; null for another directory, the tree given with -C.</param>
+    [Theory]
+    [InlineData("")]
+    [InlineData("src")]
+    [InlineData(null)]
+    public async Task ARunsRecords_AreNamedSoTheyOpenFromWhereItWasTyped(string? typedIn)
+    {
+        using var temp = new TempDirectory();
+        await PrepareRunnerAsync(temp);
+        Directory.CreateDirectory(temp.Combine("src"));
+
+        // The place as the system names it, a link on the way to the temporary directory read through, as the command's own is.
+        var root = new PhysicalFileSystem(FilePermissionsFactory.Create()).ResolveLinks(temp.Path);
+        var from = typedIn is null ? null : Path.Combine(root, typedIn);
+        var result = await CliRunner.RunAsync(["run", "probe", "--legs", "native", .. typedIn is null ? ["-C", temp.Path] : Array.Empty<string>()], TestContext.Current.CancellationToken, workingDirectory: from);
+        var said = result.StandardOutput.TrimEnd();
+        var named = said[(said.LastIndexOf(", ", StringComparison.Ordinal) + 2)..];
+
+        Assert.Equal(HarnessExit.Success, result.ExitCode);
+        Assert.DoesNotContain('\n', said);
+        Assert.Equal(typedIn is "", named.StartsWith(".harness-config/runs/", StringComparison.Ordinal));
+        Assert.Equal(typedIn is not "", Path.IsPathFullyQualified(named));
+        Assert.True(Directory.Exists(Path.Combine(from ?? Environment.CurrentDirectory, named)), result.StandardOutput);
     }
 
     /// <summary>

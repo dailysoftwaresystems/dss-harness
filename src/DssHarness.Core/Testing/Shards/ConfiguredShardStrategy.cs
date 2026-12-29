@@ -42,6 +42,9 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
     private static readonly IReadOnlyList<string> Reported = [LegPathNames.ResultsDirectory];
 
     /// <inheritdoc/>
+    public bool FailsWith(int? code) => code is > 0 and <= 125;
+
+    /// <inheritdoc/>
     public string Runner => "the invocation's shard form";
 
     /// <inheritdoc/>

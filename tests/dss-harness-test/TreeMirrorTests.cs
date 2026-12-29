@@ -2446,10 +2446,13 @@ public sealed class TreeMirrorTests
         Assert.Equal(new IndexCopy(mirror.IndexPath, Fresh: false), mirror.TakeIndex());
         Assert.False(File.Exists(mirror.IndexPath));
 
-        // Made: fresh, the tree's bytes, beside the work tree and not in it.
+        // Made: fresh, the tree's bytes, beside the work tree and not in it, and of the index's own time, to what the tool reads of one: a tenth of a microsecond, the rest cut off.
+        var written = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc).AddTicks(1234567);
         File.WriteAllBytes(index, [1, 2, 3]);
+        File.SetLastWriteTimeUtc(index, written);
         mirror.SyncGit(Token);
         Assert.Equal(new IndexCopy(mirror.IndexPath, Fresh: true), mirror.TakeIndex());
+        Assert.Equal(File.GetLastWriteTimeUtc(index), File.GetLastWriteTimeUtc(mirror.IndexPath));
         Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(mirror.IndexPath));
         Assert.Equal(Path.Combine(place, "index"), mirror.IndexPath);
         Assert.Equal(["a.txt"], Mirror(place));

@@ -212,13 +212,15 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
 
     /// <summary>
     /// Empties the git directory of each of <paramref name="listed"/> placed in the copy at <paramref name="tree"/>, a repository of its own, of what ran there left - a
-    /// tag, a branch, a setting, its index - for <see cref="PlaceMovedAsync"/> to lay it again (<see cref="AgentRepositories.Empty"/>). One with no HEAD, as a
-    /// stop between the two leaves it, is taken out whole: which commit its files are of is not known.
+    /// tag, a branch, a setting, its index - for <see cref="PlaceMovedAsync"/> to lay it again (<see cref="AgentRepositories.Empty"/>). What ran there and git was told of -
+    /// a file staged or committed - and the commit recorded does not hold is taken out first, as nothing tells it apart once the index is gone; a file git was
+    /// not told of, as a build leaves it, stays. One with no HEAD, as a stop between the two leaves it, or whose index or HEAD cannot say what they name, is taken out whole.
     /// </summary>
     /// <param name="tree">The copy's root.</param>
     /// <param name="listed">What <see cref="TakeOutAsync"/> answered.</param>
+    /// <param name="cancellationToken">Stops git.</param>
     /// <exception cref="IOException">A file of one could not be removed.</exception>
-    public void PutBack(string tree, IReadOnlyList<AgentSubmodule>? listed)
+    public async Task PutBackAsync(string tree, IReadOnlyList<AgentSubmodule>? listed, CancellationToken cancellationToken)
     {
         foreach (var one in listed ?? [])
         {
@@ -229,13 +231,13 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
                 continue;
             }
 
-            if (fileSystem.KindOf(Path.Combine(gitDirectory, "HEAD")) == PathKind.File)
+            var at = Path.Combine(tree, one.Path);
+
+            if (fileSystem.KindOf(Path.Combine(gitDirectory, "HEAD")) == PathKind.File && await ToldOfTakenOutAsync(tree, at, one.Commit, cancellationToken).ConfigureAwait(false))
             {
                 AgentRepositories.Empty(fileSystem, tree, gitDirectory);
                 continue;
             }
-
-            var at = Path.Combine(tree, one.Path);
 
             if (fileSystem.KindOf(at) == PathKind.Directory)
             {
@@ -244,6 +246,44 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
             }
 
             UnfollowedFiles.DeleteDirectory(fileSystem, tree, gitDirectory);
+        }
+    }
+
+    /// <summary>
+    /// Takes out of the submodule at <paramref name="at"/> each file its own index or HEAD names, which what ran there may have written, and <paramref name="commit"/> does not
+    /// hold. They are read to remove by alone, and say nothing of what a file holds; a name that leads out of it, or through a link, is removed by none. Whether all were.
+    /// </summary>
+    private async Task<bool> ToldOfTakenOutAsync(string tree, string at, string commit, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var held = (await gitClient.ListFilesAtCommitAsync(at, commit, cancellationToken).ConfigureAwait(false)).ToHashSet();
+            var told = (await gitClient.ListIndexAsync(at, cancellationToken).ConfigureAwait(false)).Where(entry => !entry.IsSubmodule).Select(entry => entry.Name)
+                .Concat(await gitClient.ListFilesAtCommitAsync(at, "HEAD", cancellationToken).ConfigureAwait(false));
+
+            foreach (var name in told.Where(name => !held.Contains(name)).Distinct().ToList())
+            {
+                var file = Path.GetFullPath(Path.Combine(at, name.Text));
+
+                if (!name.IsUtf8 || !PathContainment.IsInsideOrSame(Path.GetFullPath(at), file, PathCase.Compared))
+                {
+                    return false;
+                }
+
+                if (fileSystem.KindOf(file) is PathKind.None or PathKind.Directory)
+                {
+                    continue;
+                }
+
+                UnfollowedFiles.Delete(fileSystem, tree, file);
+                fileSystem.RemoveEmptiedDirectories(at, Path.GetDirectoryName(file));
+            }
+
+            return true;
+        }
+        catch (Exception untold) when (KnownCauses.Answerable(untold) || untold is LinkOnTheWayException)
+        {
+            return false;
         }
     }
 
@@ -309,7 +349,7 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
     /// <param name="listed">What <see cref="TakeOutAsync"/> answered.</param>
     /// <param name="discards">Whether whatever was written in one is discarded, as in the tree of an agent that only reads; else one that stands at its commit is left as it is.</param>
     /// <param name="cancellationToken">Stops git.</param>
-    /// <param name="copy">Whether the tree is a copy of the engine's, whose submodules' git directories were emptied (<see cref="PutBack"/>): each file is told from the commit by what it holds, never by an index written there.</param>
+    /// <param name="copy">Whether the tree is a copy of the engine's, whose submodules' git directories were emptied (<see cref="PutBackAsync"/>): each file is told from the commit by what it holds, never by an index written there.</param>
     /// <returns>What is said of each, and why one could not be placed; null where all were.</returns>
     public async Task<(IReadOnlyList<string> Said, string? Failure)> PlaceMovedAsync(string name, string mainCheckoutRoot, string tree, string to, IReadOnlyList<AgentSubmodule>? listed, bool discards, CancellationToken cancellationToken, bool copy = false)
     {

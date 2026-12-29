@@ -60,6 +60,9 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
     ];
 
     /// <inheritdoc/>
+    public bool FailsWith(int? code) => code is 1 or 2;
+
+    /// <inheritdoc/>
     public string Runner => "xUnit v3's own executable";
 
     /// <inheritdoc/>

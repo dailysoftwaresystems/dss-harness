@@ -101,6 +101,75 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null, IReadOnlySe
                 : pinned);
     }
 
+    /// <summary>
+    /// Whether this process runs inside an isolation a launch of the tool's made: the system says it is isolated, and that launch gave it the marks of its trees
+    /// (<see cref="HeldTrees"/>), so neither a variable nor a file alone says so to a process outside. What it runs that isolation holds, the tool's git as the work's own.
+    /// </summary>
+    internal bool Inside => _held.Count > 0;
+
+    /// <summary>The trees whose git directories the tool laid in this process (<see cref="IGitClient.Laid"/>), as they are keyed.</summary>
+    private readonly ConcurrentDictionary<string, bool> _laid = new(PathCase.Comparer);
+
+    /// <summary>Notes that the tool laid the git directory of the tree at <paramref name="tree"/> just now (<see cref="IGitClient.Laid"/>), and records the tree for every later process (<see cref="MadeTrees"/>).</summary>
+    /// <param name="tree">The tree's root, absolute.</param>
+    /// <param name="lender">The git directory of the repository whose objects it borrows, whole.</param>
+    /// <returns>Whether it is recorded: not by a process inside an isolation of the tool's (<see cref="Inside"/>), which may not write there, and whose trees that isolation holds.</returns>
+    /// <exception cref="HarnessException">It could not be recorded.</exception>
+    internal bool Lay(string tree, string lender)
+    {
+        if (!Inside)
+        {
+            Records?.Made?.Add(tree, lender);
+        }
+
+        _laid[Key(tree)] = true;
+
+        return !Inside;
+    }
+
+    /// <summary>Forgets the tree at <paramref name="tree"/>, which is gone (<see cref="IGitClient.TakenAway"/>).</summary>
+    /// <param name="tree">The tree's root, absolute.</param>
+    internal void TakenAway(string tree)
+    {
+        _ = _laid.TryRemove(Key(tree), out _);
+
+        if (!Inside)
+        {
+            Records?.Made?.Remove(tree);
+        }
+    }
+
+    /// <summary>The git directory whose objects the tree at <paramref name="tree"/> borrows, where the tool's own record names it as one it made (<see cref="MadeTrees.LenderOf"/>); null where it does not.</summary>
+    /// <param name="tree">The tree's root, absolute.</param>
+    internal string? LenderOf(string tree) => Records?.Made?.LenderOf(tree);
+
+    /// <summary>The git directories whose objects a tree pinned here borrows though no launch pinned their repository (<see cref="PinLeft"/>): a mirror's alternates may name them, and no git is met by them.</summary>
+    private readonly ConcurrentDictionary<string, bool> _lenders = new(PathCase.Comparer);
+
+    /// <summary>
+    /// Pins the tree at <paramref name="tree"/>, one the tool made and work of a process that ended ran in, as a launch of this process that writes it and its git
+    /// directory would, but that nothing runs: its gits go over its mirror, which borrows the objects of <paramref name="lender"/>.
+    /// </summary>
+    /// <param name="tree">The tree's root, absolute.</param>
+    /// <param name="lender">The git directory of the repository whose objects it borrows, whole; empty where none is known.</param>
+    /// <exception cref="HarnessException">The place of the mirrors' locks could not be made.</exception>
+    internal void PinLeft(string tree, string lender)
+    {
+        Records?.MakeLocks();
+
+        if (lender.Length > 0)
+        {
+            _lenders[Key(lender)] = true;
+        }
+
+        var gitDirectory = Path.Combine(tree, ".git");
+        Pin(tree, gitDirectory, gitDirectory, written: [tree], writesGitDirectory: true);
+    }
+
+    /// <summary>Whether the tool laid the git directory of the tree at <paramref name="tree"/> in this process: what a launch of this process ran there since, its pin says.</summary>
+    /// <param name="tree">The tree's root, absolute.</param>
+    internal bool LaidHere(string tree) => _laid.ContainsKey(Key(tree));
+
     /// <summary>The pin of the tree whose root is <paramref name="directory"/>; null where none is pinned there.</summary>
     /// <param name="directory">The directory git is run in.</param>
     public GitDirectoryPin? Of(string directory)
@@ -200,10 +269,16 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null, IReadOnlySe
     /// <param name="place">A directory a git runs in, or one its options name.</param>
     public bool Holds(string place)
         => _held.Count > 0 && !string.IsNullOrWhiteSpace(place) && Key(place) is var key && Pinned() is var pinned
-            && (Innermost(pinned, key) is { Held: true } || pinned.Values.Any(pin => pin.Held && InGitOf(pin, key)));
+            && (GitHolding(pinned, key) ?? Innermost(pinned, key)) is { Held: true };
 
-    /// <summary>Whether <paramref name="key"/> is a git directory of <paramref name="pin"/>'s, or in one.</summary>
-    private static bool InGitOf(GitDirectoryPin pin, string key) => AtOrBelow(pin.GitDirectory, key) || AtOrBelow(pin.CommonDirectory, key);
+    /// <summary>The pin whose git directory, its own or its common one, <paramref name="key"/> is or is in, the deepest such, one held here before another of the same; null where none.</summary>
+    private static GitDirectoryPin? GitHolding(IReadOnlyDictionary<string, GitDirectoryPin> pinned, string key)
+        => pinned.Values
+            .SelectMany(pin => new[] { (Pin: pin, Directory: pin.GitDirectory), (Pin: pin, Directory: pin.CommonDirectory) })
+            .Where(one => AtOrBelow(one.Directory, key))
+            .OrderByDescending(one => (Key(one.Directory).Length, one.Pin.Held))
+            .Select(one => one.Pin)
+            .FirstOrDefault();
 
     /// <summary>The pinned tree <paramref name="key"/> is the root of, or else the deepest it is below; null where none.</summary>
     private static GitDirectoryPin? Innermost(IReadOnlyDictionary<string, GitDirectoryPin> pinned, string key)
@@ -526,7 +601,7 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null, IReadOnlySe
         => new(null, $"a .git stands at '{at}' that the tool neither made nor pinned ({why}): it is the work's, and no git of the tool's runs where it leads");
 
     /// <summary>
-    /// The object directories of the repositories pinned, each its common directory's, once however many pins name it -
+    /// The object directories of the repositories pinned, and of those a tree pinned here borrows from (<see cref="PinLeft"/>), each its common directory's, once however many pins name it -
     /// spelt as the least of their spellings, ordinal, and in that order - with whether any live launch's work may write it, judged of it alone
     /// whichever pins name it: a git directory the work's holding it (<see cref="GitDirectoryPin.GitMirrored"/>, as every
     /// process's launches record it), or a place the work writes holding it (<see cref="WorkWrites"/>); and the place it is
@@ -542,9 +617,10 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null, IReadOnlySe
             var pins = Pinned().Values.Select(Recorded).ToList();
             var writes = WritesIn(pins);
 
-            return [.. pins
-                .GroupBy(pin => Path.Join(pin.CommonDirectory, "objects"), PathCase.Comparer)
-                .Select(one => one.Select(pin => Path.Join(pin.CommonDirectory, "objects")).Min(StringComparer.Ordinal)!)
+            return [.. pins.Select(pin => pin.CommonDirectory).Concat(_lenders.Keys)
+                .Select(common => Path.Join(common, "objects"))
+                .GroupBy(objects => objects, PathCase.Comparer)
+                .Select(one => one.Min(StringComparer.Ordinal)!)
                 .Order(StringComparer.Ordinal)
                 .Select(objects => new GitObjectStore(objects, AnchorOf(objects, writes), writes(objects)))];
         }
@@ -571,7 +647,8 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null, IReadOnlySe
 
         var key = Key(objects);
 
-        if (Path.GetFileName(key) != "objects" || Path.GetDirectoryName(key) is not { } gitDirectory || ModulesPin(gitDirectory) is null)
+        if (Path.GetFileName(key) != "objects" || Path.GetDirectoryName(key) is not { } gitDirectory
+            || (ModulesPin(gitDirectory) is null && !_lenders.Keys.Any(lender => PathContainment.IsBelow(Path.Join(lender, Modules), gitDirectory, PathCase.Compared))))
         {
             return null;
         }

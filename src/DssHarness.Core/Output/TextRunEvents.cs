@@ -18,7 +18,11 @@ namespace DssHarness.Core.Output;
 /// How the machine's home directory is written in every line of the harness's own: as <c>~</c> on a host
 /// answering another machine (see <see cref="HomeShorthand"/>), and as it is where this is left out.
 /// </param>
-public sealed class TextRunEvents(TextWriter standardOutput, TextWriter standardError, bool verbose, HomeShorthand? home = null)
+/// <param name="watched">
+/// Whether someone watches the lines as they are written, a terminal: what a line shown only to one who watches
+/// (<see cref="TextForm.WatchedOnly"/>) goes by.
+/// </param>
+public sealed class TextRunEvents(TextWriter standardOutput, TextWriter standardError, bool verbose, HomeShorthand? home = null, bool watched = true)
     : IRunEvents
 {
     private readonly TextWriter _out = standardOutput;
@@ -29,6 +33,9 @@ public sealed class TextRunEvents(TextWriter standardOutput, TextWriter standard
 
     /// <summary>Whether detail is shown.</summary>
     public bool Verbose { get; } = verbose;
+
+    /// <summary>Whether someone watches the lines as they are written.</summary>
+    public bool Watched { get; } = watched;
 
     /// <summary>
     /// <paramref name="text"/> as this output's reader is told it: with this machine's home directory written as the
@@ -75,6 +82,12 @@ public sealed class TextRunEvents(TextWriter standardOutput, TextWriter standard
         foreach (var form in @event.TextForms())
         {
             if (form.VerboseOnly && !Verbose)
+            {
+                continue;
+            }
+
+            // While a document is written, progress goes to standard error, which no reader of the document pays for.
+            if (Watched || Verbose || IsDataOnly ? form.UnwatchedOnly : form.WatchedOnly)
             {
                 continue;
             }

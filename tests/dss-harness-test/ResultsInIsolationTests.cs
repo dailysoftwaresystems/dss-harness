@@ -77,6 +77,7 @@ public sealed class ResultsInIsolationTests
     [Fact]
     public async Task CtestsReport_NamesTheRedTest()
     {
+        RealIsolation.NeedsADesktop();
         using var temp = new TempDirectory();
         using var home = RealIsolation.Home();
         var (work, launch) = await RealIsolation.HeldAsync(temp, home);
@@ -121,13 +122,19 @@ public sealed class ResultsInIsolationTests
 
         Assert.Contains(mark, string.Join('\n', work.Command("git", ["--version"]).Arguments), StringComparison.Ordinal);
 
-        foreach (var (runner, words, verdict) in new[] { ("git", "--version", LegVerdict.Passed), ("git", "no-such-verb", LegVerdict.Failed), ("no-such-program", "x", (LegVerdict?)null) })
+        // The system's own shell, which Windows' container starts in a session with no desktop too, as it does not git.
+        var (shell, asked) = OperatingSystem.IsWindows() ? ("cmd", "/c") : ("/bin/sh", "-c");
+
+        foreach (var (phase, runner, words, verdict) in new[]
+        {
+            ("passes", shell, "echo held", LegVerdict.Passed), ("fails", shell, "exit 3", LegVerdict.Failed), ("unstarted", "no-such-program", "x", (LegVerdict?)null),
+        })
         {
             string said;
 
             try
             {
-                var result = await RunAsync(work, launch, launch.Worktree, new TestInvocation { Runner = runner, Args = [words], SuccessPattern = "git version" }, request => request with { PhaseName = $"test.{words.TrimStart('-')}" });
+                var result = await RunAsync(work, launch, launch.Worktree, new TestInvocation { Runner = runner, Args = [asked, words], SuccessPattern = "held" }, request => request with { PhaseName = $"test.{phase}" });
                 Assert.True(verdict is null || result.Verdict.Verdict == verdict, result.Verdict.Detail);
                 said = $"{result.Verdict.Detail}{System.Text.Json.JsonSerializer.Serialize(result.Entry, JsonStateFile.Options)}";
             }

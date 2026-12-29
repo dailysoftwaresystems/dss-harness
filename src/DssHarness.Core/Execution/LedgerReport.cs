@@ -138,6 +138,9 @@ public sealed record LedgerLine(
     /// <summary>Which line of its phase's output the last of <see cref="LogTail"/> is, as <see cref="LegEntry.LogTailEnds"/> says.</summary>
     public long? LogTailEnds { get; init; }
 
+    /// <summary>Whether the phase of <see cref="LogTail"/> was ended before it ended itself, as <see cref="LegEntry.CutShort"/> says.</summary>
+    public bool CutShort { get; init; }
+
     /// <summary>The phase <see cref="LogTail"/>'s lines are of, as <see cref="LegEntry.TailPhase"/> says.</summary>
     public string? TailPhase { get; init; }
 
@@ -549,6 +552,7 @@ public sealed class LedgerReport
                     Lacks = entry.Lacks,
                     LogTail = entry.LogTail,
                     LogTailEnds = entry.LogTailEnds,
+                    CutShort = entry.CutShort,
                     TailPhase = entry.TailPhase,
                     Compilers = entry.Compilers,
                     DeveloperEnvironment = entry.DeveloperEnvironment,
@@ -630,7 +634,8 @@ public sealed class LedgerReport
     /// the line saying why it stopped, read as a table whose rows had gone missing.
     /// </para>
     /// </remarks>
-    public IReadOnlyList<string> Render()
+    /// <param name="told">How a path of this machine's is written, as the closing lines write them; each whole where it is left out.</param>
+    public IReadOnlyList<string> Render(Func<string, string>? told = null)
     {
         if (Lines.Count == 0)
         {
@@ -650,53 +655,111 @@ public sealed class LedgerReport
             line.Leg,
             Verdicts.Display(line.Verdict),
             FormatDuration(line.Duration),
-            Marked(line.Detail, line.Tree, line.TimingNotes, line.Compilers, line.DeveloperEnvironment, line.SetUps, line.Admission, line.TestCountNote, Build.FailedUnits.SaidBeside(line.FailedUnits, line.Digest), line.Retried, line.Shards, line.Affected, line.Outages, line.OutagesRecord),
+            Marked(line),
             leg,
             verdict,
             duration)));
 
-        rows.AddRange(RenderArms());
-        rows.AddRange(RenderTimings());
-        rows.AddRange(RenderFirstErrors());
-        rows.AddRange(RenderFailedUnits());
-        rows.AddRange(RenderRedTests());
-        rows.AddRange(RenderAgain());
-        rows.AddRange(RenderShards());
-        rows.AddRange(RenderTails());
-        rows.AddRange(RenderKeptOnFailure());
+        rows.AddRange(Below(told ?? AsWritten, alone: false));
 
         return rows;
     }
 
     /// <summary>
-    /// What each leg's digest holds, as a block below the table: its first error on the leg's line, under its verdict -
-    /// the place a reader starts, before the units, the tails or any log - then every other item the digest holds, one
-    /// indented line each, none left out, as a model's root lists them (<see cref="ResultDigest.Rows"/>): its id, its
-    /// kind, its one line and the place it stands at where a failure names no file - and under it the rest of its message,
-    /// where that has more lines (<see cref="ResultDigest.MoreSaid"/>). A digest that holds no error or
-    /// failure says its items under the leg alone. Nothing where the leg digested nothing, for a verdict that failed
-    /// without a tool's saying why is said by its detail alone.
+    /// What a run of one leg says above its closing line (<see cref="Closing"/>): what the table's blocks say below it, and no
+    /// table - the closing line holds the leg's verdict, its time and why - nor a blank line between them.
     /// </summary>
-    private IReadOnlyList<string> RenderFirstErrors()
+    /// <param name="told">How a path of this machine's is written.</param>
+    public IReadOnlyList<string> RenderAlone(Func<string, string> told)
+    {
+        ArgumentNullException.ThrowIfNull(told);
+
+        return [.. Below(told, alone: true).Where(row => row.Length > 0)];
+    }
+
+    /// <summary>
+    /// The line a run of one leg ends on, in place of a table of one row: the leg, its verdict, the host where another machine
+    /// ran it, its time and all its line says of why, then where to read more, once - the log of the phase it did not pass, or
+    /// the run's directory of records, either of which holds the run's id. <see langword="null"/> for a run of several legs or of none, and for one stopped before its leg ended,
+    /// whose lines say what became of each.
+    /// </summary>
+    /// <param name="cancelled">Whether the run was interrupted before it finished.</param>
+    /// <param name="unfinished">The legs still running when it stopped.</param>
+    /// <param name="host">The host the leg was placed on; <see langword="null"/> where that is not known.</param>
+    /// <param name="run">The run's directory.</param>
+    /// <param name="told">How a path of this machine's is written.</param>
+    public string? Closing(bool cancelled, IReadOnlyList<string> unfinished, Hosts.HostId? host, string run, Func<string, string> told)
+    {
+        ArgumentNullException.ThrowIfNull(unfinished);
+        ArgumentException.ThrowIfNullOrWhiteSpace(run);
+        ArgumentNullException.ThrowIfNull(told);
+
+        if (cancelled || unfinished.Count > 0 || Lines is not [var line])
+        {
+            return null;
+        }
+
+        var there = host is { } named && named != Hosts.HostId.Local ? $" on {named}" : string.Empty;
+        var took = FormatDuration(line.Duration) is { Length: > 0 } time ? $" after {time}" : string.Empty;
+        var why = ReportText.Apart([.. new[] { Marked(line with { Admission = line.Admission is { IsNews: true } news ? news : null }) }.Where(said => said.Length > 0), .. LeftRunningSaid]);
+        var said = $"{line.Leg} {Verdicts.Display(line.Verdict)}{there}{took}{(why.Length > 0 ? $": {why}" : string.Empty)}";
+
+        // A green run is named by the directory of its records alone, which holds its id.
+        if (Passed)
+        {
+            return $"{said}{(why.Length > 0 ? ";" : ",")} {told(run)}";
+        }
+
+        var more = line.FailingLog is { } log ? $"Its log: {told(log)}" : $"The run's records: {told(run)}";
+
+        return said
+            + $"{(why.EndsWith('.') ? string.Empty : ".")} {more}";
+    }
+
+    /// <summary>The blocks below the table, or above the closing line of a run of one leg, in the order a reader needs them.</summary>
+    private IEnumerable<string> Below(Func<string, string> told, bool alone)
+        =>
+        [
+            .. RenderArms(),
+            .. RenderTimings(),
+            .. RenderDigests(alone),
+            .. RenderFailedUnits(),
+            .. RenderRedTests(),
+            .. RenderAgain(),
+            .. RenderShards(told),
+            .. RenderTails(told, alone),
+            .. RenderKeptOnFailure(told),
+        ];
+
+    /// <summary>
+    /// What each leg's digest holds, as a block below the table: the leg, then every item the digest holds, the first error
+    /// first - the place a reader starts, before the units, the tails or any log - one indented line each, none left out
+    /// (<see cref="ResultDigest.ShortRows"/>), and under it the rest of its message, where that has more lines
+    /// (<see cref="ResultDigest.MoreSaid"/>). Of a run of one leg the items alone. Nothing where the leg digested nothing, for
+    /// a verdict that failed without a tool's saying why is said by its detail alone.
+    /// </summary>
+    private IReadOnlyList<string> RenderDigests(bool alone)
     {
         var rows = new List<string>();
 
         foreach (var line in Lines.Where(line => line.Digest is not null))
         {
             var digest = line.Digest!;
-            var first = digest.FirstSaid();
-            var items = digest.Rows(_ => true)
-                .SelectMany(row => digest.MoreSaid(row.Id).Prepend($"  {row.Id} {row.Kind}: {row.Said}{(row.At is { } at ? $" (at {at})" : string.Empty)}"))
+            var items = digest.ShortRows()
+                .SelectMany(row => digest.MoreSaid(row.Id).Prepend($"{(alone ? string.Empty : "  ")}{row.Id} {row.Said}"))
                 .ToList();
 
-            if (first is null && items.Count == 0)
+            if (items.Count == 0)
             {
                 continue;
             }
 
-            rows.Add(string.Empty);
-            rows.Add(first is null ? $"{line.Leg}: what its digest holds:" : $"{line.Leg}: first error: {first}");
-            rows.AddRange(digest.FirstItem() is { } met ? digest.MoreSaid(met) : []);
+            if (!alone)
+            {
+                rows.Add(string.Empty);
+                rows.Add($"{line.Leg}:");
+            }
+
             rows.AddRange(items);
         }
 
@@ -725,13 +788,13 @@ public sealed class LedgerReport
     }
 
     /// <summary>
-    /// Each test each red leg's run reported red, as a block below the table: how many under the leg - and why which are red
-    /// is not known, or not all of it, where it is not, and why its run may have failed beyond them, where it may - then each
-    /// test by its name, with the unit of the leg's listing that holds it and the shard that ran it where it has them: every
-    /// one, however many, as the leg's line keeps them (<see cref="LegEntry.Red"/>). Below rather than in the table, as the
-    /// units a build failed are. A test the block of what the leg digested has named just above, with its message and its
-    /// place, is counted here and not listed again, where this would say no more of it (<see cref="SaidByTheDigest"/>); why
-    /// the run may have failed beyond such tests is then left to <c>--json</c>.
+    /// What is left to say of each red leg's red tests, as a block below the table, its line having counted them
+    /// (<see cref="Marked(LedgerLine)"/>): each test the block of what the leg digested has not named with its message and its
+    /// place (<see cref="SaidByTheDigest"/>), by its name, with the unit of the leg's listing that holds it and the shard that
+    /// ran it where it has them - every one, however many, as the leg's line keeps them (<see cref="LegEntry.Red"/>); why which
+    /// are red is not known, or not all of it, where it is not; and why its run failed beyond them where how it ended or what it
+    /// reported shows it (<see cref="Testing.LegRedBeyond.Shown"/>). That nothing says whether it did is the leg's line's few
+    /// words, and its why <c>--json</c>'s (<c>red.beyond</c>). No block where nothing is left.
     /// </summary>
     private IReadOnlyList<string> RenderRedTests()
     {
@@ -742,13 +805,22 @@ public sealed class LedgerReport
             var red = line.Red!;
             var above = SaidByTheDigest(line);
             var listed = red.Tests.Where(test => !above.Contains(test.Name)).ToList();
-            var said = listed.Count == red.Tests.Count ? red.Describe()
-                : $"{ReportText.Counted(red.Tests.Count, "test")} reported red, {(listed.Count == 0 ? "each" : $"{red.Tests.Count - listed.Count} of them")} named above"
-                    + (red.Unknown is { } unknown ? $"; {unknown}" : string.Empty)
-                    + (red.Beyond is { } beyond ? $"; {beyond.Part ?? "its run"} may have failed beyond them, and --json says why (red.beyond)" : string.Empty);
+            var named = red.Tests.Count - listed.Count;
+            IReadOnlyList<string> said =
+            [
+                .. listed.Count == 0 && named > 0 ? Array.Empty<string>()
+                    : [$"{ReportText.Counted(red.Tests.Count, "test")} reported red{(named > 0 ? $", {named} of them named above" : string.Empty)}"],
+                .. red.Unknown is { } unknown ? [unknown] : Array.Empty<string>(),
+                .. red.Beyond is { Shown: true } beyond ? [beyond.Describe()] : Array.Empty<string>(),
+            ];
+
+            if (said.Count == 0)
+            {
+                continue;
+            }
 
             rows.Add(string.Empty);
-            rows.Add($"{line.Leg}: {said}");
+            rows.Add($"{line.Leg}: {string.Join("; ", said)}");
             rows.AddRange(listed.Select(test => "  " + test.Describe()));
         }
 
@@ -804,7 +876,7 @@ public sealed class LedgerReport
     /// verdict, its time, what it was dealt and why it did not pass, with its whole log where it is on this machine, and
     /// the whole command so where they were held to it. Its leg's own line says what decided the leg.
     /// </summary>
-    private IReadOnlyList<string> RenderShards()
+    private IReadOnlyList<string> RenderShards(Func<string, string> told)
     {
         var rows = new List<string>();
 
@@ -825,8 +897,8 @@ public sealed class LedgerReport
 
         return rows;
 
-        static string Log(LedgerLine line, string? phase)
-            => line.FailingLogs.FirstOrDefault(log => log.Phase == phase) is { } log ? $", the whole in {WholeAt(line, log.File)}" : string.Empty;
+        string Log(LedgerLine line, string? phase)
+            => line.FailingLogs.FirstOrDefault(log => log.Phase == phase) is { } log ? $", the whole in {WholeAt(line, log.File, told)}" : string.Empty;
     }
 
     /// <summary>
@@ -836,7 +908,7 @@ public sealed class LedgerReport
     /// many paths a pattern met that no pattern reads, by why, and how many files left a part-copy that could not be
     /// removed - the counts a reader needs before opening anything, beside the verdict they belong to.
     /// </summary>
-    private IReadOnlyList<string> RenderKeptOnFailure()
+    private IReadOnlyList<string> RenderKeptOnFailure(Func<string, string> told)
     {
         var rows = new List<string>();
 
@@ -844,7 +916,7 @@ public sealed class LedgerReport
         {
             var kept = line.KeptOnFailure!;
             var said = $"{line.Leg}: kept {ReportText.Counted(kept.Kept.Count, "file")} ({DiskSpace.Size(kept.Bytes)}) as "
-                + $"failure evidence in '{kept.Directory}'";
+                + $"failure evidence in '{told(kept.Directory)}'";
 
             if (kept.RefusedOverCap.Count > 0)
             {
@@ -934,26 +1006,34 @@ public sealed class LedgerReport
     /// a reader needs first, and where the whole is, the phase's log, read by page: on this machine where it is here
     /// (<see cref="LedgerLine.FailingLog"/>) - a host's brought back - else where the leg's records name it
     /// (<see cref="LedgerLine.TailLog"/>). Below rather than in the table, as the timings are, so no row is pushed apart.
-    /// Of a leg whose digest holds an error or a failure, the lines printed after the last of its log it says
-    /// (<see cref="Unsaid"/>): the block of what it digested says the rest, so its last lines would say it all a second time -
-    /// but where a run hung or was ended after an earlier failure, what tells where is there.
+    /// Of a leg whose digest holds an error or a failure they are shown only where its phase was cut short
+    /// (<see cref="LedgerLine.CutShort"/>) or its tests failed otherwise than by those it names, and those alone printed after the last of its log the digest says
+    /// (<see cref="Unsaid"/>): where a run hung or was ended after an earlier failure, what tells where is there. One that ended
+    /// itself with its errors named says no more in them. Its log is named here only where nothing else names it: one brought
+    /// back from a host, of a run of several legs.
     /// </summary>
-    private IReadOnlyList<string> RenderTails()
+    private IReadOnlyList<string> RenderTails(Func<string, string> told, bool alone)
     {
         var rows = new List<string>();
 
         foreach (var line in Lines.Where(line => line.LogTail.Count > 0))
         {
             var whole = line.FailingLog ?? line.TailLog;
-            var last = Unsaid(line);
+            IReadOnlyList<string> last = [.. TestRows.Without(Unsaid(line))];
+            var where = whole is null || alone ? string.Empty : WholeAt(line, whole, told);
 
-            if (last.Count == 0 && whole is null)
+            if (last.Count == 0)
             {
+                if (where.StartsWith('\''))
+                {
+                    rows.AddRange([string.Empty, $"{line.Leg}: its log is {where}"]);
+                }
+
                 continue;
             }
 
             rows.Add(string.Empty);
-            rows.Add($"{line.Leg}: {(last.Count == 0 ? "its phase printed nothing after that" : $"the last {ReportText.Counted(last.Count, "line")} its phase printed")}{(whole is null ? string.Empty : $", the whole in {WholeAt(line, whole)}")}");
+            rows.Add($"{line.Leg}: the last {ReportText.Counted(last.Count, "line")} its phase printed{(where.Length == 0 ? string.Empty : $", the whole in {where}")}");
             rows.AddRange(last.Select(QuotedLine.Of));
         }
 
@@ -965,18 +1045,29 @@ public sealed class LedgerReport
     /// among the records the closing lines name the leg's directory of (<see cref="LegRecords.Said"/>), so that path is said
     /// once; whole where it is anywhere else, as a host's brought back is.
     /// </summary>
-    private static string WholeAt(LedgerLine line, string file)
+    private static string WholeAt(LedgerLine line, string file, Func<string, string> told)
         => line.HostRunId is null && line.Records is { Length: > 0 } records && string.Equals(Path.GetDirectoryName(file), records, StringComparison.Ordinal)
             ? $"its {Path.GetFileName(file)}"
-            : $"'{file}'";
+            : $"'{told(file)}'";
 
     /// <summary>
-    /// The last lines of a leg its digest says nothing of: every one where that holds no error and no failure, or tells no place in
-    /// the log, or it is not known which line the last one is; else those after the last line of the log it says (<see cref="ResultDigest.SaidTo"/>).
+    /// The last lines of a leg its digest says nothing of: every one where that holds no error and no failure; none where it
+    /// holds one and its phase ended itself, its red tests known; and of one cut short, or whose tests failed otherwise than by those, every one where the digest tells no place in
+    /// the log, or it is not known which line the last one is, else those after the last line of the log it says (<see cref="ResultDigest.SaidTo"/>).
     /// </summary>
     private static IReadOnlyList<string> Unsaid(LedgerLine line)
     {
-        if (line.LogTailEnds is not { } ends || line.Digest is not { HoldsAProblem: true } digest)
+        if (line.Digest is not { HoldsAProblem: true } digest)
+        {
+            return line.LogTail;
+        }
+
+        if (!line.CutShort && line.Red is not ({ Unknown: not null } or { Beyond.Shown: true }))
+        {
+            return [];
+        }
+
+        if (line.LogTailEnds is not { } ends)
         {
             return line.LogTail;
         }
@@ -1268,6 +1359,9 @@ public sealed class LedgerReport
                 LogTail = line.LogTail.Count > 0 ? line.LogTail : null,
                 line.TailPhase,
                 line.LogTailEnds,
+
+                // Only where that phase was ended before it ended itself, by a limit, a signal or a crash.
+                CutShort = line.CutShort ? true : (bool?)null,
 
                 // The digest of the phase that did not pass, whole and typed, where one was read - the errors a model
                 // reads rendered, and everything kept for a reader that asks.
@@ -1733,6 +1827,25 @@ public sealed class LedgerReport
             ? $"{count} test{(count == 1 ? string.Empty : "s")}"
             : entry.Detail;
 
+    /// <summary>All a leg's line says beside its verdict and its time, in the table's row and in the closing line of a run of one leg.</summary>
+    private static string Marked(LedgerLine line)
+        => Marked(
+            line.Detail,
+            line.Tree,
+            line.TimingNotes,
+            line.Compilers,
+            line.DeveloperEnvironment,
+            line.SetUps,
+            line.Admission,
+            line.TestCountNote,
+            Build.FailedUnits.SaidBeside(line.FailedUnits, line.Digest),
+            line.Retried,
+            line.Shards,
+            line.Affected,
+            line.Outages,
+            line.OutagesRecord,
+            line.Red);
+
     /// <summary>
     /// <paramref name="detail"/> with what its build said of the units it failed to build, the shards its tests were
     /// split into, the compilers the leg built with, the developer environment it started in, how its machine admitted it, a test
@@ -1752,6 +1865,7 @@ public sealed class LedgerReport
     /// <param name="affected">What a work item's changes chose of its tests, if it was given their ask.</param>
     /// <param name="outages">Each try its work made of an ssh host lost under it, if any was lost.</param>
     /// <param name="outagesRecord">Where this machine kept those tries, if it kept them.</param>
+    /// <param name="red">Its red tests, of a leg whose run reported any.</param>
     /// <remarks>
     /// Composed here, from fields that travel beside the detail rather than inside it, so a ledger a
     /// host reported and this machine reports again names each once.
@@ -1770,7 +1884,8 @@ public sealed class LedgerReport
         Testing.Shards.LegShards? shards = null,
         Testing.Affected.AffectedLeg? affected = null,
         IReadOnlyList<Hosts.HostOutage>? outages = null,
-        string? outagesRecord = null)
+        string? outagesRecord = null,
+        Testing.LegRed? red = null)
     {
         var parts = new List<string>();
 
@@ -1783,6 +1898,13 @@ public sealed class LedgerReport
         if (failedUnits is not null)
         {
             parts.Add(failedUnits.Describe());
+        }
+
+        // How many of its tests are red, and in a few words that they may not be all of what failed, where that is not known
+        // to be so: what is not known is never read as known.
+        if (red is { Tests.Count: > 0 })
+        {
+            parts.Add($"{ReportText.Counted(red.Tests.Count, "test")} red{(red is { Unknown: null, Beyond: null } ? string.Empty : ", maybe more")}");
         }
 
         // What a work item's changes chose of its tests, where it was given their ask: how many units, or that it ran whole.

@@ -32,7 +32,7 @@ public sealed class OutputCapture : IRunEvents
     /// <param name="home">How the machine's home directory is written in every line of the harness's own, as the console writes it.</param>
     public OutputCapture(bool verbose, HomeShorthand? home = null)
     {
-        Renderer = new TextRunEvents(new Kept(this, answer: true), new Kept(this, answer: false), verbose, home);
+        Renderer = new TextRunEvents(new Kept(this, answer: true), new Kept(this, answer: false), verbose, home, ConsoleHarnessOutput.AtATerminal);
 
         // For as long as the capture lives: the command's answer is the one thing written to standard output then, so
         // everything else is kept apart from it, whatever the operation's own console does.

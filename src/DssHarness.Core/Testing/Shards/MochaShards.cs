@@ -110,6 +110,9 @@ public sealed class MochaShards : ITestShardStrategy
     private const string Again = "with which it runs a failed test again, and its report would name it more often than it was listed";
 
     /// <inheritdoc/>
+    public bool FailsWith(int? code) => code > 0 && code <= Most;
+
+    /// <inheritdoc/>
     public string Runner => "mocha";
 
     /// <inheritdoc/>
@@ -146,6 +149,14 @@ public sealed class MochaShards : ITestShardStrategy
             + "stdout, holds no line of Node.js's version alone, with which Node.js ends its word of an error nothing caught";
 
     /// <inheritdoc/>
+    public bool ShowsMore(RedRunEnded ended)
+    {
+        ArgumentNullException.ThrowIfNull(ended);
+
+        return (ended.Unreported is null && Counted(ended).Failures is { } failures && ended.ExitCode != Math.Min(failures, Most)) || Threw(ended);
+    }
+
+    /// <inheritdoc/>
     public async Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(ended);
@@ -162,9 +173,9 @@ public sealed class MochaShards : ITestShardStrategy
             return $"it was given {Posix}, with which mocha ends 1 however many failed";
         }
 
-        int? counted = null;
+        var (counted, unread) = Counted(ended);
 
-        if (ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Tests.Root, ended.Report, stream => counted = Failures(stream)) is { } unread)
+        if (unread is not null)
         {
             return unread;
         }
@@ -186,7 +197,7 @@ public sealed class MochaShards : ITestShardStrategy
                 return "what it wrote to stderr was not kept apart from what it wrote to stdout, so whether an error nothing caught came once its tests ended is not read";
             }
 
-            if (errors.Lines().Any(line => Uncaught.IsMatch(line)))
+            if (Threw(errors))
             {
                 return "it wrote to stderr what Node.js ends its word of an error nothing caught with, which mocha's exit code does not say";
             }
@@ -197,6 +208,31 @@ public sealed class MochaShards : ITestShardStrategy
         }
 
         return await Releases.UnreadAsync(ended, start.Program, [.. start.Before, "--version"], answer => answer.Trim(), cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Whether what a run wrote to stderr holds what Node.js ends its word of an error nothing caught with.</summary>
+    private static bool Threw(Execution.PhaseOutput errors) => errors.Lines().Any(line => Uncaught.IsMatch(line));
+
+    /// <summary>Whether a run is known to have met an error nothing caught: false where its stderr was not kept apart or could not be read.</summary>
+    private static bool Threw(RedRunEnded ended)
+    {
+        try
+        {
+            return ended.Output.Errors is { } errors && Threw(errors);
+        }
+        catch (Execution.PhaseOutputUnreadException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>How many failures the report of a run counts, or why it could not be read; neither where it counts none.</summary>
+    private static (int? Failures, string? Unread) Counted(RedRunEnded ended)
+    {
+        int? counted = null;
+        var unread = ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Tests.Root, ended.Report, stream => counted = Failures(stream));
+
+        return (counted, unread);
 
         static int? Failures(Stream report)
             => JsonDepth.ParseDocument(report).RootElement is { ValueKind: JsonValueKind.Object } root

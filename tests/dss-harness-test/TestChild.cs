@@ -72,6 +72,7 @@ internal static class TestChild
             "delete-own-orchestrator" => ChildSessionsTests.DeleteFromInside(standardOutput, arguments),
             "engine-from-inside" => FlowServiceTests.EngineFromInside(standardOutput, arguments),
             "record-git-work" => GitMirrorTests.RecordGitWork(standardOutput, arguments),
+            WrittenPlacesInIsolationTests.GitInside => WrittenPlacesInIsolationTests.GitFromInside(standardOutput, arguments),
             WrittenPlacesInIsolationTests.NameOpened => WrittenPlacesInIsolationTests.NameOpenedFrom(standardOutput, arguments),
             GitMirrorTests.WritesOrSaysWhy => GitMirrorTests.WriteOrSayRefused(standardOutput, arguments),
             SystemsClaimTests.TakesAClaim => SystemsClaimTests.TakeAClaim(standardOutput, arguments),

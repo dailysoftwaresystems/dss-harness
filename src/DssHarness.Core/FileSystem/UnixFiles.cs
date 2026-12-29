@@ -211,6 +211,10 @@ internal static class UnixFiles
     /// <param name="handle">An open descriptor.</param>
     public static int? StatusOf(SafeFileHandle handle) => FStat(handle, out var status) == 0 ? status.Mode : null;
 
+    /// <summary>The user what <paramref name="path"/> leads to belongs to, by its number; null where the system does not say.</summary>
+    /// <param name="path">The path.</param>
+    public static long? OwnerOf(string path) => Stat(path, out var status) == 0 ? status.Owner : null;
+
     /// <summary>
     /// The device what <paramref name="handle"/> is open on is on, as the system numbers it (<c>st_dev</c>): two directories
     /// on one volume answer alike, and a directory a volume is mounted on answers as that volume, never as the directory

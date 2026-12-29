@@ -494,6 +494,9 @@ public sealed record LegWork(
     /// </summary>
     public Func<UnitAdmission, CancellationToken, Task<Admission?>> AdmitUnit { get; init; } = (_, _) => Task.FromResult<Admission?>(null);
 
+    /// <summary>Whether the leg is the run's only one, so the line the run ends on is its line (<see cref="LegLedger.OneLeg"/>).</summary>
+    public bool Alone { get; init; }
+
     /// <summary>
     /// How the memory of the machine the leg's work runs on holds back each shard of its tests that would run beside
     /// another, where this process is on that machine and the machine declares admission; <see langword="null"/> where
@@ -589,9 +592,11 @@ public sealed class LegRunService(
     LegSetUps? setUps = null,
     HostNotes? notes = null,
     HostAsks? asks = null,
-    TimeProvider? clock = null)
+    TimeProvider? clock = null,
+    IProcessContext? process = null)
 {
     private readonly IHarnessContextLoader _contextLoader = contextLoader;
+    private readonly IProcessContext _process = process ?? new ProcessContext();
     private readonly LegsService _legsService = legsService;
     private readonly LegExecutor _legExecutor = legExecutor;
     private readonly RunLock _runLock = runLock;
@@ -877,7 +882,8 @@ public sealed class LegRunService(
             commandName,
             dispatched: request.Here is not null,
             record,
-            new OutageRecords(_fileSystem, runDirectory, _output, commandName));
+            new OutageRecords(_fileSystem, runDirectory, _output, commandName),
+            _clock);
 
         RunRecordsIgnore.Keep(_fileSystem, context.Layout);
 
@@ -1028,7 +1034,7 @@ public sealed class LegRunService(
                     ledger,
                     factor,
                     ex,
-                    reached => [.. Logs(runDirectory, reached, placed), .. LeftUnfinished(ledger.Unfinished)],
+                    reached => [.. Logs(runDirectory, reached, placed, path => AsOpened(context.Layout.RepositoryRoot, path)), .. LeftUnfinished(ledger.Unfinished)],
                     request.MutationRecord));
             }
 
@@ -1421,13 +1427,17 @@ public sealed class LegRunService(
     /// leg's whole, as the host spelled it, since a host runs a leg under a run of its own;
     /// then where each leg's tries of a lost host are kept, a leg stopped with no line among them (<see cref="LedgerReport.OutageRecords"/>).
     /// </summary>
-    private static IEnumerable<string> Logs(string runDirectory, LedgerReport report, IReadOnlyList<PlacedLeg> placed)
+    /// <param name="runDirectory">The run's directory.</param>
+    /// <param name="report">The run's ledger.</param>
+    /// <param name="placed">Each leg and its host.</param>
+    /// <param name="told">How a path of this machine's is written.</param>
+    private static IEnumerable<string> Logs(string runDirectory, LedgerReport report, IReadOnlyList<PlacedLeg> placed, Func<string, string> told)
     {
-        yield return $"logs: {runDirectory}";
+        yield return $"logs: {told(runDirectory)}";
 
         foreach (var line in report.Lines.Where(line => line.Records is { Length: > 0 }))
         {
-            var host = placed.FirstOrDefault(leg => leg.Name == line.Leg)?.Host.Host;
+            var host = HostOf(line.Leg, placed);
             var records = line.Records!.StartsWith(runDirectory + Path.DirectorySeparatorChar, StringComparison.Ordinal) ? line.Records[(runDirectory.Length + 1)..] : line.Records;
 
             yield return LegRecords.Said(line.Leg, host, records, [.. (line.Logs ?? []).Select(log => Path.GetFileName(log.File))]);
@@ -1435,17 +1445,33 @@ public sealed class LegRunService(
 
         foreach (var line in report.Lines.Where(line => line.HostLedger is { Length: > 0 }))
         {
-            if (placed.FirstOrDefault(leg => leg.Name == line.Leg)?.Host.Host is { } host)
+            if (HostOf(line.Leg, placed) is { } host)
             {
-                yield return LegRecords.HostLedgerSaid(line.Leg, host, line.HostLedger!);
+                yield return LegRecords.HostLedgerSaid(line.Leg, host, told(line.HostLedger!));
             }
         }
 
         foreach (var (leg, record) in report.OutageRecords)
         {
-            yield return LegRecords.OutagesSaid(leg, record);
+            yield return LegRecords.OutagesSaid(leg, told(record));
         }
     }
+
+    /// <summary>The host <paramref name="leg"/> was placed on; <see langword="null"/> where it was placed on none.</summary>
+    private static HostId? HostOf(string leg, IReadOnlyList<PlacedLeg> placed) => placed.FirstOrDefault(one => one.Name == leg)?.Host.Host;
+
+    /// <summary>
+    /// <paramref name="path"/> as a run's text names it, so that it opens from where the command was typed: from the tree's top,
+    /// with <c>/</c>, where that is where it was typed and the path is in the tree; and whole everywhere else - typed below the
+    /// top, in another directory with <c>--directory</c>, or in one since removed, which is no place to open a path from.
+    /// <c>--json</c> holds each path whole.
+    /// </summary>
+    private string AsOpened(string top, string path)
+        => CurrentDirectory.OrNone(() => _process.CurrentDirectory) is { } here
+            && string.Equals(Path.TrimEndingDirectorySeparator(here), Path.TrimEndingDirectorySeparator(top), StringComparison.Ordinal)
+            && path.StartsWith(Path.TrimEndingDirectorySeparator(top) + Path.DirectorySeparatorChar, StringComparison.Ordinal)
+            ? PathContainment.Forward(path[(Path.TrimEndingDirectorySeparator(top).Length + 1)..])
+            : path;
 
     private async Task<LegEntry?> RunLegAsync(
         HarnessContext context,
@@ -1757,13 +1783,15 @@ public sealed class LegRunService(
     {
         var (said, holder) = (held.HeldBy, held.Holder?.Holder);
 
+        var waits = legs.Select(ledger.Wait).ToList();
+
         void Say(TimeSpan waited)
         {
             var line = new WaitTold($"what the leg builds in: {said}", waited, null, null).Line();
 
-            foreach (var leg in legs)
+            foreach (var wait in waits)
             {
-                ledger.Transition(leg, line);
+                wait.Say(line);
             }
         }
 
@@ -1804,6 +1832,7 @@ public sealed class LegRunService(
         }
         finally
         {
+            waits.ForEach(wait => wait.Dispose());
             Tell(AdmissionStage.Ended);
         }
     }
@@ -1937,9 +1966,11 @@ public sealed class LegRunService(
 
         told?.Invoke(new AdmissionTold(AdmissionStage.Lock));
 
+        using var standing = ledger.Wait(leg.Name);
+
         try
         {
-            void Say(TimeSpan waited) => ledger.Transition(leg.Name, new WaitTold($"what the leg builds in on {leg.Named}: {held.Detail}", waited, null, null).Line());
+            void Say(TimeSpan waited) => standing.Say(new WaitTold($"what the leg builds in on {leg.Named}: {held.Detail}", waited, null, null).Line());
 
             Say(TimeSpan.Zero);
 
@@ -1999,7 +2030,8 @@ public sealed class LegRunService(
             return HostCheck.Passed;
         }
 
-        ledger.Transition(leg.Name, $"asking {leg.Host.Host} to check the leg there before it waits for a slot here");
+        using var wait = ledger.Wait(leg.Name);
+        wait.Say($"asking {leg.Host.Host} to check the leg there before it waits for a slot here");
 
         return await _remoteLegs
             .CheckAsync(ledger.CommandName, leg, [.. request.RemoteArguments ?? [], .. check.OnHost], outage => ledger.Outage(leg.Name, outage), cancellationToken)
@@ -2062,6 +2094,9 @@ public sealed class LegRunService(
         // one owner of that question spells it on this machine.
         var repository = await _contextLoader.RepositoryOfAsync(context, cancellationToken).ConfigureAwait(false);
 
+        using var wait = ledger.Wait(leg.Name);
+        string Unit(string message) => process ? $"{unit.Unit}: {message}" : message;
+
         // On an ssh host, under the run of the machine that dispatched the leg, and at that run's priority: its command's
         // other legs there ask under it too, and a wait for slots only they hold does not count.
         return await _admission
@@ -2074,7 +2109,7 @@ public sealed class LegRunService(
                     leg.Host.Host.ToString(),
                     leg.HostTreeRoot,
                     leg.Variant.DirectoryName,
-                    message => ledger.Transition(leg.Name, process ? $"{unit.Unit}: {message}" : message),
+                    message => wait.Say(Unit(message)),
                     unit.Room,
                     _origin.Dispatched?.Priority ?? request.Priority,
                     repository)
@@ -2088,6 +2123,7 @@ public sealed class LegRunService(
                     Work = request.WorkOf,
                     Waited = waited,
                     Told = Told(leg.Name, asking, request.Watch, _notes, _origin),
+                    Did = message => wait.Did(Unit(message)),
 
                     // What this machine counts as in use and could have back: the page cache of WSL's virtual machine, which
                     // holds what every distribution's builds read and wrote until it idles for minutes.
@@ -2176,7 +2212,8 @@ public sealed class LegRunService(
         {
             if (request.Shares is { Turns: var turns })
             {
-                held.Turns = await turns.TakeAsync(most, () => ledger.Transition(leg.Name, turns.Waits), cancellationToken).ConfigureAwait(false);
+                using var wait = ledger.Wait(leg.Name);
+                held.Turns = await turns.TakeAsync(most, () => wait.Say(turns.Waits), cancellationToken).ConfigureAwait(false);
                 most = held.Turns.Count;
             }
 
@@ -2889,6 +2926,7 @@ public sealed class LegRunService(
                 {
                     // Each unit by the reading the leg's work began by, should the machine's settings file be put wrong as it runs.
                     AdmitUnit = asks.AdmitAsync,
+                    Alone = ledger.OneLeg,
                     Memory = request.Split is null ? null : MemoryHere(runsAs, request, ledger),
                     Progress = message => ledger.Transition(runsAs.Name, message),
                     Chose = chosen => ledger.Chose(runsAs.Name, chosen),
@@ -3250,10 +3288,13 @@ public sealed class LegRunService(
         // is how the JSON form came to report a failing run with an empty line: a host is always
         // asked for JSON, so every failure on another machine read as `FAIL - ` and nothing else.
         var exitCode = report.ExitCodeGiven(execution.Cancelled, execution.Unfinished);
-        var details = new List<string>(report.Render());
-        details.AddRange(Logs(runDirectory, report, placed));
 
-        details.AddRange(LeftUnfinished(execution.Unfinished));
+        // One leg says itself in the line the run ends on; several stand in a table, where they are compared.
+        string Told(string path) => AsOpened(context.Layout.RepositoryRoot, path);
+        var closing = report.Closing(execution.Cancelled, execution.Unfinished, report.Lines is [var one] ? HostOf(one.Leg, placed) : null, runDirectory, Told);
+        IReadOnlyList<string> details = closing is not null
+            ? report.RenderAlone(Told)
+            : [.. report.Render(Told), .. Logs(runDirectory, report, placed, Told), .. LeftUnfinished(execution.Unfinished)];
 
         return new LegRunResult(
             commandName,
@@ -3268,6 +3309,8 @@ public sealed class LegRunService(
             Stopped: false,
             mutationRecord)
         {
+            Closing = closing,
+
             // A refusal the run's legs met at a lock another run holds is waited out, not put right: where that is what
             // its code says, a caller that can try again knows to.
             Cause = report.CauseGiven(execution.Cancelled, execution.Unfinished),

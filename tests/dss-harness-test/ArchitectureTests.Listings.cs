@@ -471,6 +471,7 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.BuildTool\MSBuildCalls.cs|Session.DepthOf"] = "how deep a folder is as MSBuild, standing in it, is told: past every link",
         [@"DssHarness.Core\Platform\IProcessContext.cs|ProcessContext.CurrentDirectory"] = "the read itself, behind the seam every command's is taken through",
         [@"DssHarness.Core\Application\CommandSession.cs|CommandSession.RunAsync"] = "where a command acts that was given no --directory, or one relative (CommandDirectory.Resolve)",
+        [@"DssHarness.Core\Runs\LegRunService.cs|LegRunService.AsOpened"] = "whether a path from the tree's top opens as it is said, where the command was typed there",
         [@"DssHarness.Core\Orchestration\Flow\FlowOutputLogs.cs|FlowOutputLogs.CheckAsync"] = "a relative --output-logs",
         [@"DssHarness.Core\Orchestration\Flow\WorkflowExportService.cs|WorkflowExportService.DestinationOf"] = "a relative --to",
         [@"DssHarness.Core\Execution\SpeltPath.cs|SpeltPath.ByName"] = "a path spelt by something else than this tool, from no directory and not whole",

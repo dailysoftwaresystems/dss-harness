@@ -1339,6 +1339,7 @@ public sealed class AgentIsolation(
         // tree - at the launch's start, before any git of its own holds one: one pass over the locks, each removed only where
         // it is held alone at once, so a git of another process's that holds one keeps it.
         MirrorLock.Sweep(HeldDirectory.SystemNative, locks);
+        pins?.Records?.Made?.Sweep();
         var caches = IsolationCaches.Prepared(fileSystem, cachesRoot, written, ground.AgentSocket is { } reached ? [Real(reached)] : []);
 
         // An execution's temporary directory is its own, under the isolation's own, taken away when it ends; a mechanism

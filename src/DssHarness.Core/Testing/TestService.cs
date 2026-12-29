@@ -1044,6 +1044,8 @@ public sealed class TestService(
             Timings = processes.SelectMany(process => process.Phase.Timings.Select(timing => new TimingMark(process.Phase.Phase, timing.Text, timing.Value))),
             LogTail = failing?.LastLines ?? [],
             LogTailEnds = failing?.LastLinesEnd,
+            CutShort = failing is not null
+                && (failing.CutShort || (failing.ProgramExit is not 0 && !LegRed.FailsWith(TestShardStrategies.Serving(_strategies, listed()) is [var runs] ? runs : null, failing.ProgramExit))),
             TailPhase = failing?.Phase,
         };
 

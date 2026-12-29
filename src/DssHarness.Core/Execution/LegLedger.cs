@@ -173,6 +173,14 @@ public sealed record LegEntry
     public long? LogTailEnds { get; init; }
 
     /// <summary>
+    /// Whether <see cref="TailPhase"/> was ended before it ended itself - by a limit of the harness's, by a signal or a
+    /// crash its exit code says (<see cref="PhaseResult.CutShort"/>), or, of tests, with a code their runner does not end with where
+    /// a test failed (<see cref="Testing.Shards.ITestShardStrategy.FailsWith"/>) - so that its last lines tell where it stood, whatever
+    /// <see cref="Digest"/> says of what came before.
+    /// </summary>
+    public bool CutShort { get; init; }
+
+    /// <summary>
     /// The phase <see cref="LogTail"/>'s lines are of - the leg's last phase that did not pass - or <see langword="null"/>
     /// where it holds none: what a reader is told first of where the leg stopped.
     /// </summary>
@@ -512,8 +520,10 @@ public sealed record WorkedBuild(string Directory, IReadOnlyList<string> Outputs
 /// Where each try a leg's work makes of a host lost under it is kept as it is made (<see cref="Outage"/>); nowhere where
 /// none is given.
 /// </param>
-public sealed class LegLedger(IHarnessOutput output, string commandName, bool dispatched = false, ILegRunWatch? watch = null, OutageRecords? outageRecords = null)
+/// <param name="clock">Times how long a leg waits (<see cref="Wait"/>); the system's where none is given.</param>
+public sealed class LegLedger(IHarnessOutput output, string commandName, bool dispatched = false, ILegRunWatch? watch = null, OutageRecords? outageRecords = null, TimeProvider? clock = null)
 {
+    private readonly TimeProvider _clock = clock ?? TimeProvider.System;
     private readonly Lock _gate = new();
     private readonly List<LegEntry> _entries = [];
     private readonly IHarnessOutput _output = output;
@@ -561,8 +571,8 @@ public sealed class LegLedger(IHarnessOutput output, string commandName, bool di
     public IReadOnlyList<string> Unfinished { get; private set; } = [];
 
     /// <summary>
-    /// Whether one leg alone is run, whose verdict the run's closing lines follow at once: where its records are is said
-    /// there, and not as its verdict is too.
+    /// Whether one leg alone is run, whose verdict the run's closing line follows at once: that line says its verdict, where
+    /// it ran and its log, so that it starts, what it waits for and its verdict are shown only to one who watches.
     /// </summary>
     internal bool OneLeg { get; set; }
 
@@ -595,6 +605,18 @@ public sealed class LegLedger(IHarnessOutput output, string commandName, bool di
         ArgumentException.ThrowIfNullOrWhiteSpace(leg);
 
         _output.Publish(new LegProgressed(_commandName, leg, message));
+    }
+
+    /// <summary>
+    /// A wait of a leg before its work goes on - for a slot, a lock, the memory, its tree's sync - told through what is given
+    /// back, whose disposal is its end (<see cref="ToldWait"/>).
+    /// </summary>
+    /// <param name="leg">The leg.</param>
+    public ToldWait Wait(string leg)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(leg);
+
+        return new ToldWait(_output, _commandName, leg, OneLeg, _clock);
     }
 
     /// <summary>
@@ -631,7 +653,7 @@ public sealed class LegLedger(IHarnessOutput output, string commandName, bool di
 
         if (!_dispatched)
         {
-            _output.Publish(new LegStarting(_commandName, leg, host, worksIn));
+            _output.Publish(new LegStarting(_commandName, leg, host, worksIn, OneLeg));
         }
     }
 
@@ -752,7 +774,7 @@ public sealed class LegLedger(IHarnessOutput output, string commandName, bool di
             return;
         }
 
-        _output.Publish(new LegFinished(_commandName, entry));
+        _output.Publish(new LegFinished(_commandName, entry, OneLeg));
 
         // Where the leg's own records are, said as its verdict is while other legs still run - and in the same words the
         // run's closing lines say it, so the two cannot drift: a reader who follows the line finds the leg's logs, here or
@@ -766,7 +788,8 @@ public sealed class LegLedger(IHarnessOutput output, string commandName, bool di
                 ranOn = _where.GetValueOrDefault(entry.Leg);
             }
 
-            Transition(entry.Leg, LegRecords.Said(entry.Leg, ranOn, records, [.. (entry.Logs ?? []).Select(log => Path.GetFileName(log.File))]));
+            // Only one who watches needs it now: the closing lines name it to whoever reads the run once it has ended.
+            _output.Publish(new LegProgressed(_commandName, entry.Leg, LegRecords.Said(entry.Leg, ranOn, records, [.. (entry.Logs ?? []).Select(log => Path.GetFileName(log.File))]), WatchedOnly: true));
         }
     }
 

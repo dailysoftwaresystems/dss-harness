@@ -30,6 +30,12 @@ public sealed record RunnerRunRequest
     public Func<Runs.UnitAdmission, CancellationToken, Task<Admission?>> AdmitUnit { get; init; } = (_, _) => Task.FromResult<Admission?>(null);
 
     /// <summary>
+    /// Whether the leg is the run's only one (<see cref="Runs.LegWork.Alone"/>): what its steps are doing is then shown only to
+    /// one who watches, for the line the run ends on says what they came to.
+    /// </summary>
+    public bool Alone { get; init; }
+
+    /// <summary>
     /// What the host the leg runs on gives it, whole (<see cref="Runs.PlacedLeg.LegEnvironment"/>): its environment beneath
     /// the runner's values, its secrets, its own environment and each step's (<see cref="LegEnvironment.Whole"/>), and what of
     /// it is still as configured, which a run given the commit hands each step through it, laid over that environment, as
@@ -402,9 +408,7 @@ public sealed class RunnerRunService(
         // Said before the first one starts, naming every step. A parallel run weaves several legs'
         // lines together, so what a leg set out to do is the one thing its output cannot be read
         // backwards to recover.
-        _output.Info(
-            CommandName,
-            $"{request.Leg}: starting {ReportText.Counted(steps.Phases.Count, "step")}: "
+        Going(request, $"{request.Leg}: starting {ReportText.Counted(steps.Phases.Count, "step")}: "
             + string.Join(", ", steps.Phases.Select(phase => phase.Name)));
 
         try
@@ -426,7 +430,7 @@ public sealed class RunnerRunService(
                     continue;
                 }
 
-                _output.Info(CommandName, $"{request.Leg}: '{phase.Name}' started");
+                Going(request, $"{request.Leg}: '{phase.Name}' started");
 
                 var result = await RunPhaseAsync(config, request, phase, values, steps.InputsFor(phase.StepName), steps.DeclaredFor(phase.StepName), steps.Filled, scratch, cancellationToken)
                     .ConfigureAwait(false);
@@ -444,9 +448,7 @@ public sealed class RunnerRunService(
             }
                 Record(state, phase, result, values);
 
-                _output.Info(
-                    CommandName,
-                    $"{request.Leg}: '{phase.Name}' finished "
+                Going(request, $"{request.Leg}: '{phase.Name}' finished "
                     + $"{(result.Passed ? "ok" : "failed")} in {LedgerReport.FormatDuration(result.Duration)}");
 
                 segment?.Completed(phase.Name, state.Outcomes[^1], state.FinishedAt[^1], cancellationToken);
@@ -467,9 +469,7 @@ public sealed class RunnerRunService(
             RemoveWorkingSpace(scratch);
         }
 
-        _output.Info(
-            CommandName,
-            $"{request.Leg}: finished {state.Outcomes.Count} of {ReportText.Counted(steps.Phases.Count, "step")} in "
+        Going(request, $"{request.Leg}: finished {state.Outcomes.Count} of {ReportText.Counted(steps.Phases.Count, "step")} in "
             + $"{LedgerReport.FormatDuration(elapsed.Elapsed)}");
 
         segment?.End(DateTimeOffset.UtcNow, cancellationToken);
@@ -545,6 +545,7 @@ public sealed class RunnerRunService(
             // that went on past its failure, is the last only where nothing after it failed.
             LogTail = decided.Verdict.Verdict == LegVerdict.Passed ? [] : PhaseResult.TailOf(state.Phases),
             LogTailEnds = decided.Verdict.Verdict == LegVerdict.Passed ? null : PhaseResult.TailEndOf(state.Phases),
+            CutShort = decided.Verdict.Verdict != LegVerdict.Passed && PhaseResult.TailCutShort(state.Phases),
             TailPhase = decided.Verdict.Verdict == LegVerdict.Passed ? null : PhaseResult.TailPhaseOf(state.Phases),
 
             // What the failing step printed, digested, where the step's own failure is the leg's verdict - as a
@@ -667,16 +668,14 @@ public sealed class RunnerRunService(
             // manual one above all, since a plain run that listed nothing would read as having run it.
             foreach (var name in vetted.Unselected)
             {
-                _output.Info(
-                    CommandName,
-                    vetted.Declared!.Steps.Any(step => step.Manual && string.Equals(step.Name, name, StringComparison.Ordinal))
+                Going(request, vetted.Declared!.Steps.Any(step => step.Manual && string.Equals(step.Name, name, StringComparison.Ordinal))
                         ? $"{request.Leg}: skipped manual step '{name}', which this run did not name"
                         : $"{request.Leg}: skipped '{name}', which this run did not select");
             }
 
             foreach (var step in vetted.Left)
             {
-                _output.Info(CommandName, $"{request.Leg}: skipped '{step.Name}', which runs on {string.Join(", ", step.RunOn)} only");
+                Going(request, $"{request.Leg}: skipped '{step.Name}', which runs on {string.Join(", ", step.RunOn)} only");
             }
 
             unselected = vetted.Unselected;
@@ -1736,6 +1735,10 @@ public sealed class RunnerRunService(
             + $"'{Hosts.ToolPackage.Command} init' writes the rule{(uncovered.Count == 1 ? string.Empty : "s")} "
             + $"into the managed block of .gitignore, or add {rules} by hand. Nothing has run.");
     }
+
+    /// <summary>Says what the leg's steps are doing: to every reader where the run has other legs, and of its only one to one who watches.</summary>
+    private void Going(RunnerRunRequest request, string line)
+        => _output.Publish(new TextLine(LineKind.Info, CommandName, line, WatchedOnly: request.Alone));
 
     /// <summary>
     /// Copies what a step asked to keep into the action's artifacts, as soon as it has passed.

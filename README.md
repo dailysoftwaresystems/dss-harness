@@ -128,7 +128,7 @@ it. `init` seeds such a file only where MSBuild on its legs' system takes it for
 | `check-anchor-citations` | Check every anchor cited in the declared roots resolves to a row |
 | `fix-line-endings [--all \| --changed]` | Apply the line-ending policy `.gitattributes` declares; `--check` refuses instead |
 | `check-ci-legs` | Report each CI leg, separating a real failure from a budget overrun, by the job and step names `ci` declares (`help ci`) |
-| `read-ci-failures [--commit c \| --run n] [--json]`<br>`read-ci-failures --item <job>/<item>` | Say what a commit's red CI checks failed by, as they stand: each failed test once, with its message, its place and the jobs it failed in, and a job no test of which failed by its errors or what its failed step printed; each red job's log is kept whole in the tree. `--item` reads one failure whole; the three cannot be combined (`help ci`) |
+| `read-ci-failures [--commit c \| --run n] [--json]`<br>`read-ci-failures --item <job>/<item>` | Say what a commit's red CI checks failed by, as they stand: how the checks stand, then each cause once: a failed test with its message, its place, how many rows of it and the jobs it failed in, and a job no test of which failed by its errors, the signal that ended it, or what its failed step said; each red job's log is kept whole in the tree. `--item` reads one failure whole; the three cannot be combined (`help ci`) |
 | `legs [--legs a,b]` | Measure the hosts and show where each leg can run, or why it cannot |
 | `install-missing-tools [--legs a,b] [--dry-run]` | Install or update what each configured leg's host is missing; `--dry-run` names each command and runs none |
 | `update-tool [--wait] [--tool-path <directory>]` | Update this machine's installed DssHarness to the newest release, only while no other `dssharness` process runs here: refused naming each (13), or waited for with `--wait`; refused while another update changes the same directory (13, with `--wait` or not); on Windows run it from beside the installed tool, as above (`help legs`) |
@@ -325,7 +325,7 @@ crashed, by the rule the digest reads that form's failures by where it reads the
 first failures are among them; the digest keeps every failure for a reader, and this list cuts none either.
 
 Where a process, a shard or the whole command failed and its reports name red tests, `red` carries
-`beyond` - the part, and why - where its run may have failed beyond them. Only the runner's own
+`beyond` - the part, and why, and `shown` where how it ended or what it reported shows it - where its run may have failed beyond them. Only the runner's own
 strategy says that failure is theirs alone, by what the runner itself defines, read of that run
 where the runner reads it, and anything unread leaves it untold, naming what: pytest, by its exit
 code 1 where its header names a final release from 9.0.0 through 9.2,
@@ -395,8 +395,8 @@ only that a test of it is red, for the filter may have left others.
 What a red leg's phase that did not pass printed is digested, typed: a build's log by the parsers its
 toolchain chose, a test's structured results where its invocation names any and, beside them, its log
 by its runner's parsers, a runner's failing step by every runtime's stack form, with
-`results.matchers` everywhere. The text ledger says each red leg's first error in a block below its
-table and every other item of its digest under it, one line each by its id (`d2`, `f1`, `u1`), none left out, with the rest of a message of several lines under it - and, of the last lines the phase printed, those after the last one the digest says, every one where it holds no error and no failure; `--json` carries the digest typed as `digest`, whole - every diagnostic, every failure and
+`results.matchers` everywhere. The text says every item of each red leg's
+digest, the first error first, one line each by its id (`d1`, `f1`, `u1`) with its place and its code, none left out, with the rest of a message of several lines under it - and the last lines the phase printed only where the digest holds no error and no failure, or, after the last one it says, where the phase was cut short by a limit, a signal or a crash, or its test program ended with a code its runner does not end with for a failed test (`cutShort` in `--json`). A run of one leg has no table: it ends on one line with the leg's verdict, the host where another machine ran it, its time, why, and its log, whole unless the command was typed at the tree's top. That it starts, what it waits for and each step a runner goes through are shown at a terminal, with `--verbose`, or beside `--json`; elsewhere a wait is told once it has lasted a minute, and again only where what is waited for changes. How many tests are red stands on the leg's line, with `maybe more` where the run may have failed beyond them; `--json` carries the digest typed as `digest`, whole - every diagnostic, every failure and
 every line no parser held kept, nothing left out, counted by code and by file over the whole output,
 every frame of each stack kept, each cause chain kept whole
 as flat rows - the error itself level 0, each cause a row of its own with its level, 1 for its cause
@@ -409,7 +409,7 @@ them - and a leg a host ran carries the host's own digest, every text in it nami
 configured, and has the log of its phase that did not pass brought back into this run's records as it
 ends, named on its line as `logBroughtBack`; whatever it reached, the line the host answered is kept
 there as a ledger of the one leg (`<leg>/host-ledger.json`), naming where its records and logs are on
-the host, named in the closing lines and on its line as `hostLedger`. Each leg's line carries its phases with their times, as
+the host, named in the closing lines of a run of several legs and on its line as `hostLedger`. Each leg's line carries its phases with their times, as
 `phases`. A plain `build`, `test` or `run` asks no graph, so its digest's symbols are null; a
 workflow's leg step whose run keeps a codebase graph of the tree its legs ran in joins each red leg's
 digest to it before it keeps the step's ledger: each place inside the tree carries the declaration

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using DssHarness.Core.Agents;
 using DssHarness.Core.Agents.Isolation;
@@ -16,7 +17,9 @@ using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Waiting;
 using DssHarness.Core.Worktrees;
+using Microsoft.Win32.SafeHandles;
 using NSubstitute;
 
 namespace DssHarness.Tests;
@@ -497,6 +500,74 @@ public sealed class EngineCopiesTests
     }
 
     /// <summary>
+    /// A new file a leg staged or committed in a submodule of a copy is gone at the copy's next use, at the commit it stands on as at another, marked or not, with the directory it made; one
+    /// git was not told of, as a build leaves it, stays, and so does what a link the leg put on a file's way leads to.
+    /// </summary>
+    /// <param name="moves">Whether it is taken up at another commit.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFileALegHadGitTrackInASubmodule_IsGoneAtTheNextUse(bool moves)
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.Harness.InitializeGitRepositoryAsync(elsewhere.Path, Token);
+        elsewhere.WriteFile("lib.txt", "lib\n");
+        await kit.Harness.CommitAllAsync(elsewhere.Path, "the library", Token);
+        await kit.GitAsync(kit.Main, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", elsewhere.Path, "lib");
+        await kit.Harness.CommitAllAsync(kit.Main, "a submodule", Token);
+        var copies = new KeptCopy(kit.Harness.WorktreeService, kit.Harness.FileSystem, kit.Harness.Output, "rerun", "red tests are run again in", string.Empty);
+        var copy = kit.Layout.RerunCopy("a1");
+        await copies.StandAsync(kit.Main, copy, await HeadAsync(kit), Token);
+        var lib = Path.Combine(copy, "lib");
+
+        await LegAsync();
+        await File.WriteAllTextAsync(Path.Combine(lib, "left.txt"), "a build's\n", Token);
+
+        if (moves)
+        {
+            await File.WriteAllTextAsync(Path.Combine(kit.Main, "next.txt"), "next", Token);
+            await kit.Harness.CommitAllAsync(kit.Main, "next", Token);
+        }
+
+        await copies.StandAsync(kit.Main, copy, await HeadAsync(kit), Token);
+        Assert.Equal([".git", "README.md", "left.txt", "lib.txt"], Held());
+
+        // One whose way the leg made a link of is removed by no path through it.
+        using var outside = new TempDirectory();
+        outside.WriteFile("staged.txt", "a person's\n");
+        await LegAsync();
+        Directory.Delete(Path.Combine(lib, "made"), recursive: true);
+        TestLinks.DirectoryLink(Path.Combine(lib, "made"), outside.Path);
+        await copies.StandAsync(kit.Main, copy, await HeadAsync(kit), Token);
+        Assert.Equal("a person's\n", await File.ReadAllTextAsync(outside.Combine("staged.txt"), Token));
+        Assert.Equal([".git", "README.md", "lib.txt"], Held());
+        Assert.DoesNotContain("made again", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+
+        string[] Held() => [.. Directory.EnumerateFileSystemEntries(lib).Select(entry => Path.GetFileName(entry)!).Order(StringComparer.Ordinal)];
+
+        async Task LegAsync()
+        {
+            Directory.CreateDirectory(Path.Combine(lib, "made"));
+
+            foreach (var name in new[] { "committed", "staged", "marked" })
+            {
+                await File.WriteAllTextAsync(Path.Combine(lib, "made", $"{name}.txt"), "a leg's\n", Token);
+                await kit.GitAsync(lib, "add", $"made/{name}.txt");
+
+                if (name == "committed")
+                {
+                    await kit.GitAsync(lib, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "a leg's");
+                    await kit.GitAsync(lib, "rm", "--quiet", "--cached", $"made/{name}.txt");
+                }
+            }
+
+            await kit.GitAsync(lib, "update-index", "--skip-worktree", "made/marked.txt");
+        }
+    }
+
+    /// <summary>
     /// A copy a leg ran over is taken up in the same process - at the commit it stands on and at another - without being made again, git's index split or whole;
     /// and once it is taken away, one made at its place is taken up too, though the tool's git ran over a mirror of the one before.
     /// </summary>
@@ -609,6 +680,354 @@ public sealed class EngineCopiesTests
             return string.Join('\n', [.. entries, formats, .. settings, borrowed]);
         }
     }
+
+    /// <summary>
+    /// A program that looks at what git just made beside a copy, as a scanner does, and shares no deletion of it is waited for, said, and the copy is made: whether it has open a file
+    /// that is moved in, one in a directory that is, or the directory the repository was made in, which is removed after.
+    /// </summary>
+    /// <param name="held">What it has open, below the directory the repository is made in; that directory where empty.</param>
+    [Theory]
+    [InlineData(".git/HEAD")]
+    [InlineData(".git/objects/info/looked-at")]
+    [InlineData("")]
+    public async Task ACopyMadeWhileAnotherProgramLooksAtWhatGitMade_WaitsForIt(string held)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows refuses to move or remove what another program has open.");
+
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var copy = kit.Layout.RerunCopy("a1");
+        var laid = copy + ".laid";
+        var told = new List<string>();
+        SafeFileHandle? look = null;
+        var git = new InterceptingGitClient(kit.Harness.GitClient)
+        {
+            AfterRun = (arguments, result) =>
+            {
+                if (arguments.Contains("init"))
+                {
+                    look = held.Length == 0 ? DirectoryHeld(laid) : File.OpenHandle(Path.Combine(laid, held), FileMode.OpenOrCreate, FileAccess.Read, FileShare.Read);
+                }
+
+                return result;
+            },
+        };
+
+        try
+        {
+            using (Waits.TellingTo(wait =>
+            {
+                told.Add(wait.Line());
+                look?.Dispose();
+            }))
+            {
+                var made = await Worktrees(kit, git).CreateCopyAsync(kit.Main, copy, await HeadAsync(kit), Token);
+                Assert.True(made.Succeeded, made.Outcome.Message);
+            }
+        }
+        finally
+        {
+            look?.Dispose();
+        }
+
+        Assert.NotNull(look);
+        Assert.Contains(told, line => line.Contains("another program holds", StringComparison.Ordinal) && line.Contains(laid, StringComparison.OrdinalIgnoreCase));
+        Assert.False(Directory.Exists(laid));
+        Assert.Equal(await HeadAsync(kit), await kit.Harness.GitClient.ResolveCommitAsync(copy, "HEAD", Token));
+    }
+
+    /// <summary>
+    /// Questions of one run advised at once lay no copy at one place together: those at one commit read one copy, made once, and one at another commit has a place of its own.
+    /// </summary>
+    [Fact]
+    public async Task QuestionsAdvisedAtOnce_NeverLayTheSamePlaceTogether()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var first = await HeadAsync(kit);
+        await File.WriteAllTextAsync(Path.Combine(kit.Main, "next.txt"), "next", Token);
+        await kit.Harness.CommitAllAsync(kit.Main, "next", Token);
+        var next = await HeadAsync(kit);
+        var (begun, go) = (new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
+        var made = 0;
+        var git = new InterceptingGitClient(kit.Harness.GitClient)
+        {
+            RunInstead = async (arguments, _) =>
+            {
+                if (arguments.Contains("init"))
+                {
+                    Interlocked.Increment(ref made);
+                    begun.TrySetResult();
+                    await go.Task;
+                }
+
+                return null;
+            },
+        };
+
+        // Each question has a runner of its own, so what keeps them apart is the run's.
+        Task<AdvisorCopies.Held> AskAsync(string commit) => new AdvisorCopies(Worktrees(kit, git), kit.Harness.FileSystem, kit.Harness.Output).TakeAsync(kit.Layout, kit.Main, commit, null, Token);
+
+        var one = AskAsync(first);
+        await begun.Task.WaitAsync(Token);
+        var (same, other) = (AskAsync(first), AskAsync(next));
+        Assert.Equal(1, Volatile.Read(ref made));
+        go.SetResult();
+
+        await using var oneRead = await one;
+        await using var sameRead = await same;
+        await using var otherRead = await other;
+
+        Assert.Equal((kit.Layout.AdvisorCopy(1), kit.Layout.AdvisorCopy(1), kit.Layout.AdvisorCopy(2)), (oneRead.Path, sameRead.Path, otherRead.Path));
+        Assert.Equal(2, made);
+        Assert.Equal((first, next), (await kit.Harness.GitClient.ResolveCommitAsync(oneRead.Path, "HEAD", Token), await kit.Harness.GitClient.ResolveCommitAsync(otherRead.Path, "HEAD", Token)));
+    }
+
+    /// <summary>
+    /// A copy taken up by a process that ran nothing in it is asked with this tool's own settings, whatever what ran there before left in its git directory or its
+    /// submodule's: no program they name is started, and the copy stands on its commit with its submodule in it.
+    /// </summary>
+    /// <param name="repository">Whose git directory the settings are left in, below the copy's.</param>
+    [Theory]
+    [InlineData("")]
+    [InlineData("modules/lib")]
+    public async Task ACopyTakenUpByALaterProcess_IsAskedWithTheToolsOwnSettings(string repository)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        using var later = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.Harness.InitializeGitRepositoryAsync(elsewhere.Path, Token);
+        await kit.GitAsync(kit.Main, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", elsewhere.Path, "lib");
+        await kit.Harness.CommitAllAsync(kit.Main, "a submodule", Token);
+        var head = await HeadAsync(kit);
+        var copy = kit.Layout.RerunCopy("a1");
+        await Tool.Over(kit, home, new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism()))).StandAsync(kit, copy, head);
+
+        var ran = await SettingsLeftAsync(kit, elsewhere, repository.Length == 0 ? copy : Path.Combine(copy, "lib"), Path.Combine(copy, ".git", repository));
+        await File.WriteAllTextAsync(Path.Combine(copy, ".git", repository, "HEAD"), new string('1', 40) + "\n", Token);
+
+        await Tool.Over(kit, later, new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism()))).StandAsync(kit, copy, head);
+
+        Assert.False(File.Exists(ran), "a program the copy's settings name was started");
+        Assert.Equal(head, await kit.Harness.GitClient.ResolveCommitAsync(copy, "HEAD", Token));
+        Assert.True(File.Exists(Path.Combine(copy, "lib", "README.md")));
+    }
+
+    /// <summary>
+    /// Every git asked in an agent's tree by a process that ran nothing there is asked with this tool's own settings, whatever the work left in its git directory: one that reads
+    /// or writes what files hold, one that needs an object that is not there, and one that says where the tree is.
+    /// </summary>
+    /// <param name="asked">git's arguments.</param>
+    /// <param name="answer">What it answers; null where that is not weighed.</param>
+    [Theory]
+    [InlineData("status --porcelain", "")]
+    [InlineData("diff --name-only", "")]
+    [InlineData("hash-object README.md", null)]
+    [InlineData("add README.md", "")]
+    [InlineData("checkout --force HEAD -- README.md", "")]
+    [InlineData("cat-file -e 1111111111111111111111111111111111111111", null)]
+    [InlineData("rev-parse --verify --quiet 1111111111111111111111111111111111111111^{commit}", null)]
+    [InlineData("rev-parse --show-toplevel", "tree")]
+    public async Task AnAgentsTreeMetByALaterProcess_IsAskedWithTheToolsOwnSettings(string asked, string? answer)
+    {
+        using var temp = new TempDirectory();
+        using var later = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.CreateAgentAsync("a1");
+        var tree = kit.Worktree("a1");
+        var ran = await SettingsLeftAsync(kit, elsewhere, tree, Path.Combine(tree, ".git"));
+
+        if (answer == "tree")
+        {
+            await kit.GitAsync(tree, "config", "core.worktree", elsewhere.Path);
+        }
+
+        File.SetLastWriteTimeUtc(Path.Combine(tree, "README.md"), DateTime.UtcNow.AddMinutes(-7));
+
+        var said = await Tool.Over(kit, later, new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism()))).Git.RunAsync(tree, asked.Split(' '), cancellationToken: Token);
+
+        Assert.False(File.Exists(ran), "a program the tree's settings name was started");
+
+        if (answer is not null)
+        {
+            Assert.True(said.Succeeded, said.FailureMessage);
+            Assert.Equal(answer == "tree" ? kit.Harness.FileSystem.ResolveLinks(tree).Replace('\\', '/') : answer, said.StandardOutput.Trim());
+        }
+    }
+
+    /// <summary>
+    /// A tree the tool made is told by the tool's own record, though the work took the mark out of its repository, or put another in its place: the next process's git there starts nothing, and is
+    /// asked over the mirror.
+    /// </summary>
+    /// <param name="mark">What the work left of the mark's section: nothing, or another main checkout's.</param>
+    [Theory]
+    [InlineData("")]
+    [InlineData("another")]
+    public async Task ATreeWhoseMarkTheWorkTookAway_IsToldByTheToolsRecord(string mark)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var copy = kit.Layout.RerunCopy("a1");
+        await Later().StandAsync(kit, copy, await HeadAsync(kit));
+        var ran = await SettingsLeftAsync(kit, elsewhere, copy, Path.Combine(copy, ".git"));
+        await kit.GitAsync(copy, "config", "--remove-section", "harness");
+
+        if (mark.Length > 0)
+        {
+            await kit.GitAsync(copy, "config", "harness.maincheckout", elsewhere.Path);
+        }
+
+        File.SetLastWriteTimeUtc(Path.Combine(copy, "README.md"), DateTime.UtcNow.AddMinutes(-7));
+        var later = Later();
+        var said = await later.Git.RunAsync(copy, ["status", "--porcelain"], cancellationToken: Token);
+
+        Assert.False(File.Exists(ran), "a program the tree's settings name was started");
+        Assert.Equal((0, string.Empty, string.Empty), (said.ExitCode, said.StandardOutput, said.StandardError));
+        Assert.True(Directory.Exists(Path.Combine(copy, ".git", GitMirrors.PlaceName)));
+
+        Assert.True((await later.Worktrees.RemoveCopyAsync(kit.Main, copy)).Succeeded);
+        Assert.Empty(Directory.EnumerateFiles(Path.Combine(Path.GetDirectoryName(later.File)!, "made-trees")));
+
+        Tool Later() => Tool.Over(kit, home, new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())));
+    }
+
+    /// <summary>
+    /// Outside every isolation, a tree the tool cannot record is not made and one whose mirror it cannot lock is not asked, each refusal naming the place; a process inside one of the tool's, by the marks
+    /// it was given and the system's word together, records none, saying so, and asks the tree as it stands; the marks alone, outside, change nothing.
+    /// </summary>
+    /// <param name="inside">Whether the process runs inside an isolation.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task APlaceOfTheToolsThatIsDenied_IsARefusalOutsideAnIsolation_AndSaidInsideOne(bool inside)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.CreateAgentAsync("a1");
+        var tree = kit.Worktree("a1");
+        var account = home.Combine("account");
+        var records = new GitWorkRecords(new Denying(kit.Harness.FileSystem, account), new ProcessIdentity(new HostPlatform()), Path.Combine(account, GitWorkRecords.FileName));
+        var git = new GitClient(kit.Harness.ProcessRunner, kit.Harness.Output, WindowsDouble.Disks(), localVariables: kit.Harness.LocalVariables, pins: new GitDirectoryPins(records, HeldTrees.Of("a-mark", inside)));
+
+        if (inside)
+        {
+            git.Laid(kit.Main, Path.Combine(kit.Main, ".git"));
+            Assert.True((await git.RunAsync(tree, ["status", "--porcelain"], cancellationToken: Token)).Succeeded);
+            Assert.Contains($"the tree made at '{kit.Main}' is not recorded as the tool's, for this process runs inside an isolation", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+            Assert.False(Directory.Exists(Path.Combine(tree, ".git", GitMirrors.PlaceName)));
+            return;
+        }
+
+        var unrecorded = Assert.Throws<HarnessException>(() => git.Laid(kit.Main, Path.Combine(kit.Main, ".git")));
+        var unlocked = await Assert.ThrowsAsync<HarnessException>(() => git.RunAsync(tree, ["status", "--porcelain"], cancellationToken: Token));
+
+        Assert.Contains(Path.Combine(account, "made-trees"), unrecorded.Message, StringComparison.Ordinal);
+        Assert.Contains(Path.Combine(account, GitWorkRecords.LocksName), unlocked.Message, StringComparison.Ordinal);
+        Assert.Equal((HarnessExit.FileFailed, HarnessExit.FileFailed), (unrecorded.ExitCode, unlocked.ExitCode));
+    }
+
+    /// <summary>A file system that denies every directory made below a place.</summary>
+    private sealed class Denying(IFileSystem inner, string below) : PassThroughFileSystem(inner)
+    {
+        public override void CreateDirectory(string path)
+        {
+            if (path.StartsWith(below, StringComparison.Ordinal))
+            {
+                throw new UnauthorizedAccessException("denied");
+            }
+
+            base.CreateDirectory(path);
+        }
+    }
+
+    /// <summary>
+    /// A list of the trees, asked by a process that launched nothing, makes no mirror of any, and starts nothing their settings name; the first git over one of them makes that one's alone.
+    /// </summary>
+    [Fact]
+    public async Task AListOfTheTrees_MakesNoMirror()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var trees = new List<string>();
+        var ran = string.Empty;
+
+        foreach (var agent in new[] { "a1", "a2", "a3" })
+        {
+            await kit.CreateAgentAsync(agent);
+            trees.Add(kit.Worktree(agent));
+            ran = await SettingsLeftAsync(kit, elsewhere, trees[^1], Path.Combine(trees[^1], ".git"));
+        }
+
+        var later = Tool.Over(kit, home, new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())));
+        var listed = await later.Worktrees.ListAsync(kit.Main, Token);
+
+        Assert.Equal(3, listed.Count);
+        Assert.Equal((0, false), (Mirrors(), File.Exists(ran)));
+
+        _ = await later.Git.RunAsync(trees[0], ["status", "--porcelain"], cancellationToken: Token);
+        Assert.Equal((1, false), (Mirrors(), File.Exists(ran)));
+
+        int Mirrors() => trees.Count(tree => Directory.Exists(Path.Combine(tree, ".git", GitMirrors.PlaceName)));
+    }
+
+    /// <summary>Leaves in the repository at <paramref name="tree"/> settings that each name a program, as work that writes its git directory may; the file that program writes as it runs.</summary>
+    private static async Task<string> SettingsLeftAsync(OrchestrationKit kit, TempDirectory elsewhere, string tree, string gitDirectory)
+    {
+        var ran = elsewhere.Combine("ran.txt");
+        var program = $"sh '{elsewhere.WriteFile("run.sh", $"echo ran >> '{ran.Replace('\\', '/')}'\nexit 1\n").Replace('\\', '/')}'";
+
+        foreach (var (name, value) in new[]
+        {
+            ("core.repositoryformatversion", "1"),
+            ("extensions.partialclone", "origin"),
+            ("remote.origin.url", "./none"),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.uploadpack", program),
+            ("protocol.allow", "always"),
+            ("core.fsmonitor", program),
+            ("filter.left.clean", program),
+            ("filter.left.smudge", program),
+        })
+        {
+            await kit.GitAsync(tree, "config", name, value);
+        }
+
+        Directory.CreateDirectory(Path.Combine(gitDirectory, "info"));
+        await File.WriteAllTextAsync(Path.Combine(gitDirectory, "info", "attributes"), "* filter=left\n", Token);
+        File.Delete(ran);
+
+        return ran;
+    }
+
+    private static WorktreeService Worktrees(OrchestrationKit kit, IGitClient git)
+    {
+        var harness = kit.Harness;
+        return new(harness.ContextLoader, git, harness.FileSystem, harness.PathBudget, harness.Platform, harness.Output, harness.HostCopies, harness.LocalTransport, harness.RunLock, harness.ProcessContext);
+    }
+
+    /// <summary>A directory open as a program that shares no deletion of it has it, which .NET opens none as.</summary>
+    private static SafeFileHandle DirectoryHeld(string path)
+    {
+        const uint ListDirectory = 1;
+        const uint ShareReadWrite = 3;
+        const uint OpenExisting = 3;
+        const uint BackupSemantics = 0x02000000;
+        var handle = CreateFileW(path, ListDirectory, ShareReadWrite, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
+        Assert.False(handle.IsInvalid);
+        return handle;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true, CharSet = CharSet.Unicode)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
 
     /// <summary>
     /// A copy that stands on its commit and could not be put back - as where another program holds a file of its git directory - names no commit by then, and is made again

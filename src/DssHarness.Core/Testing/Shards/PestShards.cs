@@ -179,6 +179,9 @@ public sealed class PestShards : ITestShardStrategy
     private const string Again = "with which it runs a test more than once, and its report would name it more often than it was listed";
 
     /// <inheritdoc/>
+    public bool FailsWith(int? code) => code is 1 or 2;
+
+    /// <inheritdoc/>
     public string Runner => "Pest";
 
     /// <inheritdoc/>

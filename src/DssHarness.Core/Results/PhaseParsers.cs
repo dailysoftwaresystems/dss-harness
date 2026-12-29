@@ -23,13 +23,15 @@ public static class PhaseParsers
 
     /// <summary>
     /// Every form a CI job's log may hold - the test consoles, the build tools and the stack forms: a job holds whatever
-    /// steps its workflow wrote.
+    /// steps its workflow wrote. The shell each step runs in says there which signal ended its program
+    /// (<see cref="ShellSignalParser"/>); a leg's program is started with no shell between, so such a line in its log may be a
+    /// test's own, and a leg a signal ended shows its last lines (<see cref="Execution.PhaseResult.CutShort"/>).
     /// </summary>
     private static readonly string[] CiPlan =
     [
         "dotnet-test", "gtest", "ctest", "dart-test", "jest", "vitest",
         "cc", "msbuild", "ld", "cmake", "ninja", "tsc", "eslint", "dart",
-        .. StackPlan,
+        .. StackPlan, "shell-signal",
     ];
 
     /// <summary>

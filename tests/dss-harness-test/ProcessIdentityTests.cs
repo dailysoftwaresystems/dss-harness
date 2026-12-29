@@ -161,15 +161,53 @@ public sealed class ProcessIdentityTests
             Directory.CreateDirectory(temp.Combine(name));
         }
 
-        IReadOnlyList<int>? Read(Exception? other) => ProcessView.Among(
+        IReadOnlyList<int>? Read(Exception? other, long owner = 1000) => ProcessView.Among(
             temp.Path,
             2,
-            path => Path.GetFileName(Path.GetDirectoryName(path)) == "469" ? "NSpid:\t469\t2\n" : throw other!);
+            "7-1000",
+            new ProcessView.Published(path => Path.GetFileName(Path.GetDirectoryName(path)) == "469" ? "NSpid:\t469\t2\n" : throw other!, _ => "7", _ => owner));
 
         Assert.Equal([469], Read(new FileNotFoundException()));
         Assert.Equal([469], Read(new IOException("No such process", ProcessView.NoSuchProcess)));
         Assert.Null(Read(new IOException("Too many open files", 24)));
         Assert.Null(Read(new UnauthorizedAccessException()));
+
+        // Another user's is no process of an isolation of this one's: a system may show nobody another user's.
+        Assert.Equal([469], Read(new UnauthorizedAccessException(), owner: 0));
+    }
+
+    /// <summary>
+    /// Two isolations number their processes alike and may begin in one tick: a process recorded in one is never taken for the other's of the same id, told apart by the table the
+    /// record names. One whose table cannot be read, or a record that names none, is not told; another user's of that id, a container's say, whose table is hidden, is passed over.
+    /// </summary>
+    [Fact]
+    public void TwoIsolationsProcessesOfOneId_AreToldApartByTheirTables()
+    {
+        using var temp = new TempDirectory();
+
+        foreach (var name in new[] { "469", "570" })
+        {
+            Directory.CreateDirectory(temp.Combine(name));
+        }
+
+        IReadOnlyList<int>? Read(string view, Func<string, string?>? table = null, long owner = 1000) => ProcessView.Among(
+            temp.Path,
+            5,
+            view,
+            new ProcessView.Published(
+                path => $"NSpid:\t{Path.GetFileName(Path.GetDirectoryName(path))}\t5\n",
+                table ?? (directory => Path.GetFileName(directory) == "469" ? "71" : "72"),
+                directory => Path.GetFileName(directory) == "469" ? 1000 : owner));
+
+        Assert.Equal([469], Read("71-1000"));
+        Assert.Equal([570], Read("72-1000"));
+        Assert.Equal([], Read("73-1000"));
+        Assert.Equal([], Read("71-1000", _ => null));
+
+        string? Hidden(string directory) => Path.GetFileName(directory) == "469" ? "71" : throw new UnauthorizedAccessException();
+        Assert.Null(Read("71-1000", Hidden));
+        Assert.Equal([469], Read("71-1000", Hidden, owner: 0));
+        Assert.Null(Read("71"));
     }
 
     /// <summary>
@@ -209,7 +247,7 @@ public sealed class ProcessIdentityTests
     {
         public string? Own => own;
 
-        public IReadOnlyList<int>? Here(int processId) => here;
+        public IReadOnlyList<int>? Here(int processId, string view) => here;
     }
 
     [Fact]

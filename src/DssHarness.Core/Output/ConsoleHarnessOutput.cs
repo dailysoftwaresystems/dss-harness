@@ -16,6 +16,7 @@ namespace DssHarness.Core.Output;
 /// </param>
 /// <param name="operation">The operation every event is stamped with, where it has an id.</param>
 /// <param name="parent">The operation this one belongs to, which every event names, where there is one.</param>
+/// <param name="watched">Whether someone watches the lines as they are written (<see cref="TextRunEvents.Watched"/>).</param>
 /// <remarks>
 /// The console as a front end: every line an event's text form, rendered by <see cref="TextRunEvents"/> under the
 /// publisher's lock. What this class has always written it still writes, byte for byte - the tests that hold those
@@ -27,10 +28,17 @@ public sealed class ConsoleHarnessOutput(
     bool verbose,
     HomeShorthand? home = null,
     OperationId? operation = null,
-    OperationId? parent = null)
+    OperationId? parent = null,
+    bool watched = true)
     : IHarnessOutput
 {
-    private readonly EventHarnessOutput _output = new(new TextRunEvents(standardOutput, standardError, verbose, home), operation, parent);
+    private readonly EventHarnessOutput _output = new(new TextRunEvents(standardOutput, standardError, verbose, home, watched), operation, parent);
+
+    /// <summary>
+    /// Whether this process's standard output is a terminal, whose reader watches the work go on, and not a file or a pipe a
+    /// program reads: the one place that asks.
+    /// </summary>
+    public static bool AtATerminal => !Console.IsOutputRedirected;
 
     /// <summary>Writes to the process console.</summary>
     /// <param name="verbose">Whether detail is shown.</param>
@@ -38,7 +46,7 @@ public sealed class ConsoleHarnessOutput(
     /// <param name="operation">The operation every event is stamped with, where it has an id.</param>
     /// <param name="parent">The operation this one belongs to, which every event names, where there is one.</param>
     public ConsoleHarnessOutput(bool verbose, HomeShorthand? home = null, OperationId? operation = null, OperationId? parent = null)
-        : this(Console.Out, Console.Error, verbose, home, operation, parent)
+        : this(Console.Out, Console.Error, verbose, home, operation, parent, AtATerminal)
     {
     }
 

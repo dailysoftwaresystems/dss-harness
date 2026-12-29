@@ -174,6 +174,9 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
             + "whole program set up or took down is, and says no suite ran out of its time";
 
     /// <inheritdoc/>
+    public bool FailsWith(int? code) => code == Failed;
+
+    /// <inheritdoc/>
     public Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken) => Task.FromResult(Beyond(ended));
 
     /// <summary>Why a run that failed, as <paramref name="ended"/> says, may have failed beyond its red tests; <see langword="null"/> where it did not (<see cref="Tells"/>).</summary>

@@ -426,13 +426,17 @@ public static partial class HelpTopics
         builder.AppendLine($"exception, and so are a tree's {HarnessLayout.MutationsDirectoryName} and {HarnessLayout.LegsDirectoryName}: each belongs to the tree that");
         builder.AppendLine("ran or made it, so a run started inside a worktree writes its records there, and");
         builder.AppendLine("build, test, run and check-mutations name the directory in");
-        builder.AppendLine("their output and as runDirectory in --json. Each leg that kept records has a line of");
+        builder.AppendLine("their output - from the tree's top where typed there, else whole - and as runDirectory in --json. A run of one leg");
+        builder.AppendLine("ends on one line that names the log of the phase that did not pass, or else the run's");
+        builder.AppendLine("directory. Of several, each leg that kept records has a line of");
         builder.AppendLine("its own naming its directory and the logs in it - 'logs of <leg>[ on <host>]' - in the");
-        builder.AppendLine("run's closing lines, from the run's directory where it is below it, and, of a run of");
-        builder.AppendLine("several legs, whole as its verdict is said; and as records and the phase logs as");
+        builder.AppendLine("run's closing lines, from the run's directory where it is below it, and, at a");
+        builder.AppendLine("terminal, whole as its verdict is said; and as records and the phase logs as");
         builder.AppendLine("logs in --json, a host's paths with its home written as ~ (see");
         builder.AppendLine($"'{ToolPackage.Command} help legs'). Each names its run");
-        builder.AppendLine("too, in its first line, 'run <id>', and as runId in --json, however it ended: a run");
+        builder.AppendLine("too, and as runId in --json, however it ended - in its first line, 'run <id>', at a");
+        builder.AppendLine("terminal, with --verbose and beside --json, and elsewhere in the path of its records, or in");
+        builder.AppendLine("that line where it ends naming none, or once it has gone on for a minute: a run");
         builder.AppendLine("refused before it had a directory keeps no records, and is cited by that id alone.");
         builder.AppendLine("check-mutations --list begins no run, and names neither.");
         AppendWrapped(
@@ -453,7 +457,7 @@ public static partial class HelpTopics
         builder.AppendLine("progress, and named on no line. Whatever such a leg reached, the line its host");
         builder.AppendLine($"answered is kept there too, as a ledger of the one leg ('<leg>/{Execution.LegRecords.HostLedgerFile}'),");
         builder.AppendLine("naming where its records and each log are on the host as the host spells them; the");
-        builder.AppendLine("closing lines name it ('ledger of <leg> from <host>: <file>'), and --json as hostLedger.");
+        builder.AppendLine("closing lines of a run of several name it ('ledger of <leg> from <host>: <file>'), and --json as hostLedger.");
         builder.AppendLine("Action files are tracked, so a worktree has its own and a runner acts on the tree it");
         builder.AppendLine("was asked about.");
 

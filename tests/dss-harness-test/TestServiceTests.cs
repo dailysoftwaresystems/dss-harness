@@ -720,6 +720,9 @@ public sealed partial class TestServiceTests
         Assert.Equal(["demo.brokenNow"], result.Entry.Red!.Tests.Select(test => test.Name));
         Assert.Null(result.Entry.Red.Unknown);
         Assert.Equal(beyond.Length == 0 ? null : beyond, result.Entry.Red.Beyond?.Describe());
+
+        // Ended with a code pytest does not end with for a failed test, it was cut short: its last lines are shown.
+        Assert.Equal(exitCode != 1, result.Entry.CutShort);
     }
 
     /// <summary>

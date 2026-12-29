@@ -862,6 +862,42 @@ public sealed record ResultDigest
     }
 
     /// <summary>
+    /// The items of <see cref="Rows"/> as a person's ledger says them, the first problem first: each by its id, with its place,
+    /// its code - what printed it only where it has none - and its message's first line; its kind only where it is no plain
+    /// error or failure, and a line no parser held. How often it was printed and what framework ran a test are
+    /// <c>--json</c>'s, for a reader who puts it right goes by neither. Linear in the items.
+    /// </summary>
+    public IEnumerable<(string Id, string Said)> ShortRows()
+        => (FirstItem() is { } first ? new[] { (Id: first, Said: Short(first)) } : [])
+            .Concat(Rows(_ => true).Select(row => (row.Id, Said: row.Kind == ItemIds.UnparsedKind ? $"{row.Kind}: {row.Said}" : Short(row.Id))));
+
+    /// <summary>The item <paramref name="id"/> names, as <see cref="ShortRows"/> says it.</summary>
+    private string Short(string id)
+    {
+        if (ItemIds.Read(id) is ('d', var at) && at < Diagnostics.Count)
+        {
+            var diagnostic = Diagnostics[at];
+
+            return (diagnostic.Severity == "error" ? string.Empty : $"{diagnostic.Severity} ")
+                + (PlaceIn(diagnostic) is { } place ? $"{place} " : string.Empty)
+                + $"{diagnostic.Code ?? diagnostic.Tool}: {FirstLine(diagnostic.Message)}";
+        }
+
+        var failure = Failures[ItemIds.Read(id)!.Value.At];
+
+        return (failure.Outcome == "failed" ? string.Empty : $"{failure.Outcome} ")
+            + failure.Id
+            + (PlaceSaid(failure) is { } stands ? $" ({stands})" : string.Empty)
+            + (SaidMessageOf(failure) is { } message ? $": {message}" : string.Empty);
+    }
+
+    /// <summary>The place a diagnostic names, as a compiler writes it, <c>file(line,column)</c>; null where it names no file.</summary>
+    private static string? PlaceIn(Diagnostic diagnostic)
+        => diagnostic.File is not { } file ? null
+            : diagnostic.Line is not { } line ? file
+            : $"{file}({line.ToString(CultureInfo.InvariantCulture)}{(diagnostic.Column is { } column ? $",{column.ToString(CultureInfo.InvariantCulture)}" : string.Empty)})";
+
+    /// <summary>
     /// What the message of the item <paramref name="id"/> names says after the line its row holds, each line as a program's own
     /// (<see cref="QuotedLine"/>), for the block below that row, no empty one: what an assertion expected and got, a compiler's own explanation.
     /// Empty where the row says it all.
@@ -1426,9 +1462,7 @@ public sealed record ResultDigest
     /// <summary>A diagnostic said as one line: its tool, its code, its place and its message's first line.</summary>
     private static string Said(Diagnostic diagnostic)
         => $"{diagnostic.Tool}{(diagnostic.Code is { } code ? $" {code}" : string.Empty)}"
-            + (diagnostic.File is { } file
-                ? $" {file}{(diagnostic.Line is { } line ? $"({line.ToString(CultureInfo.InvariantCulture)}{(diagnostic.Column is { } column ? $",{column.ToString(CultureInfo.InvariantCulture)}" : string.Empty)})" : string.Empty)}"
-                : string.Empty)
+            + (PlaceIn(diagnostic) is { } place ? $" {place}" : string.Empty)
             + $": {FirstLine(diagnostic.Message)}"
             + (diagnostic.Count > 1 ? $" (printed {ReportText.Times(diagnostic.Count)})" : string.Empty);
 

@@ -884,9 +884,16 @@ jobs:
                 for (method in ran) if (!(method in listed)) print method ": reported, and " (method in explicit ? "explicit, so no shard was to run it" : "not listed")
               }' "$deal/methods.txt" "$deal/explicit.txt" - | LC_ALL=C sort > "$RUNNER_TEMP/missed.txt"
 
+            # A shard that left no report ran none of its tests to their end: its own job says why, and this line names it.
+            lost=
+            for shard in "$dealt"*.txt; do
+              number=$(basename "$shard" .txt)
+              [ -f "$RUNNER_TEMP/test-report/$os-$number.xml" ] || lost="$lost $number"
+            done
+
             if [ -s "$RUNNER_TEMP/missed.txt" ]; then
               missed=1
-              echo "::error::$os: $(wc -l < "$RUNNER_TEMP/missed.txt" | tr -d ' ') test methods did not run once, as dealt; the first: $(head -n 1 "$RUNNER_TEMP/missed.txt")"
+              echo "::error::$os: $(wc -l < "$RUNNER_TEMP/missed.txt" | tr -d ' ') test methods did not run once, as dealt; $([ -n "$lost" ] && echo "no report was left by shard$lost, whose own job says why" || echo "the first: $(head -n 1 "$RUNNER_TEMP/missed.txt")")"
               cat "$RUNNER_TEMP/missed.txt"
             else
               echo "$os: every test the suite lists was reported once, and none of the $(awk '{ held += $1 } END { print held + 0 }' "$deal/explicit.txt") explicit ones."

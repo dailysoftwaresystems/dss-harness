@@ -168,7 +168,8 @@ public sealed class ProcessIdentity(IHostPlatform platform, IFileSystem? fileSys
         ArgumentNullException.ThrowIfNull(system);
 
         // From inside one isolation neither what runs outside it nor what runs in another can be asked after.
-        var here = _view.Own is null && system.StartsWith(CurrentSystem + Within, StringComparison.OrdinalIgnoreCase) ? _view.Here(processId) : null;
+        var inside = CurrentSystem + Within;
+        var here = _view.Own is null && system.StartsWith(inside, StringComparison.OrdinalIgnoreCase) ? _view.Here(processId, system[inside.Length..]) : null;
         ids = here ?? [];
 
         return here is not null;

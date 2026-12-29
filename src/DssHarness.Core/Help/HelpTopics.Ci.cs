@@ -41,10 +41,12 @@ public static partial class HelpTopics
             builder,
             $"{CiFailuresService.CommandName} says what a commit's red checks failed by, as they stand when it is typed: the commit checked out, "
             + "the one --commit names, or the jobs of the one workflow run --run numbers. It needs nothing of config.json's ci section. "
-            + "Each failed test is said once, however many jobs it failed: its name, how it ended, its message, the first line of the repository's own its "
-            + "stack names, and each job it failed in. What two messages of one test share is told once, a JSON document a test dumped is told by the "
-            + "values in it that hold something, and a record of several JSON lines by how many they are; what is left out is marked, and --json and --item hold it. A job no test of which failed is said by its errors - a compiler's, a script's - and one "
-            + "that printed none this tool reads by what the step it failed in printed, with that step, and whether it ran past its time budget "
+            + "It says first how the checks stand, then what they failed by, each cause once. "
+            + "Each failed test is said once, however many jobs it failed: its name, how it ended, the first line of the repository's own its "
+            + "stack names, its message, and each job it failed in; of the rows of one test that failed at one place the first is said, how many more did, and the item each is read whole by. "
+            + "What two messages of one test share is told once, a JSON document a test dumped is told by the "
+            + "values in it that hold something, and a record of several JSON lines by how many they are; what is left out is marked, and --json and --item hold it. A job no test of which failed is said by its errors - a compiler's, a script's - or the signal that ended its program, with the tests that still ran as it was last heard of, which --json holds apart as running, and one "
+            + "that printed none this tool reads by what its step marks an error itself, or else by what the step it failed in printed, with that step and but for the rows of tests that passed or were skipped, and whether it ran past its time budget "
             + "where the ci section tells it. A job's log is never in the answer: it is kept whole, "
             + $"masked by the repository's runner secrets, in {HarnessLayout.RunsDirectoryRelative}/{CiFailuresService.DirectoryName} of the tree the command is typed in, and read of the forge once by one build of the tool. What of a job could "
             + "not be read is said with why, and the job is red all the same.");

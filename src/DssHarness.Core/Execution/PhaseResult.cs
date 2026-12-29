@@ -175,6 +175,24 @@ public sealed record PhaseResult(
     public static long? TailEndOf(IEnumerable<PhaseResult> phases) => LastFailing(phases)?.LastLinesEnd;
 
     /// <summary>
+    /// Whether the phase was ended before it ended itself: stopped by a limit of the harness's (<see cref="StoppedWhy"/>), or
+    /// ended by a signal, as a shell's code of 128 and the signal's number says, or by a crash, as Windows' negative codes say.
+    /// Of tests their runner says more, by the codes it ends with (<see cref="Testing.LegRed.FailsWith"/>).
+    /// </summary>
+    public bool CutShort => StoppedWhy is not null || ExitCode is < 0 or (> 128 and <= 128 + 64);
+
+    /// <summary>
+    /// Whether a phase whose programs are not known from the outside, a build's or a step's, was cut short: as
+    /// <see cref="CutShort"/> says, or by the codes a program that gave up ends with whatever it is - 255, and on Windows the 3
+    /// its C runtime aborts with.
+    /// </summary>
+    private bool GaveUp => CutShort || ExitCode == 255 || (ExitCode == 3 && OperatingSystem.IsWindows());
+
+    /// <summary>Whether the phase of a build or of a step <see cref="TailOf"/> takes its lines from was cut short (<see cref="GaveUp"/>); false where every one passed.</summary>
+    /// <param name="phases">The phases, in the order they ran.</param>
+    public static bool TailCutShort(IEnumerable<PhaseResult> phases) => LastFailing(phases)?.GaveUp ?? false;
+
+    /// <summary>
     /// The name of the phase <see cref="TailOf"/> takes its lines from - the last of <paramref name="phases"/> that did not
     /// pass - and <see langword="null"/> where every one passed.
     /// </summary>

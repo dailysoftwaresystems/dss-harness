@@ -1314,6 +1314,20 @@ public interface IGitClient
     Task<GitCommandResult> MakeRepositoryAsync(string directory, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Says that the tool has just laid the git directory of the repository at <paramref name="tree"/>, one it makes for work to run in, which is recorded where no isolated work writes
+    /// (<see cref="MadeTrees"/>), and that nothing ran in it since: the gits that finish its making read what the tool wrote. In any other process, and here once a launch pinned it, it is a tree
+    /// work of the tool's ran in, whose git directory that work may have written, and is asked as one.
+    /// </summary>
+    /// <param name="tree">The tree's root, whole.</param>
+    /// <param name="lender">The git directory of the repository whose objects it borrows, whole.</param>
+    /// <exception cref="HarnessException">It could not be recorded.</exception>
+    void Laid(string tree, string lender);
+
+    /// <summary>Says that the tree at <paramref name="tree"/>, one the tool made (<see cref="Laid"/>), is gone.</summary>
+    /// <param name="tree">Where its root was, whole.</param>
+    void TakenAway(string tree);
+
+    /// <summary>
     /// Runs git in a git directory alone, named to it, whose work tree need not be there: a submodule's, in the main
     /// checkout's <c>modules/</c>. It fetches nothing.
     /// </summary>

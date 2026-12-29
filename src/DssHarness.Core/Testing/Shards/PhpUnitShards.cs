@@ -143,6 +143,9 @@ public sealed class PhpUnitShards : ITestShardStrategy
             + "report, which holds an outcome of each test it was dealt and counts none of what a class set up or took down";
 
     /// <inheritdoc/>
+    public bool FailsWith(int? code) => code is Failed or Errored;
+
+    /// <inheritdoc/>
     public Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken) => Task.FromResult(Beyond(ended));
 
     /// <summary>Why a run that failed, as <paramref name="ended"/> says, may have failed beyond its red tests; <see langword="null"/> where it did not (<see cref="Tells"/>).</summary>

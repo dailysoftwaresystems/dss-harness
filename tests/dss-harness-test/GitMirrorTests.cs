@@ -5438,6 +5438,47 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
+    /// A file changed to one of the same size in the very moment the index was written is answered changed over the mirror as over the tree, over the real git: its time says nothing, so git
+    /// reads it by content for its time is no earlier than the index's, which the mirror's copy of the index keeps. The times are set, and the change time, which no program sets, is left
+    /// out by the repository's own setting.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task AFileChangedInTheIndexsOwnMoment_IsAnsweredChangedOverTheMirror_OverTheRealGit()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        var git = Path.Combine(tree, ".git");
+        var file = Path.Combine(tree, "a.txt");
+        var moment = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        var before = File.ReadAllText(file);
+
+        await harness.RunGitAsync(tree, ["config", "core.trustctime", "false"], token);
+        File.SetLastWriteTimeUtc(file, moment);
+        await harness.RunGitAsync(tree, ["update-index", "--refresh"], token);
+        File.WriteAllText(file, new string('x', before.Length));
+        File.SetLastWriteTimeUtc(file, moment);
+        File.SetLastWriteTimeUtc(Path.Combine(git, "index"), moment);
+
+        // The scene's own proof: git over the tree reads it by content, and does not where the index is younger.
+        Assert.Equal([" M a.txt"], (await harness.RunGitAsync(tree, ["--no-optional-locks", "status", "--porcelain"], token)).OutputLines);
+        File.SetLastWriteTimeUtc(Path.Combine(git, "index"), moment.AddMinutes(1));
+        Assert.Empty((await harness.RunGitAsync(tree, ["--no-optional-locks", "status", "--porcelain"], token)).OutputLines);
+        File.SetLastWriteTimeUtc(Path.Combine(git, "index"), moment);
+
+        var pins = new GitDirectoryPins();
+        pins.Pin(tree, git, git);
+        var pinned = new GitClient(harness.ProcessRunner, Substitute.For<IHarnessOutput>(), WindowsDouble.Disks(), localVariables: harness.LocalVariables, pins: pins);
+
+        Assert.Equal([" M a.txt"], (await pinned.RunAsync(tree, ["status", "--porcelain"], cancellationToken: token)).OutputLines);
+        Assert.True(File.Exists(Path.Combine(git, GitMirrors.PlaceName, "index")), "the question read no copy of the index: the scene proves nothing");
+    }
+
+    /// <summary>
     /// A question over a mirror that leaves out a tracked entry - the work made it a pipe - never answers it gone, over the
     /// real git: the entry is marked in the mirror's copy of the index as one git leaves unexamined, so the status says
     /// nothing of it and a caller that stages from it stages no removal; what is left out is said once, by its path and why,
@@ -6749,6 +6790,11 @@ public sealed class GitMirrorTests
         Assert.Equal(default, inside.Above(Path.Combine(tree, "src"), harness.FileSystem));
         Assert.Null(GitMirrors.InTheWorks(inside, tree, ["status"]));
         Assert.NotNull(inside.Of(beside));
+
+        // A linked worktree of the held repository's which another launch pins is that one's, though its git directory is in the held one's.
+        var linked = Path.Combine(tree, ".git", "worktrees", "x");
+        new GitWorkRecords(harness.FileSystem, new Launching(101, [101, 202]), file).Record([], [], [new GitWorkPin(temp.Combine("x"), linked, Path.Combine(tree, ".git"), true, [], [linked])]);
+        Assert.Equal((false, true), (Of("one", isolated: true).Holds(linked), Of("one", isolated: true).Holds(Path.Combine(tree, ".git", "worktrees"))));
 
         foreach (var outside in new[] { Of("one", isolated: false), Of("three", isolated: true), Of(string.Empty, isolated: true) })
         {

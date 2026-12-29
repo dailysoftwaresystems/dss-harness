@@ -641,7 +641,7 @@ public static partial class HelpTopics
             + "of Playwright's, as its last try ended, so a pass on a retry is none; of Dart's, one an error names after it "
             + "ended in success too; of jest's and vitest's, a file that failed of itself, none of its tests red, by the file's "
             + "name. Tests in shards, or chosen by a work item's changes, name with each the unit of the leg's listing "
-            + "that holds it and the shard that ran it, and a test a TRX names, the project whose program holds it. They are listed beneath the table, but for those what the leg digested has named above, which are counted, and --json carries every one on the leg "
+            + "that holds it and the shard that ran it, and a test a TRX names, the project whose program holds it. The leg's line counts them, with 'maybe more' where its run may have failed beyond them, and they are listed beneath it, but for those what the leg digested has named above, and --json carries every one on the leg "
             + "as red: tests, each one's name, class, source and project as its report named it, its unit and its shard, and "
             + "unknown, which says why which tests are red is not known, "
             + $"or not all of it - '{Testing.LegRed.NoReport}', no report written where its results name one, a report that could not be read whole, a unit a shard did not report "
@@ -652,7 +652,7 @@ public static partial class HelpTopics
         AppendWrapped(
             builder,
             "A process, a shard or the whole command that failed and whose reports name red tests may have failed beyond them, "
-            + "and --json carries that on the leg as red: beyond - the part, and why - as its line says it, beside told, which every "
+            + "and --json carries that on the leg as red: beyond - the part, and why, and shown where how it ended or what it reported shows that more failed, which the text says whole too - beside told, which every "
             + "line this release writes holds: a red read back without it that names red tests, an earlier release's, is read as one "
             + "whose run may have failed beyond them. The one strategy that "
             + "serves its runner says whether that failure is theirs alone, by what the runner itself defines - its exit codes, "

@@ -249,8 +249,8 @@ internal static class RealIsolation
     }
 
     /// <summary>
-    /// Skips a row that starts a .NET program inside the isolation where Windows starts none there: in a session with no desktop
-    /// (<see cref="WindowsContainerHost.HasDesktop"/>), as one over ssh, for the runtime loads Windows' user interface library.
+    /// Skips a row that starts a .NET program, or ctest, inside the isolation where Windows starts none there: in a session with no desktop
+    /// (<see cref="WindowsContainerHost.HasDesktop"/>), as one over ssh, for each loads Windows' user interface library.
     /// </summary>
     public static void NeedsADesktop()
         => Assert.SkipUnless(!OperatingSystem.IsWindows() || WindowsContainerHost.ThisMachine.HasDesktop(), "This session has no desktop, so no program that loads Windows' user interface library starts inside the container.");

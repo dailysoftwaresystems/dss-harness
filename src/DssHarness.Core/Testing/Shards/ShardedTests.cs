@@ -870,7 +870,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         // test it ran reported as its shards between them reported it, or not; and where what it reported is wrong, it failed
         // by that too.
         var beyond = await LegRed.BeyondOfAsync(WholePart, own.Verdict == LegVerdict.Failed, red.Count > 0, leg.Strategy, () => EndedAs(leg, process, unread is null && missed.Count == 0 && added.Count == 0), cancellationToken).ConfigureAwait(false)
-            ?? (wrong.Count > 0 && red.Count > 0 ? new LegRedBeyond(WholePart, ReportText.Apart(wrong)) : null);
+            ?? (wrong.Count > 0 && red.Count > 0 ? new LegRedBeyond(WholePart, ReportText.Apart(wrong)) { Shown = true } : null);
 
         if (wrong.Count > 0)
         {
@@ -1099,7 +1099,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
                 ?? failed.Select(ran => LegRed.Unexplained(ran.Part, ran.Failed, ran.NamesRed)).FirstOrDefault(why => why is not null)
                 ?? LegRed.Unexplained(dealt.Name, reached.Verdict == LegVerdict.Failed, red.Count > 0),
             RedBeyond = beyond
-                ?? (wrongly is not null && red.Count > 0 ? new LegRedBeyond(dealt.Name, wrongly) : null),
+                ?? (wrongly is not null && red.Count > 0 ? new LegRedBeyond(dealt.Name, wrongly) { Shown = true } : null),
         };
     }
 

@@ -9135,7 +9135,7 @@ inside and can do no more, and the mirror's place is hidden from it. That a proc
 mark each process gives each tree it pins, recorded with the pin (`GitWorkPin.Mark`) and set by the isolation itself in the environment inside
 (`DSSHARNESS_HELD_TREES`, each launch's its own, in no log and no record of a run), and the system's own word that this process is isolated - bubblewrap's process table, the container of its token, macOS's
 `sandbox_check`. So another isolation, a terminal's say, holds no recorded mark, and a mark that came to a shell outside tells it nothing. Such a tree is held
-there whoever else pins it (`GitDirectoryPins.Holds`); every other pinned tree stays pinned, one whose launch cannot be asked after among them, and a git that would need its mirror there is refused in words
+there whoever else pins it (`GitDirectoryPins.Holds`), a git directory by the deepest pinned one it is in; every other pinned tree stays pinned, one whose launch cannot be asked after among them, and a git that would need its mirror there is refused in words
 (`GitMirrors.MeetAsync`), as is one in the launch's own tree whose environment the work emptied.
 
 Whether a recorded process still runs is asked of the process table, and not every process sees all of it (`IProcessView`). Inside
@@ -9147,9 +9147,17 @@ a log directory's owner and a build directory being removed are held, and a refu
 taken; a run's process there is never ended from inside. A claim is told by its file's own hold, which the kernel keeps for both sides, so one a killed
 process left on either is taken back on the other (`SystemsClaim`). The other way round is known: outside an isolation the kernel names each process inside
 one with both its ids on Linux, and Windows keeps one id for both, so a lock a killed process left inside is taken back from outside,
-and a run or a session begun inside is ended there by the id it has here (`IProcessIdentity.SeesInside`); a process whose status cannot be read is not told, never taken for ended. From inside a later isolation it is not, and is refused until something outside takes it back. The records of
+and a run or a session begun inside is ended there by the id it has here (`IProcessIdentity.SeesInside`) - told by the process table the record names too, for two isolations number their processes alike and may begin in one tick; a process whose status or table cannot be read is not told, never taken for ended. From inside a later isolation it is not, and is refused until something outside takes it back. The records of
 heavy legs and of set-ups held name no system and are judged by the table alone: they lie in this user's own state, where nothing inside an isolation can write, so
-what one inside takes for ended there it can give to nobody. A git directory a mirror holds that the work writes - such
+what one inside takes for ended there it can give to nobody. A tree the tool made for work - an agent's repository, a copy the engine keeps - that no pin covers is asked with
+the tool's own settings too, by the one place every git of the tool's starts (`GitClient.LeftByWork`). It is told by the
+tool's own record of the trees it made, a file for each in the account's isolation directory (`MadeTrees`, `made-trees`), which no isolated launch is given to write - work
+that runs without the isolation, under `preferred`, may write there as it may write all the user's - naming the repository the tree borrows its objects from too, which its mirror's alternates may then name; and beside it by the
+mark the tree's repository carries, as one an earlier version made. The record is written as the tree is made, or it is not made, and removed with it, or by the next launch's pass over those of trees that are gone. A git that starts no
+program (`GitMirrors.StartsNothing`: a reader of the git directory alone, a setting, a ref, the list of worktrees) is given its work tree and
+fetches nothing, so a list of agents costs no mirror, and every other has the tree pinned first and runs over its mirror. Two processes ask it as it stands: the one that laid the
+tree's git directory, until a launch of its own pins it (`IGitClient.Laid`) - what another process ran there and ended meanwhile it does not see - and one inside an isolation of the tool's (`GitDirectoryPins.Inside`), which that isolation holds as it holds the work's own git, and which
+records no tree it makes, saying so. A git directory a mirror holds that the work writes - such
 a repository's own, and one of a repository nested in any tree's - is held by its inodes but for what
 leads git elsewhere or runs what the work configured: its `config` made by the tool (`GitMirrorSettings`, written with
 `GitConfigText.Section` and `GitConfigText.Subsection`) of the keys that run nothing and name no place - the
@@ -20145,7 +20153,8 @@ checkout's leg copy`, `worktree o1/xa's leg copy` - so a compiler working in one
 copy's and never as nobody's. A copy is a repository of its own, as every copy a sync makes is,
 and holds the tree's HEAD and a `.git` of its own; the leg works by the configuration and the
 actions the reading carried, while values, secrets and the run lock are read where this machine
-keeps them, and its records stay in the run's own directory. Its starting line names where it
+keeps them, and its records stay in the run's own directory. Its starting line - of a run of one leg
+shown to one who watches alone (see "Reporting") - names where it
 works - `starting on local, in its copy '<path>'`, or `, in '<tree>' itself` - and a leg in place
 that ends `inputs-moved` names the remedy, the key, the default or the option that would have run
 it on a copy, where the placement's own rule (`LegTrees.InLocalCopy`) could have put it in one: a
@@ -24359,13 +24368,14 @@ by the next `git add -A` and made `delete-worktree` refuse over the harness's ow
 carries them, as none carries any of the harness's own state; deleting a worktree deletes its runs
 with it; and a run is resumed from the tree it was started in. A caller never works the directory out:
 `build`, `test`, `run` and `check-mutations` name it on every exit that created one, as
-`logs: <directory>` and as `runDirectory` in `--json`, and a sweep's records of each arm are in it
-too (see *Mutation testing*). Each names its run from its first line, `run <id>`, and as `runId` in
-`--json`, on every exit: the run is begun before anything can refuse it, so a run refused before
+`logs: <directory>` - a run of one leg in the line it ends on - and as `runDirectory` in `--json`, and a sweep's records of each arm are in it
+too (see *Mutation testing*). Each names its run from its first line, `run <id>`, for one who watches and beside a document, and as `runId` in
+`--json`, on every exit - and to a program that reads its output once, in the path of the records its last line names, or in that line
+before it where it names none, or, of a command that goes on, once it has for a minute (`RunNaming`), so it can be stopped by that id: the run is begun before anything can refuse it, so a run refused before
 it had a directory - a leg nobody declared, a selection no host could take - is named too. It
 keeps no records, and its id is all there is to cite it by. A command line the parser itself
-refuses never started, and names none. Each leg that kept records has a `logs of` line of its own,
-in the run's closing lines and, of a run of several legs, as its verdict is said while the others still
+refuses never started, and names none. Of a run of several, each leg that kept records has a `logs of` line of its own,
+in the run's closing lines and, for one who watches, as its verdict is said while the others still
 run - the same sentence, one owner (`LegRecords.Said`) - naming the leg's own directory and the phase
 logs in it by name, in the order of their names: whole at its verdict, and from the run's directory, said
 just above, in the closing lines, so no path is said twice. The last lines of a red leg name its log by its
@@ -28789,11 +28799,11 @@ of rendering, never of the record: the ledger's `--json` carries the digest type
 the first problem, every diagnostic, failure and unparsed line, every frame of each stack and every level of each cause
 chain, the counts by code and by file over the whole output, `beyondItsLog` where it holds an item its log does not,
 and `saidTo`, the last line of its log anything it holds was printed on, each printing of one thing among them, where its
-log said any: what a red leg's text shows of its last lines begins after it, and no model is handed it
-- the text ledger says each red
-leg's first error in a block below its table and every other item of its digest under it, one indented line each by
-its id, kind and one line, none left out (`LedgerReport.RenderFirstErrors` over `ResultDigest.Rows`, the root's one
-owner), and `{run.red}` says the first on each red line, whatever the entry hands a model
+log said any: what a red leg shows of its last lines begins after it, where its phase was cut short (`LegEntry.CutShort`: a limit, a signal, a crash,
+or a test program's code its runner does not end with where a test failed, `ITestShardStrategy.FailsWith`) or its tests failed otherwise than by those it names, and no model
+is handed it - the text ledger says every item of each red leg's digest, the first error first, one line each by
+its id, its place, its code and its message, none left out (`LedgerReport.RenderDigests` over `ResultDigest.ShortRows`,
+which goes by `ResultDigest.Rows`, the root's one owner; how often each was printed and what printed it are `--json`'s), and `{run.red}` says the first on each red line, whatever the entry hands a model
 (`FlowStepAttempt.RedFirsts`) - to a prompt with the id the entry's items are read by. A leg a host ran is digested
 there, against the host's copy of the tree, and its digest travels on its line: read back from the host's `--json` by
 the names it was written under (`ResultDigest.Read`, the one owner of the shape writing it and reading it), every text
@@ -29089,7 +29099,19 @@ lin-gcc-release       inputs-moved      3m51s  2 inputs changed: config/c.lang.j
 vps-arm64-gcc-rel     skipped-unavailable      ssh vps: ssh could not connect
 ```
 
-Beneath it, `logs:` names where the run's records are, and each leg that kept records names its
+A run of one leg has no table, for there is nothing to compare: its errors, then one line in place of
+the summary (`LedgerReport.Closing`) with the leg, its verdict, the host where another machine ran it,
+its time, all its row would say, and its log or its records, from the tree's top. A program that reads the
+answer pays for each word, so each thing is said once. That such a leg starts, what it waits for
+(`ToldWait`) and its verdict as it is reached are lines for one who watches
+(`TextForm.WatchedOnly`): shown at a terminal, under `--verbose` and beside a document, on standard
+error, and nowhere else (`TextRunEvents`). A program that reads is told of a wait once it has stood for a
+minute, counted from its first word, with who holds what is waited for, and after that at most once a minute, only where that is another, so a caller that ends the
+command at a limit of its own reads why nothing came. A retry, a host lost, a stop is said to every reader.
+A path of this machine's is named from the tree's top only where the command was typed there
+(`LegRunService.AsOpened`): typed below it, or elsewhere with `--directory`, it is whole, so it opens as it is said.
+
+Beneath the table of several, `logs:` names where the run's records are, and each leg that kept records names its
 own directory and the logs in it; `--json` carries the run's directory as `runDirectory`, at the
 top and on such a leg, and the leg's own as `records` and `logs` (see "Where a run's records
 live").
@@ -29249,7 +29271,9 @@ reads one, else by reports naming no red test - or it came to neither a pass nor
 leg has no line, so nothing of it is kept as what its filter selected.
 A part that failed and whose reports name red tests may have failed beyond them, and `LegRed.Beyond` says
 why where it may (`LegRedBeyond`, the part and why, carried in `--json` as `red.beyond`): a structured
-entry of the leg's red, never text in its digest. Only the strategy that serves its runner says that
+entry of the leg's red, never text in its digest. The leg's line says of it `maybe more`, and why in
+text only where it is shown (`LegRedBeyond.Shown`, `ITestShardStrategy.ShowsMore`): an exit code its
+runner never ends with where a test failed, or a failure its report names outside its tests. Only the strategy that serves its runner says that
 failure is theirs alone, by what the runner itself defines (`ITestShardStrategy.Tells`, and its
 `BeyondAsync` given how the part ended, `RedRunEnded`: the code its program ended with, its output, what it
 was started as, whether its reports hold an outcome of each test it was to run - each a shard was
@@ -29414,8 +29438,8 @@ its red tests (`TestsRan.RedBeyond`), the whole command alike; the one owner is 
 by one process's reader and by each shard's and the whole command's. A leg whose run may have failed
 beyond its named tests is never held as red before a work item's changes (`FlowProof.HeldOnly`), whatever
 those tests were proved.
-The leg's red tests are listed beneath the table, but for those its digest's block has named just above, which
-are counted (`LedgerReport.SaidByTheDigest`), and `--json`
+The leg's red tests are counted on its line and listed beneath it, but for those its digest's block has named just
+above (`LedgerReport.SaidByTheDigest`), and `--json`
 carries them as `red`: `tests`, each one's `name`, `class`, `source` and `project` as its report named
 it - its source named as its runner names it from where the leg's tests start, so a copy of the tree
 elsewhere names it alike - its `unit` and its `shard`, and `unknown`; a host's line carries them back as
@@ -29554,12 +29578,15 @@ pass: with none red the command is incomplete, `21`, and a `ci-read` step's `pas
 run where it is asked for one (`CiChecksRequest.Run`); each red job's log is kept, masked, and digested by `CiRedKept`, which the
 step keeps and digests its own by. The logs and the digests stand in `.harness-config/runs/ci`, each named by its job's number,
 which the forge gives no second job. A failure is one of a report by its test, how it ended, its message and its place, and holds
-each job it is in, so a test red on six runners is said once (`CiFailuresReport`); two messages of one test are two, told one after
+each job it is in, so a test red on six runners is said once (`CiFailuresReport`); in text the rows of one test that failed at one
+place are one cause, the first said and the others counted, every one's item named (`CiFailuresReports.Causes`); two messages of one test are two, told one after
 the other with what they share told once (`FailureWords`): a message that is a JSON document is said by the values in it that hold
 something, a record of several JSON lines by how many they are, and a clause told before is marked left out. The document of `--json` holds each message whole. A job read whole is never
 read of the forge again (`CiChecksRequest.Kept`), for a job that ended says the same for ever - unless its kept log or digest no
 longer reads as it was kept, or another build of the tool kept it, which may have read less in it. A job no test
-of which failed gives its digest's errors in their place, and one with neither what its failed step printed - from the title the runner
+of which failed gives its digest's errors in their place - a signal's end of its program among them, which a job with failed tests
+gives too, and the tests last said to be running (`DotNetTestParser.RunningCode`) - and one with neither what its failed step marked an error itself, or else what it printed, but for the rows
+of tests that passed or were skipped (`TestRows`) - from the title the runner
 folds that step under (`CiLine.StepBegins`) to the line the forge ends it with - in the room a phase's last lines have (`PhaseResult.TailRoom`). `--item` reads the kept digest alone.
 
 ## Exit codes

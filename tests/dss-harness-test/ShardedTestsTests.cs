@@ -899,7 +899,7 @@ public sealed class ShardedTestsTests
         var result = await kit.RunAsync(new ShardSplit(2, null, Proves: proved));
 
         Assert.Equal(["A.1"], result.Entry.Red!.Tests.Select(test => test.Name));
-        Assert.Equal(new LegRedBeyond(part, why), result.Entry.Red.Beyond);
+        Assert.Equal(new LegRedBeyond(part, why) { Shown = true }, result.Entry.Red.Beyond);
     }
 
     /// <summary>

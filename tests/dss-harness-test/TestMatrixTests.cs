@@ -676,6 +676,9 @@ public sealed class TestMatrixTests
 
         Assert.Equal(1, ran.ExitCode);
         Assert.Contains(said, ran.StandardOutput.Split('\n'));
+
+        // A shard that left no report is named in the one line the job is read by: its own job says why.
+        Assert.Equal(first is null, ran.StandardOutput.Contains("no report was left by shard 1, whose own job says why", StringComparison.Ordinal));
     }
 
     /// <summary>

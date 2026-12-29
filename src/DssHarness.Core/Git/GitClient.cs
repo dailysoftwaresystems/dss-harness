@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
@@ -2447,6 +2448,73 @@ public sealed partial class GitClient(
         => RunCoreAsync(directory, arguments, echoOutput: false, indexFile: null, standardInput: null, cancellationToken, makes: true);
 
     /// <inheritdoc/>
+    public void Laid(string tree, string lender)
+    {
+        if (pins?.Lay(_fileSystem.ResolveLinks(tree), lender) is false)
+        {
+            _output.Warn(GitExecutable, $"the tree made at '{tree}' is not recorded as the tool's, for this process runs inside an isolation, which keeps the record from it: outside it is told by its own mark alone");
+        }
+    }
+
+    /// <inheritdoc/>
+    public void TakenAway(string tree) => pins?.TakenAway(_fileSystem.ResolveLinks(tree));
+
+    /// <summary>
+    /// The tree the tool made for work to run in - by the tool's own record (<see cref="MadeTrees"/>), which no work writes, or by the mark its repository carries, as one an
+    /// earlier version made - that <paramref name="directory"/> is or is below, where no pin covers it - work ran
+    /// there in a process that ended, whose launches no record names any more - with the innermost directory on the way that holds a <c>.git</c>, whose files git reads
+    /// there, null where the tree's own is no directory any more, the git directory it borrows from - by a mark alone, only that of a checkout the tree stands in, for the work may
+    /// have written it - and <paramref name="directory"/> as the system names it, as a pin names a tree; null where there is none, where this process runs inside an isolation of the tool's (<see cref="GitDirectoryPins.Inside"/>), or where the tool laid it in this process and launched nothing over it since (<see cref="Laid"/>).
+    /// </summary>
+    private (string Tree, string Lender, string? Holds, string Asked)? LeftByWork(string directory)
+    {
+        if (pins is null || pins.Inside || pins.Covers(directory))
+        {
+            return null;
+        }
+
+        // The tool's own look, asked outside the work's view of the machine.
+        using var whole = PhaseIsolation.Leave();
+        string asked;
+
+        try
+        {
+            asked = _fileSystem.ResolveLinks(directory);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            // One that leads nowhere git goes either: git's own answer says so.
+            return null;
+        }
+
+        string? holds = null;
+
+        for (var at = asked; at is not null; at = Path.GetDirectoryName(at))
+        {
+            var kind = _fileSystem.KindOf(Path.Combine(at, ".git"));
+
+            if (kind != PathKind.None)
+            {
+                holds ??= at;
+            }
+
+            var lender = pins.LenderOf(at);
+
+            if (lender is null && kind == PathKind.Directory && AgentRepositoryMark.OfMet(_fileSystem, at) is { } mark)
+            {
+                lender = mark.MainCheckout.Length > 0 && PathContainment.IsBelow(mark.MainCheckout, at, PathCase.Compared) ? Path.Combine(mark.MainCheckout, ".git") : string.Empty;
+            }
+
+            if (lender is not null)
+            {
+                return pins.LaidHere(at) && pins.Of(at) is null ? null : (at, lender, kind == PathKind.Directory ? holds : null, asked);
+            }
+        }
+
+        return null;
+    }
+
+    /// <inheritdoc/>
     public Task<GitCommandResult> RunInRepositoryAsync(string gitDirectory, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
         => AskRepositoryAsync(gitDirectory, arguments, cancellationToken);
 
@@ -2595,6 +2663,27 @@ public sealed partial class GitClient(
         var asked = $"'{GitExecutable} {string.Join(' ', arguments)}'";
         Action<string> say = line => _output.Warn(GitExecutable, line);
 
+        // A tree the tool made for work, met by a process that launched nothing over it: a git that may start a program its settings name is asked as after a launch of
+        // this process, over the mirror, never with what the work left there; one that starts none fetches nothing and is told its work tree, and no mirror is made for it.
+        string? placed = null;
+
+        if (!makes && hooks is null && over is null && LeftByWork(directory) is { } worked)
+        {
+            if (worked.Holds is { } holds && GitMirrors.StartsNothing(arguments))
+            {
+                (fetches, placed) = (false, holds);
+            }
+            else
+            {
+                if (pins!.Of(worked.Tree) is null)
+                {
+                    pins.PinLeft(worked.Tree, worked.Lender);
+                }
+
+                directory = worked.Asked;
+            }
+        }
+
         // No git of the tool's starts in, or names, a repository of the work's own: a place an isolated launch's work writes
         // that no pinned tree covers (GitMirrors.InTheWorks) - before every other rule, hooked or not, over a mirror or not.
         if (GitMirrors.InTheWorks(pins, directory, arguments) is { } theWorks)
@@ -2738,6 +2827,12 @@ public sealed partial class GitClient(
             {
                 environment["GIT_WORK_TREE"] = nested.WorkTree;
                 environment["GIT_INDEX_FILE"] = nested.Index;
+            }
+
+            // What the repository's own settings say of where its work tree is outranks nothing given here.
+            if (placed is not null && nested is null)
+            {
+                environment["GIT_WORK_TREE"] = placed;
             }
 
             if (nested is not null || !fetches)

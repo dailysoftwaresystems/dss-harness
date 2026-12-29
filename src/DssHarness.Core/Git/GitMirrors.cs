@@ -167,6 +167,19 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
     public static bool WritesNothing(IReadOnlyList<string> arguments, bool ownObjects = false) => KindOf(arguments, ownObjects) is GitVerbKind.Question or GitVerbKind.Reader;
 
     /// <summary>
+    /// Whether the command <paramref name="arguments"/> ask for starts no program a repository's settings name, once it fetches nothing: one that reads the git directory
+    /// alone (<see cref="GitVerbKind.Reader"/>) and reaches no remote nor another store's refs, or that lists the worktrees, or reads or writes a setting or a ref. What such a
+    /// one could start - a hook, a file-system monitor, the transport of an object it lacks - is turned off in its environment (<see cref="GitOwnSettings"/>), which
+    /// outranks every configuration file and whatever one includes, so no setting left there, by a file or an include, adds a program. Every other may run a filter over what
+    /// a file holds, or a program that signs, reaches or shows.
+    /// </summary>
+    /// <param name="arguments">The command's arguments, as git takes them.</param>
+    internal static bool StartsNothing(IReadOnlyList<string> arguments)
+        => GitHooks.SubcommandAt(arguments) is >= 0 and var at && at < arguments.Count
+            && (arguments[at] is "config" or "symbolic-ref" or "update-ref" || Lists(arguments) is true || (KindOf(arguments) is GitVerbKind.Reader && arguments[at] != "ls-remote"))
+            && !arguments.Any(word => word == "--alternate-refs" || (arguments[at] == "config" && word is ("--edit" or "-e")) || word.Contains("%(signature", StringComparison.Ordinal) || word.Contains("%G", StringComparison.Ordinal));
+
+    /// <summary>
     /// The class of the verb <paramref name="arguments"/> run, as its owner lists it - a question in a form that reads no
     /// name of the work tree (<see cref="GitVerbClasses.ReadingForms"/>) one that reads the git directory alone, and in a
     /// form that writes objects into the repository's store (<see cref="GitVerbClasses.WritingForms"/>) a writer - null where

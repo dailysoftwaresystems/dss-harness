@@ -168,6 +168,9 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
             + $"test was skipped, 5 and 6 for a spec or a reporter it cannot read - where its own XML report was written by a final release {Releases.Said} and holds an outcome of each test it was dealt";
 
     /// <inheritdoc/>
+    public bool FailsWith(int? code) => code == Failed;
+
+    /// <inheritdoc/>
     public Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken) => Task.FromResult(Beyond(ended));
 
     /// <summary>Why a run that failed, as <paramref name="ended"/> says, may have failed beyond its red tests; <see langword="null"/> where it did not (<see cref="Tells"/>).</summary>
