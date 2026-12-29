@@ -421,6 +421,12 @@ public static class OrchestrationReports
             yield return ReadAgain;
         }
 
+        if (plan.Marked.Count > 0)
+        {
+            yield return $"{Names.All(plan.Marked)}: git was told not to look at {(plan.Marked.Count == 1 ? "it" : "them")} in the main tree, and the uncommitted change there, taken for a "
+                + $"person's, {(applied ? "went" : "goes")} to the agent with it";
+        }
+
         if (plan.LeftOut.Count > 0)
         {
             // Never silent: a path left out without a word is how an agent's work goes missing while its fold succeeds.

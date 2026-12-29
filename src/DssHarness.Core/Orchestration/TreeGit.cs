@@ -72,14 +72,39 @@ internal sealed class TreeGit(IGitClient git, IReadOnlyList<string> mended)
     /// <inheritdoc cref="IGitClient.IgnoresCaseAsync"/>
     public Task<bool> IgnoresCaseAsync(string directory, CancellationToken cancellationToken) => git.IgnoresCaseAsync(directory, cancellationToken);
 
-    /// <inheritdoc cref="IGitClient.ListChangedSinceAsync"/>
-    public async Task<IReadOnlySet<string>> ListChangedSinceAsync(string directory, string commit, CancellationToken cancellationToken)
+    /// <summary>
+    /// The paths of <see cref="IGitClient.ListChangedSinceAsync"/>, and those git was told not to look at (assume-unchanged, skip-worktree) whose file is changed all the same
+    /// (<see cref="ListMarkedChangedAsync"/>): what a person or an agent changed is theirs whatever git was told, and git's diff passes over it. One changed back to what the commit holds, with
+    /// another in the index, is among them too, and so is held for changed rather than written over.
+    /// </summary>
+    /// <param name="directory">The work tree's root.</param>
+    /// <param name="commit">The commit it is compared with.</param>
+    /// <param name="cancellationToken">Cancels the git processes.</param>
+    /// <param name="marked">What <see cref="ListMarkedChangedAsync"/> already answered of the tree, which is then not asked again; null where nothing did.</param>
+    public async Task<IReadOnlySet<string>> ListChangedSinceAsync(string directory, string commit, CancellationToken cancellationToken, IReadOnlyList<GitName>? marked = null)
     {
         var changed = new HashSet<string>(await git.ListChangedSinceAsync(directory, commit, cancellationToken).ConfigureAwait(false), StringComparer.Ordinal);
 
         await foreach (var (submodule, there) in RecordedAsync(directory, commit, cancellationToken).ConfigureAwait(false))
         {
             changed.UnionWith((await git.ListChangedSinceAsync(At(directory, submodule), there, cancellationToken).ConfigureAwait(false)).Select(path => From(submodule, path)));
+        }
+
+        changed.UnionWith(GitName.PathsOf(marked ?? await ListMarkedChangedAsync(directory, cancellationToken).ConfigureAwait(false)));
+
+        return changed;
+    }
+
+    /// <summary>The names of <see cref="IGitClient.ListMarkedNamesChangedAsync"/>, those of each submodule it looks into among them.</summary>
+    /// <param name="directory">The work tree's root.</param>
+    /// <param name="cancellationToken">Cancels the git processes.</param>
+    public async Task<IReadOnlyList<GitName>> ListMarkedChangedAsync(string directory, CancellationToken cancellationToken)
+    {
+        List<GitName> changed = [.. await git.ListMarkedNamesChangedAsync(directory, cancellationToken).ConfigureAwait(false)];
+
+        foreach (var submodule in Mended)
+        {
+            changed.AddRange((await git.ListMarkedNamesChangedAsync(At(directory, submodule), cancellationToken).ConfigureAwait(false)).Select(name => From(submodule, name)));
         }
 
         return changed;

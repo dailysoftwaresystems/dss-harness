@@ -252,6 +252,32 @@ public sealed class AgentArmRegistryTests
         AgentVerbFactsTests.Same(new AgentFolded(TextsOf("gamma"), [], [], Registry, [], [], [], []), Facts(applied).Folded);
     }
 
+    /// <summary>
+    /// A registry git was told not to look at in the main tree, which a person changed there all the same, is not merged
+    /// unasked: that would hand the agent the person's change with nobody naming the path. The fold is refused, writes
+    /// nothing, and names --settled alone, since no --merge takes a registry of arms.
+    /// </summary>
+    [Fact]
+    public async Task ARegistryAPersonChangedAndMarked_IsNotMergedUnasked()
+    {
+        using var temp = new TempDirectory();
+        var (kit, worktree) = await RegistryAsync(temp, "alpha");
+        await kit.GitAsync(kit.Main, "update-index", "--skip-worktree", "--", Registry);
+        OrchestrationKit.Write(kit.Main, Registry, Text(Arm("alpha"), Arm("beta")));
+        WriteTexts(kit.Main, "beta");
+        OrchestrationKit.Write(worktree, Registry, Text(Arm("alpha"), Arm("gamma")));
+        WriteTexts(worktree, "gamma");
+
+        var refused = await kit.FoldAsync(Agent, apply: true);
+
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Equal(Text(Arm("alpha"), Arm("beta")), OrchestrationKit.Read(kit.Main, Registry));
+        Assert.Equal(Text(Arm("alpha"), Arm("gamma")), OrchestrationKit.Read(worktree, Registry));
+        Assert.Contains(refused.Details!, line => line.StartsWith($"  '{Registry}'", StringComparison.Ordinal)
+            && line.Contains("(skip-worktree)", StringComparison.Ordinal)
+            && line.EndsWith("taken for a person's: --settled goes on from there, and hands the agent that change with it", StringComparison.Ordinal));
+    }
+
     /// <summary>An arm both trees changed differently refuses the fold, nothing written, the arm shown with each side's version.</summary>
     [Fact]
     public async Task AnArmBothTreesChangedDifferently_RefusesTheFold_ShowingTheArmAsEachHoldsIt()

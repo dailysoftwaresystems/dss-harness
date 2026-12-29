@@ -37,6 +37,12 @@ internal enum TwoChangeRule
 /// <param name="Context">The repository and the configuration the command loaded.</param>
 internal sealed record TwoChangePolicy(string? ArmRegistry, IReadOnlySet<string> AnchorRegistries, IReadOnlySet<string> Merge, HarnessContext Context)
 {
+    /// <summary>
+    /// Whether a step of a run asks rather than a person: a change in a file git was told not to look at in the main tree,
+    /// which is taken for a person's, is then neither merged nor handed, whatever the step names. Only a person gives it.
+    /// </summary>
+    public bool ByRun { get; init; }
+
     /// <summary>The policy of a command run in <paramref name="context"/> that was given <paramref name="merge"/>.</summary>
     /// <param name="context">The repository and its configuration.</param>
     /// <param name="merge">The paths named with <see cref="FoldAllowances.MergeOption"/>, as they were typed.</param>

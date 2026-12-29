@@ -15,6 +15,15 @@ namespace DssHarness.Core.Orchestration;
 /// </summary>
 public sealed record FoldPlan
 {
+    /// <summary>
+    /// The paths among <see cref="Handed"/> and <see cref="Merged"/> whose main-tree file git was told not to look at and is
+    /// changed all the same: a change taken for a person's, which goes to the agent as a person named the path.
+    /// </summary>
+    public IReadOnlyList<string> Marked { get; init; } = [];
+
+    /// <summary>The paths refused over such a change, which nobody the fold may take it from named.</summary>
+    public IReadOnlyList<string> Withheld { get; init; } = [];
+
     /// <summary>The agent's own work: written into the main tree.</summary>
     public required IReadOnlyList<string> Written { get; init; }
 
@@ -316,6 +325,12 @@ public sealed record Handable(IReadOnlyList<string> Files, IReadOnlyList<string>
     /// <summary>The volumes mounted in the main checkout, each passed over: nothing on one is handed, whatever names it.</summary>
     public MountsPassed Passed { get; init; } = MountsPassed.None;
 
+    /// <summary>
+    /// The paths left out because git was told not to look at them in the main tree - assume-unchanged, skip-worktree - and
+    /// their files hold a change all the same: named, and not handed.
+    /// </summary>
+    public IReadOnlyList<string> Marked { get; init; } = [];
+
     /// <summary>Where each of them is mounted that a path the hand-over was asked for by name lies on: named, as the path is not handed.</summary>
     public IReadOnlyList<string> OnMounts { get; init; } = [];
 
@@ -588,6 +603,7 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
         var settling = new List<string>();
         var leftOut = new List<SettledOut>();
         var refused = new List<(string Path, string Why)>(refusedInCase);
+        var unseen = new HashSet<string>(StringComparer.Ordinal);
         var sinceBase = new List<(Look Look, Since Change)>();
         var twice = new List<(Look Look, string Why, TwoChangeAncestor? Ancestor)>();
         var at = OrchestrationReports.Base(baseCommit);
@@ -679,7 +695,16 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
 
                 if (reconciled)
                 {
-                    settling.Add(path);
+                    var marked = await UnseenAsync(look).ConfigureAwait(false);
+
+                    if (marked.Length > 0 && policy.ByRun)
+                    {
+                        refused.Add((path, $"{FoldAllowances.SettledOption} '{path}': the main tree changed it{marked}"));
+                    }
+                    else
+                    {
+                        settling.Add(path);
+                    }
                 }
                 else
                 {
@@ -709,7 +734,7 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
                         (Kind.File, Kind.Absent) => $"'{path}' was in both trees when the agent was last handed it or folded, and the main tree no longer holds it",
                         (Kind.Absent, _) => $"'{path}' was absent from both trees when the agent was last handed it or folded, and the main tree holds it now",
                         _ => $"'{path}': the main tree changed it after the agent was last handed it or folded, {Lose(look.Agent.Kind == Kind.Absent, "that change")}",
-                    };
+                    } + await UnseenAsync(look).ConfigureAwait(false);
 
                     // Two changes of one file, where both trees hold one: what a merge of them gives is measured, from what
                     // both held - the bytes the seed records, where it records a file.
@@ -750,6 +775,19 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
             }
         }
 
+        // What a refusal adds of a file git was told not to look at in the main tree, which holds a change there all the same.
+        async Task<string> UnseenAsync(Look look)
+        {
+            if (await answers.MarksOfAsync(look.Path).ConfigureAwait(false) is not { } marks)
+            {
+                return string.Empty;
+            }
+
+            unseen.Add(look.Path);
+
+            return Unseen(marks, mergeable: BothHoldAFile(look) && policy.RuleFor(look.Path) is TwoChangeRule.Text or TwoChangeRule.Refused, policy.ByRun);
+        }
+
         // How the main tree came to hold otherwise than the agent's base at a path it shares nothing for - changed it, made it,
         // made a directory of it, or removed it - because the two are reconciled differently: a commit once a sibling's fold
         // was committed, an edit while it is not, and both where a commit moved it and an edit moved it again.
@@ -763,7 +801,8 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
             {
                 var path = look.Path;
                 var entry = came[path].Based;
-                var why = change.Said(path, at, came[path], agentRemoved: look.Agent.Kind == Kind.Absent);
+                var why = change.Said(path, at, came[path], agentRemoved: look.Agent.Kind == Kind.Absent)
+                    + await UnseenAsync(look).ConfigureAwait(false);
 
                 switch (change)
                 {
@@ -790,7 +829,9 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
         {
             var path = look.Path;
 
-            if (changes is null)
+            // A change git was told not to look at goes to the agent only where a person names the path: no step of a run has
+            // it merged, and the arm registry, merged unasked, is not merged with one.
+            if (changes is null || (unseen.Contains(path) && (policy.ByRun || policy.RuleFor(path) == TwoChangeRule.Arms)))
             {
                 refused.Add((path, why));
                 continue;
@@ -838,7 +879,11 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
             }
 
             refused.Add((path, offer.After(why)));
-            shown.AddRange(offer.Shown);
+
+            // The lines of a conflict are the change itself, and a fold's answer is read by agents too.
+            shown.AddRange(unseen.Contains(path) && offer.Shown.Count > 0
+                ? [$"conflicts of '{path}' are not shown: the main tree's side is a change git was told not to look at. Compare the two trees' copies by hand."]
+                : offer.Shown);
 
             if (offer.IsClean)
             {
@@ -945,6 +990,8 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
 
         refused.AddRange(policy.NamedNeverMerged());
 
+        var given = handed.Deletions.Concat(handed.Files).Concat(merged.Select(merge => merge.Path)).Where(unseen.Contains).ToHashSet(StringComparer.Ordinal);
+
         return new FoldPlan
         {
             Written = written,
@@ -956,6 +1003,8 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
             Merged = merged,
             Refusals = [.. refused.OrderBy(refusal => refusal.Path, StringComparer.Ordinal).Select(refusal => refusal.Why)],
             Shown = shown,
+            Marked = [.. given.Order(StringComparer.Ordinal)],
+            Withheld = [.. unseen.Where(path => !given.Contains(path)).Order(StringComparer.Ordinal)],
             Mergeable = mergeableUnasked,
             Conflicting = conflicting,
             Seeded = seed.Weighed.ToHashSet(StringComparer.Ordinal),
@@ -1461,7 +1510,8 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     /// <see cref="ChangedAsync"/> names them -
     /// less what lies under each copy a host keeps in it, found by the one walk of that family
     /// (<see cref="LocalSyncTransport.HostCopiesIn"/>), ignored by git or not: a copy of another's tree, which its family
-    /// removes with the worktree, is no work of the agent's, and nothing of it is ever folded. The one read of what an agent
+    /// removes with the worktree, is no work of the agent's, and nothing of it is ever folded - and with each file changed there that git was told not to look at, which no status lists
+    /// (<see cref="TreeGit.ListMarkedChangedAsync"/>): it is the agent's work as any other. The one read of what an agent
     /// changed, for every reader of it.
     /// </summary>
     /// <param name="worktree">The agent's worktree.</param>
@@ -1472,8 +1522,13 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     /// A directory of the worktree could not be looked in, or a volume is mounted on one (<see cref="HarnessExit.FileFailed"/>);
     /// or git could not read the status, or a path is not named in UTF-8, or is one no record can keep.
     /// </exception>
-    public Task<IReadOnlyList<string>> AgentChangedAsync(string worktree, IReadOnlyList<string> floor, string consequence, CancellationToken cancellationToken)
-        => ChangedAsync(worktree, _local.HostCopiesIn(worktree, cancellationToken), floor, consequence, within: null, cancellationToken);
+    public async Task<IReadOnlyList<string>> AgentChangedAsync(string worktree, IReadOnlyList<string> floor, string consequence, CancellationToken cancellationToken)
+    {
+        var listed = await ChangedAsync(worktree, _local.HostCopiesIn(worktree, cancellationToken), floor, consequence, within: null, cancellationToken).ConfigureAwait(false);
+        var marked = await _gitClient.ListMarkedChangedAsync(worktree, cancellationToken).ConfigureAwait(false);
+
+        return marked.Count == 0 ? listed : [.. listed.Concat(Weighed(worktree, marked, floor, within: null, consequence)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+    }
 
     /// <summary>
     /// The paths <paramref name="names"/> name that are weighed - off <paramref name="floor"/>, and under
@@ -1548,7 +1603,9 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     {
         var (changed, mounts) = await MainChangedAsync(main, floor, within, cancellationToken).ConfigureAwait(false);
 
-        return await ClassifyAsync(main, changed, uncommitted: null, cancellationToken).ConfigureAwait(false) with { Passed = mounts };
+        var (handed, marked) = await UnmarkedAsync(main, changed, cancellationToken).ConfigureAwait(false);
+
+        return await ClassifyAsync(main, handed, uncommitted: null, cancellationToken).ConfigureAwait(false) with { Passed = mounts, Marked = marked };
     }
 
     /// <summary>
@@ -1645,13 +1702,37 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
         var links = candidates.Where(path => Handing(_fileSystem, main, path).Kind == PathKind.Link).ToHashSet(StringComparer.Ordinal);
         var moved = await DiffersAsync(main, baseCommit, seed, [.. candidates.Where(path => !links.Contains(path))], sinceBase, cancellationToken).ConfigureAwait(false);
 
-        var handed = moved
-            .Concat(links)
-            .Concat(everyUncommitted ? uncommitted : [])
-            .Distinct(StringComparer.Ordinal)
-            .Order(StringComparer.Ordinal);
+        var (handed, marked) = await UnmarkedAsync(
+            main,
+            [.. moved
+                .Concat(links)
+                .Concat(everyUncommitted ? uncommitted : [])
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal)],
+            cancellationToken).ConfigureAwait(false);
 
-        return await ClassifyAsync(main, [.. handed], uncommitted.ToHashSet(StringComparer.Ordinal), cancellationToken).ConfigureAwait(false) with { Passed = mounts };
+        return await ClassifyAsync(main, handed, uncommitted.ToHashSet(StringComparer.Ordinal), cancellationToken).ConfigureAwait(false) with { Passed = mounts, Marked = marked };
+    }
+
+    /// <summary>
+    /// <paramref name="paths"/> less those whose file git was told not to look at in the main tree and is changed all the
+    /// same, which are answered apart. Such a change is a person's own, a setting or a secret of their machine kept out of
+    /// every commit, and what an agent is handed a model reads: no hand-over takes one along. What the main tree committed
+    /// at such a path comes with a move of the agent's base.
+    /// </summary>
+    /// <param name="main">The main checkout's root.</param>
+    /// <param name="paths">The paths a hand-over would take.</param>
+    /// <param name="cancellationToken">Stops the question, which is asked only where there is a path.</param>
+    private async Task<(IReadOnlyList<string> Paths, IReadOnlyList<string> Marked)> UnmarkedAsync(string main, IReadOnlyList<string> paths, CancellationToken cancellationToken)
+    {
+        if (paths.Count == 0)
+        {
+            return (paths, []);
+        }
+
+        var changed = GitName.PathsOf(await _gitClient.ListMarkedChangedAsync(main, cancellationToken).ConfigureAwait(false)).ToHashSet(PathCase.In(_fileSystem, main));
+
+        return ([.. paths.Where(path => !changed.Contains(path))], [.. paths.Where(changed.Contains)]);
     }
 
     /// <summary>
@@ -1802,6 +1883,10 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
                 // On a volume mounted in the main checkout, of which nothing is handed: the mount is named among what is not
                 // handed (Handable.OnMounts), and the path weighed no further.
             }
+            else if (moved.Marked.Contains(path, StringComparer.Ordinal))
+            {
+                // Changed in the main tree where git was told not to look: named among what is not handed, and weighed no further.
+            }
             else if (Handing(_fileSystem, main, path).Kind is not (PathKind.File or PathKind.None))
             {
                 // The main tree holds a link or a directory there - never a file to hand, so no copy of the main tree's to
@@ -1813,6 +1898,9 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
                 unmoved.Add(path);
             }
         }
+
+        var (unmarked, marked) = await UnmarkedAsync(main, unmoved, cancellationToken).ConfigureAwait(false);
+        unmoved = [.. unmarked];
 
         if (unmoved.Count > 0)
         {
@@ -1861,6 +1949,7 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
             Deletions = [.. moved.Deletions.Where(path => !unhanded.Contains(path)).Concat(unmovedHanded.Deletions).Order(StringComparer.Ordinal)],
             Directories = [.. moved.Directories.Concat(unmovedHanded.Directories).Order(StringComparer.Ordinal)],
             Links = [.. moved.Links.Concat(unmovedHanded.Links).Order(StringComparer.Ordinal)],
+            Marked = [.. moved.Marked.Concat(marked).Order(StringComparer.Ordinal)],
         };
 
         // What the agent changed that the main tree moved too, each tree holding a file there, is weighed in full, asked for
@@ -3938,6 +4027,21 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
         Ignored,
     }
 
+    /// <summary>
+    /// What the refusal of a path adds where git was told not to look at the file in the main tree and it is changed all the
+    /// same: git's status shows a person nothing there, so the refusal says why, whose change it takes it for, and what
+    /// goes on from there.
+    /// </summary>
+    /// <param name="marks">What git was told (<see cref="MainTreeAnswers.MarksOfAsync"/>).</param>
+    /// <param name="mergeable">Whether both trees hold a file there, which a merge could be made of.</param>
+    /// <param name="byRun">Whether a step of a run folds, which hands no agent such a change, whatever it names.</param>
+    private static string Unseen(string marks, bool mergeable, bool byRun)
+        => $"; git was told not to look at it in the main tree ({marks}), so its status shows no change there, and the uncommitted one it holds is taken for a person's: "
+            + (byRun ? "no step of a run hands an agent that change, whatever its allow names, so a person folds this one by hand: " : string.Empty)
+            + (mergeable
+                ? $"{FoldAllowances.SettledOption}, or {FoldAllowances.MergeOption} where a merge is clean, goes on from there, and hands the agent that change with it"
+                : $"{FoldAllowances.SettledOption} goes on from there, and hands the agent that change with it");
+
     /// <summary>How the main tree came to hold what it holds at a path since the agent's base.</summary>
     /// <param name="Now">What the main tree holds there now.</param>
     /// <param name="Based">
@@ -4072,25 +4176,31 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     {
         private IReadOnlySet<string>? _movedFromBase;
         private IReadOnlyList<(string Path, bool Folded)>? _listed;
+        private IReadOnlyList<GitName>? _markedChanged;
+        private ILookup<string, string>? _marks;
         private bool? _ignoresCase;
         private readonly Dictionary<string, IReadOnlyList<string>> _files = new(StringComparer.Ordinal);
         private readonly Dictionary<string, bool> _ignored = new(StringComparer.Ordinal);
         private Submodules? _submodules;
 
-        /// <summary>Every path where the main tree holds otherwise than the base, as git status compares.</summary>
+        /// <summary>
+        /// Every path where the main tree holds otherwise than the base, as git status compares - a file git was told not to look at (assume-unchanged, skip-worktree) among them, which a
+        /// person changed all the same and no diff of git's tells.
+        /// </summary>
         public async Task<IReadOnlySet<string>> MovedFromBaseAsync()
-            => _movedFromBase ??= await git.ListChangedSinceAsync(main, baseCommit, cancellationToken).ConfigureAwait(false);
+            => _movedFromBase ??= await git.ListChangedSinceAsync(main, baseCommit, cancellationToken, await MarkedChangedAsync().ConfigureAwait(false)).ConfigureAwait(false);
 
         /// <summary>
         /// Whether git status, untracked files listed one by one and ignored ones not, lists <paramref name="path"/>,
         /// anything below it, or a directory above it that it folds into one entry - an untracked repository nested in the
-        /// tree, which git does not look into: the main tree holds there otherwise than its HEAD, or something untracked.
+        /// tree, which git does not look into - or would list it, had git not been told to look away from it (<see cref="TreeGit.ListMarkedChangedAsync"/>): the main tree holds there otherwise than its HEAD, or something untracked.
         /// </summary>
         /// <param name="path">The path, as the agent spells it.</param>
         public async Task<bool> ListsAsync(string path)
         {
             _listed ??= [.. (await git.ReadStatusAsync(main, [], cancellationToken).ConfigureAwait(false))
                 .SelectMany(entry => entry.Paths)
+                .Concat(await MarkedChangedAsync().ConfigureAwait(false))
                 .Where(name => name.IsUtf8)
                 .Select(name => (name.Text.TrimEnd('/'), name.Text.EndsWith('/')))];
 
@@ -4100,6 +4210,38 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
                 || Below(listed.Path, path, comparison)
                 || (listed.Folded && Below(path, listed.Path, comparison)));
         }
+
+        /// <summary>
+        /// What git was told of <paramref name="path"/>, which it does not look at in the main tree - assume-unchanged,
+        /// skip-worktree, or both - where its file is changed all the same; null where it is in no such state.
+        /// </summary>
+        /// <param name="path">The path, as the agent spells it.</param>
+        public async Task<string?> MarksOfAsync(string path)
+        {
+            if (_marks is null)
+            {
+                var spelling = inAnyCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+                var changed = GitName.PathsOf(await MarkedChangedAsync().ConfigureAwait(false));
+
+                _marks = (changed.Count == 0 ? [] : await git.ListIndexAsync(main, cancellationToken).ConfigureAwait(false))
+                    .Where(entry => (entry.IsAssumedUnchanged || entry.IsSkipWorktree) && changed.Contains(entry.Path))
+                    .ToLookup(
+                        entry => entry.Path,
+                        entry => (entry.IsAssumedUnchanged, entry.IsSkipWorktree) switch
+                        {
+                            (true, true) => "assume-unchanged and skip-worktree",
+                            (true, false) => "assume-unchanged",
+                            _ => "skip-worktree",
+                        },
+                        spelling);
+            }
+
+            return _marks[path].FirstOrDefault();
+        }
+
+        /// <summary>The names of <see cref="TreeGit.ListMarkedChangedAsync"/> in the main tree, asked once.</summary>
+        private async Task<IReadOnlyList<GitName>> MarkedChangedAsync()
+            => _markedChanged ??= await git.ListMarkedChangedAsync(main, cancellationToken).ConfigureAwait(false);
 
         /// <summary>The submodule of the main tree's each of <paramref name="paths"/> is or lies in, where one does (<see cref="Submodules"/>).</summary>
         /// <param name="paths">The paths, as the agent spells them.</param>

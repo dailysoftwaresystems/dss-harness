@@ -151,7 +151,8 @@ public sealed partial class HelpTests
     public void TheSeedsDocuments_SayAHostCopyInTheMainCheckout_IsNoWorkOfTheMainTrees()
     {
         Assert.Contains(
-            "An untracked directory git will not look into, a repository of its own, is named and not handed; a copy a host keeps in "
+            "An untracked directory git will not look into, a repository of its own, is named and not handed, nor is a file changed where git was told not "
+                + "to look, assume-unchanged or skip-worktree: that change is taken for a person's own, by every hand-over; a copy a host keeps in "
                 + "the main tree, where a host's repositoryPath names a directory of it, is no work of the main tree's, ignored by git or "
                 + "not, and is neither handed nor named; nor is anything on a volume mounted in the main tree, which is passed over as a link is, "
                 + "named where refresh-agent was asked for a path on it; --empty hands it nothing.",

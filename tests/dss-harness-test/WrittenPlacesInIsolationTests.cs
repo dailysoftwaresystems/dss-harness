@@ -148,6 +148,8 @@ public sealed class WrittenPlacesInIsolationTests
     [Fact]
     public async Task TheToolsGit_InsideTheIsolation_AsksItsTreeAsItStands()
     {
+        RealIsolation.NeedsADesktop();
+
         using var temp = new TempDirectory();
         using var home = RealIsolation.Home();
         var (work, launch) = await RealIsolation.HeldAsync(temp, home);

@@ -4075,7 +4075,11 @@ the next merge starts there. A `--merge` naming no path under the paths refreshe
 naming a path with nothing left to merge is let stand, so a line that ran once runs again. A refresh that stops part
 way says the line that asks for it again with everything it was asked (`RefreshRequest.Arguments`): its paths or
 `--all`, and each `--except`, `--stale` and `--merge`. What is left out is still weighed as in the way of
-what is handed. seed-agent hands the same paths besides the main tree's uncommitted state. A
+what is handed. seed-agent hands the same paths besides the main tree's uncommitted state. A file changed
+where git was told not to look (assume-unchanged, skip-worktree) is named and never handed, whichever command hands
+(`AgentFold.UnmarkedAsync`): the change is a person's own, a setting or a secret of their machine, and what an agent is
+handed a model reads; only a fold's `--settled` or `--merge` naming the path takes it along, which its refusal and its answer say, and only
+as a person gives it: a step of a run is refused there whatever it names (`TwoChangePolicy.ByRun`). A
 symbolic link the main tree committed is named and never handed; one it has not committed refuses the hand-over. What a
 commit holds at a path is told apart - a file, a directory, a submodule's entry, or nothing (`IGitClient.HeldAtAsync`,
 one `cat-file --batch-check` process, and the commit's listing for what that does not answer as a file or a directory:
@@ -4272,7 +4276,9 @@ list - its own, deleted, inherited, already in the main tree, merged, settled - 
 fold before anything is written. A shared path is compared with what both trees held - a file, or its absence; any
 other with the blob at the agent's own base (`cat-file --batch-check`, one process), never the main tree's HEAD, which a
 sibling's committed fold moves, and the main tree is asked whether it moved from that base as git status would answer
-(`git diff --name-only` against the base, one process): through the index's line-ending rules, so a file only checked
+(`git diff --name-only` against the base, one process) - and which files the index marks assume-unchanged or skip-worktree, which that passes over, hold otherwise than it does (`TreeGit.ListMarkedChangedAsync`), a
+person's change in one being a change as any other, and an agent's in its tree as much its work to fold (`AgentFold.AgentChangedAsync`), the refusal of a person's saying
+which mark hides it and the ways on: through the index's line-ending rules, so a file only checked
 out with other line endings is no change, and with its mode, so a sibling's changed execute bit is one. A fold records
 what it wrote, removed and found already in as shared - each at what the agent's worktree held when it was measured,
 the file whole with its bit, so a bit its session changes after the weighing is the agent's own change to fold, never

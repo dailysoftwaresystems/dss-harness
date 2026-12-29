@@ -491,6 +491,40 @@ public sealed class FoldStepTests : AsTheEngineRuns
         Assert.Contains("AGENT 2", OrchestrationKit.Read(worktree, Both), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A fold step over a file a person changed where git was told not to look asks no question a workflow's own answer could
+    /// give, and takes no merge its allow names: it fails naming the path, with nothing written in either tree.
+    /// </summary>
+    /// <param name="named">Whether the step's allow names the path to be merged.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFoldOverAPersonsMarkedChange_AsksNoMerge_AndTakesNone(bool named)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, "b.txt", AgentFoldMergeTests.Text());
+        await kit.Harness.CommitAllAsync(kit.Main, "a file both trees will change", Token);
+        var worktree = await kit.CreateAgentAsync(Agent);
+        await kit.GitAsync(kit.Main, "update-index", "--assume-unchanged", "--", "b.txt");
+        OrchestrationKit.Write(kit.Main, "b.txt", AgentFoldMergeTests.Text((9, "MY SECRET")));
+        OrchestrationKit.Write(worktree, "b.txt", AgentFoldMergeTests.Text((2, "AGENT 2")));
+        var step = named ? Fold() with { Allow = new FlowAllow([], null, [], new FlowList(["b.txt"], null), []) } : Fold();
+
+        var folded = await Runner(kit).RunAsync(Run(kit, step), Token);
+
+        Assert.False(folded.Passed);
+        var stood = Assert.IsType<FlowDryRun>(folded.DryRun);
+
+        // A refusal that raises no question fails its step, with these words.
+        Assert.Equal(RequestStanding.Refused, stood.Standing);
+        Assert.Null(FlowQuestions.FoldQuestionOf(stood));
+        Assert.Contains("'b.txt'", stood.Summary, StringComparison.Ordinal);
+        Assert.DoesNotContain("MY SECRET", string.Join('\n', stood.Lines.Prepend(stood.Summary)), StringComparison.Ordinal);
+        Assert.Equal(AgentFoldMergeTests.Text((9, "MY SECRET")), OrchestrationKit.Read(kit.Main, "b.txt"));
+        Assert.Equal(AgentFoldMergeTests.Text((2, "AGENT 2")), OrchestrationKit.Read(worktree, "b.txt"));
+    }
+
     /// <summary>A rebase over a conflict moves nothing and asks foldConflicts, its base where it was.</summary>
     [Fact]
     public async Task ARebaseOverAConflict_MovesNothing_AndAsksFoldConflicts()

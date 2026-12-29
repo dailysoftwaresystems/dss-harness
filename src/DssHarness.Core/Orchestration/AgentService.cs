@@ -1454,7 +1454,7 @@ public sealed class AgentService(
             var (moved, left, changed, inTheWay, alike) = (plan.Handed, plan.Left, plan.Changed, plan.InTheWay, plan.Alike);
 
             // Never silent, and never a guess: a name that leaves nothing out is the typo it usually is.
-            if (except.Where(relative => !left.Contains(relative, StringComparer.Ordinal)).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } stray)
+            if (except.Where(relative => !left.Contains(relative, StringComparer.Ordinal) && !moved.Marked.Contains(relative, StringComparer.Ordinal)).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } stray)
             {
                 return (null, RefusedInDry(CommandOutcome.Refused(
                     $"{RefreshRequest.ExceptOption} {Names.All([.. stray.Select(relative => $"'{relative}'")])} names no path to refresh{under} that "
@@ -1605,7 +1605,7 @@ public sealed class AgentService(
                     all,
                     merges,
                     alike.Count,
-                    $"{Lower(Agent(record))} holds the main tree's copy of every {(left.Count > 0 ? "other " : string.Empty)}changed path{under}",
+                    $"{Lower(Agent(record))} holds the main tree's copy of every {(left.Count + moved.Marked.Count > 0 ? "other " : string.Empty)}changed path{under}",
                     merging,
                     [.. handedLines, .. staleLines, .. mergedLines, .. alikeLines, .. leftLines, .. NotHanded(moved), .. behind]),
                 null);
@@ -3131,7 +3131,7 @@ public sealed class AgentService(
                         record.Base!,
                         seed!,
                         allowances.Settled,
-                        TwoChangePolicy.Of(context, allowances.Merge),
+                        TwoChangePolicy.Of(context, allowances.Merge) with { ByRun = byRun },
                         Changes(context, layout, record, keeping: false),
                         Floor(context),
                         CancellationToken.None).ConfigureAwait(false);
@@ -3943,7 +3943,7 @@ public sealed class AgentService(
         var main = context.Layout.MainCheckoutRoot;
         var verb = deleting ? "deleted" : "folded";
         var nothing = deleting ? "Nothing was written or removed." : "Nothing was written.";
-        var policy = TwoChangePolicy.Of(context, allowances.Merge);
+        var policy = TwoChangePolicy.Of(context, allowances.Merge) with { ByRun = byRun };
         FoldPlan plan;
 
         try
@@ -4011,7 +4011,12 @@ public sealed class AgentService(
 
         if (plan.Refusals.Count > 0)
         {
-            what.Add($"{plan.Refusals.Count} of its paths cannot be folded");
+            // A step of a run keeps the summary alone, and what stands here is for a person to settle: it names the paths.
+            what.Add($"{plan.Refusals.Count} of its paths cannot be folded"
+                + (byRun && plan.Withheld.Count > 0
+                    ? $", {Names.All([.. plan.Withheld.Select(path => $"'{path}'")])} over an uncommitted change in the main tree where git was told not to look, which only a person hands an agent: "
+                        + $"fold it by hand with {FoldAllowances.SettledOption}, or {FoldAllowances.MergeOption} where a merge is clean"
+                    : string.Empty));
         }
 
         if (!rowsPlan.Batch.Succeeded)
@@ -5836,8 +5841,8 @@ public sealed class AgentService(
             + (kept.Linked.Count == 0 ? string.Empty : $"; {string.Join(", ", kept.Linked)} {(kept.Linked.Count == 1 ? "is a link" : "are links")}, and what a link leads to stays where it is");
 
     /// <summary>
-    /// What a hand-over leaves out, said: an untracked directory git will not look into, and a symbolic link the main tree
-    /// committed, are never handed to an agent.
+    /// What a hand-over leaves out, said: an untracked directory git will not look into, a symbolic link the main tree
+    /// committed, and a change in a file git was told not to look at, are never handed to an agent.
     /// </summary>
     private static IEnumerable<string> NotHanded(Handable handable)
         => [
@@ -5848,6 +5853,10 @@ public sealed class AgentService(
                 ? Array.Empty<string>()
                 : [$"not handed: {Names.All(handable.Links)} - a symbolic link the main tree committed, never handed as the file it leads to; rebase-agent "
                     + "brings it in as git holds it"],
+            .. handable.Marked.Count == 0
+                ? Array.Empty<string>()
+                : [$"not handed: {Names.All(handable.Marked)} - changed in the main tree where git was told not to look (assume-unchanged or skip-worktree), which is "
+                    + "taken for a person's own change; the agent keeps its copy, and rebase-agent brings in what the main tree committed"],
             .. OnMounts(handable) ?? [],
         ];
 
