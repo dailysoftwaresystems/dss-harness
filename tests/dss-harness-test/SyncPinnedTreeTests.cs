@@ -69,6 +69,68 @@ public sealed class SyncPinnedTreeTests
     }
 
     /// <summary>
+    /// A copy kept inside the pinned main checkout holds each submodule as a repository of its own at the tree's commit, one in another among
+    /// them, by its first sync and by the next, which brings what is new; and one whose making was cut off - the copy's own, a submodule's beside its
+    /// record alone, with part of what git made in place, or whole with the directory it was made in still there - is made whole by the next sync, with nothing left beside it.
+    /// </summary>
+    [Fact]
+    public async Task ACopyInsideThePinnedTree_HoldsEachSubmoduleAsARepositoryOfItsOwn_AndOneCutOffIsFinished()
+    {
+        using var scene = await SceneAsync(submodule: true, inner: true);
+        var (tree, _) = await scene.TreeAsync("main");
+        var copy = Path.Combine(tree, HarnessLayoutLegs, "x");
+        string[] repositories = ["", "tool", Path.Combine("tool", "inner")];
+
+        await SyncedAsync();
+
+        await File.WriteAllTextAsync(Path.Combine(tree, "tool", "new.c"), "new\n", Token);
+        await scene.Harness.RunGitAsync(Path.Combine(tree, "tool"), ["add", "new.c"], Token);
+        await scene.Harness.RunGitAsync(Path.Combine(tree, "tool"), ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "new"], Token);
+        await SyncedAsync();
+        Assert.Equal("new\n", (await scene.Harness.RunGitAsync(Path.Combine(copy, "tool"), ["show", "HEAD:new.c"], Token)).StandardOutput);
+
+        foreach (var repository in repositories)
+        {
+            foreach (var kept in new string[][] { [], ["config", "objects"] })
+            {
+                var git = Path.Combine(copy, repository, ".git");
+
+                foreach (var entry in Directory.GetFileSystemEntries(git).Where(entry => Path.GetFileName(entry) is var name && name != LocalSyncTransport.SubmoduleMadeFile && !kept.Contains(name)))
+                {
+                    if (Directory.Exists(entry))
+                    {
+                        scene.Harness.FileSystem.DeleteDirectory(entry);
+                    }
+                    else
+                    {
+                        File.Delete(entry);
+                    }
+                }
+
+                await SyncedAsync();
+            }
+
+            // As one ended once the repository was whole leaves what it was made in.
+            await scene.Harness.RunGitAsync(Directory.CreateDirectory(RepositoryBeside.PlaceOf(Path.Combine(copy, repository))).FullName, ["init", "--quiet", "."], Token);
+            await SyncedAsync();
+        }
+
+        async Task SyncedAsync()
+        {
+            await scene.SyncAsync(tree, SyncKit.Transport(scene.Harness, git: scene.Pinned), copy);
+
+            foreach (var repository in repositories)
+            {
+                var at = Path.Combine(copy, repository);
+
+                Assert.True(File.Exists(Path.Combine(at, ".git", "HEAD")), repository);
+                Assert.Equal(await scene.HeadAsync(Path.Combine(tree, repository)), await scene.HeadAsync(at));
+                Assert.DoesNotContain(Directory.GetFileSystemEntries(Path.GetDirectoryName(at)!), Core.FileSystem.TemporaryBeside.Is);
+            }
+        }
+    }
+
+    /// <summary>
     /// An agent's tree whose <c>.git</c> its work put another in place of - a file that names a repository elsewhere - gives a
     /// copy nothing: the sync is refused, and no repository is made there.
     /// </summary>
@@ -250,7 +312,7 @@ public sealed class SyncPinnedTreeTests
 
     private const string HarnessLayoutLegs = Core.Repository.HarnessLayout.LegsDirectoryName;
 
-    private static async Task<Scene> SceneAsync(bool submodule = false)
+    private static async Task<Scene> SceneAsync(bool submodule = false, bool inner = false)
     {
         var (temp, library) = (new TempDirectory(), new TempDirectory());
         var harness = new HarnessFactory();
@@ -261,8 +323,18 @@ public sealed class SyncPinnedTreeTests
 
         if (submodule)
         {
-            await harness.InitializeGitRepositoryAsync(library.Path, Token);
-            await harness.RunGitAsync(temp.Path, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library.Path, "tool"], Token);
+            var (tool, part) = (Directory.CreateDirectory(library.Combine("tool")).FullName, Directory.CreateDirectory(library.Combine("inner")).FullName);
+            await harness.InitializeGitRepositoryAsync(tool, Token);
+
+            if (inner)
+            {
+                await harness.InitializeGitRepositoryAsync(part, Token);
+                await harness.RunGitAsync(tool, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", part, "inner"], Token);
+                await harness.CommitAllAsync(tool, "inner", Token);
+            }
+
+            await harness.RunGitAsync(temp.Path, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", tool, "tool"], Token);
+            await harness.RunGitAsync(temp.Path, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init", "--recursive"], Token);
         }
 
         await harness.CommitAllAsync(temp.Path, "the tree", Token);

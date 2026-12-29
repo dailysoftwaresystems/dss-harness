@@ -1722,7 +1722,8 @@ public sealed class FoldStepTests : AsTheEngineRuns
             kit.Harness.GitClient,
             kit.Harness.GitPublisher,
             kit.Harness.FileSystem,
-            new TestIsolation());
+            new TestIsolation(),
+            new DssHarness.Core.Git.SshHostNames(kit.Harness.ProcessRunner, kit.Harness.Platform));
 
     private static FoldStepRunner Runner(OrchestrationKit kit)
         => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges);

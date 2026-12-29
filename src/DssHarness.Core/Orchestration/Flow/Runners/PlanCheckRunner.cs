@@ -85,7 +85,7 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
                     ["problems"] = new JsonArray([.. problems.Select(problem => (JsonNode)problem)]),
                     ["items"] = found.Items.Copy(),
                     ["existingTests"] = new JsonArray([.. PlanValidator.ExistingTests(found.Items!).Select(unit => (JsonNode)unit)]),
-                    ["submodules"] = new JsonArray([.. changed.Named.Select(one => (JsonNode)new JsonObject { ["path"] = one.Path, ["repository"] = one.Repository })]),
+                    ["submodules"] = new JsonArray([.. changed.Named.Select(one => (JsonNode)new JsonObject { ["path"] = one.Path, ["repository"] = one.Repository, ["ssh"] = one.Ssh })]),
                 });
     }
 

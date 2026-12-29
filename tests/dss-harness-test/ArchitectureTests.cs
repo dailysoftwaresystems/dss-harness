@@ -961,6 +961,9 @@ public sealed partial class ArchitectureTests
         ["DssHarness.Core.Orchestration.Flow.FlowTerminal"] = "the console's own counting of a run session's interrupts, which only a front end can take",
         ["DssHarness.Core.Execution.CommandInterrupts"] = "the console's own first Ctrl+C and second, which only a front end can take; every command runs between them",
 
+        // The program's own end, which no command knows: a host's agent serves many in one process.
+        ["DssHarness.Core.Git.GitWorkRecords"] = "what the process told every other of its launches, taken out as the program ends, which the program alone knows",
+
         // The anchor commands' option names, kept where Core's own refusal sentences say them.
         ["DssHarness.Core.Anchors.AnchorCellNames"] = "the cells' names and the option that selects them all, which Core's own sentences name",
 

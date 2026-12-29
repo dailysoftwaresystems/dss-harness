@@ -435,7 +435,11 @@ public sealed partial class LocalSyncTransport
 
         if (!await SubmoduleIsItsOwnAsync(root, directory, cancellationToken).ConfigureAwait(false))
         {
-            await InitialiseRepositoryUnheldAsync(directory, objectFormat, cancellationToken).ConfigureAwait(false);
+            await InitialiseRepositoryUnheldAsync(directory, objectFormat, cancellationToken, Home(root)).ConfigureAwait(false);
+        }
+        else
+        {
+            ClearBeside(directory, Home(root), cancellationToken);
         }
     }
 

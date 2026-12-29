@@ -233,8 +233,9 @@ internal static class TestChild
     }
 
     /// <summary>
-    /// Takes a line of its input, closes its own end of it, then goes on for the given milliseconds: what a carrier
-    /// that stops taking what it is written, and does not exit, looks like to whoever writes to it. The line first,
+    /// Takes a line of its input, closes its own end of it, then goes on until the file <c>arguments[1]</c> is there and
+    /// for the given milliseconds after: what a carrier that stops taking what it is written, and does not exit, looks
+    /// like to whoever writes to it. The line first,
     /// because whoever writes to it writes a request before any beat. On Windows only: elsewhere the runtime
     /// holds a second descriptor of its input, so closing the first leaves the pipe whole, and a shell that closes its
     /// own is what stands in.
@@ -256,6 +257,12 @@ internal static class TestChild
         }
 
         CloseHandle(GetStdHandle(StandardInputHandle));
+
+        while (!File.Exists(arguments[1]))
+        {
+            Thread.Sleep(20);
+        }
+
         Thread.Sleep(int.Parse(arguments[0], CultureInfo.InvariantCulture));
         return 0;
     }

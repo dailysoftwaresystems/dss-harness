@@ -1514,8 +1514,11 @@ repository, and the main repository's branch records the commit. You merge both.
 
 1. **The plan names it.** A work item owns a path in the submodule, such as `libs/parser/src/**`. A pattern that does not
    spell the submodule's path, such as `**/*.c`, names none. The question that approves the plan shows each repository
-   the run changes, by its remote, and your answer approves those alone. Where work made later names another - a further
-   round's, the recovery's, a plan update's - the run asks you before anything is written there: `yes`, `no`, which fails
+   the run changes, by the address its remote is pushed to, and your answer approves those alone. Where that address is
+   over ssh, the question also says what your ssh configuration makes of it: the server and port the push really goes to
+   where that is another, and the host it goes by way of (`ProxyJump`). git's own ssh is asked (`ssh -G`), which connects
+   to nothing. Where a `ProxyCommand` leads there, or ssh does not say, the question tells you that the server cannot be
+   told. What a `ProxyCommand` reaches is not followed. Where work made later names another - a further round's, the recovery's, a plan update's - the run asks you before anything is written there: `yes`, `no`, which fails
    that step, or `abort`. An approval given beforehand - by `preapproved`, by the request's own words or by an answer in the
    configuration - approves no submodule, for nobody saw which repository it is: **an unattended run stops and asks at the first step that names one**.
 2. **The plan's check finds what would stop it,** before an agent is started: the submodule must stand in the main
@@ -1537,8 +1540,8 @@ repository, and the main repository's branch records the commit. You merge both.
 6. **The pull-request step opens the submodule's first.** The main one lists them in the order to merge them. A
    submodule whose remote is on no forge has its branch alone.
 
-No step commits, pushes or opens a pull request in a submodule nobody approved, or whose remote has changed since. What
-the harness writes there names nothing of your main repository: no name, branch, path or address, for others may read it.
+No step commits, pushes or opens a pull request in a submodule nobody approved, or whose remote, or the server ssh takes
+its push to, has changed since. What the harness writes there names nothing of your main repository: no name, branch, path or address, for others may read it.
 The pull request's title and the commit messages go there as they are written, so a workflow that names your repository in
 them says it there too.
 

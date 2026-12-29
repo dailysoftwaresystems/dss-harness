@@ -34,13 +34,15 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="git">Reads the main checkout: its branch and its remotes.</param>
 /// <param name="publisher">Pushes.</param>
 /// <param name="isolation">Decides the isolation the push's hooks run inside.</param>
+/// <param name="sshHosts">Says where ssh takes a submodule's push, which goes nowhere a person was not shown.</param>
 public sealed class PushStepRunner(
     IHarnessContextLoader contextLoader,
     IHostPlatform platform,
     OrchestrationStore store,
     IGitClient git,
     IGitPublisher publisher,
-    IAgentIsolation isolation) : IFlowStepTypeRunner
+    IAgentIsolation isolation,
+    SshHostNames sshHosts) : IFlowStepTypeRunner
 {
     /// <inheritdoc/>
     public string Type => "push";
@@ -130,7 +132,7 @@ public sealed class PushStepRunner(
         var directory = Path.Combine(main, path);
         var untouched = $" Nothing of the main repository was pushed, which records what the run committed in submodule '{path}'.";
 
-        if (await SubmoduleBranches.NotApprovedAsync(run, git, main, path, platform, sshHosts: null, cancellationToken).ConfigureAwait(false) is { } unapproved)
+        if (await SubmoduleBranches.NotApprovedAsync(run, git, main, path, platform, sshHosts, cancellationToken).ConfigureAwait(false) is { } unapproved)
         {
             return (Refused($"{unapproved}.{untouched}"), null);
         }

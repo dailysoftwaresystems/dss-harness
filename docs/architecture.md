@@ -5651,12 +5651,19 @@ git there; every path stays from the tree's root, so a fold, its conflicts, its 
 any other. `SubmoduleMends` says which submodules work names, and `submodules.mayChange` narrows them. `PlanSubmodules` finds
 what would keep the run from changing one before an agent is paid for: a push of nothing (`IGitPublisher.PushRefusedAsync`)
 asks the remote. What no plan mends is asked of a person (`submoduleKept`), never told to the planner. What a person approved
-is kept with the question that showed it (`FlowQuestion.Approves`), a submodule and the repository its remote is pushed to, and
+is kept with the question that showed it (`FlowQuestion.Approves`), a submodule, the repository its remote is pushed to and
+where ssh takes that push (`FlowSubmodule.Ssh`), and
 handed to each step (`FlowStepRun.Approved`): the shipped flow's approval by its `approves` and `submodules`, and the question
 `submodule`, which a reason step asks before its agent starts where its work names one nobody approved - a round's, the
 recovery's, a plan update's work alike, and any workflow's whose approval shows none. `SubmoduleBranches.NotApprovedAsync` is the
 last door, asked by the commit, the push and the pull request; it refuses too a remote of more than one repository
-(`NotOneRepositoryAsync`), for a push would reach one nobody was shown. `CommitStepRunner` commits in each repository under one hold of the tree's lock, the innermost first. A
+(`NotOneRepositoryAsync`), for a push would reach one nobody was shown. Where ssh takes a push is `SshHostNames.LeadsAsync`'s alone
+to say: it asks the command git itself calls (`GIT_SSH_COMMAND`, `core.sshCommand`, `GIT_SSH`, else `ssh`; a bare `ssh`, whichever names it, is on Windows
+the one git brings along and prefers to the PATH's) with `-G` and the address's own user and port. It names a server or port the address does
+not, a `ProxyJump`, and says it cannot be told where ssh does not answer, a `ProxyCommand` leads there, or git's command is more than
+words, which only a shell reads, or no OpenSSH (`ssh.variant`, `plink`), which is asked nothing. A port the address names is part of the repository shown. An address fetched over https and pushed over ssh under one name stays one repository, for a forge may serve ssh
+from a server of another name, so it is shown and not refused. `FlowSubmodule.Covers` compares it at that door: another place than the one shown is
+refused, save the server the address itself names, where the person was told that ssh had not said. `CommitStepRunner` commits in each repository under one hold of the tree's lock, the innermost first. A
 submodule's entry in the ledger carries its path and branch (`FlowCommitEntry.Repository`, `Branch`) and settles no fold path:
 the commit of the tree's own that records it does (`Within`), so a crash between the two leaves the paths owed, and the next
 attempt finds them committed there and records that commit. `SubmoduleBranches` names the branch, in the submodule and on
@@ -6994,7 +7001,9 @@ is refused, and does not end the step as a download does: taking the folder away
 `ResultLines.RewriteAsync` puts a kept page inside its block where it lies, and `WebBlocks.Page(TextWriter,
 address, status, Action<TextWriter>)` writes the block into a writer. A turn runs its reads together, as many at once as
 `AgentToolRuntime.MostTogether` says - one of every `CodebaseGraphService.ReadShare` of the machine's processors, one at
-the least - a write or a run alone between them, every call answered in its order. A call's whole result kept in `tool-results/`
+the least - a write or a run alone between them, but that the reads of files (`AgentTools.ReadsBeside`) asked after a
+`measure`, a `list_tests` or a `build_leg` run beside it (`AgentTools.LetsReadsBy`), for those write nothing an agent reads
+but by their own answers, every call answered in its order. A call's whole result kept in `tool-results/`
 (`AgentCallRecords.ResultFile`) is read back by `read_result` through `Agents\Runtime\KeptResults`, a page
 at a time: its pages laid by `Pages\TextPages` - the file streamed once, in constant memory, by the encoding rule
 `EncodedText` reads by and the line ends `CodeFileText.Spans` cuts at, each page whole lines and a line wider than
@@ -9122,10 +9131,13 @@ launch's records and Claude Code's own directories alone for a launch without it
 (`IsolationGround.WritesUnheld`: what its `--tools` names, with `--strict-mcp-config` and its hooks off, and held to
 by its first message, `ClaudeCodeClient`; an administrator's hook, which no setting of a launch's turns off, is said in
 its stream by `--include-hook-events`, but at a session's end, a compaction or a notification, and has every place recorded from then, `LaunchIsolation.RanAHook`) - into its
-process's one record, united over the process's launches for its life, in `git-directories.json` in the account's
+process's one record, united over the process's launches for its life and taken out as its command ends (`GitWorkRecords.LeaveAll`; a killed one's is swept at the next change), in `git-directories.json` in the account's
 isolation directory (`UserState.AccountIsolationDirectory`, which no variable of a process moves), changed under the machine-wide lock every file processes decide by is changed under (`MachineWideFile`)
 and read under it, a record whose process no longer stands (`IProcessIdentity.Stands`) read no more and swept at the next
 change; a record that cannot be kept refuses the launch, and a file that cannot be read is written over by no change.
+Two versions of the tool may work on one account at once, and each must read what the other's launches pin and write. So that file holds the keys the
+reader of release 0.8.4 knows and no other (held by `TheRecordOfGitDirectories_HoldsTheKeysTheReaderOfRelease084Knows_AndNoOther`), for a reader refuses a
+key it does not know, and every git with it. A new fact of a launch goes into a file of its own beside it.
 A place above a git directory writes it too, but where the launch that writes the place seals the directory below it, as
 the toolchain's of the main checkout does (`ExecutionGround.WritesGit`): so a launch whose work writes a git directory in
 such a place names that directory (`AgentIsolation.DecidedAsync`, `GitWorkRecord.NamesGit`), and two launches' records are
@@ -9199,7 +9211,8 @@ form of `git config` but a reading one), as it would answer done and be lost - a
 mirror holds is one the tool made (`TreeMirror.ConfigurationMade`); no object fetched as it is read
 (`GIT_NO_LAZY_FETCH`, `GitOver.Given`), so a partial clone of the work's reaches its remote from no question;
 its `objects/info/alternates` kept as a copy only where each directory it names is a pinned repository's objects
-(`GitDirectoryPins.ObjectStores`), read as git reads the file (`GitAlternates.Named`: up to its first NUL, a line that
+(`GitDirectoryPins.ObjectStores`), or, as every launch keeps its work from the file (`GitDirectoryPin.AlternatesSealed`), any
+no work writes - the store a clone made with `--shared` or `--reference` borrows from - read as git reads the file (`GitAlternates.Named`: up to its first NUL, a line that
 begins with `#` a comment, a line git wrote in its C quoting read back by the one reader of that quoting,
 `GitName.Unquoted` - which a diff's header and a path `count-objects` prints are read back by too - and a line not
 whole read from the object directory as the system names it, each link followed, as git resolves one; each made whole
@@ -9225,7 +9238,7 @@ worktree's or a submodule's whose tree holds none of it; the store itself where 
 directories; the root where a launch writes every place), every name below that by its handle, so a link the work put
 on the way, in the store's own place among it, is met and said and nothing of where it leads taken, each regular file
 linked by its handle and kept once told regular, a pipe left out and said, never opened, its own alternates made by
-the same rule, the work's where it may write the store and else the person's, judged as a sealed git directory's
+the same rule, the work's where it may write that file and else the person's, judged as a sealed git directory's
 are, synced once a sync however many alternates name it and removed once none does (`TreeMirror.Borrowed`, named in
 an answer as the directory it mirrors); and a line naming any other place whose chain reaches one, or whose alternates
 could not be read, leaves the copy out, said. Where no open waits, a sealed tree whose alternates' chain reaches such a
@@ -24985,7 +24998,9 @@ directory holding only what `sync.neverTransfer` keeps is renamed before a write
     one in its place, whatever that one carries.
   - *What a sync made is told by its own record.* `dssharness-made` is written in the `.git` a sync makes for one
     before git makes the repository there, and is the last of it to go but the directory, so one cut off part way, either
-    way, is a sync's still: a `.git` holding nothing, or that record begun, is nobody's. A removal holds the directories
+    way, is a sync's still: a `.git` holding nothing, or that record begun, is nobody's. Where a `.git` stands, git makes
+    the repository in a new directory beside, and what it made is moved in, HEAD last (`RepositoryBeside`): in a copy inside a
+    tree an isolated agent works over, a directory with a `.git` is a repository's root, which no git of the tool's makes again. A removal holds the directories
     from the copy's root, following no link, and tells the one it holds by its record again before it takes anything
     (`LocalSyncTransport.RemoveMade`). A `.git` file naming a git directory that is not there is what 0.7.2, 0.7.3 and 0.8.0
     carried of a submodule only where the copy's index or HEAD records one, and never where it names a linked worktree's:
@@ -29608,8 +29623,10 @@ run where it is asked for one (`CiChecksRequest.Run`); each red job's log is kep
 step keeps and digests its own by. The logs and the digests stand in `.harness-config/runs/ci`, each named by its job's number,
 which the forge gives no second job. A failure is one of a report by its test, how it ended, its message and its place, and holds
 each job it is in, so a test red on six runners is said once (`CiFailuresReport`); in text the rows of one test that failed at one
-place are one cause, the first said and the others counted, every one's item named (`CiFailuresReports.Causes`); two messages of one test are two, told one after
-the other with what they share told once (`FailureWords`): a message that is a JSON document is said by the values in it that hold
+place are one cause, the first said and the others counted, every one's item named (`CiFailuresReports.Causes`). A test's messages from several
+machines are compared without what a machine alone gives - the folders before a path's last names, a run's id, how long it took, the
+way a slash leans (`FailureWords.AnyMachines`) - so the first is told whole with every job that said the same, and then those that said otherwise, alike ones together, with the lines none before had
+(`FailureWords.More`), always as that machine wrote them; where no place is known, rows that said otherwise stay apart. Within them what they share is told once: a message that is a JSON document is said by the values in it that hold
 something, a record of several JSON lines by how many they are, and a clause told before is marked left out. The document of `--json` holds each message whole. A job read whole is never
 read of the forge again (`CiChecksRequest.Kept`), for a job that ended says the same for ever - unless its kept log or digest no
 longer reads as it was kept, or another build of the tool kept it, which may have read less in it. A job no test

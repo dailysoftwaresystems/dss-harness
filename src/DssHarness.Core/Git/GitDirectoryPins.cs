@@ -80,14 +80,15 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null, IReadOnlySe
     /// <param name="hidden">The places the launch's isolation hides, for the mirror made of the tree to leave a link into them out of (<see cref="FileSystem.TreeMirror"/>); none where left out.</param>
     /// <param name="written">The places the launch's work writes, each whole as the system names it; not known where null, and then every place is taken for one it writes.</param>
     /// <param name="writesGitDirectory">Whether the launch's work writes the git directory that holds the tree's configuration: its common one.</param>
-    public void Pin(string tree, string gitDirectory, string commonDirectory, IReadOnlyList<IsolatedPath>? hidden = null, IReadOnlyList<string>? written = null, bool writesGitDirectory = false)
+    /// <param name="sealsAlternates">Whether the launch's isolation keeps its work from the file that names the stores the repository borrows objects from (<see cref="GitDirectoryPin.AlternatesSealed"/>).</param>
+    public void Pin(string tree, string gitDirectory, string commonDirectory, IReadOnlyList<IsolatedPath>? hidden = null, IReadOnlyList<string>? written = null, bool writesGitDirectory = false, bool sealsAlternates = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tree);
         ArgumentException.ThrowIfNullOrWhiteSpace(gitDirectory);
         ArgumentException.ThrowIfNullOrWhiteSpace(commonDirectory);
 
         var key = Key(tree);
-        var pinned = new GitDirectoryPin(key, gitDirectory, commonDirectory) { Hidden = hidden ?? [], Written = written, GitMirrored = writesGitDirectory };
+        var pinned = new GitDirectoryPin(key, gitDirectory, commonDirectory) { Hidden = hidden ?? [], Written = written, GitMirrored = writesGitDirectory, AlternatesSealed = sealsAlternates };
 
         _pins.AddOrUpdate(
             key,
@@ -96,6 +97,7 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null, IReadOnlySe
                 ? pinned with
                 {
                     GitMirrored = writesGitDirectory || was.GitMirrored,
+                    AlternatesSealed = sealsAlternates && was.AlternatesSealed,
                     Written = was.Written is { } before && written is not null ? [.. before.Union(written, PathCase.Comparer)] : null,
                 }
                 : pinned);
@@ -668,7 +670,8 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null, IReadOnlySe
     /// held from, the nearest to it the work cannot replace (<see cref="AnchorOf"/>): what a mirrored git directory's
     /// alternates may name (<see cref="FileSystem.TreeMirror"/>) - as named where no live launch's work writes it, else the
     /// mirror's own of it. Each store judged in time linear in the places written and the git directories the work's, at
-    /// each directory its path climbs.
+    /// each directory its path climbs. The person's is the file a store names others by where every pin of its repository says so
+    /// (<see cref="GitObjectStore.AlternatesSealed"/>).
     /// </summary>
     internal IReadOnlyList<GitObjectStore> ObjectStores
     {
@@ -676,13 +679,15 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null, IReadOnlySe
         {
             var pins = Pinned().Values.Select(Recorded).ToList();
             var writes = WritesIn(pins);
+            var unsealed = pins.Where(pin => !pin.AlternatesSealed).Select(pin => Key(pin.CommonDirectory)).ToHashSet(PathCase.Comparer);
+            var sealing = pins.Where(pin => pin.AlternatesSealed).Select(pin => Key(pin.CommonDirectory)).Where(common => !unsealed.Contains(common)).ToHashSet(PathCase.Comparer);
 
             return [.. pins.Select(pin => pin.CommonDirectory).Concat(_lenders.Keys)
                 .Select(common => Path.Join(common, "objects"))
                 .GroupBy(objects => objects, PathCase.Comparer)
                 .Select(one => one.Min(StringComparer.Ordinal)!)
                 .Order(StringComparer.Ordinal)
-                .Select(objects => new GitObjectStore(objects, AnchorOf(objects, writes), writes(objects)))];
+                .Select(objects => new GitObjectStore(objects, AnchorOf(objects, writes), writes(objects)) { AlternatesSealed = sealing.Contains(Path.GetDirectoryName(Key(objects))!) })];
         }
     }
 
@@ -822,7 +827,7 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null, IReadOnlySe
         foreach (var (pin, held) in recorded.Select(pin => (Pin: pin, Held: pin.Mark is { } mark && _held.Contains(mark))).OrderByDescending(one => one.Held))
         {
             var key = Key(pin.Tree);
-            pinned.TryAdd(key, new GitDirectoryPin(key, pin.GitDirectory, pin.CommonDirectory) { Hidden = pin.Hidden, Written = pin.Written, GitMirrored = pin.WritesGit, Held = held });
+            pinned.TryAdd(key, new GitDirectoryPin(key, pin.GitDirectory, pin.CommonDirectory) { Hidden = pin.Hidden, Written = pin.Written, GitMirrored = pin.WritesGit, AlternatesSealed = true, Held = held });
         }
 
         return pinned;
@@ -1000,6 +1005,9 @@ public readonly record struct WrittenAnswer
 /// <param name="Written">Whether any live launch's work may write it: an alternate naming it then names the mirror's own of it.</param>
 internal sealed record GitObjectStore(string Objects, string Anchor, bool Written)
 {
+    /// <summary>Whether the stores its own <c>info/alternates</c> names are the person's, whose file no work writes though it may write the store (<see cref="GitDirectoryPin.AlternatesSealed"/>).</summary>
+    public bool AlternatesSealed { get; init; }
+
     /// <summary>
     /// <paramref name="stores"/>, each by its object directory whole with no separator at its end, by the one rule of whether
     /// two paths are one place (<see cref="PathCase.Comparer"/>): what a directory a line of alternates names is
@@ -1045,6 +1053,13 @@ public sealed record GitDirectoryPin(string Tree, string GitDirectory, string Co
     public bool GitMirrored { get; init; }
 
     /// <summary>
+    /// Whether the isolation of every launch that pinned the tree keeps its work from <c>objects/info/</c> of its common directory, as each
+    /// launch's does (<see cref="Agents.Isolation.AgentIsolation.GitPlacesAsync"/>), whatever else of that directory the work writes: the stores
+    /// <c>alternates</c> names there are then the person's own, or the tool's. Never of a repository met below a pinned tree.
+    /// </summary>
+    public bool AlternatesSealed { get; init; }
+
+    /// <summary>
     /// The places the work of the launches that pinned the tree writes, each whole as the system names it; null where not
     /// known, and then every place is taken for one the work writes - one launch's say, which the one answer to whether any
     /// live launch's work writes a place gathers with every other's (<see cref="GitDirectoryPins.WorkWrites"/>).
@@ -1074,6 +1089,7 @@ public sealed record GitDirectoryPin(string Tree, string GitDirectory, string Co
             && string.Equals(GitDirectory, other.GitDirectory, StringComparison.Ordinal)
             && string.Equals(CommonDirectory, other.CommonDirectory, StringComparison.Ordinal)
             && GitMirrored == other.GitMirrored
+            && AlternatesSealed == other.AlternatesSealed
             && Held == other.Held
             && Hidden.SequenceEqual(other.Hidden)
             && (Written is null ? other.Written is null : other.Written is not null && Written.SequenceEqual(other.Written, StringComparer.Ordinal));

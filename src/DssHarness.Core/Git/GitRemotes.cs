@@ -24,6 +24,9 @@ public sealed record GitForgeAddress(string Host, string Owner, string Name, boo
 {
     /// <summary>The repository as the forge's tool takes it: <c>host/owner/name</c>.</summary>
     public string Repository => $"{Host}/{Owner}/{Name}";
+
+    /// <summary>The port an address over ssh names, where it is not ssh's own; null for any other, a web address's among them, which stands in <see cref="Host"/>.</summary>
+    public string? SshPort { get; init; }
 }
 
 /// <summary>
@@ -123,7 +126,10 @@ public static partial class GitRemotes
         var web = address.Transport is "https" or "http";
         var name = parts[1].EndsWith(".git", StringComparison.Ordinal) ? parts[1][..^4] : parts[1];
 
-        return name.Length == 0 ? null : new GitForgeAddress(web && address.Port is { Length: > 0 } port ? $"{host}:{port}" : host, parts[0], name, address.Transport == "ssh");
+        return name.Length == 0 ? null : new GitForgeAddress(web && address.Port is { Length: > 0 } port ? $"{host}:{port}" : host, parts[0], name, address.Transport == "ssh")
+        {
+            SshPort = address.Transport == "ssh" && address.Port is { } dialed && dialed != SshHostNames.DefaultPort ? dialed : null,
+        };
     }
 
     /// <summary>The names of the repository's remotes, as git lists them.</summary>

@@ -309,7 +309,7 @@ public sealed class FlowSolutionsTests
         }
 
         var runner = new Runner()
-            .As("check", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: System.Text.Json.Nodes.JsonNode.Parse("""{"submodules":[{"path":"lib","repository":"forge.example/team/lib"}]}""")))
+            .As("check", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: System.Text.Json.Nodes.JsonNode.Parse("""{"submodules":[{"path":"lib","repository":"forge.example/team/lib","ssh":"its push is said"}]}""")))
             .As("first", Changes)
             .As("second", Changes);
         FlowCoordinator coordinator;
@@ -319,7 +319,7 @@ public sealed class FlowSolutionsTests
             coordinator = Coordinator(definition, runner, records: records);
             var approval = await AskedAsync(coordinator);
             Assert.Equal(
-                "Build it?\nBeside this repository it changes a submodule, which gets a branch and a pull request of its own: 'lib', which is forge.example/team/lib. "
+                "Build it?\nBeside this repository it changes a submodule, which gets a branch and a pull request of its own: 'lib', which is forge.example/team/lib, and its push is said. "
                     + "The title and the commit messages go there as they are written; nothing else there names this repository.",
                 approval.Problem);
             Assert.True(coordinator.TryAnswer(approval.Id, "approve", null, out var problem), problem);

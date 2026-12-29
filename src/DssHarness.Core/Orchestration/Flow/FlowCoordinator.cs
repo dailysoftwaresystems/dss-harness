@@ -22352,14 +22352,16 @@ public sealed partial class FlowCoordinator
         {
             if (item.ToNode() is not JsonObject held || held["path"] is not System.Text.Json.Nodes.JsonValue path || !path.TryGetValue<string>(out var at))
             {
-                problem = $"'{expression}' yields an element that is no submodule of a plan's check: {{path, repository}}";
+                problem = $"'{expression}' yields an element that is no submodule of a plan's check: {{path, repository, ssh}}";
                 return null;
             }
 
-            submodules.Add(new(at, held["repository"] is System.Text.Json.Nodes.JsonValue named && named.TryGetValue<string>(out var repository) ? repository : null));
+            submodules.Add(new(at, TextOf(held["repository"]), TextOf(held["ssh"])));
         }
 
         return new(answers, submodules);
+
+        static string? TextOf(JsonNode? node) => node is System.Text.Json.Nodes.JsonValue named && named.TryGetValue<string>(out var text) ? text : null;
     }
 
     /// <summary>

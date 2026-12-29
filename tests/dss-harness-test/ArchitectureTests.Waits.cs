@@ -146,7 +146,7 @@ public sealed partial class ArchitectureTests
             ("FakeClaude|Once", 1),
             ("FakeClaude|Run", 2),
             ("QuietProcessRunner|RunAsync", 1),
-            ("TestChild|CloseInputThenSleep", 1),
+            ("TestChild|CloseInputThenSleep", 2),
             ("TestChild|DenyTerminate", 1),
             ("TestChild|InterruptOwnConsole", 1),
             ("TestChild|NoteTermAndSleep", 1),

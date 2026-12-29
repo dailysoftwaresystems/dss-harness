@@ -53,6 +53,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="local">Finds the copies hosts keep in an agent's worktree, which are none of the paths it changed.</param>
 /// <param name="slices">Tells a step that stands in a work item of the other slices at work.</param>
 /// <param name="notes">Sends the notes of a step that writes its work item's code to the other slices.</param>
+/// <param name="sshHosts">Says where ssh takes the push of a submodule a person is asked of.</param>
 /// <param name="updates">Makes the Claude Code a run needs ready, where the step's order holds the client that starts one.</param>
 /// <param name="graphService">
 /// The one graph service every graph is read and written by, for the step's serving of the run's graph; null where none is
@@ -84,6 +85,7 @@ public sealed class ReasonStepRunner(
     Sync.LocalSyncTransport local,
     FlowSliceLook slices,
     FlowNoteSender notes,
+    Git.SshHostNames sshHosts,
     ClaudeCodeUpdateService? updates = null,
     Codebase.ICodebaseGraphService? graphService = null,
     TimeProvider? graphClock = null,
@@ -413,7 +415,7 @@ public sealed class ReasonStepRunner(
             {
                 // Asked of a person before anything is written there, where none approved it: a later round's work, the recovery's or a plan update's may name a submodule
                 // the approved plan did not.
-                var asks = await SubmoduleBranches.UnapprovedAsync(run.Approved, gitClient, workspace.MainCheckout, SubmoduleMends.WithThoseAround([.. mends.Except(before, StringComparer.Ordinal)], submodules), platform, cancellationToken).ConfigureAwait(false);
+                var asks = await SubmoduleBranches.UnapprovedAsync(run.Approved, gitClient, workspace.MainCheckout, SubmoduleMends.WithThoseAround([.. mends.Except(before, StringComparer.Ordinal)], submodules), platform, sshHosts, cancellationToken).ConfigureAwait(false);
 
                 if (asks.Count > 0)
                 {
@@ -423,7 +425,7 @@ public sealed class ReasonStepRunner(
                     {
                         var at = Path.Combine(workspace.MainCheckout, asked.Path);
 
-                        if (await SubmoduleBranches.NotOneRepositoryAsync(gitClient, at, await SubmoduleBranches.CheckoutAsync(gitClient, at, platform, cancellationToken).ConfigureAwait(false), platform, sshHosts: null, cancellationToken).ConfigureAwait(false) is { } why)
+                        if (await SubmoduleBranches.NotOneRepositoryAsync(gitClient, at, await SubmoduleBranches.CheckoutAsync(gitClient, at, platform, cancellationToken).ConfigureAwait(false), platform, sshHosts, cancellationToken).ConfigureAwait(false) is { } why)
                         {
                             many.Add($" Put this right before you answer {FlowQuestions.Yes}, for nothing is committed or pushed in '{asked.Path}' before: {why}.");
                         }

@@ -521,15 +521,15 @@ public sealed class AgentSubmoduleTests
             : method == nameof(DssHarness.Core.Git.IGitPublisher.HeadsAsync) ? Task.FromResult(new DssHarness.Core.Git.GitRemoteHeads(new Dictionary<string, string>(), main))
             : null);
         // ssh is this row's own, for the machine's reads a configuration of the person's: work-forge is an alias of the forge there, elsewhere another host's.
-        var askedOfSsh = new List<string>();
+        var (askedOfSsh, moved) = (new List<string>(), false);
         var ssh = Substitute.For<IProcessRunner>();
         ssh.Locate("ssh").Returns(HostDoubles.Found("ssh"));
         ssh.RunAsync(Arg.Any<ProcessRequest>(), Arg.Any<CancellationToken>()).Returns(call =>
         {
             askedOfSsh.Add(call.Arg<ProcessRequest>().Arguments[^1]);
-            return Task.FromResult(HostResults.Ok($"hostname {(askedOfSsh[^1] == "work-forge" ? "forge.example" : "other.example")}\n"));
+            return Task.FromResult(HostResults.Ok($"hostname {(askedOfSsh[^1].EndsWith("elsewhere", StringComparison.Ordinal) || moved ? "other.example" : "forge.example")}\n"));
         });
-        var checks = new PlanSubmodules(kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.Platform, publisher, new DssHarness.Core.Git.SshHostNames(ssh));
+        var checks = new PlanSubmodules(kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.Platform, publisher, new DssHarness.Core.Git.SshHostNames(ssh, kit.Harness.Platform));
 
         async Task<(string Said, IReadOnlyList<string> Kept, IReadOnlyList<string> Problems)> OfAsync(string owned, bool looked = true)
         {
@@ -586,10 +586,20 @@ public sealed class AgentSubmoduleTests
         }
 
         Assert.Equal(string.Empty, await KeptAsync("git@forge.example:team/lib.git"));
-        Assert.Empty(askedOfSsh);
+        Assert.Equal(["git@forge.example"], askedOfSsh);
         Assert.Equal(string.Empty, await KeptAsync("git@work-forge:team/lib.git"));
         Assert.Contains("is fetched from forge.example/team/lib and pushed to elsewhere/team/lib", await KeptAsync("git@elsewhere:team/lib.git"), StringComparison.Ordinal);
-        Assert.Equal(["work-forge", "elsewhere"], askedOfSsh);
+        Assert.Equal(["git@forge.example", "work-forge", "git@work-forge", "elsewhere", "git@elsewhere"], askedOfSsh);
+
+        // One name for both, which ssh's configuration sends to another server: the question says where the push goes.
+        moved = true;
+        await kit.GitAsync(lib, "remote", "set-url", "--push", "origin", "git@forge.example:team/lib.git");
+        Assert.StartsWith(
+            "Beside this repository it changes a submodule, which gets a branch and a pull request of its own: 'lib', which is forge.example/team/lib, and your ssh configuration sends its push to other.example. ",
+            (await OfAsync("lib/a.c")).Said,
+            StringComparison.Ordinal);
+        await kit.GitAsync(lib, "config", "--unset-all", "remote.origin.pushurl");
+        moved = false;
         Assert.Equal(
             "submodule 'lib', which a work item owns paths of, has no one repository to go to: its remote 'origin' is fetched from forge.example/team/lib and pushed to forge.example/me/lib: give it one repository for both",
             await KeptAsync("https://forge.example/me/lib.git"));

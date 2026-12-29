@@ -1810,7 +1810,7 @@ public static class AgentMeasureSupport
         + "could not list its tests to find them, which fails it, its answer holding red - a leg refused, "
         + "skipped or stopped - for nothing of the cell was measured. A failed leg's answer holds red: the phase that did not pass, the "
         + "digest of what it printed with the lines it does not hold, and its log - its path where you may open it, else the id read_result gives it by, or nothing where your policy keeps you from it, its last lines beside the digest then and where the log does not read; a leg that neither passed nor "
-        + "failed holds the same as unpassed. " + AgentLegCalls.BuiltTold + " " + AgentLegCalls.WaitedTold + " The answer names where the run's records are. One run "
+        + "failed holds the same as unpassed. " + AgentLegCalls.ReadBesideTold + " " + AgentLegCalls.BuiltTold + " " + AgentLegCalls.WaitedTold + " The answer names where the run's records are. One run "
         + "shows every cell whose tests its reports name as run, until the tree is edited: your record names the cell, the leg and the tests, and the harness finds the run.";
 
     /// <summary>

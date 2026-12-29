@@ -25,7 +25,10 @@ and every member of its input.
   repository keeps issues for later, for `file_issue`, `amend_issue`, `close_issue` and `search_issues`; a reason step or a side-task, for `keep_standing` - and never by a
   capability alone. A reason step and a side-task are given the leg tools alike.
 - **Alone in its turn.** Calls that read run side by side. A tool that writes or runs waits for the calls before it,
-  and the calls after it wait for it. Answers come back in the order the calls were made.
+  and the calls after it wait for it. Answers come back in the order the calls were made. `measure`, `list_tests` and
+  `build_leg` hold back less: `view_file`, `find_files`, `search_files`, `read_result` and `git_history` asked after one run
+  beside it, and wait only for a call before it that may write: they see the files as they stand meanwhile, and what the leg
+  writes is asked for once it has answered.
 - **Whole numbers.** Every whole number a tool takes says its bounds in its schema - its `minimum`, and its `maximum`:
   the most an int holds where what the value goes on to reach holds no more (a page of `web_search`, `harness_read`'s `top` and `lines`, a commit's
   `ancestor` and `parent`, the graph's `page` and `depth`), the one its action declares for a `run_runner` integer

@@ -109,7 +109,7 @@ public sealed class PlanSubmodules(IGitClient git, IFileSystem files, IHostPlatf
                 kept.Add(said + refused);
             }
 
-            named.Add(new(path, await SubmoduleBranches.RepositoryAsync(git, Path.Combine(main, path), checkout, platform, cancellationToken).ConfigureAwait(false)));
+            named.Add(await SubmoduleBranches.ReadAsync(path, git, Path.Combine(main, path), checkout, platform, sshHosts, cancellationToken).ConfigureAwait(false));
         }
 
         return new(named, problems, kept);

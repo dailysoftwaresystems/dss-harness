@@ -173,6 +173,7 @@ public sealed partial class ImplementationFlowTests
             harness.Local(fileSystem),
             FlowSlicesTests.Look(harness, TimeProvider.System),
             FlowNoteSenderTests.SenderOf(harness),
+            new DssHarness.Core.Git.SshHostNames(harness.ProcessRunner, harness.Platform),
             updates);
 
         var machineTypes = "build test run check-mutations anchor-balance anchor-citations ci-read ci-wait"
@@ -264,7 +265,8 @@ public sealed partial class ImplementationFlowTests
                 harness.GitClient,
                 new DssHarness.Core.Git.GitPublisher(harness.GitClient, new GhProcess(harness.ProcessRunner)),
                 fileSystem,
-                new TestIsolation()));
+                new TestIsolation(),
+                new DssHarness.Core.Git.SshHostNames(harness.ProcessRunner, harness.Platform)));
         }
 
         IFlowStepRunner runner = new FlowStepRunners(

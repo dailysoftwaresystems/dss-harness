@@ -370,10 +370,15 @@ public sealed partial class LocalSyncTransport(
         => WrittenAsync(root, () => InitialiseRepositoryUnheldAsync(root, objectFormat, cancellationToken), cancellationToken);
 
     /// <summary>What <see cref="InitialiseRepositoryAsync"/> writes, its place held by the caller (<see cref="WrittenAsync{T}"/>).</summary>
-    private async Task InitialiseRepositoryUnheldAsync(string root, string? objectFormat = null, CancellationToken cancellationToken = default)
+    /// <param name="root">The copy, or a submodule's directory in one.</param>
+    /// <param name="objectFormat">How it names its objects; git's own way where null.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    /// <param name="copy">The copy <paramref name="root"/> is in, whole; null where it is the copy.</param>
+    private async Task InitialiseRepositoryUnheldAsync(string root, string? objectFormat = null, CancellationToken cancellationToken = default, string? copy = null)
     {
         if (await IsItsOwnRepositoryAsync(root, cancellationToken).ConfigureAwait(false))
         {
+            ClearBeside(Home(root), Path.GetDirectoryName(Home(root))!, cancellationToken);
             return;
         }
 
@@ -384,12 +389,12 @@ public sealed partial class LocalSyncTransport(
                 root,
                 async repository =>
                 {
-                    var result = await InitAsync(repository, objectFormat, cancellationToken).ConfigureAwait(false);
+                    var result = await InitAsync(repository, copy, objectFormat, cancellationToken).ConfigureAwait(false);
 
                     // A git that does not know the option knows one way to name objects, and it is this one: asked again without.
                     if (!result.Succeeded && objectFormat == GitHistoryWanted.DefaultObjectFormat)
                     {
-                        result = await InitAsync(repository, null, cancellationToken).ConfigureAwait(false);
+                        result = await InitAsync(repository, copy, null, cancellationToken).ConfigureAwait(false);
                     }
 
                     return result.Succeeded
@@ -400,16 +405,34 @@ public sealed partial class LocalSyncTransport(
             .ConfigureAwait(false);
     }
 
+    /// <summary>Removes what a making of the repository at <paramref name="repository"/> left beside it that ended before its last step (<see cref="RepositoryBeside.Clear"/>).</summary>
+    private void ClearBeside(string repository, string anchor, CancellationToken cancellationToken)
+    {
+        try
+        {
+            RepositoryBeside.Clear(_fileSystem, anchor, repository, cancellationToken);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw SyncRefusals.Unwritten($"what a sync cut off left beside '{repository}' could not be removed", ex);
+        }
+    }
+
     /// <summary>
     /// Makes <paramref name="repository"/> a git repository naming its objects by <paramref name="objectFormat"/>, where one
     /// is given: said always, since a host's own configuration may choose another, and a repository naming them
-    /// another way than the tree's can hold no commit of that tree's.
+    /// another way than the tree's can hold no commit of that tree's. Where a <c>.git</c> stands there already - a
+    /// submodule's, which holds a sync's record first, or one a making cut off left - it is made beside and moved in
+    /// (<see cref="RepositoryBeside"/>).
     /// </summary>
-    private Task<GitCommandResult> InitAsync(string repository, string? objectFormat, CancellationToken cancellationToken)
-        => _gitClient.MakeRepositoryAsync(
-            repository,
-            objectFormat is null ? ["init", "--quiet", "."] : ["init", "--quiet", $"--object-format={objectFormat}", "."],
-            cancellationToken);
+    private Task<GitCommandResult> InitAsync(string repository, string? copy, string? objectFormat, CancellationToken cancellationToken)
+    {
+        string[] arguments = objectFormat is null ? ["init", "--quiet", "."] : ["init", "--quiet", $"--object-format={objectFormat}", "."];
+
+        return _fileSystem.KindOf(Path.Combine(repository, GitFile.Name)) == PathKind.Directory
+            ? RepositoryBeside.MakeAsync(_gitClient, _fileSystem, copy ?? Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(repository))!, repository, arguments, fills: true, cancellationToken)
+            : _gitClient.MakeRepositoryAsync(repository, arguments, cancellationToken);
+    }
 
     /// <inheritdoc/>
     public Task SendHistoryAsync(string root, string pack, long offset, byte[] piece, CancellationToken cancellationToken = default)

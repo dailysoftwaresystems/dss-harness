@@ -56,8 +56,8 @@ public sealed class CiFailuresServiceTests : IDisposable
                 "App.Tests.Paths.Keeps failed at tests/Rates.cs:7",
                 "  of linux",
                 "  in test (linux) [11/f2]",
-                "  of windows",
-                "  in test (windows) [12/f2]",
+                "  in test (windows) [12/f2] also:",
+                "    of windows",
                 "",
                 $"logs, whole, each by its job's number: {Kept()}",
                 "one item whole: dssharness read-ci-failures --item 11/f1",
@@ -66,6 +66,92 @@ public sealed class CiFailuresServiceTests : IDisposable
         Assert.Contains("running... 684 completed", File.ReadAllText(Path.Combine(Kept(), "test (linux).11.log")), StringComparison.Ordinal);
         Assert.Equal("*\n", File.ReadAllText(_repository.Combine(".harness-config", "runs", ".gitignore")));
     }
+
+    /// <summary>
+    /// A test with no place that failed on four machines is one cause, though each names its own folders, run and times: its
+    /// message once, with every job. The two that say something else are told together with that alone, and a row of the test
+    /// that failed otherwise is a cause of its own. Red where messages are one only as they are written.
+    /// </summary>
+    [Fact]
+    public async Task ATestThatFailedAlikeOnEveryMachine_IsSaidOnce_AndWhatOneAloneSaysIsKept()
+    {
+        var service = await ServiceAsync(
+            [Job(11, "test (linux)"), Job(12, "test (mac)"), Job(13, "test (windows)"), Job(14, "test (arm)")],
+            new Dictionary<long, string>
+            {
+                [11] = Placeless(("App.Tests.Started.Holds(at: 1)", "/home/runner/_temp/dht/c49/e9210ab19056", "/", "2s", "20261229-065253-527e8c0f", "No such file"), ("App.Tests.Started.Holds(at: 2)", "/home/runner/_temp/dht/c49/e9210ab19057", "/", "2s", "20261229-065253-527e8c0e", "It is held")),
+                [12] = Placeless(("App.Tests.Started.Holds(at: 1)", "/Users/runner/_temp/dht/613/b5ed928d117d", "/", "7s 038ms", "20261229-065112-91adb55d", "No such file")),
+                [13] = Placeless(("App.Tests.Started.Holds(at: 1)", @"D:\a\_temp\dht\227c\71e3514dfac4", @"\", "49ms", "20261229-070002-be83d489", "The file is not found")),
+                [14] = Placeless(("App.Tests.Started.Holds(at: 1)", @"D:\b\dht\988\1bac0e958a59", @"\", "3s", "20261229-071021-8cbb2784", "The file is not found")),
+            });
+
+        var outcome = CiFailuresReports.Render(await service.ReadAsync(new CiFailuresRequest(_repository.Path), Token), json: false);
+
+        Assert.Equal(
+            [
+                "App.Tests.Started.Holds(at: 1) failed",
+                "  the leg failed after 2s: started '/home/runner/_temp/dht/c49/e9210ab19056/other/App' in /home/runner/_temp/dht/c49/e9210ab19056/runs/20261229-065253-527e8c0f",
+                "  No such file",
+                "  in test (linux | mac) [11/f1, 12/f1]",
+                "  in test (windows | arm) [13/f1, 14/f1] also:",
+                "    The file is not found",
+                "",
+                "App.Tests.Started.Holds(at: 2) failed",
+                "  the leg failed after 2s: started '/home/runner/_temp/dht/c49/e9210ab19057/other/App' in /home/runner/_temp/dht/c49/e9210ab19057/runs/20261229-065253-527e8c0e",
+                "  It is held",
+                "  in test (linux) [11/f2]",
+                "",
+            ],
+            outcome.Data.Skip(2).Take(12));
+        Assert.EndsWith(": 2 cause(s) in 4 red check(s)", outcome.Message, StringComparison.Ordinal);
+
+        static string Placeless(params (string Test, string Root, string Slash, string Took, string Run, string Why)[] failures) => Lines(
+        [
+            .. failures.SelectMany(failure => (string[])
+            [
+                $"failed {failure.Test} (1s 2ms)",
+                $"  the leg failed after {failure.Took}: started '{failure.Root}{failure.Slash}other{failure.Slash}App' in {failure.Root}{failure.Slash}runs{failure.Slash}{failure.Run}",
+                $"  {failure.Why}",
+            ]),
+            "Test run summary: Failed!",
+            "##[error]Process completed with exit code 2.",
+        ]);
+    }
+
+    /// <summary>
+    /// Two members of one document are one machine's: what they differ by is told though it is a path or a time, and only a
+    /// message told before is compared with it as another machine's. Red where one rule compares both.
+    /// </summary>
+    [Fact]
+    public void TwoMembersOfOneDocument_AreComparedAsTheyAreWritten()
+    {
+        var words = new FailureWords();
+
+        Assert.Equal(
+            ["expected: the file was written to '/r/main/src/app/A.cs'", "actual: the file was written to '/r/tree/src/app/A.cs'", "first: the run of all its tests had ended after 2s", "second: the run of all its tests had ended after 9s", "\u2026"],
+            words.Of("""{ "expected": "the file was written to '/r/main/src/app/A.cs'", "actual": "the file was written to '/r/tree/src/app/A.cs'", "first": "the run of all its tests had ended after 2s", "second": "the run of all its tests had ended after 9s" }"""));
+        Assert.Empty(words.More("""{ "expected": "the file was written to 'D:/w/main/src/app/A.cs'", "actual": "the file was written to 'D:/w/tree/src/app/A.cs'", "first": "the run of all its tests had ended after 3s", "second": "the run of all its tests had ended after 4s" }"""));
+    }
+
+    /// <summary>What two machines' messages are compared by leaves out what a machine alone gives, and nothing else.</summary>
+    /// <param name="one">What one machine wrote.</param>
+    /// <param name="other">What another did.</param>
+    /// <param name="alike">Whether they say the same.</param>
+    [Theory]
+    [InlineData("in /home/a/t/e9210ab19056/x/App", @"in D:\b\71e3514dfac4\x\App", true)]
+    [InlineData("in '/home/a/app/src/one/A.cs'", @"in 'C:\w\app\src\one\A.cs'", true)]
+    [InlineData("in '/home/a/app/src/one/A.cs'", "in '/home/a/app/src/two/A.cs'", false)]
+    [InlineData("of 20261229-065253-527e8c0f", "of 20261229-065112-91adb55d", true)]
+    [InlineData("failed after 2s: it", "failed after 1m20s: it", true)]
+    [InlineData("Actual: 2s", "Actual: 7s", false)]
+    [InlineData("see https://one.example/a/b/c/d", "see https://two.example/x/b/c/d", false)]
+    [InlineData("Expected: 1", "Expected: 2", false)]
+    [InlineData("of /r/src/One.cs;/r/a/b/c.cs", "of /r/src/Two.cs;/r/a/b/c.cs", false)]
+    [InlineData("of /r/src/One.cs,/r/a/b/c.cs", "of /r/src/Two.cs,/r/a/b/c.cs", false)]
+    [InlineData("of /r/src/One.cs:/r/a/b/c.cs", "of /r/src/Two.cs:/r/a/b/c.cs", false)]
+    [InlineData("of /r/app/src/One.cs;/r/a/b/c.cs", @"of D:\w\app\src\One.cs;D:\w\a\b\c.cs", true)]
+    public void WhatAMachineAloneGives_IsNoDifference(string one, string other, bool alike)
+        => Assert.Equal(alike, FailureWords.AnyMachines(one) == FailureWords.AnyMachines(other));
 
     /// <summary>
     /// The rows of one theory that failed alike at one place are one cause: the first with its message, how many more, every job,

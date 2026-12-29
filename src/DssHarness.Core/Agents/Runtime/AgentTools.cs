@@ -671,6 +671,23 @@ public static class AgentTools
         return offer.GraphBuilt ? InAGraphStep(ordered, offer.NarrowReads) : ordered;
     }
 
+    /// <summary>
+    /// Whether a call of the tool <paramref name="name"/>, which stands alone in its turn, still lets the calls that read files
+    /// or what is kept (<see cref="ReadsBeside"/>) run beside it: <c>measure</c>, <c>list_tests</c> and <c>build_leg</c>, which
+    /// build and test for minutes and write nothing an agent reads but by their own answers. A runner and a program may write
+    /// what the call after them reads, so nothing runs beside one.
+    /// </summary>
+    /// <param name="name">The tool's name.</param>
+    public static bool LetsReadsBy(string name) => AgentLegCalls.IsOne(name) && name != AgentLegCalls.RunRunnerToolName;
+
+    /// <summary>
+    /// Whether a call of the tool <paramref name="name"/> reads files, their history or what is kept of the conversation, as
+    /// they stand, and so may run beside a build or a test (<see cref="LetsReadsBy"/>). The graph's do not: its sync gives way
+    /// to a build, and an answer of it waits for that sync; and a verb <c>harness_read</c> runs may read what a leg records.
+    /// </summary>
+    /// <param name="name">The tool's name.</param>
+    public static bool ReadsBeside(string name) => name is ViewFile or FindFiles or SearchFiles or ReadResult or GitHistory;
+
     /// <summary>What <c>view_file</c> says of its answers in a step that has a codebase graph: a range headed by the declarations its lines meet.</summary>
     public const string ViewFileInAGraphStep =
         "In this step a range of a file the codebase graph parsed begins with the declarations its lines meet, each as the graph names a node - handle, kind, signature, path:start-end #hash - so you can ask graph's body for one or read the lines beside it exactly.";

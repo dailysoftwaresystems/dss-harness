@@ -225,6 +225,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
             kit.Harness.Local(fileSystem ?? kit.Harness.FileSystem),
             FlowSlicesTests.Look(kit.Harness, TimeProvider.System),
             FlowNoteSenderTests.SenderOf(kit.Harness),
+            new DssHarness.Core.Git.SshHostNames(kit.Harness.ProcessRunner, kit.Harness.Platform),
             updates,
             graphService,
             graphSyncs: graphSyncs ?? (graphService is null ? null : kit.Harness.GraphSyncs),

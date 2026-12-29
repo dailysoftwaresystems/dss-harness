@@ -1,5 +1,6 @@
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
@@ -20,9 +21,14 @@ namespace DssHarness.Core.Git;
 /// environment each was started with - a service's and the user's shell's alike; changed and read under the one lock
 /// every file processes decide by is changed under (<see cref="MachineWideFile"/>): a read never meets a rewrite half done, and two launches recording at once each keep the other's record. Each process
 /// that launches work keeps one record in it, for its life - what its launches' work wrote stays written once the launch
-/// ends - united over its launches: the places their work writes, and the git directories they seal. A launch whose work
-/// runs without the isolation writes every place. A record whose process has ended is no longer read, and is swept at the
+/// ends - and takes it out as it ends (<see cref="LeaveAll"/>) - united over its launches: the places their work writes, and the git directories they seal. A launch whose work
+/// runs without the isolation writes every place. A record whose process has ended, killed before it could take it out, is no longer read, and is swept at the
 /// next change; one of another machine's, which cannot be asked whether it still runs, stands.
+/// </para>
+/// <para>
+/// Two versions of the tool work side by side on one account, and each has to know what the other's launches pin and write. So this file
+/// holds the keys the reader of release 0.8.4 knows, and no other: a key that release does not know would refuse every git it runs. What a
+/// later version adds to tell of a launch goes into a file of its own beside it, whose reader passes over what it does not know.
 /// </para>
 /// <para>
 /// A git directory counts as sealed only where every live record says so (<see cref="Seals"/>): one record seals it - it,
@@ -136,11 +142,72 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
             }
 
             kept.Add(mine);
+            Recorded[this] = true;
             MachineWideFile.Written(named, Unwritten, () => JsonStateFile.Write(fileSystem, path, new GitWorkRecordFile(kept), CancellationToken.None));
 
             return true;
         });
     }
+
+    /// <summary>The records this process wrote of itself, which it takes out as it ends.</summary>
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<GitWorkRecords, bool> Recorded = new();
+
+    /// <summary>
+    /// Takes this process's record out of every file it wrote one in, for the program's own end alone: a command served beside others in
+    /// one process leaves the record they share.
+    /// </summary>
+    public static void LeaveAll()
+    {
+        foreach (var records in Recorded.Keys)
+        {
+            // Why one stayed is said to nobody: nothing hangs on it, and what ends the command is its own.
+            _ = records.Leave();
+        }
+    }
+
+    /// <summary>
+    /// Takes this process's record out, and those of processes that have ended: none of its launches runs, and no more begins. Where the
+    /// file cannot be read or changed, or another process holds it longer than <see cref="LeavesWithin"/>, it stays as it is: a record
+    /// whose process has ended is read by nobody, and the command's own ending is neither held up by it nor replaced.
+    /// </summary>
+    /// <returns>What kept it there, a place on the way that cannot be told among it; null where it is out, or there was none.</returns>
+    internal Exception? Leave()
+    {
+        _ = Recorded.TryRemove(this, out _);
+
+        if (file is not { } path)
+        {
+            return null;
+        }
+
+        try
+        {
+            _ = MachineWideFile.Update(fileSystem, path, LeavesWithin, () =>
+            {
+                if (MachineWideFile.TryRead<GitWorkRecordFile>(fileSystem, path, out var read, out _) && read?.Records is { } records)
+                {
+                    List<GitWorkRecord> kept = [.. records.Where(record => !Mine(record) && identity.Stands(record))];
+
+                    if (kept.Count < records.Count)
+                    {
+                        MachineWideFile.Written($"The record of the git directories each launch's work writes '{path}'", Unwritten, () => JsonStateFile.Write(fileSystem, path, new GitWorkRecordFile(kept), CancellationToken.None));
+                    }
+                }
+
+                return true;
+            });
+
+            return null;
+        }
+        catch (Exception ex) when (KnownCauses.Answerable(ex) || KnownCauses.FileFailureOrUntoldPlace(ex))
+        {
+            // The next change of the file by any process sweeps it.
+            return ex;
+        }
+    }
+
+    /// <summary>How long a process that ends waits for another's change of the file.</summary>
+    private static readonly TimeSpan LeavesWithin = TimeSpan.FromSeconds(10);
 
     /// <summary>
     /// Whether <paramref name="gitDirectory"/> is sealed by every launch that runs: a live record seals it, or a git
@@ -328,7 +395,7 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
     /// What to do about the record where it does not read as this build's JSON - and only there (<see cref="MachineWideFile.Read{T}"/>):
     /// one the disk would not give is kept, as whoever holds it or the disk may give it again.
     /// </summary>
-    public const string Remove = "Remove it once no agent's work runs on this machine.";
+    public const string Remove = $"A newer {ToolPackage.Command} on this machine may have written it: then update this one to the same version. Else remove the file once no agent's work runs on this machine.";
 
     /// <summary>
     /// Why no launch's work starts where <paramref name="path"/> cannot be read: a change would write over the records of

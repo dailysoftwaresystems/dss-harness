@@ -143,7 +143,7 @@ public sealed class AgentToolTally
 /// A replace or an insert needs its file viewed first, by its content: a view records the file's hash, the runtime's own
 /// write records the new one, and an edit of a file whose hash moved since is refused, nothing written. In a turn, calls
 /// that read run together, as many at once as <see cref="MostTogether"/> says; a call that writes or runs stands alone
-/// between them; answers are given in the order the calls were made, every one of them.
+/// between them, but for the reads of files that run beside a build or a test (<see cref="AgentTools.LetsReadsBy"/>); answers are given in the order the calls were made, every one of them.
 /// </remarks>
 public sealed partial class AgentToolRuntime : IServedTools, IDisposable
 {
@@ -297,7 +297,8 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
 
     /// <summary>
     /// Runs the calls of one turn: those that read together, at most <see cref="MostTogether"/> at once, each that writes
-    /// or runs alone, after every call before it and before every call after; the answers in the order of the calls.
+    /// or runs alone, after every call before it and before every call after - but that the reads of files asked right after a
+    /// build or a test run beside it (<see cref="AgentTools.LetsReadsBy"/>); the answers in the order of the calls.
     /// </summary>
     /// <remarks>
     /// A turn <paramref name="cut"/> cuts - the run pausing, the step past its time - still answers every call, so the
@@ -360,7 +361,16 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
             if (Alone(calls[at]))
             {
                 await ReadsAsync().ConfigureAwait(false);
-                results[at] = await OneAsync(calls[at]).ConfigureAwait(false);
+                var alone = at;
+
+                while (AgentTools.LetsReadsBy(calls[alone].Name) && at + 1 < calls.Count && AgentTools.ReadsBeside(calls[at + 1].Name))
+                {
+                    reads.Add(++at);
+                }
+
+                var running = OneAsync(calls[alone]);
+                await Task.WhenAll(running, ReadsAsync()).ConfigureAwait(false);
+                results[alone] = await running.ConfigureAwait(false);
             }
             else
             {
@@ -396,7 +406,8 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
     /// own stream tells the call's end: Claude Code's, whose calls of the engine's tool server end in its stream. A stop that
     /// ended the call having left something is raised as it came, what it left kept for that client to say
     /// (<see cref="TakeStopLeft"/>), for no reply to a stopped call is read. Calls asked together stand as a turn's do: one that
-    /// stands alone (<see cref="Alone"/>) after each asked before it and before each asked after, so no edit lands under a leg's run.
+    /// stands alone (<see cref="Alone"/>) after each asked before it and before each asked after, so no edit lands under a leg's run -
+    /// and a read of files asked after a build or a test began waits for none of it (<see cref="AgentTools.LetsReadsBy"/>).
     /// </summary>
     /// <param name="call">The call.</param>
     /// <param name="cancellationToken">The hard stop.</param>
@@ -416,12 +427,15 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
             if (Alone(call))
             {
                 before = Task.WhenAll(_lastAlone, _lastTogether);
+
+                // What the reads beside a build or a test wait for: what it waits for that may write.
+                _lastWriting = AgentTools.LetsReadsBy(call.Name) ? _lastWriting : ended.Task;
                 _lastAlone = ended.Task;
-                _lastTogether = Task.CompletedTask;
+                _lastTogether = _lastWriting == ended.Task ? Task.CompletedTask : _lastTogether;
             }
             else
             {
-                before = _lastAlone;
+                before = AgentTools.ReadsBeside(call.Name) ? _lastWriting : _lastAlone;
                 _lastTogether = _lastTogether.IsCompleted ? ended.Task : Task.WhenAll(_lastTogether, ended.Task);
             }
         }
@@ -440,8 +454,9 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
         }
     }
 
-    // The served calls' order: the last that stands alone, and those asked together since.
+    // The served calls' order: the last that stands alone, the last of those that no read runs beside, and the calls asked together since that one.
     private readonly Lock _turns = new();
+    private Task _lastWriting = Task.CompletedTask;
     private Task _lastAlone = Task.CompletedTask;
     private Task _lastTogether = Task.CompletedTask;
 
@@ -659,7 +674,8 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
     /// <summary>
     /// Whether <paramref name="call"/> stands alone in its turn - after every call before it and before every call after: a
     /// call of a tool that writes or runs, a leg tool among them, and of the graph tool its <c>edit</c>, the one operation
-    /// of it that writes, and its <c>wholeFile</c>, which changes what the narrowed reads beside it would be answered. A
+    /// of it that writes, and its <c>wholeFile</c>, which changes what the narrowed reads beside it would be answered. The reads
+    /// of files alone run beside some of them (<see cref="AgentTools.LetsReadsBy"/>). A
     /// call of a tool not given, or whose input does not read, runs nothing, and reads with the rest.
     /// </summary>
     /// <param name="call">The call.</param>

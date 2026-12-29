@@ -643,4 +643,59 @@ public sealed partial class AgentToolRuntimeTests
         Assert.True((await editing).Ok);
         Assert.Equal((true, false), (File.Exists(file), File.Exists(Path.Combine(_worktree, "never.txt"))));
     }
+
+    /// <summary>
+    /// Reads of files asked beside a measure are answered while it runs, served and in a turn alike; an edit asked after them
+    /// waits for the measure and for them, and a read asked after that edit for the edit - so what an agent reads is what stands
+    /// as it asked. A read of files asked after a runner, which may write them, waits for it. Red where every call after a leg
+    /// tool's waits for its build.
+    /// </summary>
+    [Fact]
+    public async Task ReadsOfFiles_RunBesideAMeasure_AndWaitForWhatMayWriteThem()
+    {
+        Write("a.txt", "before\n");
+        var (begun, goOn) = (new TaskCompletionSource(), new TaskCompletionSource());
+        var runtime = Open(legs: Measuring(async (_, _) =>
+        {
+            begun.TrySetResult();
+            await goOn.Task;
+            return new AgentMeasureAnswer(Measured: true, Passed: true, "passed", null, null);
+        }));
+        AgentToolCallRequest Measure(string id) => Request(id, AgentMeasureSupport.ToolName, ("leg", "windows"), ("cell", "x"));
+
+        var measuring = runtime.ServeAsync(Measure("m1"), Token);
+        await begun.Task.WaitAsync(Token);
+
+        var viewed = await runtime.ServeAsync(Request("v1", AgentTools.ViewFile, ("path", "a.txt")), Token).WaitAsync(TestBound.Hang, Token);
+        var searched = await runtime.ServeAsync(Request("s1", AgentTools.SearchFiles, ("pattern", "before")), Token).WaitAsync(TestBound.Hang, Token);
+        var second = runtime.ServeAsync(Measure("m2"), Token);
+        var editing = runtime.ServeAsync(Request("e1", AgentTools.ReplaceInFile, ("path", "a.txt"), ("old_string", "before"), ("new_string", "after")), Token);
+        var after = runtime.ServeAsync(Request("v2", AgentTools.ViewFile, ("path", "a.txt")), Token);
+
+        Assert.Equal(("1\tbefore", "a.txt:1: before"), (viewed.Text, searched.Text));
+        Assert.Equal((false, false, false, false), (measuring.IsCompleted, second.IsCompleted, editing.IsCompleted, after.IsCompleted));
+
+        goOn.SetResult();
+
+        Assert.True((await measuring).Ok && (await second).Ok);
+        Assert.True((await editing).Ok, (await editing).Text);
+        Assert.EndsWith("1\tafter", (await after).Text, StringComparison.Ordinal);
+
+        // In a turn: the measure ends only once the read asked beside it was answered.
+        var turn = Open(legs: Measuring(async (_, _) =>
+        {
+            await _events.Until(come => come is ToolCallFinished { Id: "t2" }).WaitAsync(TestBound.Hang, Token);
+            return new AgentMeasureAnswer(Measured: true, Passed: true, "passed", null, null);
+        }));
+        var answers = await turn.RunTurnAsync([Measure("t1"), Request("t2", AgentTools.ViewFile, ("path", "a.txt")), Request("t3", AgentTools.CreateFile, ("path", "c.txt"), ("content", "x\n"))], Token);
+
+        Assert.True(answers[0].Ok, answers[0].Text);
+        Assert.EndsWith("1\tafter", answers[1].Text, StringComparison.Ordinal);
+        Assert.True(answers[2].Ok, answers[2].Text);
+
+        Assert.Equal(
+            [(AgentMeasureSupport.ToolName, true), (AgentLegCalls.ListTestsToolName, true), (AgentLegCalls.BuildToolName, true), (AgentLegCalls.RunRunnerToolName, false), (AgentProgramCalls.ToolName, false), (AgentTools.CreateFile, false)],
+            new[] { AgentMeasureSupport.ToolName, AgentLegCalls.ListTestsToolName, AgentLegCalls.BuildToolName, AgentLegCalls.RunRunnerToolName, AgentProgramCalls.ToolName, AgentTools.CreateFile }.Select(name => (name, AgentTools.LetsReadsBy(name))));
+        Assert.False(AgentTools.ReadsBeside(AgentGraphSupport.ToolName) || AgentTools.ReadsBeside(AgentTools.HarnessRead));
+    }
 }

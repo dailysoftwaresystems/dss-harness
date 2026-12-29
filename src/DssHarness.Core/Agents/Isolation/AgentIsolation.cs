@@ -1422,7 +1422,7 @@ public sealed class AgentIsolation(
 
         foreach (var (directory, writesGit) in pinned)
         {
-            pins?.Pin(directory.Tree, directory.GitDirectory, directory.CommonDirectory, built.Profile.Hidden, writes, writesGit);
+            pins?.Pin(directory.Tree, directory.GitDirectory, directory.CommonDirectory, built.Profile.Hidden, writes, writesGit, sealsAlternates: true);
         }
 
         // What tells a git of the tool's inside that it runs in the isolation made over these trees, set by the isolation itself and

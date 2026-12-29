@@ -606,52 +606,29 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
 
     /// <summary>
     /// Has git make the repository at <paramref name="path"/>, by <c>git init</c>: in place, or - of a copy, whose place a leg may have run over in this process, where git
-    /// over the leg's tree is let make no repository again - in a new directory beside it, what git made there moved in beside what stands,
-    /// a scanner's or an indexer's hold of what was just made waited for (<see cref="FileHolds.Move"/>). Why git could not; null where it did.
+    /// over the leg's tree is let make no repository again - beside it, moved in beside what stands (<see cref="RepositoryBeside"/>). Why git could not; null where it did.
     /// </summary>
     private async Task<string?> MadeByGitAsync(WorktreeAddress address, string path, string format, CancellationToken cancellationToken)
     {
-        var at = address.IsCopy ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)) + ".laid" : path;
-        var parent = Path.GetDirectoryName(at)!;
+        // No template: a template's hooks and files are no part of the repository. The files ref format, which every
+        // git reads, whatever the user's configuration asks of a new repository. It runs in the repository it makes, not in
+        // the main checkout: a main checkout the tool has pinned - every launch of the same process pins it - would name its
+        // own git directory to git, and git would make the repository there, silently, instead of at this path.
+        string[] arguments = ["-c", "init.defaultRefFormat=files", "init", "--quiet", "--template=", $"--object-format={format}"];
+        GitCommandResult made;
 
         if (address.IsCopy)
         {
-            FileHolds.DeleteDirectory(_fileSystem, parent, at, Waits.Told, TimeProvider.System, cancellationToken);
-            UnfollowedFiles.CreateDirectory(_fileSystem, parent, at);
-        }
-
-        try
-        {
-            // No template: a template's hooks and files are no part of the repository. The files ref format, which every
-            // git reads, whatever the user's configuration asks of a new repository. It runs in the repository it makes, not in
-            // the main checkout: a main checkout the tool has pinned - every launch of the same process pins it - would name its
-            // own git directory to git, and git would make the repository there, silently, instead of at this path.
-            var made = await _gitClient
-                .MakeRepositoryAsync(at, ["-c", "init.defaultRefFormat=files", "init", "--quiet", "--template=", $"--object-format={format}"], cancellationToken)
+            made = await RepositoryBeside
+                .MakeAsync(_gitClient, _fileSystem, Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)))!, path, arguments, fills: false, cancellationToken)
                 .ConfigureAwait(false);
-
-            if (!made.Succeeded)
-            {
-                return $"git could not make it: {made.FailureMessage}";
-            }
-
-            if (address.IsCopy)
-            {
-                foreach (var name in _fileSystem.EnumerateNames(Path.Combine(at, ".git")).ToList())
-                {
-                    FileHolds.Move(_fileSystem, parent, Path.Combine(at, ".git", name), Path.Combine(path, ".git", name), Waits.Told, TimeProvider.System, cancellationToken);
-                }
-            }
-
-            return null;
         }
-        finally
+        else
         {
-            if (address.IsCopy)
-            {
-                FileHolds.DeleteDirectory(_fileSystem, parent, at, Waits.Told, TimeProvider.System, cancellationToken);
-            }
+            made = await _gitClient.MakeRepositoryAsync(path, arguments, cancellationToken).ConfigureAwait(false);
         }
+
+        return made.Succeeded ? null : $"git could not make it: {made.FailureMessage}";
     }
 
     /// <summary>

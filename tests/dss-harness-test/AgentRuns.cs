@@ -91,11 +91,39 @@ internal sealed class RecordedEvents : IAgentEventSink
         }
     }
 
+    /// <summary>The first event <paramref name="which"/> takes, once it is taken: one there already, or one to come.</summary>
+    /// <param name="which">Takes the event waited for.</param>
+    public Task<AgentEvent> Until(Func<AgentEvent, bool> which)
+    {
+        lock (_gate)
+        {
+            var come = new TaskCompletionSource<AgentEvent>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+            if (_events.Find(taken => which(taken)) is { } there)
+            {
+                come.SetResult(there);
+            }
+            else
+            {
+                _waited.Add((which, come));
+            }
+
+            return come.Task;
+        }
+    }
+
+    private readonly List<(Func<AgentEvent, bool> Which, TaskCompletionSource<AgentEvent> Come)> _waited = [];
+
     public ValueTask EmitAsync(AgentEvent @event)
     {
         lock (_gate)
         {
             _events.Add(@event);
+
+            foreach (var (_, come) in _waited.Where(waited => waited.Which(@event)))
+            {
+                come.TrySetResult(@event);
+            }
         }
 
         return ValueTask.CompletedTask;

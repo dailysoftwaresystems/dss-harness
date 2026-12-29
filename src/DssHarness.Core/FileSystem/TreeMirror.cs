@@ -1960,8 +1960,9 @@ internal sealed partial class TreeMirror : IDisposable
         /// <paramref name="name"/>), read as the configuration is (<see cref="Bytes(string, out string)"/>) and as git reads it
         /// (<see cref="GitAlternates.Named"/>) - each line made whole from the object directory as the system names it, as git
         /// resolves one - and kept as a copy made by the tool where each object directory it names is a pinned repository's or a submodule's of one,
-        /// or, in a git directory the isolation seals, which the work cannot write the file of, one the work cannot write - a
-        /// clone made with <c>--reference</c> keeps its objects - and left out and said where any other is named, as git over
+        /// or, where the work cannot write the file - in a git directory the isolation seals, and in one the work writes but for that file
+        /// (<see cref="GitObjectStore.AlternatesSealed"/>) - one the work cannot write - a
+        /// clone made with <c>--reference</c> or <c>--shared</c> keeps its objects - and left out and said where any other is named, as git over
         /// the mirror would open whatever that holds. What git reads is the whole chain - each store's own alternates in turn,
         /// asked of this sync's one walk (<see cref="Alternates"/>), every store read once a sync however many alternates name
         /// it, a borrowed store's copy made from what that walk read of it, as deep as it goes - so no line of the copy names a real
@@ -2007,10 +2008,12 @@ internal sealed partial class TreeMirror : IDisposable
                 bool IsOwn(string whole) => string.Equals(whole, own, PathCase.Compared) || string.Equals(whole, ownAsNamed, PathCase.Compared);
 
                 var lines = GitAlternates.Named(bytes, objects);
+                var directory = System.IO.Path.GetDirectoryName(level.Named)!;
+                var works = level.Own && PinnedStore(IsOwn(directory) ? own : directory) is not { AlternatesSealed: true };
 
-                // What git over the mirror reads along each line's chain, asked of this sync's one walk: in a git directory
-                // the work writes only a pinned repository's line is kept, so only those are followed.
-                Alternates.Walk(lines.Where(whole => !IsOwn(whole) && (!level.Own || PinnedStore(whole) is not null)));
+                // What git over the mirror reads along each line's chain, asked of this sync's one walk: where the
+                // work writes the file only a pinned repository's line is kept, so only those are followed.
+                Alternates.Walk(lines.Where(whole => !IsOwn(whole) && (!works || PinnedStore(whole) is not null)));
                 var named = new StringBuilder();
 
                 foreach (var whole in lines)
@@ -2025,9 +2028,9 @@ internal sealed partial class TreeMirror : IDisposable
 
                     if (PinnedStore(whole) is not { } store)
                     {
-                        if (level.Own || reach is not null)
+                        if (works || reach is not null)
                         {
-                            throw new IOException(level.Own
+                            throw new IOException(works
                                 ? $"it names '{whole}', no pinned repository's object directory"
                                 : $"it names '{whole}', no pinned repository's object directory, {reach!.SaidOf(whole)}");
                         }

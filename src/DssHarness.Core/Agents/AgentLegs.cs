@@ -280,6 +280,10 @@ public static class AgentLegCalls
         "Where a leg was held back by its machine before its work was let start, waited says for what - its queue, its memory or room on its "
         + "disk - or by another run in its tree (lock), and for how many seconds: time of the call that no build or test took.";
 
+    /// <summary>What each leg tool reads of files run beside (<see cref="Runtime.AgentTools.LetsReadsBy"/>) is told of them: what the leg writes they may not see.</summary>
+    public const string ReadBesideTold =
+        "A read of files asked after this call in the same message does not wait for it and sees them as they stand meanwhile: ask for what the leg writes once this has answered.";
+
     /// <summary>What <c>measure</c> and <c>build_leg</c> are told of where their legs built (<see cref="BuiltIn"/>).</summary>
     public const string BuiltTold =
         "built names where each leg builds, so nothing has to be looked for: its build directory, and as outputs each file its project declares the build "
@@ -324,7 +328,7 @@ public static class AgentLegCalls
         + "leg, its answer holding red - and so does one "
         + "whose build or listing failed, its answer holding red: the phase that did not pass, the digest of what it printed with the lines it does not hold, "
         + "and its log - its path where you may open it, else the id read_result gives it by, or nothing where your policy keeps you from it, its last lines beside the digest then and where the log does not read. Where this machine cannot hold an agent's work inside the isolation the configuration requires, "
-        + "nothing is run. " + WaitedTold + " The answer names where the run's records are. " + Runtime.AgentTools.PagedAnswer;
+        + "nothing is run. " + ReadBesideTold + " " + WaitedTold + " The answer names where the run's records are. " + Runtime.AgentTools.PagedAnswer;
 
     /// <summary>
     /// What <c>list_tests</c> takes, as its input schema says it: <c>leg</c> one of <paramref name="legs"/> where it names
@@ -425,7 +429,7 @@ public static class AgentLegCalls
         + "written builds, before any test is run. Answers whether every leg built, each leg's verdict, and for each that did not, red: the phase that "
         + "did not pass, the digest of what it printed with the lines it does not hold, its log - its path where you may open it, else the id read_result gives it by, or nothing where your policy keeps you from it, its last lines beside the digest then and where the log does not read, and the units that failed to "
         + "build. With keep_going each leg's build goes on past the first units that fail, so every one is named. A leg that is not declared is "
-        + "refused, and where this machine cannot hold an agent's work inside the isolation the configuration requires, nothing is run. " + BuiltTold + " " + WaitedTold + " The answer "
+        + "refused, and where this machine cannot hold an agent's work inside the isolation the configuration requires, nothing is run. " + ReadBesideTold + " " + BuiltTold + " " + WaitedTold + " The answer "
         + "names where the run's records are.";
 
     /// <summary>

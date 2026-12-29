@@ -12,6 +12,13 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class AgentToolRegistryTests
 {
+    /// <summary>Each tool reads of files run beside says that such a read sees the files as they stand meanwhile, and no other does.</summary>
+    [Fact]
+    public void EachToolReadsRunBeside_SaysWhatSuchAReadSees()
+        => Assert.Equal(
+            [.. AgentTools.Registry.Where(tool => AgentTools.LetsReadsBy(tool.Name)).Select(tool => tool.Name)],
+            AgentTools.Registry.Where(tool => tool.Description.Contains(AgentLegCalls.ReadBesideTold, StringComparison.Ordinal)).Select(tool => tool.Name));
+
     /// <summary>
     /// The registry names each tool once, in its fixed order: the runtime's own as their table says them, then the run's
     /// graph and leg tools - the order help and docs/tools.md say them in.

@@ -251,7 +251,7 @@ internal sealed class GitStartedPrograms(string top, Func<string, string?> varia
     /// The words a shell reads <paramref name="text"/> as, where it is words and quotes alone; null where the shell would do
     /// anything more to it than part it.
     /// </summary>
-    private static List<string>? Words(string text)
+    internal static List<string>? Words(string text)
     {
         var words = new List<string>();
         var word = new System.Text.StringBuilder();

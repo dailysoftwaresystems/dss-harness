@@ -143,7 +143,7 @@ public sealed partial class HelpTests
         Assert.Contains("written to the step's web.jsonl before anything leaves the machine", prose, StringComparison.Ordinal);
         Assert.Contains(
             $"Calls that read run together, as many at once as one of every {DssHarness.Core.Codebase.CodebaseGraphService.ReadShare} of the machine's processors, one at the least - the share the graph's own "
-                + "reading keeps beside a build - a call that writes or runs alone, every call answered in the order of the calls; an answer longer than a page - "
+                + "reading keeps beside a build - a call that writes or runs alone, but that reads of files, their history or a kept result asked after a measure, list_tests or build_leg run beside it, every call answered in the order of the calls; an answer longer than a page - "
                 + "32,768 characters, its header among them - is kept whole in the step's tool-results/, in a file named by the digest of its call's whole id, "
                 + "and given as its first page, whose header says how many pages it holds, how read_result gives the next and, to a step that reads files, where the whole is - nothing of it cut.",
             prose,

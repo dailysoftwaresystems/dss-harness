@@ -4865,6 +4865,48 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
+    /// A clone made with <c>--shared</c>, of one made so itself, is read by the tool's git where an agent's work writes its git directory but the file that names
+    /// the store it borrows from, and so is an agent's repository that borrows from it: each object read, the one of the store's own store among them. The same
+    /// line is left out where the work may write that file, and where it may write the store it names.
+    /// </summary>
+    /// <param name="sealedFile">Whether the launch keeps its work from the file.</param>
+    /// <param name="written">Whether the work writes the store.</param>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    public async Task ASharedClonesObjects_AreReadFromTheStoreItsPersonNamed_WhereNoWorkWritesTheFileOrTheStore(bool sealedFile, bool written)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var root = Path.TrimEndingDirectorySeparator(harness.FileSystem.ResolveLinks(temp.Path));
+        var (first, second, main, agent) = (Path.Combine(root, "first"), Path.Combine(root, "second"), Path.Combine(root, "main"), Path.Combine(root, "agent"));
+        await harness.InitializeGitRepositoryAsync(Directory.CreateDirectory(first).FullName, token);
+        File.WriteAllText(Path.Combine(first, "a.txt"), "lent");
+        await harness.RunGitAsync(first, ["add", "-A"], token);
+        await harness.RunGitAsync(first, ["commit", "-q", "-m", "a"], token);
+        await harness.RunGitAsync(root, ["clone", "--quiet", "--shared", first, second], token);
+        await harness.RunGitAsync(root, ["clone", "--quiet", "--shared", second, main], token);
+        await harness.RunGitAsync(root, ["clone", "--quiet", "--shared", main, agent], token);
+        var pins = new GitDirectoryPins();
+
+        foreach (var tree in new[] { main, agent })
+        {
+            var git = Path.Combine(tree, ".git");
+            pins.Pin(tree, git, git, written: written ? [main, agent, second] : [main, agent], writesGitDirectory: true, sealsAlternates: sealedFile);
+        }
+
+        var client = new GitClient(harness.ProcessRunner, Substitute.For<IHarnessOutput>(), WindowsDouble.Disks(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem, WindowsDouble.Disks()));
+
+        foreach (var tree in new[] { main, agent })
+        {
+            var answered = await client.RunAsync(tree, ["cat-file", "-p", "HEAD:a.txt"], cancellationToken: token);
+            Assert.Equal(sealedFile && !written ? (0, "lent") : (128, string.Empty), (answered.ExitCode, answered.StandardOutput));
+        }
+    }
+
+    /// <summary>
     /// On Windows a tree met over the mirror of its git directories alone - a sealed repository that borrows objects the work
     /// may write - is not mirrored: git reads what its command line names in the tree itself, as it stands, so each is weighed
     /// so (<see cref="GitMirrors.Naming"/>), before the sync and after it. A name out of the tree, of a place no work writes

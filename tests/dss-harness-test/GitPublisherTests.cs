@@ -36,7 +36,7 @@ public sealed class GitPublisherTests
         var (said, _) = await UnreachedSaid.ByAsync(
             harness,
             stopped,
-            (stop, token) => new SshHostNames(UnreachingRunner.For(stop, _ => HostResults.Ok("hostname github.com\n")), harness.Output).HostNameAsync("work-gh", Checkout, token));
+            (stop, token) => new SshHostNames(UnreachingRunner.For(stop, _ => HostResults.Ok("hostname github.com\n")), harness.Platform, harness.Output).HostNameAsync("work-gh", Checkout, token));
 
         Assert.Equal([UnreachedSaid.Warned(SshHostNames.Said, "'ssh -G work-gh'")], said);
     }
@@ -564,7 +564,7 @@ public sealed class GitPublisherTests
             Task.FromResult(new ProcessResult(0, "user git\r\nhostname github.example.com\r\nport 22\r\n", string.Empty, TimeSpan.Zero, TimedOut: false)),
             Task.FromResult(new ProcessResult(0, "user git\nhostname SSH.github.com\nport 443\n", string.Empty, TimeSpan.Zero, TimedOut: false)),
             Task.FromResult(new ProcessResult(255, string.Empty, "Bad configuration option", TimeSpan.Zero, TimedOut: false)));
-        var hosts = new SshHostNames(runner);
+        var hosts = new SshHostNames(runner, new SaidPlatform(PlatformId.Linux));
 
         var aliased = await hosts.HostNameAsync("work-gh", Checkout, Token);
         var throughTheWebsPort = await hosts.HostNameAsync("github.com", Checkout, Token);
@@ -577,6 +577,97 @@ public sealed class GitPublisherTests
         Assert.Equal(3, requests.Count);
         Assert.Equal(["-G", "--", "work-gh"], requests[0].Arguments);
         Assert.All(requests, request => Assert.Equal<(TimeSpan?, string?)>((null, Checkout), (request.Timeout, request.WorkingDirectory)));
+    }
+
+    /// <summary>
+    /// Where a push goes is what ssh makes of the address, asked with its user and port as git gives them: another server, another port, the hosts on the way; a command of its own,
+    /// or no answer, says that it cannot be told, and nothing is said where ssh reaches the server the address names.
+    /// </summary>
+    /// <param name="address">The address git pushes to.</param>
+    /// <param name="answer">What ssh says of it; null where it fails.</param>
+    /// <param name="asked">What ssh is asked; null where it is not.</param>
+    /// <param name="told">What a person is told.</param>
+    [Theory]
+    [InlineData("git@forge.example:o/n.git", "hostname forge.example\nport 22\n", "-G -- git@forge.example", null)]
+    [InlineData("git@forge.example:o/n.git", "hostname Other.example\nport 22\n", "-G -- git@forge.example", "your ssh configuration sends its push to Other.example")]
+    [InlineData("forge.example:o/n.git", "hostname forge.example\nport 2222\n", "-G -- forge.example", "your ssh configuration sends its push to port 2222 of forge.example")]
+    [InlineData("ssh://git@forge.example:2222/o/n", "hostname forge.example\nport 2222\n", "-G -p 2222 -- git@forge.example", null)]
+    [InlineData("ssh://git@forge.example:2222/o/n", "hostname other.example\nport 2222\n", "-G -p 2222 -- git@forge.example", "your ssh configuration sends its push to port 2222 of other.example")]
+    [InlineData("ssh://git@ssh.github.com:443/o/n", "hostname ssh.github.com\nport 443\n", "-G -p 443 -- git@ssh.github.com", null)]
+    [InlineData("git@github.com:o/n.git", "hostname ssh.github.com\nport 443\n", "-G -- git@github.com", null)]
+    [InlineData("git@forge.example:o/n.git", "hostname forge.example\nport 22\nproxyjump gate.example\n", "-G -- git@forge.example", "your ssh configuration sends its push by way of gate.example")]
+    [InlineData("git@forge.example:o/n.git", "hostname other.example\nport 22\nproxycommand nc %h %p\n", "-G -- git@forge.example", "your ssh configuration sends its push to other.example through a command of its own (ProxyCommand), so which server it reaches cannot be told")]
+    [InlineData("git@forge.example:o/n.git", null, "-G -- git@forge.example", SshHostNames.Untold)]
+    [InlineData("git@-forge:o/n.git", "hostname forge.example\n", null, SshHostNames.Untold)]
+    [InlineData("https://forge.example/o/n.git", "hostname other.example\n", null, null)]
+    public async Task WhereSshTakesAPush_IsTold_WhereItIsNotTheServerTheAddressNames(string address, string? answer, string? asked, string? told)
+    {
+        var requests = new List<ProcessRequest>();
+        var runner = Substitute.For<IProcessRunner>();
+        runner.Locate("ssh").Returns(HostDoubles.Found("ssh"));
+        runner.RunAsync(Arg.Do<ProcessRequest>(requests.Add), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult(answer is null ? new ProcessResult(255, string.Empty, "Bad configuration option", TimeSpan.Zero, TimedOut: false) : HostResults.Ok(answer)));
+
+        Assert.Equal(told, await new SshHostNames(runner, new SaidPlatform(PlatformId.Linux)).LeadsAsync(address, Checkout, Token));
+        Assert.Equal(asked is null ? [] : [asked], requests.Select(request => string.Join(' ', request.Arguments)));
+        Assert.All(requests, request => Assert.Equal(Checkout, request.WorkingDirectory));
+    }
+
+    /// <summary>
+    /// The ssh asked is the one git calls: a command of the environment, else of git's configuration, else the program <c>GIT_SSH</c> names, else on Windows the one git brings
+    /// along, whichever of them names a bare <c>ssh</c>; a command only a shell reads, and one that is no OpenSSH, is asked nothing, and it is told so.
+    /// </summary>
+    /// <param name="variables">The environment's, as <c>NAME=value</c>.</param>
+    /// <param name="configured">git's <c>core.sshCommand</c>; null where it has none.</param>
+    /// <param name="windows">Whether git runs on Windows.</param>
+    /// <param name="started">The command started; null where none is.</param>
+    /// <param name="variant">git's <c>ssh.variant</c>; null where it has none.</param>
+    [Theory]
+    [InlineData("GIT_SSH_COMMAND=ssh -F given", "ssh -F configured", false, "ssh -F given -G -- git@forge.example")]
+    [InlineData("GIT_SSH=/opt/ssh", "ssh -F 'a b'", false, "ssh -F a b -G -- git@forge.example")]
+    [InlineData("GIT_SSH=/opt/ssh", null, false, "/opt/ssh -G -- git@forge.example")]
+    [InlineData(null, "ssh -F \"$HOME/x\"", false, null)]
+    [InlineData(null, null, false, "ssh -G -- git@forge.example")]
+    [InlineData(null, null, true, "<git's>ssh.exe -G -- git@forge.example")]
+    [InlineData("GIT_SSH_COMMAND=ssh -i key", null, true, "<git's>ssh.exe -i key -G -- git@forge.example")]
+    [InlineData(null, "ssh.exe -i key", true, "<git's>ssh.exe -i key -G -- git@forge.example")]
+    [InlineData("GIT_SSH=ssh", null, true, "<git's>ssh.exe -G -- git@forge.example")]
+    [InlineData(null, "C:/other/ssh.exe", true, "C:/other/ssh.exe -G -- git@forge.example")]
+    [InlineData("GIT_SSH=C:\\putty\\TortoisePlink.exe", null, true, null)]
+    [InlineData(null, "/opt/plink -batch", false, null)]
+    [InlineData("GIT_SSH_VARIANT=simple", "/opt/dial", false, null)]
+    [InlineData(null, "/opt/dial", false, null, "simple")]
+    [InlineData(null, "/opt/dial", false, "/opt/dial -G -- git@forge.example", "auto")]
+    public async Task TheSshAsked_IsTheOneGitCalls(string? variables, string? configured, bool windows, string? started, string? variant = null)
+    {
+        var given = variables?.Split('=', 2);
+        var root = Path.Combine(Path.GetTempPath(), "git");
+        var git = Substitute.For<IGitClient>();
+        git.RunAsync(Checkout, Arg.Any<IReadOnlyList<string>>(), cancellationToken: Token).Returns(call => Task.FromResult(
+            call.Arg<IReadOnlyList<string>>() is ["--exec-path"] ? new GitCommandResult(0, Path.Combine(root, "ucrt64", "libexec", "git-core") + "\n", string.Empty)
+            : (call.Arg<IReadOnlyList<string>>()[^1] == "ssh.variant" ? variant : configured) is { } set ? new GitCommandResult(0, set + "\n", string.Empty) : new GitCommandResult(1, string.Empty, string.Empty)));
+        var requests = new List<ProcessRequest>();
+        var runner = Substitute.For<IProcessRunner>();
+        runner.Locate(Arg.Any<string>()).Returns(call => HostDoubles.Found(call.Arg<string>()));
+        runner.RunAsync(Arg.Do<ProcessRequest>(requests.Add), Arg.Any<CancellationToken>()).Returns(Task.FromResult(HostResults.Ok("hostname forge.example\nport 22\n")));
+        var hosts = new SshHostNames(runner, new SaidPlatform(windows ? PlatformId.Windows : PlatformId.Linux), git: git, variable: name => given?[0] == name ? given[1] : null);
+
+        Assert.Equal(started is null ? SshHostNames.Untold : null, await hosts.LeadsAsync("git@forge.example:o/n.git", Checkout, Token));
+        Assert.Equal(
+            started is null ? [] : [started.Replace("<git's>", Path.Combine(root, "usr", "bin") + Path.DirectorySeparatorChar, StringComparison.Ordinal)],
+            requests.Select(request => $"{request.FileName} {string.Join(' ', request.Arguments)}"));
+    }
+
+    /// <summary>What a person approved covers the same place alone, and the server the address names where they were told that ssh had not said.</summary>
+    [Fact]
+    public void AnApproval_CoversThePlaceShown_AndTheAddressesOwnServerWhereSshHadNotSaid()
+    {
+        var plain = new DssHarness.Core.Orchestration.Flow.FlowSubmodule("lib", "forge.example/o/n");
+        var (moved, untold) = (plain with { Ssh = "your ssh configuration sends its push to other.example" }, plain with { Ssh = SshHostNames.Untold });
+
+        Assert.Equal([true, false, false], new[] { plain, moved, untold }.Select(plain.Covers));
+        Assert.Equal([false, true, false], new[] { plain, moved, untold }.Select(moved.Covers));
+        Assert.Equal([true, false, true], new[] { plain, moved, untold }.Select(untold.Covers));
     }
 
     /// <summary>
@@ -593,7 +684,7 @@ public sealed class GitPublisherTests
         runner.Locate("ssh").Returns(HostDoubles.Unplaced("ssh"));
         runner.RunAsync(Arg.Do<ProcessRequest>(requests.Add), Arg.Any<CancellationToken>()).Returns(Task.FromException<ProcessResult>(new ExecutableNotFoundException("ssh")));
 
-        var named = await new SshHostNames(runner).HostNameAsync("work-gh", Checkout, Token);
+        var named = await new SshHostNames(runner, new SaidPlatform(PlatformId.Linux)).HostNameAsync("work-gh", Checkout, Token);
 
         Assert.Null(named);
         Assert.Equal(["-G", "--", "work-gh"], Assert.Single(requests).Arguments);
@@ -617,7 +708,7 @@ public sealed class GitPublisherTests
         var output = Substitute.For<DssHarness.Core.Output.IHarnessOutput>();
         output.Info(SshHostNames.Said, Arg.Do<string>(told.Add));
 
-        var asked = new SshHostNames(runner, output, clock).HostNameAsync("work-gh", Checkout, Token);
+        var asked = new SshHostNames(runner, new SaidPlatform(PlatformId.Linux), output, clock).HostNameAsync("work-gh", Checkout, Token);
 
         await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
 

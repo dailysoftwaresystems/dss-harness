@@ -45,6 +45,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="publisher">Stages, commits and unstages.</param>
 /// <param name="fileSystem">Reads what the main tree holds at each path, and writes the message the commit is given.</param>
 /// <param name="isolation">Decides the isolation the commit's hooks run inside.</param>
+/// <param name="sshHosts">Says where ssh takes a submodule's push: nothing is committed in one that goes where no person was shown.</param>
 public sealed class CommitStepRunner(
     IHarnessContextLoader contextLoader,
     IHostPlatform platform,
@@ -53,7 +54,8 @@ public sealed class CommitStepRunner(
     IGitClient git,
     IGitPublisher publisher,
     IFileSystem fileSystem,
-    IAgentIsolation isolation) : IFlowStepTypeRunner
+    IAgentIsolation isolation,
+    SshHostNames sshHosts) : IFlowStepTypeRunner
 {
     private readonly MainTreeCommits _commits = new(git, publisher);
 
@@ -349,7 +351,7 @@ public sealed class CommitStepRunner(
         }
 
         // No commit is made in a repository nobody approved, whatever brought the work this far.
-        if (own.Submodule is { } unasked && await SubmoduleBranches.NotApprovedAsync(run, git, main, unasked, platform, sshHosts: null, cancellationToken).ConfigureAwait(false) is { } unapproved)
+        if (own.Submodule is { } unasked && await SubmoduleBranches.NotApprovedAsync(run, git, main, unasked, platform, sshHosts, cancellationToken).ConfigureAwait(false) is { } unapproved)
         {
             return Ended(HarnessExit.Refused, $"{unapproved}. Nothing was staged{own.Said}.");
         }

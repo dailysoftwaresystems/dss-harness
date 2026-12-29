@@ -658,7 +658,7 @@ public sealed class EngineCopiesTests
         await tool.StandAsync(kit, copy, head);
         Assert.Equal(agent, await LaidAsync(copy));
         Assert.DoesNotContain("made again", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
-        Assert.False(Directory.Exists(copy + ".laid"));
+        Assert.DoesNotContain(Directory.EnumerateFileSystemEntries(Path.GetDirectoryName(copy)!), TemporaryBeside.Is);
 
         await File.WriteAllTextAsync(Path.Combine(copy, "tested.txt"), "tested", Token);
         await kit.Harness.CommitAllAsync(copy, "tested", Token);
@@ -697,7 +697,7 @@ public sealed class EngineCopiesTests
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var copy = kit.Layout.RerunCopy("a1");
-        var laid = copy + ".laid";
+        var laid = RepositoryBeside.PlaceOf(copy);
         var told = new List<string>();
         SafeFileHandle? look = null;
         var git = new InterceptingGitClient(kit.Harness.GitClient)

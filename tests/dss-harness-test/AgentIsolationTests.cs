@@ -422,13 +422,13 @@ public sealed class AgentIsolationTests
         // layer writes - of which the mirror of its tree holds nothing, and the places its work writes - its caches among
         // them - which no alternate a sealed git directory's mirror keeps may name; the worktree's own git directory, which
         // its work writes, mirrored as one the work writes, its configuration the tool's, and the main checkout's sealed, its
-        // configuration the person's. A pin is compared by what it holds, its hidden places and the places written as
+        // configuration the person's; and of both, the file that names the stores they borrow from kept from the work. A pin is compared by what it holds, its hidden places and the places written as
         // sequences.
         IReadOnlyList<string> written = [worktree, work, own, caches];
         Assert.Equal(
             (
-                new GitDirectoryPin(worktree, own, own) { Hidden = hidden, Written = written, GitMirrored = true },
-                new GitDirectoryPin(kit.Main, git, git) { Hidden = hidden, Written = written }),
+                new GitDirectoryPin(worktree, own, own) { Hidden = hidden, Written = written, GitMirrored = true, AlternatesSealed = true },
+                new GitDirectoryPin(kit.Main, git, git) { Hidden = hidden, Written = written, AlternatesSealed = true }),
             (pins.Of(worktree), pins.Of(kit.Main)));
 
         // What every process reads of the launch, recorded before its work starts: this process's record, the main checkout's

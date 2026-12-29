@@ -694,7 +694,7 @@ public sealed class PublishStepRunnerTests
     private static WorkflowStep PullRequestStep() => new() { Name = "pr", Type = "pull-request", Title = "the run's work", Body = "body.md" };
 
     private static PushStepRunner Push(OrchestrationKit kit, IGitPublisher? publisher = null, IAgentIsolation? isolation = null)
-        => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.GitClient, publisher ?? kit.Harness.GitPublisher, isolation ?? new TestIsolation());
+        => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.GitClient, publisher ?? kit.Harness.GitPublisher, isolation ?? new TestIsolation(), new SshHostNames(kit.Harness.ProcessRunner, kit.Harness.Platform));
 
     /// <summary>
     /// A pull-request step whose forge's tool answers each call with the next of <paramref name="answers"/>, the last again
@@ -723,7 +723,7 @@ public sealed class PublishStepRunnerTests
             kit.Harness.GitClient,
             new GitPublisher(kit.Harness.GitClient, gh),
             kit.Harness.FileSystem,
-            new SshHostNames(processes));
+            new SshHostNames(processes, kit.Harness.Platform));
     }
 
     /// <summary>The workflow, its push step naming <paramref name="remote"/>.</summary>

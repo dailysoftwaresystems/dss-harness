@@ -79,7 +79,7 @@ public sealed partial class CommitStepTests
         var persons = await LinesAtAsync(kit, elsewhere.Combine("lib"), "rev-parse", "dssharness-o1");
         _ = await FoldedAsync(kit, "fold", ("lib/lib.txt", "mended\n"), ("lib/deep/new.txt", "new\n"));
         Assert.True((await Runner(kit).RunAsync(await RunsAsync(kit, Step(), "fold", branch: "work"), Token)).Passed);
-        var push = new PushStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.GitClient, kit.Harness.GitPublisher, new TestIsolation());
+        var push = new PushStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.GitClient, kit.Harness.GitPublisher, new TestIsolation(), Ssh(kit));
         var step = await RunsAsync(kit, new() { Name = "push", Type = "push" }, "fold", branch: "work");
 
         var unasked = await push.RunAsync(step with { Approved = [] }, Token);
@@ -280,7 +280,7 @@ public sealed partial class CommitStepTests
         }
 
         var runner = new PullRequestStepRunner(
-            kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, Forged(kit, elsewhere), publisher, kit.Harness.FileSystem, new SshHostNames(kit.Harness.ProcessRunner));
+            kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, Forged(kit, elsewhere), publisher, kit.Harness.FileSystem, Ssh(kit));
         var step = await RunsAsync(kit, new() { Name = "pr", Type = "pull-request", Title = "a mend", Body = "body.md", Base = "main" }, "fold", branch: "work", git: Forged(kit, elsewhere));
         step = step with { Read = new Dictionary<string, FlowValue> { ["body"] = FlowValue.Of("What it does.\n") } };
 
@@ -339,7 +339,7 @@ public sealed partial class CommitStepTests
             return Task.FromResult<GitCommitsPullRequest?>(new("https://forge.example/pull/1", "dssharness-o1", merged is null, merged));
         });
         var service = new FollowSubmodulesService(
-            kit.Harness.ContextLoader, kit.Harness.Platform, Forged(kit, elsewhere), publisher, kit.Harness.FileSystem, new SshHostNames(kit.Harness.ProcessRunner), kit.Harness.Output);
+            kit.Harness.ContextLoader, kit.Harness.Platform, Forged(kit, elsewhere), publisher, kit.Harness.FileSystem, Ssh(kit), kit.Harness.Output);
 
         var waits = await service.FollowAsync(kit.Main, Token);
         Assert.Equal(($"nothing to follow: this branch is as it was", head), (waits.Message, await HeadAsync(kit)));
@@ -401,7 +401,7 @@ public sealed partial class CommitStepTests
         var publisher = Answers<IGitPublisher>.Over(kit.Harness.GitPublisher, (method, given) => method != nameof(IGitPublisher.PullRequestOfAsync) ? null
             : Task.FromResult<GitCommitsPullRequest?>((string)given[1]! == "forge.example/team/deep" ? new("https://forge.example/pull/2", "dssharness-o1", false, merged) : new("https://forge.example/pull/1", "dssharness-o1", true, null)));
         var service = new FollowSubmodulesService(
-            kit.Harness.ContextLoader, kit.Harness.Platform, Forged(kit, elsewhere, deep: true), publisher, kit.Harness.FileSystem, new SshHostNames(kit.Harness.ProcessRunner), kit.Harness.Output);
+            kit.Harness.ContextLoader, kit.Harness.Platform, Forged(kit, elsewhere, deep: true), publisher, kit.Harness.FileSystem, Ssh(kit), kit.Harness.Output);
         var hook = Hook(elsewhere.Combine("lib", ".git", "hooks", "pre-receive"));
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => service.FollowAsync(kit.Main, Token));
@@ -484,6 +484,60 @@ public sealed partial class CommitStepTests
         Assert.Equal("before", File.ReadAllText(side.At).Trim());
     }
 
+    /// <summary>
+    /// A submodule fetched over https and pushed over ssh under one host name is shown with the server ssh's own configuration sends the push to, and once that is another than the
+    /// one a person approved nothing is committed or pushed there: git's ssh is asked, by the command git's configuration names, and connects to nothing.
+    /// </summary>
+    [Fact]
+    public async Task APushSshTakesElsewhereThanAPersonWasShown_IsNotMade()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        Assert.SkipWhen(kit.Harness.ProcessRunner.Locate("ssh").Found == DssHarness.Core.Hosts.ProgramFound.Nowhere, "ssh is not here to ask.");
+        using var elsewhere = new TempDirectory();
+        _ = await SubmodulesAsync(kit, elsewhere);
+        _ = await FoldedAsync(kit, "fold", ("lib/lib.txt", "mended\n"));
+        var settings = elsewhere.Combine("ssh.txt");
+        File.WriteAllText(settings, "Host forge.example\n  HostName first.example\n");
+        await kit.GitAsync(In(kit, "lib"), "remote", "set-url", "origin", "https://forge.example/team/lib.git");
+        await kit.GitAsync(In(kit, "lib"), "remote", "set-url", "--push", "origin", "git@forge.example:team/lib.git");
+        await kit.GitAsync(In(kit, "lib"), "config", "core.sshCommand", $"ssh -F '{settings.Replace('\\', '/')}'");
+
+        var run = await RunsAsync(kit, Step(), "fold");
+        Assert.Equal("'lib', which is forge.example/team/lib, and your ssh configuration sends its push to first.example", run.Approved[0].Said);
+
+        File.WriteAllText(settings, "Host forge.example\n  HostName second.example\n");
+        var before = await CommitAtAsync(kit, "lib");
+        const string Refused = "does nothing in submodule 'lib', which is forge.example/team/lib, and your ssh configuration sends its push to second.example: a person approved that this run changes it as "
+            + "forge.example/team/lib, and your ssh configuration sends its push to first.example. Have ssh take its push there as it did then, then resume";
+        var commit = await Runner(kit).RunAsync(run, Token);
+        Assert.Equal((HarnessExit.Refused, $"'commit' {Refused}. Nothing was staged in submodule 'lib'."), (commit.Exit, commit.Error));
+        Assert.Equal(before, await CommitAtAsync(kit, "lib"));
+
+        // Another port of the same host may be another server: it is part of what is shown, and an approval without it covers none.
+        File.WriteAllText(settings, "Host forge.example\n  HostName first.example\n");
+        await kit.GitAsync(In(kit, "lib"), "remote", "set-url", "--push", "origin", "ssh://git@forge.example:2222/team/lib.git");
+        commit = await Runner(kit).RunAsync(run, Token);
+        Assert.Equal(HarnessExit.Refused, commit.Exit);
+        Assert.StartsWith("'commit' does nothing in submodule 'lib', which is forge.example:2222/team/lib, and your ssh configuration sends its push to port 2222 of first.example: a person approved ", commit.Error, StringComparison.Ordinal);
+        await kit.GitAsync(In(kit, "lib"), "remote", "set-url", "--push", "origin", "git@forge.example:team/lib.git");
+
+        // The push asks again by itself, whatever the commit found.
+        File.WriteAllText(settings, "Host forge.example\n  HostName first.example\n");
+        commit = await Runner(kit).RunAsync(run, Token);
+        Assert.True(commit.Passed, commit.Error);
+        File.WriteAllText(settings, "Host forge.example\n  HostName second.example\n");
+        await kit.GitAsync(kit.Main, "remote", "add", "origin", elsewhere.Combine("nowhere.git"));
+        var pushed = await new PushStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.GitClient, kit.Harness.GitPublisher, new TestIsolation(), Ssh(kit))
+            .RunAsync(run with { Step = new() { Name = "push", Type = "push" }, Instance = "push" }, Token);
+        Assert.Equal(HarnessExit.Refused, pushed.Exit);
+        Assert.Contains(Refused, pushed.Error, StringComparison.Ordinal);
+    }
+
+    /// <summary>ssh as git calls it in this row's repositories, no variable of this machine's heard.</summary>
+    private static SshHostNames Ssh(OrchestrationKit kit)
+        => new(kit.Harness.ProcessRunner, kit.Harness.Platform, git: kit.Harness.GitClient, variable: _ => null);
+
     /// <summary>A run's commits in <c>lib</c> and <c>lib/deep</c> and the main tree's that records them, on <c>work</c> and pushed; the main repository's remote names <c>main</c> its default.</summary>
     private static async Task PushedAsync(OrchestrationKit kit, TempDirectory elsewhere)
     {
@@ -495,7 +549,7 @@ public sealed partial class CommitStepTests
         _ = await FoldedAsync(kit, "fold", ("lib/lib.txt", "mended\n"), ("lib/deep/new.txt", "new\n"));
         var committed = await Runner(kit).RunAsync(await RunsAsync(kit, Step(), "fold", branch: "work"), Token);
         Assert.True(committed.Passed, committed.Error);
-        var pushed = await new PushStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.GitClient, kit.Harness.GitPublisher, new TestIsolation())
+        var pushed = await new PushStepRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.GitClient, kit.Harness.GitPublisher, new TestIsolation(), Ssh(kit))
             .RunAsync(await RunsAsync(kit, new() { Name = "push", Type = "push" }, "fold", branch: "work"), Token);
         Assert.True(pushed.Passed, pushed.Error);
     }
@@ -504,7 +558,7 @@ public sealed partial class CommitStepTests
     private static async Task<FlowStepRun> RunsAsync(OrchestrationKit kit, WorkflowStep step, string folds, int attempt = 1, string? branch = null, IGitClient? git = null)
         => Run(kit, step, folds, attempt, branch) with
         {
-            Approved = await SubmoduleBranches.UnapprovedAsync([], git ?? kit.Harness.GitClient, kit.Main, ["lib", "lib/deep"], kit.Harness.Platform, Token),
+            Approved = await SubmoduleBranches.UnapprovedAsync([], git ?? kit.Harness.GitClient, kit.Main, ["lib", "lib/deep"], kit.Harness.Platform, Ssh(kit), Token),
         };
 
     /// <summary>A hook at <paramref name="at"/> that refuses.</summary>

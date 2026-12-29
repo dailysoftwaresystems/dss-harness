@@ -100,6 +100,12 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     /// </summary>
     internal ProcessEnds Ends { get; init; } = ProcessEnds.Machine;
 
+    /// <summary>
+    /// Whether a child whose input takes no more is ended or in its exit: the system's own word of it, or a test's that hears
+    /// when it is asked.
+    /// </summary>
+    internal Func<Process, bool> Going { get; init; } = ProcessGoing.IsGoing;
+
     /// <summary>What a child's output, then its error output, is read through: the stream the process gives, or a test's in its place, whose reads the system ends.</summary>
     internal Func<Stream, Stream> Reads { get; init; } = stream => stream;
 
@@ -623,7 +629,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             close: !request.HoldStandardInputOpen,
             request.HoldStandardInputOpen ? request.StandardInputBeat : null,
             request.HoldStandardInputOpen ? request.StandardInputLines : null,
-            () => ProcessGoing.IsGoing(process),
+            () => Going(process),
             exited.Token);
 
         var unread = false;
