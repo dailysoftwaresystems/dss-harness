@@ -1936,6 +1936,14 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
     [JsonIgnore]
     internal IReadOnlyList<(long Start, long End)>? Written { get; init; }
 
+    /// <summary>What it is counted in, where it is a constant of an enumeration whose place may say its value and its reader tells it of a file read to be compared; null of any other.</summary>
+    [JsonIgnore]
+    internal CodeCounted? Counted { get; init; }
+
+    /// <summary>Whether it is a constant of an enumeration that says no value and is not the first of it, so it is counted from the one its file declares before it there: another value of that one is another of this.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CountsOn { get; init; }
+
     /// <summary>
     /// Whether it is run for a whole project, whatever names it: a module initializer, what a test framework runs once
     /// around every test of an assembly. What changes it changes the project. A member says it, or a type that is so run.
@@ -2144,6 +2152,7 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
             RunsNone = RunsNone && other.RunsNone,
             WithHolder = WithHolder || other.WithHolder,
             Unwritten = Unwritten && other.Unwritten,
+            CountsOn = CountsOn || other.CountsOn,
             Initialized = Initialized || other.Initialized,
             InitializedBy = InitializedBy is null ? other.InitializedBy : other.InitializedBy is null ? InitializedBy : [.. InitializedBy.Union(other.InitializedBy, StringComparer.Ordinal).Order(StringComparer.Ordinal)],
             WithProject = WithProject || other.WithProject,

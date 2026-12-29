@@ -34,7 +34,7 @@ internal sealed class CSharpOwnCode(IReadOnlyList<(SyntaxNode Syntax, QualifiedN
     /// <summary>
     /// The order of the members of each part of a type whose order is code (<see cref="CodeOrder"/>): its static fields and
     /// properties given a value, which are given it in that order as the type is first used; a value's, as one is made;
-    /// what a struct holds, or a class laid out as it is written, where its fields stand in memory; and what a record prints.
+    /// and what a record prints.
     /// </summary>
     public IReadOnlyList<CodeOrder> Orders()
     {
@@ -45,11 +45,11 @@ internal sealed class CSharpOwnCode(IReadOnlyList<(SyntaxNode Syntax, QualifiedN
         {
             Work.Step();
 
-            var (member, value, holds) = syntax switch
+            var (member, value) = syntax switch
             {
-                VariableDeclaratorSyntax { Parent.Parent: BaseFieldDeclarationSyntax field } variable => ((MemberDeclarationSyntax)field, variable.Initializer, true),
-                PropertyDeclarationSyntax property => (property, property.Initializer, property.AccessorList?.Accessors.All(accessor => accessor is { Body: null, ExpressionBody: null }) == true),
-                _ => (null, null, false),
+                VariableDeclaratorSyntax { Parent.Parent: BaseFieldDeclarationSyntax field } variable => ((MemberDeclarationSyntax)field, variable.Initializer),
+                PropertyDeclarationSyntax property => (property, property.Initializer),
+                _ => (null, null),
             };
 
             if (member?.Parent is not TypeDeclarationSyntax type || !ids.ContainsKey(type) || member.Modifiers.Any(SyntaxKind.ConstKeyword))
@@ -68,11 +68,6 @@ internal sealed class CSharpOwnCode(IReadOnlyList<(SyntaxNode Syntax, QualifiedN
             {
                 Add(type, shared ? CodeOrder.Static : CodeOrder.Making, (id.Whole(), Reads(value)));
             }
-
-            if (holds && !shared && IsLaidOut(type))
-            {
-                Add(type, CodeOrder.Layout, (id.Whole(), true));
-            }
         }
 
         return [.. orders.Where(order => order.Value.Count > 1).Select(order => new CodeOrder(ids[order.Key.Type], string.Empty, order.Key.Part, order.Value))];
@@ -90,20 +85,45 @@ internal sealed class CSharpOwnCode(IReadOnlyList<(SyntaxNode Syntax, QualifiedN
         static bool Reads(EqualsValueClauseSyntax value) => value.DescendantTokens().Any(token => token.IsKind(SyntaxKind.IdentifierToken) || token.IsKind(SyntaxKind.NewKeyword));
     }
 
-    /// <summary>Whether the fields of <paramref name="type"/> stand in memory in the order they are written in: a struct's, and a class's its attribute says so of; never where its attribute says otherwise.</summary>
-    private static bool IsLaidOut(TypeDeclarationSyntax type)
+    /// <summary>
+    /// How a value of <paramref name="type"/> lies in memory (<see cref="CodeOwnCode.Lies"/>): each field, and each property and
+    /// parameter that is one, by its attributes, its type and its name - in their order as they are written, and in none where an
+    /// attribute says each one's place or leaves it to the runtime. None of a class, whose fields' places no code asks, but one laid out by an attribute.
+    /// </summary>
+    private static IEnumerable<string> Layout(TypeDeclarationSyntax type)
     {
         var said = type.AttributeLists.SelectMany(list => list.Attributes)
             .Where(attribute => (attribute.Name is QualifiedNameSyntax named ? named.Right : attribute.Name) is SimpleNameSyntax { Identifier.ValueText: "StructLayout" or "StructLayoutAttribute" })
-            .SelectMany(attribute => attribute.ArgumentList?.DescendantTokens() ?? []).Select(token => token.ValueText).ToList();
+            .SelectMany(attribute => attribute.ArgumentList?.DescendantTokens() ?? []).Select(token => token.ValueText).ToHashSet(StringComparer.Ordinal);
+        var value = type is StructDeclarationSyntax || type.IsKind(SyntaxKind.RecordStructDeclaration);
 
-        return said.Contains("Sequential", StringComparer.Ordinal)
-            || (!said.Contains("Auto", StringComparer.Ordinal) && !said.Contains("Explicit", StringComparer.Ordinal) && (type is StructDeclarationSyntax || type.IsKind(SyntaxKind.RecordStructDeclaration)));
+        if (!value && !said.Contains("Sequential") && !said.Contains("Explicit"))
+        {
+            return [];
+        }
+
+        // A struct's own parameter is a field where a member reads it, and a record's always.
+        var parameters = value ? type.ParameterList?.Parameters.Select(parameter => Lying(parameter.AttributeLists, parameter.Type, [parameter.Identifier])) : null;
+        var fields = (parameters ?? []).Concat(type.Members.Where(member => !member.Modifiers.Any(SyntaxKind.StaticKeyword) && !member.Modifiers.Any(SyntaxKind.ConstKeyword)).SelectMany(member => member switch
+        {
+            BaseFieldDeclarationSyntax field => field.Declaration.Variables.Select(variable => Lying(field.AttributeLists, field.Declaration.Type, [variable.Identifier, .. variable.ArgumentList?.DescendantTokens() ?? []])),
+            PropertyDeclarationSyntax { AccessorList.Accessors: var accessors } property when accessors.All(accessor => accessor is { Body: null, ExpressionBody: null }) || accessors.Any(accessor => accessor.DescendantTokens().Any(token => token.IsKind(SyntaxKind.FieldKeyword)))
+                => [Lying(property.AttributeLists, property.Type, [property.Identifier])],
+            _ => Enumerable.Empty<IReadOnlyList<string>>(),
+        })).ToList();
+
+        return fields.Count == 0 ? []
+            : said.Contains("Auto") || said.Contains("Explicit") ? fields.Select(field => CodeOwnCode.Piece(CodeOwnCode.Lies, field))
+            : [CodeOwnCode.Piece(CodeOwnCode.Lies, fields.SelectMany(field => field))];
+
+        static IReadOnlyList<string> Lying(SyntaxList<AttributeListSyntax> attributes, TypeSyntax? held, IEnumerable<SyntaxToken> name)
+            => [.. attributes.SelectMany(list => list.DescendantTokens()).Concat(held?.DescendantTokens() ?? []).Concat(name).Select(Said), ";"];
     }
 
     private IEnumerable<string> Pieces(SyntaxNode syntax) => syntax switch
     {
         BaseNamespaceDeclarationSyntax => [],
+        TypeDeclarationSyntax type => Head(type).Concat(Layout(type)),
         BaseTypeDeclarationSyntax type => Head(type),
         MemberDeclarationSyntax { Parent: ExtensionBlockDeclarationSyntax block } member => [Piece(Own(member)), Extended(block)],
         VariableDeclaratorSyntax { Parent: VariableDeclarationSyntax { Parent: BaseFieldDeclarationSyntax field } declaration } variable

@@ -14,6 +14,9 @@ public enum FlowOriginKind
     /// <summary>A template's text.</summary>
     Text,
 
+    /// <summary>A question's text: a template filled for the person asked (<see cref="FlowTemplate.FillAsked(string, Func{string, FlowValue}, out string?)"/>).</summary>
+    Asked,
+
     /// <summary>Every list read, one after the other: what a group gathers.</summary>
     Joined,
 
@@ -63,6 +66,12 @@ internal sealed record FlowRead(FlowValue Value, int Walked, IReadOnlyDictionary
 
     /// <summary><paramref name="value"/>, this read's as the run held it or as a step is told it, as the path reads it.</summary>
     public FlowValue Said(FlowValue value) => Left ? FlowValue.Of(FlowRunValues.LeftSaid((JsonObject)value.ToNode()!)) : value;
+
+    /// <summary>
+    /// <paramref name="value"/>, this read's as the run held it or as a step is told it, as an expression reads it: with what
+    /// each loop left beside the text of them, which a question says in its place (<see cref="FlowTemplate.FillAsked(string, Func{FlowExpression.Path, FlowExpression.PathRead}, Func{FlowExpression, FlowExpression}, out string?)"/>).
+    /// </summary>
+    public FlowExpression.PathRead Read(FlowValue value) => new(Said(value), Walked) { Left = Left ? (JsonObject)value.ToNode()! : null };
 }
 
 /// <summary>
@@ -430,7 +439,7 @@ public sealed record FlowOriginKept(long Number, string Kind, string Written, IR
             : Enum.Parse<FlowOriginKind>(Kind) switch
             {
                 FlowOriginKind.Value => ReadBy([Written]),
-                FlowOriginKind.Text => FlowTemplate.FillAroundSkills(Written, _ => FlowValue.Null, spell: null, values: null, out var unfilled) is null ? $"is no template: {unfilled}" : ReadBy(FlowTemplate.Named(Written)),
+                FlowOriginKind.Text or FlowOriginKind.Asked => FlowTemplate.FillAroundSkills(Written, _ => FlowValue.Null, spell: null, values: null, out var unfilled) is null ? $"is no template: {unfilled}" : ReadBy(FlowTemplate.Named(Written)),
                 FlowOriginKind.Joined => Written.Length == 0 ? null : "joins lists by an expression",
                 FlowOriginKind.Part => Reads.Count == 2 && Reads.Any(read => read is { Path: FlowOrigin.PartValue, From: null }) && Reads.Any(read => read is { Path: FlowOrigin.PartLogs, From: [{ Member: FlowRead.Whole }] }) ? null : "is an item that says not its value and the logs it was read of",
                 FlowOriginKind.Logs => Reads is [{ Path: FlowOrigin.PartLogs, From: null, Value: JsonArray logs }] && logs.All(log => log is JsonValue text && text.GetValueKind() == System.Text.Json.JsonValueKind.String) ? null : "is no list of logs",
@@ -707,7 +716,7 @@ internal sealed class FlowReadsKept(IReadOnlyDictionary<string, FlowRead> reads)
     {
         var read = Of(path.Whole);
 
-        return new(read.Said(read.Value), read.Walked);
+        return read.Read(read.Value);
     }
 
     /// <summary>What was read by <paramref name="path"/>, as it is written.</summary>
@@ -866,7 +875,7 @@ internal sealed class FlowOriginsTold(Func<FlowValue, FlowValue> said)
             if (!finished.TryGetValue(whole, out var told))
             {
                 var read = reads.Of(whole);
-                finished[whole] = told = new(read.Said(Of(read)), read.Walked);
+                finished[whole] = told = read.Read(Of(read));
             }
 
             return told;
@@ -948,6 +957,9 @@ internal sealed class FlowOriginsTold(Func<FlowValue, FlowValue> said)
                 return FlowTemplate.FillAroundSkills(origin.Written, name => Of(name, origin.Reads, read), spell: null, values: null, out _) is { } filled
                     ? FlowValue.Of(FlowTemplate.Joined(filled))
                     : FlowValue.Null;
+
+            case FlowOriginKind.Asked:
+                return FlowTemplate.FillAsked(origin.Written, name => FlowTemplate.Asked(read, by => Of(name, origin.Reads, by)), out _) is { } question ? FlowValue.Of(question) : FlowValue.Null;
 
             case FlowOriginKind.Joined:
                 return FlowValue.Of(new JsonArray([.. origin.Reads.ByPath.Values.SelectMany(list => Of(list).ToNode() as JsonArray ?? []).Select(item => item?.Copy())]));

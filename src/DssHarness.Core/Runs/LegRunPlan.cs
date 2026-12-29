@@ -239,12 +239,20 @@ public sealed record PlacedLeg(
         Host: Named.ToString(),
         RunId: runId)
     {
+        ConfigDirectory = ConfigDirectory,
+
         // The leg's own item by the name the machine that placed it knows its host by: to the distribution itself, it is
         // this machine.
         InWsl = Named.Kind == HostKind.Wsl,
         Distribution = Named.Kind == HostKind.Wsl ? Distributions.GetValueOrDefault(Named.Name) : null,
         Distributions = Distributions,
     };
+
+    /// <summary>
+    /// The directory the leg's build system names for its configuration (<see cref="VariantKey.ConfigDirectory"/>), as it was
+    /// placed: what its lines' <c>{configDir}</c> is filled with; <see langword="null"/> where nothing names one.
+    /// </summary>
+    public string? ConfigDirectory { get; init; }
 
     /// <summary>
     /// Each WSL item the configuration declares, by its name, with the distribution it names as read where the leg was
@@ -557,6 +565,7 @@ public static class LegRunPlan
             Named = named,
             LocalCopy = tree.LocalCopy,
             KeptIn = tree.KeptIn,
+            ConfigDirectory = variant.ConfigDirectory(config, project),
             Distributions = context.HostItems.Distributions(config.WslDistros),
         };
     }

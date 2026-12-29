@@ -99,6 +99,9 @@ public sealed class FlowResumeTests
                     dependsOn: [hold]
                 """);
             var tree = new string('[', deep) + new string(']', deep);
+
+            // As its question says it to a person: each list inside another in parentheses, the innermost holding nothing.
+            var asked = new string('(', deep - 2) + "none" + new string(')', deep - 2);
             var (harness, layout, records) = Records("r1", temp.Path, definition);
 
             using (records)
@@ -108,7 +111,7 @@ public sealed class FlowResumeTests
                     new Runner().On("think", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: DssHarness.Core.Json.JsonDepth.ParseNode($"{{\"tree\":{tree}}}"))),
                     new RunnerFacts(),
                     records: records);
-                said.Append(System.Globalization.CultureInfo.InvariantCulture, $"{deep}: {(await first.EndsAsync(Token)).Status}, {(first.OpenQuestions.Single().Problem.Contains(tree, StringComparison.Ordinal) ? "asked whole" : first.OpenQuestions.Single().Problem)}, ");
+                said.Append(System.Globalization.CultureInfo.InvariantCulture, $"{deep}: {(await first.EndsAsync(Token)).Status}, {(first.OpenQuestions.Single().Problem == $"go on with {asked}?" ? "asked whole" : first.OpenQuestions.Single().Problem)}, ");
             }
 
             var state = TakeUp(harness, layout, definition);
@@ -127,7 +130,7 @@ public sealed class FlowResumeTests
                     resume: state,
                     records: again);
                 Assert.True(second.TryAnswer("q1", "go", null, out var problem), problem);
-                said.Append((await second.EndsAsync(Token)).Status).Append(", ").Append(second.OpenQuestions.Single().Problem.Contains(tree, StringComparison.Ordinal) ? "read whole, " : $"read {second.OpenQuestions.Single().Problem}, ");
+                said.Append((await second.EndsAsync(Token)).Status).Append(", ").Append(second.OpenQuestions.Single().Problem == $"and on with {asked}?" ? "read whole, " : $"read {second.OpenQuestions.Single().Problem}, ");
             }
 
             var flow = harness.OrchestrationStore.ReadFlow(layout)!;

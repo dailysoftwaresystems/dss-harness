@@ -56,7 +56,7 @@ public sealed class BuildOutput : PerPlatformText
     /// <c>debug</c> in <c>bin/App/debug/App.dll</c>. The one placeholder an entry reads, filled as the leg is placed
     /// (<see cref="Build.VariantKey.BuiltProject"/>).
     /// </summary>
-    public const string ConfigDirectoryPlaceholder = "{configDir}";
+    public const string ConfigDirectoryPlaceholder = "{" + Execution.LegPathNames.ConfigDirectory + "}";
 
     /// <summary>Whether any of this entry's paths names <see cref="ConfigDirectoryPlaceholder"/>.</summary>
     public bool NamesConfigDirectory => Values.Values.Any(path => path.Contains(ConfigDirectoryPlaceholder, StringComparison.Ordinal));

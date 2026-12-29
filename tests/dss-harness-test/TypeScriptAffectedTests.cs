@@ -232,4 +232,17 @@ public sealed class TypeScriptAffectedTests
     /// <summary>The files linked together, each read by TypeScript's implementation.</summary>
     private static CodeGraphLinked Link(params (string Path, string Text)[] files)
         => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "typescript", Read(file.Path, file.Text)))], TreeRoots.Any);
+
+    /// <summary>A constant of an enum that says no value is counted from the last before it that says one, so what that one's value names leads to it, and to none past the next that says its own.</summary>
+    [Fact]
+    public void WhatAConstantsValueNames_LeadsToThoseCountedFromIt()
+    {
+        var before = AffectedTree.Of(
+            ("src/hue.ts", "export const Base = 2;\nexport enum Hue { None, Red = Base, Green, Blue, Far = 90, Farther }\n"),
+            ("tests/hue.test.ts", "import { test, expect } from 'vitest';\nimport { Hue } from '../src/hue';\n"
+                + string.Concat(((string[])["None", "Red", "Green", "Blue", "Far", "Farther"]).Select(name => $"test('{name}', () => {{ expect(Hue.{name}).toBe(1); }});\n"))));
+        var after = before.With(("src/hue.ts", "export const Base = 5;\nexport enum Hue { None, Red = Base, Green, Blue, Far = 90, Farther }\n"));
+
+        Assert.Equal(["Blue", "Green", "Red"], after.AffectedSince(before, [.. after.ChangesSince(before)]).Tests.Select(test => test.Qualified.Trim('\'').Split('.', '\'')[^1]).Order(StringComparer.Ordinal));
+    }
 }

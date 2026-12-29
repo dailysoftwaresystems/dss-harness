@@ -117,7 +117,8 @@ public static partial class HelpTopics
         builder.AppendLine("  check-ci-legs");
         builder.AppendLine($"    {CiExit.LegRed,3}  a leg is red");
         builder.AppendLine($"    {CiExit.MatrixDidNotRun,3}  the matrix did not run, which is never read as every leg passing");
-        builder.AppendLine($"    {HarnessExit.Incomplete,3}  a read of the forge did not answer in time: run it again");
+        builder.AppendLine($"    {HarnessExit.Incomplete,3}  no leg is red, and one is still to end or ended neither green nor red; or a read of the forge");
+        builder.AppendLine("       did not answer in time: run it again");
         builder.AppendLine();
         builder.AppendLine("  build, test, run, check-mutations");
         builder.AppendLine($"    {LegExit.Contended,3}  contended: wait for the other run");

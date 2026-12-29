@@ -9,7 +9,7 @@ public sealed class DotnetInContainerTests
     /// <summary>
     /// A command that runs the build tool is given one node, last among dotnet's own words, so it goes over a count given
     /// before it; no other program is given it, nor a command that runs none, nor a test of files already built, whose own
-    /// tool refuses it.
+    /// tool refuses it, nor a file-based app, which dotnet with it takes for a project's file.
     /// </summary>
     [Theory]
     [InlineData("dotnet", "build App.slnx --configuration Debug", "build App.slnx --configuration Debug -m:1")]
@@ -20,6 +20,10 @@ public sealed class DotnetInContainerTests
     [InlineData("dotnet", "test App.csproj --filter Name=Shop.dll", "test App.csproj --filter Name=Shop.dll -m:1")]
     [InlineData("dotnet", "test", "test -m:1")]
     [InlineData("dotnet", "publish", "publish -m:1")]
+    [InlineData("dotnet", "restore app.cs -property:A=1 -getProperty:B", "restore app.cs -property:A=1 -getProperty:B")]
+    [InlineData("dotnet", "build --no-restore tools/app.cs -c Release", "build --no-restore tools/app.cs -c Release")]
+    [InlineData("dotnet", "build App.csproj -p Page=a.cs", "build App.csproj -p Page=a.cs -m:1")]
+    [InlineData("dotnet", "build App.csproj -p:Page=a.cs", "build App.csproj -p:Page=a.cs -m:1")]
     [InlineData("dotnet", "bin/App.Tests.dll build", "bin/App.Tests.dll build")]
     [InlineData("dotnet", "run --project app", "run --project app")]
     [InlineData("dotnet", "--version", "--version")]

@@ -2343,6 +2343,64 @@ public sealed class ChildSessionsTests
         => new(new HostPlatform(), FilePermissionsFactory.Create(), CliRunner.CliProgram);
 
     /// <summary>
+    /// What a Windows job says its members took at once is theirs together, and not its largest member's alone. Red where the
+    /// peak of one process is read for the job's.
+    /// </summary>
+    [Fact]
+    public async Task ThePeakOfAWindowsJob_IsItsMembersTogether_NotItsLargestAlone()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "the jobs of Windows.");
+
+        // A runtime of its own is megabytes: what is less has not begun yet.
+        const long Least = 1 << 20;
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        using var mine = new ChildrenMemory();
+
+        // A second handle to the one job of that name.
+        using var job = Containment.CountingJob(mine.Job()!);
+        Task<ProcessResult>[] runs;
+
+        using (ChildrenMemory.Enter(mine))
+        {
+            runs =
+            [
+                ContainingRunner().RunAsync(Sleeper("300000") with { Bound = true }, stop.Token),
+                ContainingRunner().RunAsync(Sleeper("300000") with { Bound = true }, stop.Token),
+            ];
+        }
+
+        try
+        {
+            await TestWaits.UntilAsync(() => Held().Count(bytes => bytes >= Least) >= 2, Token, Task.WhenAny(runs).Unwrap(), () => $"held {string.Join(", ", Held())}");
+
+            var held = Held();
+            var peak = Containment.PeakOf(job);
+
+            Assert.True(peak >= held.Sum() / 10 * 9, $"a peak of {peak} bytes, of members that hold {string.Join(", ", held)}");
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            _ = await Record.ExceptionAsync(() => Task.WhenAll(runs));
+        }
+
+        IReadOnlyList<long> Held() => [.. Containment.Members(job).Select(id =>
+        {
+            try
+            {
+                using var process = Process.GetProcessById(id);
+                return process.PrivateMemorySize64;
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
+            {
+                // Ended since it was listed: it holds nothing.
+                return 0L;
+            }
+        })];
+    }
+
+    /// <summary>
     /// What the children an operation starts take is counted while they run, on every system, and kept once they have gone;
     /// what another operation counts holds none of it.
     /// </summary>

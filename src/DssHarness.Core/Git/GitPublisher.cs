@@ -2,8 +2,10 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using DssHarness.Core.Ci;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Text;
@@ -16,7 +18,9 @@ namespace DssHarness.Core.Git;
 /// <c>git commit</c>; the unstaging of what it staged and did not commit; a push of one commit to one branch, never
 /// forced; and the pull request of a branch, found where it is open and opened where it is not. Each path is read
 /// literally, each command is ended where it has not finished in time - its step's limit where the step says one, else
-/// its own - and nothing here merges, rewrites history or runs a workflow.
+/// its own - and nothing here merges, rewrites history or runs a workflow. Nor does any git of it go into a submodule, where git
+/// would run what the submodule's own configuration names, which work over that submodule writes:
+/// one is staged, and taken out, by its entry in the index alone, and no commit is asked with nothing staged, which git looks there for before it says so.
 /// </summary>
 public interface IGitPublisher
 {
@@ -216,8 +220,14 @@ public static class PublisherCommands
     /// <summary>Stages paths as the work tree holds them.</summary>
     public static PublisherCommand Stage { get; } = new("git", ["--literal-pathspecs", "add", "--"], CommitLimit);
 
-    /// <summary>Stages the removal of paths the work tree no longer holds.</summary>
-    public static PublisherCommand StageRemoval { get; } = new("git", ["--literal-pathspecs", "rm", "--cached", "--ignore-unmatch", "-q", "--"], CommitLimit);
+    /// <summary>Stages the removal of paths the work tree no longer holds: the index's entries alone, for a <c>git rm --cached</c> of a submodule still there starts a status in it.</summary>
+    public static PublisherCommand StageRemoval { get; } = new("git", ["--literal-pathspecs", "update-index", "--force-remove", "--"], CommitLimit);
+
+    /// <summary>
+    /// Stages one submodule at the commit it has checked out, which the tool read there: the index's entry alone, for a
+    /// <c>git add</c> of one that has not moved starts a status in it.
+    /// </summary>
+    public static PublisherCommand StageSubmodule { get; } = new("git", ["--literal-pathspecs", "update-index", "--cacheinfo"], CommitLimit);
 
     /// <summary>Puts paths of the index back as HEAD holds them.</summary>
     public static PublisherCommand Unstage { get; } = new("git", ["--literal-pathspecs", "reset", "-q", "--"], CommitLimit);
@@ -253,28 +263,111 @@ public static class PublisherCommands
     public static PublisherCommand OpenPullRequest { get; } = new(GhProcess.Executable, ["pr", "create"], GhProcess.Limit);
 
     /// <summary>Every command of the list, in the order a run uses them.</summary>
-    public static IReadOnlyList<PublisherCommand> All { get; } = [MakeBranch, TakeBranch, Stage, StageRemoval, Unstage, Commit, ListHeads, Push, FindPullRequest, OpenPullRequest];
+    public static IReadOnlyList<PublisherCommand> All { get; } = [MakeBranch, TakeBranch, Stage, StageRemoval, StageSubmodule, Unstage, Commit, ListHeads, Push, FindPullRequest, OpenPullRequest];
 }
 
 /// <summary>What a run's steps publish with, over <see cref="IGitClient.RunWithinAsync"/> and the one bounded <see cref="GhProcess"/>.</summary>
 /// <param name="git">Runs git, and reads the commit made.</param>
 /// <param name="gh">Runs the forge's tool.</param>
-public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPublisher
+/// <param name="fileSystem">Tells what stands in a submodule's place; the machine's where none is given.</param>
+public sealed partial class GitPublisher(IGitClient git, GhProcess gh, IFileSystem? fileSystem = null) : IGitPublisher
 {
+    private readonly IFileSystem _fileSystem = fileSystem ?? new PhysicalFileSystem(FilePermissionsFactory.Create());
+
     /// <inheritdoc/>
     public async Task StageAsync(string tree, IReadOnlyList<string> present, IReadOnlyList<string> deleted, TimeSpan? limit, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(present);
         ArgumentNullException.ThrowIfNull(deleted);
 
-        await EachBatchAsync(tree, present, PublisherCommands.Stage, "stage", limit, cancellationToken).ConfigureAwait(false);
+        var submodules = present.Count == 0
+            ? new HashSet<string>(StringComparer.Ordinal)
+            : (await git.ListIndexAsync(tree, present, cancellationToken).ConfigureAwait(false)).Where(entry => entry.IsSubmodule && StandsAsDirectory(tree, entry.Path)).Select(entry => entry.Path).ToHashSet(StringComparer.Ordinal);
+
+        await EachBatchAsync(tree, [.. present.Where(path => !submodules.Contains(path))], PublisherCommands.Stage, "stage", limit, cancellationToken).ConfigureAwait(false);
         await EachBatchAsync(tree, deleted, PublisherCommands.StageRemoval, "stage the removal of", limit, cancellationToken).ConfigureAwait(false);
+
+        foreach (var submodule in present.Where(submodules.Contains))
+        {
+            await StageSubmoduleAsync(tree, submodule, limit, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Whether what stands at <paramref name="path"/> of <paramref name="tree"/>, which the index holds as a submodule, is a directory to git - one, or a junction, which git
+    /// goes into as into one. A file or a symbolic link put in its place is staged as what it is, by <c>git add</c>, which goes into neither.
+    /// </summary>
+    /// <exception cref="HarnessException">What stands there could not be looked at.</exception>
+    private bool StandsAsDirectory(string tree, string path)
+    {
+        var stands = Path.Combine(tree, path);
+
+        try
+        {
+            return _fileSystem.KindOf(stands) switch
+            {
+                PathKind.Directory => true,
+                PathKind.Link => _fileSystem.SymbolicLinkTarget(stands) is null,
+                _ => false,
+            };
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"What stands in the place of submodule '{ReportText.Printable(path)}' could not be looked at, so it was not staged: {why}");
+        }
+    }
+
+    /// <summary>
+    /// Stages the submodule <paramref name="path"/> at the commit it has checked out, asked of its own repository, which starts no
+    /// program there; one with nothing checked out is left as the index holds it, as <c>git add</c> leaves it.
+    /// </summary>
+    private async Task StageSubmoduleAsync(string tree, string path, TimeSpan? limit, CancellationToken cancellationToken)
+    {
+        var (location, head) = await git.GetLocationAtHeadAsync(Path.Combine(tree, path), cancellationToken).ConfigureAwait(false);
+
+        // Below its repository's root, that repository is the tree's own: none is checked out here.
+        if (location is not { Prefix: "" })
+        {
+            return;
+        }
+
+        if (head is null)
+        {
+            throw new HarnessException(HarnessExit.CommandFailed, $"git could not stage 1 path(s): submodule '{ReportText.Printable(path)}' has no commit checked out");
+        }
+
+        var result = await RunAsync(tree, PublisherCommands.StageSubmodule, [$"{GitEntry.SubmoduleMode},{head},{path}"], limit, "so whether git got to stage it is not known", cancellationToken).ConfigureAwait(false);
+
+        if (!result.Succeeded)
+        {
+            throw new HarnessException(HarnessExit.CommandFailed, $"git could not stage submodule '{ReportText.Printable(path)}': {result.FailureSentence}");
+        }
+    }
+
+    /// <summary>
+    /// Refuses a commit where the index at <paramref name="tree"/> holds what HEAD does and no merge is being ended: git would make
+    /// none, and to say so would start a status in every submodule.
+    /// </summary>
+    /// <exception cref="HarnessException">Nothing is staged, or git could not say (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    private async Task HoldsSomethingAsync(string tree, CancellationToken cancellationToken)
+    {
+        var staged = await git.RunAsync(tree, ["diff", "--cached", "--quiet"], cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        // 1 is git's answer that something is.
+        if (staged.ExitCode == 1 || (staged.Succeeded && (await git.ListMergeHeadsAsync(tree, cancellationToken).ConfigureAwait(false)).Count > 0))
+        {
+            return;
+        }
+
+        throw new HarnessException(HarnessExit.CommandFailed, staged.Succeeded ? "git did not commit: nothing is staged" : $"git could not say what is staged: {staged.FailureSentence}");
     }
 
     /// <inheritdoc/>
     public async Task<string> CommitAsync(string tree, string messageFile, bool signOff, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken, bool hooksOff = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(messageFile);
+
+        await HoldsSomethingAsync(tree, cancellationToken).ConfigureAwait(false);
 
         // git alone runs no filter either: what is committed was staged already, and a filter's program may read the agents' code.
         IReadOnlyList<string> before = hooksOff ? await NoFiltersAsync(tree, cancellationToken).ConfigureAwait(false) : [];

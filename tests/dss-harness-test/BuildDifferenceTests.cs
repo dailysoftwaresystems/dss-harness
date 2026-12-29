@@ -129,11 +129,12 @@ public sealed class BuildDifferenceTests
         Assert.Equal(isSaid, changes.Unread.Contains(Path.Combine(now, "app")));
     }
 
-    /// <summary>What a program's start asks for, its <c>main</c>, is taken in of a library that holds it, though no object refers to it; and so is what that alone refers to.</summary>
+    /// <summary>What a program's start asks for, its <c>main</c>, is taken in of a library that holds it, weakly too, though no object refers to it; and so is what that alone refers to.</summary>
     [Theory]
     [InlineData("main", "run_tests", true)]
+    [InlineData("main", "run_tests", true, true)]
     [InlineData("other", "run_tests", false)]
-    public void ALibrarysMain_IsOfEachProgramThatLinksIt(string gives, string needs, bool counts)
+    public void ALibrarysMain_IsOfEachProgramThatLinksIt(string gives, string needs, bool counts, bool isWeak = false)
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -150,7 +151,7 @@ public sealed class BuildDifferenceTests
                 + "build cart: C_EXECUTABLE_LINKER__cart_Debug cart.o | libtestmain.a\nbuild plugin.so: C_MODULE_LIBRARY_LINKER__plugin_Debug main.o\n");
         }
 
-        File.WriteAllBytes(Path.Combine(now, "main.o"), ObjectSymbolsTests.Coff(gives, needs));
+        File.WriteAllBytes(Path.Combine(now, "main.o"), ObjectSymbolsTests.Coff(gives, needs, isWeak: isWeak));
         File.WriteAllBytes(Path.Combine(now, "cart.o"), ObjectSymbolsTests.Coff("run_tests", "printf"));
 
         var changes = BuildDifference.Of(

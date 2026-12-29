@@ -696,8 +696,10 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             "The run's records are no place the work writes: every log, the ledger, the run's claim and its stop are the tool's "
-                + "own, written from what each phase prints. What the tool itself reads out of, or writes into, a place such work "
-                + "writes - a runner's step's own directory and its kept outputs, a test's evidence kept on failure, a sweep's sites mutated and put back in "
+                + "own, written from what each phase prints. One place of them is not: a test phase's own results directory ({resultsDir}), "
+                + "made empty by the tool and written by what that phase starts - its reports, its tests' listing - and by nothing started in "
+                + "another phase or for another leg. What the tool itself reads out of, or writes into, a place such work "
+                + "writes - a runner's step's own directory and its kept outputs, a test phase's results directory, a test's evidence kept on failure, a sweep's sites mutated and put back in "
                 + "its workers, a sync's every read, write, removal and listing in a copy - goes through no link below that "
                 + "place's root",
             prose,

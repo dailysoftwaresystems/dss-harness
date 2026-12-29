@@ -182,7 +182,7 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
 
         string? version = null;
         var why = ended.Unreported
-            ?? ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Report, stream =>
+            ?? ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Tests.Root, ended.Report, stream =>
             {
                 using var reader = JUnitReport.ReaderOf(new StreamReader(stream, Encoding.UTF8));
 
@@ -322,14 +322,14 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
 
         var list = Path.Combine(tests.Results, ListName);
 
-        tests.Files.DeleteFile(list);
+        tests.Delete(list);
 
         // Written to a file, which is read, and printed beside it, which is counted.
         var answer = await tests.Ask(
             tests.Command with { Arguments = words.With(["--list-tests", $"{Reporter}=xml{ReporterOut}{list}", $"{Reporter}=xml{ReporterOut}-"], null, Reporter, Out) },
             cancellationToken).ConfigureAwait(false);
 
-        if (answer.ExitCode != 0 || !tests.Files.IsFileOrUnlooked(list))
+        if (answer.ExitCode != 0 || !tests.Wrote(list))
         {
             throw Unlisted($"did not list its tests as XML, as Catch2 3 does: {answer.Said}");
         }
@@ -337,7 +337,7 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
         var names = new List<string>();
         var cases = new List<string>();
 
-        if (Read(() => new StreamReader(tests.Files.OpenRead(list), Encoding.UTF8), (name, tags) =>
+        if (Read(() => new StreamReader(tests.OpenRead(list), Encoding.UTF8), (name, tags) =>
             {
                 names.Add(name);
                 cases.Add($"{name}{Tagged}{tags}");
@@ -384,7 +384,7 @@ public sealed class Catch2Shards : ITestShardStrategy, IOwnOptions, IReadsItsFil
         var words = Options.Read(run.Command.Arguments);
         var report = Path.Combine(run.Results, ReportName);
 
-        tests.Files.WriteAllTextAtomic(run.Given, string.Concat(units.Select(unit => unit.Tests[0].Given + "\n")), CancellationToken.None);
+        tests.Write(run.Given, string.Concat(units.Select(unit => unit.Tests[0].Given + "\n")), CancellationToken.None);
 
         // Given any reporter, it adds none of its own; and only where it says each test's time does its report. Of what it
         // takes once, nothing its command gives is given again.

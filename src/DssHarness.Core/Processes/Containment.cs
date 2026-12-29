@@ -2552,8 +2552,8 @@ internal static class Containment
             public IoCounters Counted;
             public nuint ProcessMemoryLimit;
             public nuint JobMemoryLimit;
-            public nuint JobMemoryPeak;
             public nuint ProcessMemoryPeak;
+            public nuint JobMemoryPeak;
         }
 
         /// <summary>What a job object counts of the input and output of its members.</summary>

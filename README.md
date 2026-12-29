@@ -709,7 +709,8 @@ build configuration, filled as the leg is placed: a .NET build's configuration i
 (`bin/App/{configDir}/App.dll` is `bin/App/debug/App.dll` on a debug leg), the start of the
 pivot its artifacts layout names each project's output by - a project that sets `TargetFrameworks`,
 even to one, adds `_<framework>` after it. One a build system names no such directory for (CMake,
-Dart), and any other placeholder, is refused when the file is read. `init` seeds a .NET project's
+Dart), and any other placeholder, is refused when the file is read. A test invocation and a runner's
+line may name it too, as in `{buildDir}/bin/App/{configDir}/App.dll`. `init` seeds a .NET project's
 outputs so: each C#, F# or Visual Basic project its solution names, at its assembly, read from the
 project file and the `Directory.Build.props` MSBuild imports for it - one whose output only an
 evaluation could place (a property set twice, under a condition or through another; an output path,
@@ -2123,6 +2124,11 @@ open (`openAgents`), a compiler CMake found (`compilerId`), a submodule no perso
 (`submodule`), a `pause` step that says `questionType: yesNo` - its options are then `yes` and `no` - and an agent's one question of that
 type. `how` asks how to go on and is answered by one of its ways: every other question.
 
+A `pause` step's `question` is filled for a person: a list a name reads is said in plain words, never as JSON. Where the
+name ends its line, each item stands on a line of its own, numbered, an item's members on lines of their own by their names;
+within a sentence the items follow each other, a semicolon between them. One that holds nothing is `none`. `{run.leftover}` is
+said so too: each loop by its name, with what it left.
+
 Where the last check of a round is red and the round's audit names nothing that would mend it, the shipped flow makes no
 further round on a guess: it stops and asks. The question shows what is red (`{run.red}`), where the logs are
 (`{run.redLogs}`) and what each round tried (`{run.tried}`), with a recommendation as on every question, and no agent works
@@ -2758,8 +2764,8 @@ command of an SDK.
 Inside Windows' container dotnet is started further with `DOTNET_CLI_TELEMETRY_OPTOUT=1`, for its telemetry
 opens a key of the registry the container keeps from it and no command would start, and with
 `DOTNET_CLI_USE_MSBUILD_SERVER=0` and `UseSharedCompilation=false`; and each build, clean, msbuild, pack,
-publish, restore and test of it is given `-m:1` last, whatever count it names and though a log's command line
-does not show it, for the build tool reaches its other processes through pipes no program there opens. So a
+publish, restore and test of it - but one of a file-based app (`dotnet build app.cs`), which dotnet builds in its
+own process - is given `-m:1` last, whatever count it names and though a log's command line does not show it, for the build tool reaches its other processes through pipes no program there opens. So a
 build there takes its projects one after another; a build that a script or a test starts by itself, and
 `dotnet run` of a project that refers to another, gives `-m:1` or builds first. A package feed that asks for a
 sign-in is given none inside, for the user's credentials are hidden from the agents' work, and the build's
@@ -4790,7 +4796,7 @@ that reported something in the round before and those what changed since is of -
 `tests`, a type or a header `types`, a comment or a document `comments`, a home or a site of a class `closure`, told by
 the codebase graph from the two commits and never by a file's name, a change nothing tells of going to `correctness` and
 said, as a finding of an aspect that does not run goes there - each from the commit it last read, with its own findings to check, and the whole where that commit is gone; `ci-read`,
-the legs `check-ci-legs` reads; and `ci-wait`, which waits for every check the forge runs on a commit - the one the run
+the legs `check-ci-legs` reads, passed only where every one is green; and `ci-wait`, which waits for every check the forge runs on a commit - the one the run
 last pushed where it names none - ends at the first red one with its job's failing step and whole
 log, given by reference with the page of it where the job failed (`failing`) and its lines counted
 (`lines`), and what the check digested to (`digest`): its annotations, read from the forge's check-runs API, and

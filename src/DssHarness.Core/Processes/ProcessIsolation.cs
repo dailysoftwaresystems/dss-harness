@@ -132,12 +132,21 @@ public sealed record IsolationProfile(IReadOnlyList<IsolatedPath> Hidden, IReadO
     public IReadOnlyList<string> Sockets { get; init; } = [];
 
     /// <summary>
-    /// The directories no child may rename or remove, parent first: of <see cref="AnchorsOf"/>, each whose holder a child
-    /// writes - a directory whose own holder no child writes is moved by none, and is no anchor.
+    /// The directories no child may rename or remove, parent first: of <see cref="AnchorsOf"/>, each writable root - the
+    /// child's <see cref="Temp"/> among them - whatever holds it, and each other whose holder a child writes, for any other whose holder no
+    /// child writes is moved by none. A file written alone is no directory, and none of them: its own rule says what is done to it.
     /// </summary>
     public IReadOnlyList<string> Anchors
-        => [.. AnchorsOf(Hidden.Select(place => place.Path).Concat(Writes.Select(write => write.Path)), Writes.Where(write => write.Writable).Select(write => write.Path))
-            .Where(directory => Parent(directory) is { } holder && Writable(holder))];
+    {
+        get
+        {
+            IReadOnlyList<string> roots = [.. Writes.Where(write => write is { Writable: true, Directory: true }).Select(write => write.Path), .. Temp is { } own ? [own] : Array.Empty<string>()];
+            var written = roots.Select(Trimmed).ToHashSet(StringComparer.Ordinal);
+
+            return [.. AnchorsOf(Hidden.Select(place => place.Path).Concat(Writes.Select(write => write.Path)).Concat(roots), roots)
+                .Where(directory => Parent(directory) is { } holder && (written.Contains(directory) || Writable(holder)))];
+        }
+    }
 
     /// <summary>
     /// Every directory that would carry a rule away were it moved, parent first: every directory above a place a rule

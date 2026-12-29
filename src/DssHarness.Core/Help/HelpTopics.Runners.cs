@@ -214,6 +214,11 @@ public static partial class HelpTopics
         builder.AppendLine("  {leg} {os} {processor}              which leg this is, derived rather than typed:");
         builder.AppendLine("  {toolchain} {config} {variant}      an instrument that records what it measured");
         builder.AppendLine("  {host} {runId}                      cannot then be labelled wrongly by hand");
+        builder.AppendLine($"  {{{LegPathNames.ConfigDirectory}}}                         the directory the build system names for the");
+        builder.AppendLine("                                      leg's configuration, below the build directory:");
+        builder.AppendLine("                                      a .NET build's configuration in lower case, as");
+        builder.AppendLine("                                      in {buildDir}/bin/App/{configDir}/App.dll.");
+        builder.AppendLine("                                      Refused on a leg whose build system names none");
         builder.AppendLine($"  {{{LegPathNames.Distribution}}}                      the distribution the leg's own WSL item");
         builder.AppendLine("                                      names, as wsl.exe lists it: what 'wsl.exe -d'");
         builder.AppendLine("                                      takes. Refused on a leg that runs in no WSL");

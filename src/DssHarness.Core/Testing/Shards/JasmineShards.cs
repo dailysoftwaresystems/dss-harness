@@ -154,7 +154,7 @@ public sealed class JasmineShards : ITestShardStrategy
         }
 
         var outside = new List<string>();
-        var unread = ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Report, stream => outside.AddRange(Named(stream, Outside)));
+        var unread = ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Tests.Root, ended.Report, stream => outside.AddRange(Named(stream, Outside)));
 
         return (unread ?? (outside.Count > 0 ? $"its run failed outside its specs too, in {ReportText.Apart(outside)}" : null)) is { } why ? $"jasmine ends {Failed} where a spec failed, and {why}" : null;
     }
@@ -285,7 +285,7 @@ public sealed class JasmineShards : ITestShardStrategy
 
         try
         {
-            unlisted.UnionWith(Named(UnfollowedFiles.OpenRead(tests.Files, run.Results, report), Excluded).Where(name => !listed.Contains(name)));
+            unlisted.UnionWith(Named(UnfollowedFiles.OpenRead(tests.Files, run.Root, report), Excluded).Where(name => !listed.Contains(name)));
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is XmlException or LinkOnTheWayException or NotSupportedException)
         {
@@ -346,7 +346,7 @@ public sealed class JasmineShards : ITestShardStrategy
         var start = StartOf(tests, run.Command)!;
         var words = Options.Read(start.Own);
         var report = Path.Combine(run.Results, ReportName);
-        var reporter = ShardReporters.Write(tests.Files, run, ShardReporters.Jasmine, ReporterFile);
+        var reporter = ShardReporters.Write(tests, run, ShardReporters.Jasmine, ReporterFile);
         var environment = new EnvironmentVariables(run.Command.Environment)
         {
             [ShardReporters.ReportVariable] = report,

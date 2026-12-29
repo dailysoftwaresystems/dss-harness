@@ -52,7 +52,7 @@ public static partial class HelpTopics
         builder.AppendLine("introduction and an empty table, and never touches one that exists. Every");
         builder.AppendLine("command, init included, finds a registry the same way: one git tracks is in the");
         builder.AppendLine("tree the command runs in, so a change travels with that branch, and one git");
-        builder.AppendLine("ignores is in the main checkout.");
+        builder.AppendLine("ignores is in the main checkout, in no commit and no clone, which init says.");
         builder.AppendLine();
         builder.AppendLine("Statuses. The Status cell is the only verdict that decides whether a row is closed:");
         builder.AppendLine($"  {AnchorStatus.Render(AnchorState.Open)}       live work that can be picked up now");

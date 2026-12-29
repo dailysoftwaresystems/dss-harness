@@ -497,13 +497,13 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
         var words = Options.Read(tests.Command.Arguments);
         var list = Path.Combine(tests.Results, ListName);
 
-        tests.Files.DeleteFile(list);
+        tests.Delete(list);
 
         var answer = await tests.Ask(
             tests.Command with { Arguments = words.With(["--list-test-cases", "--reporters=xml", $"--out={list}"], null, Reporters, Out) },
             cancellationToken).ConfigureAwait(false);
 
-        if (answer.ExitCode != 0 || !tests.Files.IsFileOrUnlooked(list))
+        if (answer.ExitCode != 0 || !tests.Wrote(list))
         {
             throw Unlisted($"did not list its tests as XML, as its XML reporter does: {answer.Said}");
         }
@@ -513,7 +513,7 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
 
         try
         {
-            using var text = new StreamReader(tests.Files.OpenRead(list), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            using var text = new StreamReader(tests.OpenRead(list), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
             using var reader = JUnitReport.ReaderOf(text);
 
             if (JUnitReport.RootOf(reader) is not "doctest" and var root)
@@ -527,7 +527,7 @@ public sealed class DoctestShards : ITestShardStrategy, IOwnOptions, IReadsItsFi
         }
         catch (XmlException ex)
         {
-            problem = JUnitReport.Unread(ex, () => new StreamReader(tests.Files.OpenRead(list), Encoding.UTF8, detectEncodingFromByteOrderMarks: true));
+            problem = JUnitReport.Unread(ex, () => new StreamReader(tests.OpenRead(list), Encoding.UTF8, detectEncodingFromByteOrderMarks: true));
         }
 
         if (problem is not null)

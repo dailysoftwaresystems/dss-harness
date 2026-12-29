@@ -90,6 +90,10 @@ public static partial class HelpTopics
         builder.AppendLine();
         builder.AppendLine($"It exits {CiExit.LegRed} when a leg is red, and {CiExit.MatrixDidNotRun} when no job is a leg - the matrix did not run,");
         builder.AppendLine("or legJobPattern matches none of its jobs - which is never read as every leg passing.");
+        AppendWrapped(
+            builder,
+            $"Where no leg is red and one is still to end, or ended neither green nor red - cancelled, timed out - it exits {HarnessExit.Incomplete}: "
+            + "not every leg is known, which is no pass either.");
 
         return builder.ToString();
     }

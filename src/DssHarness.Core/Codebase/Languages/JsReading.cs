@@ -3325,8 +3325,12 @@ internal sealed class JsReading
         var key = DeclareType(start, head, Math.Min(inner, _scan.Count - 1), frame, name, "enum", modifiers, marks, signatureEnd: open, seenIn);
         var inside = frame.Inside(frame.Qualify(name), frame.Qualify(name), key, name);
 
+        var follows = false;
+
         foreach (var (pieceStart, pieceEnd) in ScanCalls.Split(_scan, open + 1, inner, _types))
         {
+            var assign = ScanCalls.TopLevel(_scan, pieceStart, pieceEnd, "=", _types);
+
             // What the value of one that nothing names calls is its type's.
             var memberKey = DeclaredName(pieceStart) is not { } member ? key
                 : _extract.Add(new ExtractNode(Id(inside.Qualify(member)), CodeNodeKinds.Member, member, inside.Qualify(member), _scan[pieceStart].Line, _scan[_scan.LastOf(pieceEnd)].EndLine, _scan.Signature(pieceStart, pieceEnd))
@@ -3336,14 +3340,17 @@ internal sealed class JsReading
                     Parent = key,
                     Summary = ScanComments.Summary(_scan, pieceStart),
                     ValueType = name,
+                    CountsOn = follows && assign >= pieceEnd,
                 });
+
+            follows = true;
 
             if (memberKey != key)
             {
                 Placed(memberKey, pieceStart, pieceStart, _scan.LastOf(pieceEnd));
             }
 
-            if (ScanCalls.TopLevel(_scan, pieceStart, pieceEnd, "=", _types) is var assign && assign < pieceEnd)
+            if (assign < pieceEnd)
             {
                 var (valueAt, to) = (_scan.Next(assign), pieceEnd);
                 Defer(() => Calls(_text, valueAt, to, memberKey, new Locals(), null));

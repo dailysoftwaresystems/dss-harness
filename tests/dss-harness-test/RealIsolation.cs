@@ -167,16 +167,17 @@ internal static class RealIsolation
     /// The isolation a test runs over <paramref name="platform"/>'s mechanism with <paramref name="home"/> as the user's
     /// home: its hidden places read by their one reader with this process's environment and no slot, which these tests
     /// write none of - but no variable of it that names a place credentials are kept in, which is another home's: a runner of
-    /// GitHub's names one in XDG_CONFIG_HOME.
+    /// GitHub's names one in XDG_CONFIG_HOME. The first command of the machine's .NET SDK is run before the work, as the tool runs it:
+    /// in the account this process has, where a <c>dotnet</c> of the work's looks for its marks, unless <paramref name="dotnet"/> says another.
     /// </summary>
-    public static AgentIsolation Isolation(IIsolationPlatform platform, Core.Git.IGitClient git, Core.FileSystem.IFileSystem files, string home, string? windowsProfile = null, string? configHome = null)
+    public static AgentIsolation Isolation(IIsolationPlatform platform, Core.Git.IGitClient git, Core.FileSystem.IFileSystem files, string home, string? windowsProfile = null, string? configHome = null, DotnetFirstCommand? dotnet = null)
     {
         var homed = new HomedPlatform(home);
 
         // As the tool's own: the file system that shows what is held, over the machine's.
         files = new IsolatedFiles(files);
 
-        return new AgentIsolation(platform, git, files, homed, WindowsDouble.Disks(), new HiddenGroundReader(files, homed, keys: null, Variable, windowsUser: windowsProfile is null ? null : AgentIsolationTests.WindowsUser(files, windowsProfile)));
+        return new AgentIsolation(platform, git, files, homed, WindowsDouble.Disks(), new HiddenGroundReader(files, homed, keys: null, Variable, windowsUser: windowsProfile is null ? null : AgentIsolationTests.WindowsUser(files, windowsProfile)), dotnet: dotnet ?? new DotnetFirstCommand(Runner(), files, new HostPlatform()));
 
         string? Variable(string name)
             => name == UserCredentials.ConfigHomeVariable ? configHome
@@ -215,6 +216,34 @@ internal static class RealIsolation
         }
 
         return credentials;
+    }
+
+    /// <summary>
+    /// A step's launch over a real repository, with the isolation its leg's work runs inside, whichever mechanism this system has: Windows' container taken by itself, as
+    /// its probe asks it to run a shell which what is run here does not need. The test is skipped where there is none.
+    /// </summary>
+    /// <param name="temp">Where the repository is made.</param>
+    /// <param name="home">The home the user's git configuration is read under.</param>
+    public static async Task<(ProcessIsolation Work, StepLaunch Launch)> HeldAsync(TempDirectory temp, TempDirectory home)
+    {
+        IIsolationPlatform platform;
+
+        if (OperatingSystem.IsWindows())
+        {
+            var support = WindowsContainerHost.ThisMachine.Support();
+            Assert.SkipWhen(support.Unavailable is not null, $"This machine has no container of MXC's: {support.Unavailable}.");
+            platform = new FixedIsolationPlatform(IsolationAvailability.Of(new MxcProcessContainer(support.Version!, (CliRunner.CliProgram, []))));
+        }
+        else
+        {
+            var real = Platform();
+            await ProvedAsync(real, temp.Path, true, string.Empty, OperatingSystem.IsLinux() ? "bubblewrap" : "sandbox-exec");
+            platform = real;
+        }
+
+        var launch = await StepLaunchAsync(temp, home, platform);
+
+        return (launch.Work, launch);
     }
 
     /// <summary>Runs <paramref name="program"/> contained and inside <paramref name="isolation"/>, in <paramref name="directory"/>.</summary>

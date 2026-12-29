@@ -4040,7 +4040,7 @@ public sealed partial class ImplementationFlowTests
             Assert.True(direction.RaisedBy?.Step?.Contains("direction", StringComparison.Ordinal) == true, Shown(kit));
             Assert.Equal(["retry", "continue", "plan", "abort", "idea"], direction.Options.Select(option => option.Answer));
             Assert.Contains("The check reads a job the workflow no longer runs", direction.ProblemShown!.Happened, StringComparison.Ordinal);
-            Assert.Contains("the run builds the fix and the check runs again", direction.ProblemShown!.Happened, StringComparison.Ordinal);
+            Assert.Contains("The choices:\n1. choice: Fix the workflow's file\n   leadsTo: the run builds the fix and the check runs again\nAnswer retry", direction.ProblemShown!.Happened, StringComparison.Ordinal);
             Assert.Equal(("given", "advisor"), (direction.Recommendation!.State, direction.Recommendation!.By));
 
             // The diagnostician read the failure of the step that failed.

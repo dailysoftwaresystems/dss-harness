@@ -498,11 +498,19 @@ internal sealed class CFamilyReading
         }
     }
 
-    /// <summary>Of each type, its fields in the order they are written in: a value is laid out by it, and made in it, by braces that name none of them.</summary>
+    /// <summary>
+    /// Of each type, its fields in the order they are written in, and whether a function of it is virtual: a value is laid out
+    /// by them, and made in their order by braces that name none of them.
+    /// </summary>
     private static IEnumerable<CodeOrder> OrdersOf(FileExtract read)
-        => read.Nodes.Where(node => node is { SubKind: "field", Prototype: false, Parent: not null, Written: not null } && !node.Modifiers.Contains(CodeModifiers.Static, StringComparer.Ordinal))
+        => read.Nodes.Where(node => node.Parent is not null && (IsLaid(node) || IsVirtual(node)))
             .GroupBy(node => node.Parent!)
-            .Select(fields => new CodeOrder(fields.Key, string.Empty, CodeOrder.Layout, [.. fields.OrderBy(field => field.Written![^1].Start).Select(field => (field.Id.Whole(), true))]));
+            .Select(members => new CodeOrder(members.Key, string.Empty, CodeOrder.Layout, [.. members.Where(IsLaid).OrderBy(field => field.Written![^1].Start).Select(field => (field.Id.Whole(), true))]) { Points = members.Any(IsVirtual) });
+
+    private static bool IsLaid(ExtractNode node)
+        => node is { SubKind: "field", Prototype: false, Written: not null } && !node.Modifiers.Contains(CodeModifiers.Static, StringComparer.Ordinal);
+
+    private static bool IsVirtual(ExtractNode node) => node.Modifiers.Contains("virtual", StringComparer.Ordinal);
 
     /// <summary>Where the tokens from <paramref name="start"/> to <paramref name="last"/> are written, with the comma that follows the last where one does; null where nothing asks.</summary>
     private IReadOnlyList<(long Start, long End)>? PlacesOf(int start, int last) => Compared ? [RunOf(start, last)] : null;
@@ -1484,7 +1492,7 @@ internal sealed class CFamilyReading
             // An unscoped enumeration's names are its holder's, as C and C++ read them; its node still holds them.
             foreach (var (from, to) in _scan.Inside(head.Open, inner))
             {
-                Enumerators(from, to, head.Keyword == "enum class" ? frame : outer, local, typeKey ?? frame.Parent);
+                Enumerators(head.Open, from, to, head.Keyword == "enum class" ? frame : outer, local, typeKey ?? frame.Parent);
             }
 
             return;
@@ -1497,9 +1505,12 @@ internal sealed class CFamilyReading
     /// Each enumerator from <paramref name="at"/> to <paramref name="inner"/>: a member named in <paramref name="holder"/>,
     /// held by the node of <paramref name="parent"/>, and its value - to the comma at its top, a type's arguments' commas
     /// among what it passes - code of the enumerator's, what it reads and holds read from there: <c>All = Read | Write</c>.
+    /// One that says none is counted in the enumeration whose brace is at <paramref name="list"/>.
     /// </summary>
-    private void Enumerators(int at, int inner, ScanFrame holder, bool local, QualifiedName? parent)
+    private void Enumerators(int list, int at, int inner, ScanFrame holder, bool local, QualifiedName? parent)
     {
+        var follows = false;
+
         while (at < inner)
         {
             while (at < inner && _scan[at].Kind == ScanTokenKind.Directive)
@@ -1537,6 +1548,8 @@ internal sealed class CFamilyReading
                 {
                     SubKind = "enumerator",
                     Written = PlacesOf(named, _scan.Previous(stop)),
+                    Counted = Compared ? new CodeCounted(_scan[list].Start) : null,
+                    CountsOn = value < 0 && follows,
                     Scope = Placed(holder.Scope, local && holder.Owner is null),
                     Parent = parent,
                     Summary = ScanComments.Summary(_scan, named),
@@ -1547,6 +1560,8 @@ internal sealed class CFamilyReading
                 {
                     Code(_scan, value, stop, key);
                 }
+
+                follows = true;
             }
 
             at = _scan.Next(at);
@@ -4082,6 +4097,116 @@ internal sealed class CFamilyReading
         ArgumentNullException.ThrowIfNull(node);
         return node is { Kind: CodeNodeKinds.Member, Prototype: false, Textual: false, SubKind: "function" or "method" or "operator" or "constructor" or "destructor" or "variable" };
     }
+
+    /// <summary>
+    /// Whether what <paramref name="named"/> is says how the field <paramref name="field"/> lies in a value of its type, by the field's header: a type it is of or
+    /// measures, but where it only points or refers to one; and any other thing the header names before the value the field is given.
+    /// A header leaves out the body of a type written within it, which may name it.
+    /// </summary>
+    internal static bool LiesBy(ExtractNode field, ExtractNode named)
+    {
+        ArgumentNullException.ThrowIfNull(field);
+        ArgumentNullException.ThrowIfNull(named);
+
+        if (field is not { SubKind: "field" } || field.Modifiers.Contains(CodeModifiers.Static, StringComparer.Ordinal))
+        {
+            return false;
+        }
+
+        var (header, depth, angles, points, bounds, isNamed, unsaid, word, past) = (field.Signature, 0, 0, false, false, false, false, 0, false);
+
+        for (var at = 0; at <= header.Length; at++)
+        {
+            Work.Step();
+            var character = at < header.Length ? header[at] : ' ';
+
+            if (IsOfWord(character))
+            {
+                continue;
+            }
+
+            var text = header.AsSpan(word, at - word);
+            word = at + 1;
+            unsaid |= !past && text is "struct" or "union" or "class" or "enum";
+            isNamed |= text.SequenceEqual(named.Name);
+            past |= depth == 0 && text.SequenceEqual(field.Name);
+
+            // The value it is given says nothing of where it lies.
+            if (past && depth == 0 && character is '=' or '{')
+            {
+                break;
+            }
+
+            depth += character switch { '(' or '[' => 1, ')' or ']' => -1, _ => 0 };
+            angles += character switch { '<' => 1, '>' => -1, _ => 0 };
+            bounds |= character is '[' or '(' && !(at + 1 < header.Length && header[at + 1] is '*' or '&' or '^');
+            points |= angles <= 0 && character is '*' or '&' or '^';
+        }
+
+        return isNamed && named.Kind != CodeNodeKinds.Type || (named.Kind == CodeNodeKinds.Type ? !points || bounds : unsaid);
+    }
+
+    /// <summary>
+    /// The names of which one may be that of the type <paramref name="node"/>, a field or an alias, defines as it is written, by its header: each word after <c>struct</c>, <c>union</c>,
+    /// <c>class</c> or <c>enum</c> to the node's own name, for a macro's mark may stand before the type's name or behind the body the header leaves out; none where it points to one.
+    /// </summary>
+    internal static IReadOnlyList<string> TypesWrittenIn(ExtractNode node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+
+        if (node is not { SubKind: "field" } && node.Kind != CodeNodeKinds.Type)
+        {
+            return [];
+        }
+
+        var (header, word, depth, isNext, found) = (node.Signature, 0, 0, false, new List<string>());
+
+        for (var at = 0; at <= header.Length; at++)
+        {
+            Work.Step();
+            var character = at < header.Length ? header[at] : ' ';
+
+            if (IsOfWord(character))
+            {
+                continue;
+            }
+
+            var text = header.AsSpan(word, at - word);
+            word = at + 1;
+
+            if (depth == 0 && text is "struct" or "union" or "class" or "enum")
+            {
+                isNext = true;
+            }
+            else if (isNext && depth == 0 && text.Length > 0)
+            {
+                // A type's own header says its own name after the word.
+                if (text.SequenceEqual(node.Name))
+                {
+                    return found;
+                }
+
+                found.Add(text.ToString());
+            }
+
+            depth += character switch { '(' or '[' or '<' => 1, ')' or ']' or '>' => -1, _ => 0 };
+
+            if (depth == 0 && character is '*' or '&' or '^')
+            {
+                return [];
+            }
+
+            // What a type is built on is written within none.
+            if (isNext && depth == 0 && character == ':')
+            {
+                return found;
+            }
+        }
+
+        return found;
+    }
+
+    private static bool IsOfWord(char character) => char.IsLetterOrDigit(character) || character == '_' || char.IsSurrogate(character);
 
     /// <summary>Whether the definition <paramref name="node"/> may not be the one its own file's code is bound to: written under a condition, or weak by its attribute.</summary>
     internal static bool GivesWay(ExtractNode node)

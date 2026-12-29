@@ -36,6 +36,12 @@ public sealed record LegIdentity(
     string RunId)
 {
     /// <summary>
+    /// The directory the leg's build system names, below its build directory, for its configuration
+    /// (<see cref="Build.VariantKey.ConfigDirectory"/>), or <see langword="null"/> where it names none or the leg builds nothing.
+    /// </summary>
+    public string? ConfigDirectory { get; init; }
+
+    /// <summary>
     /// The distribution the leg's own WSL item names, spelt as WSL lists it - what <c>wsl.exe -d</c> takes - or
     /// <see langword="null"/> for a leg of any other host, or one whose item could not be read where it was placed.
     /// </summary>
@@ -376,6 +382,13 @@ public static class LegPathNames
     /// <summary>Names the build configuration.</summary>
     public const string Config = "config";
 
+    /// <summary>
+    /// Names the directory the leg's build system puts its configuration's output in, below the build directory: a .NET
+    /// build's configuration in lower case, as in <c>{buildDir}/bin/App/{configDir}/App.dll</c>. The one name a build output
+    /// reads too (<see cref="Configuration.BuildOutput.ConfigDirectoryPlaceholder"/>).
+    /// </summary>
+    public const string ConfigDirectory = "configDir";
+
     /// <summary>Names the variant directory: processor, toolchain, config and any sanitizer.</summary>
     public const string Variant = "variant";
 
@@ -444,7 +457,7 @@ public static class LegPathNames
     public static IReadOnlyList<string> All { get; } =
     [
         BuildDirectory, TreeRoot, HarnessDirectory, ResultsDirectory,
-        Leg, Os, Processor, Toolchain, Config, Variant, Host, RunId, Distribution,
+        Leg, Os, Processor, Toolchain, Config, ConfigDirectory, Variant, Host, RunId, Distribution,
         Product, CompilerC, CompilerCxx, ActionBuild, ActionArtifacts, StepBuild, RunArtifacts,
     ];
 
@@ -1061,12 +1074,18 @@ public static class LegPathNames
                     + "action, so there is no action directory to put there. Only a step of an "
                     + "action file has one.");
 
-            case Leg or Os or Processor or Toolchain or Config or Variant or Host or RunId or Distribution
+            case Leg or Os or Processor or Toolchain or Config or ConfigDirectory or Variant or Host or RunId or Distribution
                 when paths.Identity is null:
                 throw new HarnessException(
                     HarnessExit.UsageError,
                     $"{setting} names '{{{name}}}', and this run reaches no leg, so there is nothing "
                     + "to put there. Run it for a leg, or take the name out.");
+
+            case ConfigDirectory:
+                throw new HarnessException(
+                    HarnessExit.ConfigInvalid,
+                    $"{setting} names '{{{ConfigDirectory}}}', and leg '{paths.Identity!.Leg}' has no build whose build system names a "
+                    + "directory for its configuration; write the path its build leaves instead.");
 
             case Distribution:
                 // Throws, saying which case it is: a leg in no WSL distribution, or one whose item could not be read.
@@ -1173,6 +1192,7 @@ public static class LegPathNames
         Processor => paths.Identity?.Processor,
         Toolchain => paths.Identity?.Toolchain,
         Config => paths.Identity?.Config,
+        ConfigDirectory => paths.Identity?.ConfigDirectory,
         Variant => paths.Identity?.Variant,
         Host => paths.Identity?.Host,
         RunId => paths.Identity?.RunId,

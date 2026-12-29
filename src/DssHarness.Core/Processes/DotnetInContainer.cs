@@ -34,7 +34,9 @@ public static class DotnetInContainer
     /// <summary>
     /// <paramref name="arguments"/> of <paramref name="program"/> with <see cref="OneNode"/> last among dotnet's own - before a
     /// <c>--</c>, whose rest is a program's - so it goes over a count given before it; as they are for any other program, for a
-    /// command that runs no build tool, and for a test of files already built, which it would be handed to.
+    /// command that runs no build tool, for a test of files already built, which it would be handed to, and for a file-based
+    /// app (<c>restore app.cs</c>): dotnet builds that itself, in its own process and with one node, and takes the file for an app
+    /// only where it knows every other word - given this one, it hands the C# to the build tool as a project (MSB4025).
     /// </summary>
     /// <param name="program">The program, by its path.</param>
     /// <param name="arguments">Its arguments.</param>
@@ -51,12 +53,16 @@ public static class DotnetInContainer
         var own = arguments.TakeWhile(argument => argument != "--").ToList();
         var at = own.FindIndex(argument => !argument.StartsWith('-'));
 
-        if (at < 0 || !Building.Contains(own[at], StringComparer.Ordinal) || (own[at] == "test" && own.Where((argument, word) => word > at && own[word - 1] != "--filter").Any(BuiltFile)))
+        if (at < 0 || !Building.Contains(own[at], StringComparer.Ordinal) || (own[at] == "test" ? own.Where((argument, word) => word > at && own[word - 1] != "--filter").Any(BuiltFile) : own.Where((argument, word) => word > at && !IsProperty(argument, own[word - 1])).Any(argument => argument.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))))
         {
             return arguments;
         }
 
         return [.. own, OneNode, .. arguments.Skip(own.Count)];
+
+        // What a property is set to may end as an app's file does (-p Page=a.cs).
+        static bool IsProperty(string argument, string before)
+            => argument.StartsWith('-') || (before.StartsWith('-') && argument.Contains('='));
 
         // A filter's word may end so too, and names no file.
         static bool BuiltFile(string argument)

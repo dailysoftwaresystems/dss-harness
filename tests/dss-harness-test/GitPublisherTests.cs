@@ -162,6 +162,134 @@ public sealed class GitPublisherTests
     }
 
     /// <summary>
+    /// git in a repository goes into its submodules by itself, and reads there the submodule's own configuration, in the
+    /// modules/ of its git directory, which work over that submodule writes: an fsmonitor, a filter, a diff's program, a hook and
+    /// what signs, each leaving a mark, as a plain status there shows. No git of the tool's in the repository starts any: neither
+    /// a question of its state nor the staging, commit, branch and push it makes alone.
+    /// </summary>
+    [Fact]
+    public async Task WhatASubmodulesConfigurationNames_IsStartedByNoGitOfTheRepositorys()
+    {
+        using var temp = new TempDirectory();
+        using var library = new TempDirectory();
+        using var remote = new TempDirectory();
+        using var marks = new TempDirectory();
+        var harness = await RepositoryAsync(temp);
+        await harness.InitializeGitRepositoryAsync(library.Path, Token);
+        library.WriteFile("lib.txt", "one\n");
+        library.WriteFile(".gitattributes", "* filter=x diff=x\n");
+        await harness.CommitAllAsync(library.Path, "library", Token);
+        await harness.RunGitAsync(temp.Path, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library.Path, "lib"], Token);
+        await harness.CommitAllAsync(temp.Path, "submodule", Token);
+        await harness.RunGitAsync(remote.Path, ["init", "--quiet", "--bare", "."], Token);
+        await harness.RunGitAsync(temp.Path, ["remote", "add", "origin", remote.Path], Token);
+        var lib = temp.Combine("lib");
+
+        // The library moved on, with a commit of its own and a file changed since at the same length, which only its content tells, before what stands there names anything.
+        await harness.RunGitAsync(lib, ["config", "user.name", "Harness Test"], Token);
+        await harness.RunGitAsync(lib, ["config", "user.email", "harness@test.invalid"], Token);
+        temp.WriteFile(Path.Combine("lib", "lib.txt"), "two\n");
+        await harness.CommitAllAsync(lib, "moved", Token);
+        temp.WriteFile(Path.Combine("lib", "lib.txt"), "six\n");
+        temp.WriteFile("a.txt", "changed\n");
+        temp.WriteFile("message.txt", "subject\n");
+
+        string Marking(string name, string then) => $"touch '{marks.Combine(name).Replace('\\', '/')}'; {then}";
+        var hooks = Directory.CreateDirectory(marks.Combine("hooks")).FullName;
+
+        foreach (var hook in new[] { "pre-commit", "post-checkout", "post-index-change", "pre-push", "reference-transaction" })
+        {
+            await File.WriteAllTextAsync(Path.Combine(hooks, hook), $"#!/bin/sh\n{Marking(hook, ":")}\n", Token);
+
+            if (!OperatingSystem.IsWindows())
+            {
+                File.SetUnixFileMode(Path.Combine(hooks, hook), UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            }
+        }
+
+        foreach (var (name, value) in new[]
+        {
+            ("core.fsmonitor", Marking("fsmonitor", ":")), ("filter.x.clean", Marking("clean", "cat")), ("filter.x.smudge", Marking("smudge", "cat")), ("filter.x.required", "true"),
+            ("diff.x.command", Marking("diff", ":")), ("diff.x.textconv", Marking("textconv", "cat")), ("diff.external", Marking("external", ":")),
+            ("core.hooksPath", hooks.Replace('\\', '/')), ("core.sshCommand", Marking("ssh", "false")), ("gpg.program", Marking("gpg", "false")), ("commit.gpgsign", "true"),
+        })
+        {
+            await harness.RunGitAsync(temp.Path, ["config", "--file", temp.Combine(".git", "modules", "lib", "config"), name, value], Token);
+        }
+
+        string[] Left() => [.. Directory.EnumerateFiles(marks.Path).Select(Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal)];
+
+        // The scene bites: git as the person runs it goes in, and starts them.
+        var plain = await harness.ProcessRunner.RunAsync(new ProcessRequest { FileName = "git", Arguments = ["status", "--porcelain"], WorkingDirectory = temp.Path }, Token);
+        Assert.Equal(0, plain.ExitCode);
+        Assert.Contains("clean", Left());
+        Assert.Contains("fsmonitor", Left());
+        Array.ForEach(Left(), mark => File.Delete(marks.Combine(mark)));
+
+        var git = harness.GitClient;
+        var publisher = harness.GitPublisher;
+
+        async Task Asked(params string[] arguments)
+        {
+            Assert.True((await git.RunAsync(temp.Path, arguments, cancellationToken: Token)).Succeeded, string.Join(' ', arguments));
+            Assert.True(Left() is [], $"git {string.Join(' ', arguments)} started {string.Join(", ", Left())}");
+        }
+
+        await Asked("status", "--porcelain");
+        await Asked("diff", "--name-only");
+        await Asked("diff", "HEAD");
+        await Asked("ls-files", "--modified");
+        await publisher.OnBranchAsync(temp.Path, "work", made: true, null, Token);
+        await publisher.StageAsync(temp.Path, ["a.txt", "lib"], [], null, Token);
+        await publisher.UnstageAsync(temp.Path, ["a.txt", "lib"], null, Token);
+        await publisher.StageAsync(temp.Path, ["a.txt", "lib"], [], null, Token);
+        await Asked("diff", "--cached", "HEAD");
+        var made = await publisher.CommitAsync(temp.Path, temp.Combine("message.txt"), signOff: false, null, null, Token, hooksOff: true);
+        Assert.True(await publisher.PushAsync(temp.Path, "origin", made, "work", null, null, Token, hooksOff: true));
+        await Asked("show", "--stat", "HEAD");
+
+        // With nothing staged git looks further before it says there is nothing to commit.
+        await publisher.StageAsync(temp.Path, ["lib"], [], null, Token);
+        await Assert.ThrowsAsync<HarnessException>(() => publisher.CommitAsync(temp.Path, temp.Combine("message.txt"), signOff: false, null, null, Token, hooksOff: true));
+
+        Assert.Equal([], Left());
+        Assert.Equal(["a.txt", "lib"], (await harness.RunGitAsync(temp.Path, ["diff-tree", "-r", "--name-only", "--no-commit-id", "HEAD"], Token)).StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    /// <summary>
+    /// What stands where the index holds a submodule is staged as what it is, as git stages it: a file as a file, a symbolic link to another
+    /// repository as a link, never as that repository's commit.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "100644")]
+    [InlineData(true, "120000")]
+    public async Task WhatStandsInASubmodulesPlace_IsStagedAsWhatItIs(bool link, string mode)
+    {
+        using var temp = new TempDirectory();
+        using var library = new TempDirectory();
+        var harness = await RepositoryAsync(temp);
+        await harness.InitializeGitRepositoryAsync(library.Path, Token);
+        library.WriteFile("lib.txt", "one\n");
+        await harness.CommitAllAsync(library.Path, "library", Token);
+        var at = (await harness.RunGitAsync(library.Path, ["rev-parse", "HEAD"], Token)).StandardOutput.Trim();
+        await harness.RunGitAsync(temp.Path, ["config", "core.symlinks", "true"], Token);
+        await harness.RunGitAsync(temp.Path, ["update-index", "--add", "--cacheinfo", $"160000,{at},lib"], Token);
+
+        if (link)
+        {
+            TestLinks.OrSkip(() => Directory.CreateSymbolicLink(temp.Combine("lib"), library.Path));
+        }
+        else
+        {
+            temp.WriteFile("lib", "a file\n");
+        }
+
+        await harness.GitPublisher.StageAsync(temp.Path, ["lib"], [], null, Token);
+
+        Assert.StartsWith($"{mode} ", (await harness.RunGitAsync(temp.Path, ["ls-files", "--stage", "lib"], Token)).StandardOutput, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A commit takes what the index holds, with the message as the file holds it - blank lines at its ends and trailing
     /// blanks dropped, a run of blank lines made one - a sign-off where asked and none where not, and answers the commit it
     /// made.
@@ -306,6 +434,8 @@ public sealed class GitPublisherTests
             hooked.Add(call.ArgAt<IReadOnlyList<string>>(1)[0]);
             return Answer(call.ArgAt<IReadOnlyList<string>>(1), call.ArgAt<TimeSpan>(2));
         });
+        // 1: something is staged, so the commit is asked.
+        git.RunAsync(default!, default!, default, Token).ReturnsForAnyArgs(Task.FromResult(new GitCommandResult(1, string.Empty, string.Empty)));
         git.ResolveCommitAsync(default!, default!, Token).ReturnsForAnyArgs(Task.FromResult<string?>("abc"));
         var publisher = new GitPublisher(git, new GhProcess(Substitute.For<IProcessRunner>(), GitLocalVariables.Fixed([]), _ => null));
 
@@ -325,7 +455,7 @@ public sealed class GitPublisherTests
         Assert.Equal(["git", "push", "--porcelain", "origin", "abc:refs/heads/work"], ["git", .. asked[^1].Arguments]);
         Assert.Equal(["/message.txt", "-s"], asked[3].Arguments.Skip(PublisherCommands.Commit.Leading.Count));
         Assert.True(pushed);
-        Assert.Equal(10, PublisherCommands.All.Count);
+        Assert.Equal(11, PublisherCommands.All.Count);
         Assert.Equal(["commit", "push", "push"], hooked);
     }
 
@@ -357,6 +487,7 @@ public sealed class GitPublisherTests
     public async Task ACommandPastItsLimit_IsNotDone_SayingWhatItLeftUndone()
     {
         var git = Substitute.For<IGitClient>();
+        git.RunAsync(default!, default!, default, Token).ReturnsForAnyArgs(Task.FromResult(new GitCommandResult(1, string.Empty, string.Empty)));
         git.RunWithinAsync(default!, default!, default, Token).ReturnsForAnyArgs(Task.FromResult(new GitCommandResult(-1, string.Empty, string.Empty, TimedOut: true)));
         git.RunWithHooksAsync(default!, default!, default, default, default, Token).ReturnsForAnyArgs(Task.FromResult(new GitCommandResult(-1, string.Empty, string.Empty, TimedOut: true)));
         var publisher = new GitPublisher(git, new GhProcess(Substitute.For<IProcessRunner>(), GitLocalVariables.Fixed([]), _ => null));

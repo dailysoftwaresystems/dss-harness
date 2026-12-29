@@ -284,6 +284,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                     RunsNone = node.RunsNone,
                     WithHolder = node.WithHolder,
                     Unwritten = node.Unwritten,
+                    CountsOn = node.CountsOn,
                     TitledByCaller = node.TitledByCaller,
                     MadeBy = node.MadeBy,
                     Initialized = node.Initialized,
@@ -510,6 +511,7 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
                         RunsNone = stored.RunsNone,
                         WithHolder = stored.WithHolder,
                         Unwritten = stored.Unwritten,
+                        CountsOn = stored.CountsOn,
                         TitledByCaller = stored.TitledByCaller,
                         MadeBy = stored.MadeBy,
                         Initialized = stored.Initialized,
@@ -767,6 +769,9 @@ internal sealed class FileExtractJson : JsonConverter<FileExtract>
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool Unwritten { get; init; }
+
+        [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+        public bool CountsOn { get; init; }
 
         [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
         public bool TitledByCaller { get; init; }

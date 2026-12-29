@@ -3193,6 +3193,74 @@ public sealed class BuildVariantTests
         Assert.DoesNotContain(problems, problem => problem.Contains("'sdk'", StringComparison.Ordinal));
     }
 
+    /// <summary>
+    /// A test invocation names {configDir} on a leg whose build system names a directory for its configuration, by the
+    /// invocation its own system takes - the leg's own settings, or its project's - and is refused on any other as the file
+    /// is read, naming the leg: before the build its tests would come after.
+    /// </summary>
+    [Theory]
+    [InlineData("args")]
+    [InlineData("coresArgs")]
+    [InlineData("workingDirectory")]
+    [InlineData("keepOnFailure")]
+    public void ATestInvocationNamingTheConfigurationsDirectory_IsRefusedWhereTheBuildNamesNone(string setting)
+    {
+        const string Named = "bin/engine/{configDir}/engine";
+        var naming = new TestInvocation
+        {
+            Runner = "x",
+            SuccessPattern = "ok",
+            Args = setting == "args" ? [Named] : null,
+            CoresArgs = setting == "coresArgs" ? ["{cores}", Named] : null,
+            WorkingDirectory = setting == "workingDirectory" ? Named : null,
+            KeepOnFailure = setting == "keepOnFailure" ? [Named] : null,
+        };
+        var plain = new TestInvocation { Runner = "x", SuccessPattern = "ok", Args = ["{{configDir}}"], CoresArgs = ["{cores}"], WorkingDirectory = ".", KeepOnFailure = ["a"] };
+        var config = new HarnessConfig
+        {
+            Toolchains = { ["gcc"] = new ToolchainConfig { Env = { ["CC"] = "gcc" } } },
+            BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Projects =
+            [
+                new ProjectConfig { Name = "engine", Type = "cmake", DefaultToolchain = { ["linux"] = "gcc", ["macos"] = "gcc" }, Test = new TestConfig { All = naming, Macos = plain } },
+                new ProjectConfig { Name = "app", Type = "dotnet", Path = "App.slnx", Test = new TestConfig { All = naming } },
+            ],
+            Legs =
+            {
+                ["native"] = new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug", Project = "engine" },
+                ["own"] = new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug", Project = "engine", Test = new TestConfig { All = plain } },
+                ["mac"] = new LegConfig { Os = "macos", Processor = "arm64", Config = "debug", Project = "engine" },
+                ["sdk"] = new LegConfig { Os = "linux", Processor = "x86_64", Config = "debug", Project = "app" },
+            },
+        };
+
+        Assert.Equal(
+            ["the test invocation of leg 'native' names {configDir}, which a 'cmake' build that leg 'native' makes names no directory for; name the path its build leaves as written"],
+            HarnessConfigValidator.Validate(config).Where(problem => problem.Contains("configDir", StringComparison.Ordinal)));
+    }
+
+    /// <summary>
+    /// A line naming {configDir} is filled in with the directory the leg was placed with, and refused under either policy
+    /// where the leg has none or the run reaches no leg: passed through, a program would be handed the name itself.
+    /// </summary>
+    [Fact]
+    public void ALineNamingTheConfigurationsDirectory_IsFilledInAsItsLegWasPlaced_OrRefused()
+    {
+        var identity = new LegIdentity("arm", "linux", "arm64", "sdk", "shipped", "arm64-sdk-shipped", "local", "r1") { ConfigDirectory = "release" };
+        LegPaths Of(LegIdentity? leg) => new("/tree", leg is null ? null : "/tree/build/v") { Identity = leg };
+
+        Assert.Equal("/tree/build/v/bin/App/release/App.dll", LegPathNames.Expand("{buildDir}/bin/App/{configDir}/App.dll", Of(identity), "'probe' run line"));
+
+        foreach (var policy in new[] { PlaceholderPolicy.Refuse, PlaceholderPolicy.LeaveAsWritten })
+        {
+            var none = Assert.Throws<HarnessException>(() => LegPathNames.Expand("{configDir}", Of(identity with { ConfigDirectory = null }), "'probe' run line", policy));
+            var unplaced = Assert.Throws<HarnessException>(() => LegPathNames.Expand("{configDir}", Of(null), "'probe' run line", policy));
+
+            Assert.Equal((HarnessExit.ConfigInvalid, "'probe' run line names '{configDir}', and leg 'arm' has no build whose build system names a directory for its configuration; write the path its build leaves instead."), (none.ExitCode, none.Message));
+            Assert.Equal((HarnessExit.UsageError, "'probe' run line names '{configDir}', and this run reaches no leg, so there is nothing to put there. Run it for a leg, or take the name out."), (unplaced.ExitCode, unplaced.Message));
+        }
+    }
+
     [Fact]
     public void ADirectoryConfiguredFromAnotherTree_IsRefused()
     {

@@ -56,6 +56,12 @@ public sealed class CppExtractor : ICodeGraphExtractor
     public bool GivesWay(ExtractNode node) => CFamilyReading.GivesWay(node);
 
     /// <inheritdoc/>
+    public bool LiesBy(ExtractNode field, ExtractNode named) => CFamilyReading.LiesBy(field, named);
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> TypesWrittenIn(ExtractNode node) => CFamilyReading.TypesWrittenIn(node);
+
+    /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
         "C++ (.cc, .cpp, .cxx, .c++, a module's .cppm, .ixx, .ccm, .cxxm, .c++m, .mxx and .mpp, .hpp, .hh, .hxx, .h++, .ipp, .inl, .tpp, .tcc, .txx, .def but a linker's module definition, and .h with a mark of C++), through the structural scanner C is read by: every namespace, class, member, function, prototype, alias, variable and macro with its signature, summary and body; #includes and usings; each string literal the file holds - a prefixed one's and a raw one's too, a user-defined literal's suffix no name it reads, a character constant none - by its value as the compiler reads its escapes, its line and the node it is written in; the paths its code makes - texts side by side, a macro's name among them, or joined by +, the paths of std::filesystem and Boost joined by / and /= with what their members and calls give of them, __FILE__ and the folders above it, the folder a directory iterator, opendir, scandir, ftw or nftw lists, and the pattern glob, FindFirstFile or _findfirst looks for; what an #embed takes in; each test a macro of GoogleTest, Catch2, doctest or Boost.Test declares or registers, by the suites and the name its runner lists it by, with its body, its fixture and its suites, and what INSTANTIATE_TEST_SUITE_P and its like give it, by the suite clang says both are of; a class with a pure virtual member of its own, of which no value is made; what runs as a value is made or ends - a constructor, a destructor, what GoogleTest runs around a fixture's tests, and a field its type makes a value of, as a pointer's, a reference's, a smart pointer's, a std::function's and that of a container, an optional or a thread given nothing do not, or whose initializer calls or makes something; the main a program begins at; and what runs as it starts - a function an attribute says is run so, a fixture of the whole program, and a variable of its file's alone, made as such a field is, that nothing else in the file names, a macro's text among it",
         [

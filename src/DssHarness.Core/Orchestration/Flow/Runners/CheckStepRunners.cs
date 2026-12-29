@@ -1115,11 +1115,11 @@ public sealed class CiReadStepRunner(IHarnessContextLoader contextLoader, IHostP
             tree,
             new CiLegsRequest(run.Step.Branch, run.Step.Limit ?? CiLegsRequest.DefaultLimit, []) { ReadTimeLimit = WorkflowStepTypes.CommandLimitOf(run.Step) },
             cancellationToken).ConfigureAwait(false);
-        var passed = !report.MatrixNeverRan && report.Red.Count == 0;
+        var passed = report.Passed;
 
         return CheckResults.Checked(
             passed,
-            report.MatrixNeverRan ? CiExit.MatrixDidNotRun : CiExit.LegRed,
+            report.MatrixNeverRan ? CiExit.MatrixDidNotRun : report.Red.Count > 0 ? CiExit.LegRed : HarnessExit.Incomplete,
             CiLegsReports.Render(report, json: false).Message,
             new JsonObject
             {
@@ -1360,23 +1360,13 @@ public sealed class CiWaitStepRunner(
             ["checks"] = new JsonArray([.. reading.Checks.Select(check => (JsonNode)new JsonObject
             {
                 ["name"] = check.Name,
-                ["state"] = State(check.State),
+                ["state"] = CiConclusions.Said(check.State),
                 ["conclusion"] = check.Conclusion,
                 ["url"] = check.Url,
             })]),
             ["red"] = red,
             ["pending"] = new JsonArray([.. reading.Pending.Select(check => (JsonNode?)check.Name)]),
             ["unsettled"] = new JsonArray([.. reading.Unsettled.Select(check => (JsonNode?)check.Name)]),
-        };
-
-    /// <summary>A check's state as the output spells it.</summary>
-    private static string State(CiCheckState state)
-        => state switch
-        {
-            CiCheckState.Green => "green",
-            CiCheckState.Red => "red",
-            CiCheckState.Unsettled => "unsettled",
-            _ => "pending",
         };
 
     /// <summary>Checks named in a line: their count, then each name.</summary>

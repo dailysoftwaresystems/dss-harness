@@ -464,6 +464,37 @@ public sealed class AdvisorRunnerTests
         Assert.Contains("advisor: WARN - the copy the advisor reads is made again: git holds it locked, as it does one whose files were not all written", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A git that hangs as it makes one run's copy holds up no other run's advisor: the second is advised while the first still waits, and the first, stopped, says it was. Red, never ending, where one
+    /// gate is held for every run of the process.
+    /// </summary>
+    [Fact]
+    public async Task AGitThatHangsMakingARunsCopy_HoldsUpNoOtherRunsAdvisor()
+    {
+        using var temp = new TempDirectory();
+        using var other = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        var (free, others) = await ReadyAsync(other);
+        OrchestrationKit.Write(kit.Main, ".gitattributes", "slow.txt filter=slow\n");
+        OrchestrationKit.Write(kit.Main, "slow.txt", "whole\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "configured", Token);
+        await free.Harness.CommitAllAsync(free.Main, "configured", Token);
+        var writing = temp.Combine("writing");
+        await kit.Harness.RunGitAsync(kit.Main, ["config", "filter.slow.smudge", $": > '{writing.Replace('\\', '/')}'; sleep 600"], Token);
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var hanging = Runner(kit, agents).AdviseAsync(Call(kit, agent: null), stop.Token);
+        await TestWaits.UntilAsync(() => File.Exists(writing), Token, hanging);
+
+        _ = await Runner(free, others).AdviseAsync(Call(free, agent: null), Token).WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal(free.Layout.AdvisorCopy(1), Assert.Single(others.Asked).Workspace.WorkingDirectory);
+        Assert.False(hanging.IsCompleted);
+        await stop.CancelAsync();
+        var stopped = await hanging.WaitAsync(TestBound.Hang, Token);
+        Assert.Equal(((string?)null, FlowAdvice.StoppedNotObtained(new OperationCanceledException(stop.Token))), (stopped.Answer, stopped.NotObtained));
+        Assert.Empty(agents.Asked);
+    }
+
     /// <summary>A copy that stands ready is read while another holds the main tree's lock, as a leg on the main tree does for as long as it runs. Red, never ending, where the lock is taken before the copy is looked at.</summary>
     [Fact]
     public async Task ACopyThatStandsReady_IsRead_WhileTheMainTreesLockIsHeld()

@@ -161,7 +161,7 @@ public sealed class CheckStepRunnerTests : IDisposable
     /// <summary>
     /// A CI read reads its branch's newest runs as check-ci-legs does, each read given the step's time limit where it says
     /// one - gh's own five minutes where it does not - and answers each leg as check-ci-legs --json gives it: red where a
-    /// leg is red (1) or the matrix never ran (2), passed where every leg is green.
+    /// leg is red (1) or the matrix never ran (2), passed where every leg is green - and not while one is still to end (21).
     /// </summary>
     [Fact]
     public async Task ACiRead_AnswersItsLegs_RedWhereOneIsOrNoneRan()
@@ -170,11 +170,12 @@ public sealed class CheckStepRunnerTests : IDisposable
         var legs = Substitute.For<ICiLegsService>();
         var run = new CiRun(1, "abc", "work", "now", "failure", []);
         var red = new CiLegOutcome("linux", "unit (linux)", false, ["the Test step failed"], false, false, [], 10, 60, "job name");
-        var green = red with { Leg = "mac", Job = "unit (mac)", Success = true, Errors = [] };
+        var green = red with { Leg = "mac", Job = "unit (mac)", Success = true, State = CiCheckState.Green, Errors = [] };
         legs.CheckAsync(Arg.Any<string>(), Arg.Any<CiLegsRequest>(), Arg.Any<CancellationToken>()).Returns(
             new CiLegsReport("work", [new CiRunReport(run, "Pipeline", true, [], [red, green])]),
             new CiLegsReport("work", [new CiRunReport(run, "Pipeline", false, ["gate=failure"], [])]),
-            new CiLegsReport("work", [new CiRunReport(run, "Pipeline", true, [], [green])]));
+            new CiLegsReport("work", [new CiRunReport(run, "Pipeline", true, [], [green])]),
+            new CiLegsReport("work", [new CiRunReport(run, "Pipeline", true, [], [green, green with { Leg = "win", State = CiCheckState.Pending }])]));
         var runner = new CiReadStepRunner(harness.ContextLoader, harness.Platform, legs);
         var step = new WorkflowStep { Name = "ci", Type = "ci-read", Branch = "release", Limit = 3, TimeoutMinutes = 7 };
 
@@ -182,6 +183,9 @@ public sealed class CheckStepRunnerTests : IDisposable
         var noMatrix = await runner.RunAsync(Run(step, repository.Path), Token);
         var allGreen = await runner.RunAsync(Run(step with { TimeoutMinutes = null }, repository.Path), Token);
 
+        var oneToEnd = await runner.RunAsync(Run(step with { Branch = "other" }, repository.Path), Token);
+
+        Assert.Equal((true, HarnessExit.Incomplete, false), (oneToEnd.Red, oneToEnd.Exit, oneToEnd.Output!["passed"]!.GetValue<bool>()));
         await legs.Received(2).CheckAsync(
             repository.Path,
             Arg.Is<CiLegsRequest>(request => request.Branch == "release" && request.Limit == 3 && request.Runs.Count == 0 && request.ReadTimeLimit == TimeSpan.FromMinutes(7)),

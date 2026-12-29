@@ -186,7 +186,7 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
         var run = next();
 
         // A file holds them all, however many they are.
-        tests.Files.WriteAllTextAtomic(run.Given, string.Concat(units.Select(unit => unit.Name + "\n")), CancellationToken.None);
+        tests.Write(run.Given, string.Concat(units.Select(unit => unit.Name + "\n")), CancellationToken.None);
 
         return [Formed(form, run, form.Run ?? [], _ => true)];
     }

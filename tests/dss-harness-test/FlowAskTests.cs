@@ -210,7 +210,7 @@ public sealed class FlowAskTests
         var open = coordinator.OpenQuestions.Single();
 
         Assert.Equal(
-            """'think' assumed about the framework: the newest (the plan names none) and [{"about":"the framework","assumed":"the newest","why":"the plan names none"}]""",
+            "'think' assumed about the framework: the newest (the plan names none) and\n1. about: the framework\n   assumed: the newest\n   why: the plan names none",
             open.Problem);
     }
 

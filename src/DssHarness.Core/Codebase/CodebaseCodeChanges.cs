@@ -36,7 +36,7 @@ internal sealed record CodeComparedSides(string Path, FileExtract? Then, FileExt
 /// lines and never by file. So a comment, white space, a line broken elsewhere, a <c>#region</c>, a <c>#pragma</c>, a
 /// <c>#nullable</c>, a member moved within its type or to another part of it, a type moved to another file, a file renamed and
 /// a namespace written another way are no change; a member's code or signature, an attribute, an initializer and a type's head
-/// are. A <c>using</c>, an import and a namespace change each declaration a reference of whose code binds to another
+/// are, and so is how a value of the type lies in memory (<see cref="CodeOwnCode.Lies"/>). A <c>using</c>, an import and a namespace change each declaration a reference of whose code binds to another
 /// declaration by it, in whichever file, and no other. What a condition leaves to a build is told build by build
 /// (<see cref="FileExtract.Builds"/>); a file its compiler bound to nothing, before the change or after it, is a change itself where it writes otherwise
 /// than what lays it out and nothing else of it is told, for no reference of it says what a <c>using</c> moved; and the order of the members of a type given a value by those whose value may be
@@ -168,7 +168,7 @@ internal static class CodebaseCodeChanges
         async Task<FileExtract?> StandingAsync(string path) => parts.TryGetValue(path, out var part) ? part : parts[path] = await standing(path).ConfigureAwait(false);
 
         // Of each part of a type both sides hold, the members whose value may be another by the order they stand in now: a static
-        // one's own, and what makes the type, its layout, or what prints it, for a value's.
+        // one's own, and what makes the type, or what prints it, for a value's.
         void Reordered()
         {
             var before = files.Where(file => !file.Alike).SelectMany(file => (file.Then?.CodeOrders ?? []).Select(order => (file.Path, Order: order)))

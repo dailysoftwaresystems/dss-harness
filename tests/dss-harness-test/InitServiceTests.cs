@@ -1952,6 +1952,41 @@ public sealed class InitServiceTests
         Assert.True(File.Exists(repository.Combine("local", "done.md")));
         Assert.False(Directory.Exists(Path.Combine(worktree, "local")));
     }
+
+    /// <summary>
+    /// A repository whose rules ignore the place its registries are named at is told so, with a place git keeps - each only where
+    /// git would keep one there; one whose registries git keeps is told nothing of them.
+    /// </summary>
+    [Fact]
+    public async Task InitializeAsync_SaysWhereGitIgnoresTheRegistries_AndWhereItWouldKeepThem()
+    {
+        const string Unkept = "so the deferred work recorded there is in no commit and no clone: it stands on this machine alone, in the main checkout.";
+        const string Both = "note    git ignores '.plans/_deferred-anchor-registry.md' and '.plans/_deferred-anchor-registry-done.md', " + Unkept;
+
+        Assert.Empty(await NotesAsync("bin/\n"));
+        Assert.Equal(
+            [Both + " To keep it in git, set in config.json anchors.pendingAnchorsPath '.harness-config/_deferred-anchor-registry.md' and "
+                + "anchors.doneAnchorsPath '.harness-config/_deferred-anchor-registry-done.md', and move there what is recorded"],
+            await NotesAsync("/.plans/\n"));
+        Assert.Equal(
+            [Both + " To keep it in git, name in config.json's anchors a place git does not ignore"],
+            await NotesAsync("_deferred*\n"));
+
+        static async Task<IReadOnlyList<string>> NotesAsync(string rules)
+        {
+            using var repository = new TempDirectory();
+            var harness = new HarnessFactory();
+            await harness.InitializeGitRepositoryAsync(repository.Path, TestContext.Current.CancellationToken);
+            repository.WriteFile(".gitignore", rules);
+            await harness.CommitAllAsync(repository.Path, "rules", TestContext.Current.CancellationToken);
+
+            var outcome = await harness.InitService.InitializeAsync(repository.Path, TestContext.Current.CancellationToken);
+
+            Assert.True(outcome.Succeeded, outcome.Message);
+
+            return [.. outcome.Details!.Where(line => line.Contains("deferred work", StringComparison.Ordinal))];
+        }
+    }
 }
 
 /// <summary>verify-git over a git a row stands in.</summary>

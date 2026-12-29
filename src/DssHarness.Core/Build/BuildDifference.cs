@@ -593,7 +593,7 @@ internal sealed class BuildDifference
                 return null;
             }
 
-            foreach (var name in Work.Each(symbols.Defines))
+            foreach (var name in Work.Each(symbols.Defines.Concat(symbols.Weak)))
             {
                 Into(gives, name).Add(member);
             }

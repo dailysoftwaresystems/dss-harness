@@ -235,6 +235,27 @@ public interface ICodeGraphExtractor
     bool GivesWay(ExtractNode node) => false;
 
     /// <summary>
+    /// Whether a value of its type lies otherwise in memory where <paramref name="named"/> does or is another,
+    /// for its field <paramref name="field"/> names that: the field's type, held by its value and by no pointer to it, or what a bound, a width or an alignment is of.
+    /// Where the field's own text does not tell, it does.
+    /// </summary>
+    /// <param name="field">A member of a type.</param>
+    /// <param name="named">What the field names: a type, a constant, a macro, a function.</param>
+    bool LiesBy(ExtractNode field, ExtractNode named) => false;
+
+    /// <summary>Whether code may ask how a value of <paramref name="type"/> lies in memory, by this part of its declaration: asked once a type, before any field of it (<see cref="LiesBy"/>).</summary>
+    /// <param name="type">A type, as the file declares it.</param>
+    /// <param name="file">What it read of the file.</param>
+    bool IsLaidOut(ExtractNode type, FileExtract file) => true;
+
+    /// <summary>
+    /// The names of which one may be that of a type whose definition is written within <paramref name="node"/>, a field or another name of a type - <c>struct In { ... } in;</c> -, which
+    /// no compiler says the declaration names: each word that may be the type's or a mark's beside it. None where it is written with none, or only points to it.
+    /// </summary>
+    /// <param name="node">A declaration of a file it read.</param>
+    IReadOnlyList<string> TypesWrittenIn(ExtractNode node) => [];
+
+    /// <summary>
     /// How its language compares the names the file at <paramref name="path"/> declares (<see cref="NameCase"/>): each as it
     /// is written, but the kinds of declaration it compares by a fold, as PHP does a class's, a function's and a method's name by
     /// the letters A to Z alone in any case, and MSBuild a property's without regard to case, which the XML reading makes of a

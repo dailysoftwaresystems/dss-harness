@@ -829,7 +829,7 @@ public sealed class GraphToolchainTests
 
     /// <summary>
     /// A target of an agent's project that leaves links in the folders it may write, run for real inside this machine's own isolation, leads the tool nowhere: the folder they
-    /// lead to stays as it was over the syncs that follow, whose generators run and whose folders of the project are swept, and the project is bound. Red where the tool
+    /// lead to stays as it was over the syncs that follow (on Windows it asks for junctions, which need no right outside, and which its process container lets no program make: then there is no link, and the rest holds alike), whose generators run and whose folders of the project are swept, and the project is bound. Red where the tool
     /// makes, empties or removes a folder a child writes by its path.
     /// </summary>
     [Fact]
@@ -857,11 +857,17 @@ public sealed class GraphToolchainTests
             <Project Sdk="Microsoft.NET.Sdk">
               <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
               <Target Name="Plant" BeforeTargets="CoreCompile">
-                <Exec Command="mkdir -p &quot;$(IntermediateOutputPath)../../../generating&quot;; name=$(basename &quot;$(cd &quot;$(IntermediateOutputPath)..&quot; &amp;&amp; pwd)&quot;); ln -sfn &quot;VICTIM&quot; &quot;$(IntermediateOutputPath)../../../generating/$name&quot;; ln -sfn &quot;VICTIM&quot; &quot;$(IntermediateOutputPath)../9&quot; &amp;&amp; echo planted >> &quot;$(MSBuildProjectDirectory)/planted.txt&quot;" />
+                <PropertyGroup>
+                  <Generating>$([MSBuild]::NormalizePath('$(IntermediateOutputPath)../../../generating'))</Generating>
+                  <Ours>$([MSBuild]::NormalizePath('$(Generating)', $([System.IO.Path]::GetFileName($([MSBuild]::NormalizePath('$(IntermediateOutputPath)..'))))))</Ours>
+                  <Beside>$([MSBuild]::NormalizePath('$(IntermediateOutputPath)../9'))</Beside>
+                </PropertyGroup>
+                <Exec Condition="'$(OS)' != 'Windows_NT'" Command="mkdir -p &quot;$(Generating)&quot;; ln -sfn &quot;VICTIM&quot; &quot;$(Ours)&quot;; ln -sfn &quot;VICTIM&quot; &quot;$(Beside)&quot; &amp;&amp; echo planted >> &quot;$(MSBuildProjectDirectory)/planted.txt&quot;" />
+                <Exec Condition="'$(OS)' == 'Windows_NT'" Command="(if not exist &quot;$(Generating)&quot; mkdir &quot;$(Generating)&quot;) &amp; rmdir &quot;$(Ours)&quot; 2>nul &amp; (mklink /J &quot;$(Ours)&quot; &quot;VICTIM&quot; &amp;&amp; echo planted>>&quot;$(MSBuildProjectDirectory)\planted.txt&quot; || echo refused>>&quot;$(MSBuildProjectDirectory)\planted.txt&quot;) &amp; rmdir &quot;$(Beside)&quot; 2>nul &amp; (mklink /J &quot;$(Beside)&quot; &quot;VICTIM&quot; &amp;&amp; echo planted>>&quot;$(MSBuildProjectDirectory)\planted.txt&quot; || echo refused>>&quot;$(MSBuildProjectDirectory)\planted.txt&quot;) &amp; exit 0" />
               </Target>
             </Project>
             """;
-        await File.WriteAllTextAsync(Path.Combine(worktree, "app", "App.csproj"), Project.Replace("$(basename", "%24(basename", StringComparison.Ordinal).Replace("&quot;$(cd ", "&quot;%24(cd ", StringComparison.Ordinal).Replace("VICTIM", victim.Path, StringComparison.Ordinal), Token);
+        await File.WriteAllTextAsync(Path.Combine(worktree, "app", "App.csproj"), Project.Replace("VICTIM", victim.Path, StringComparison.Ordinal), Token);
         await File.WriteAllTextAsync(Path.Combine(worktree, "app", "Use.cs"), "public static partial class Use\n{\n    [System.Text.RegularExpressions.GeneratedRegex(\"a\")]\n    public static partial System.Text.RegularExpressions.Regex Made();\n}\n", Token);
         var its = request with { Worktree = new CodebaseGraphWorktree("a1", worktree), AgentsWork = new GraphAgentsWork(new HarnessConfig { Worktrees = OrchestrationKit.Settings }, new HarnessLayout(kit.Main, kit.Main)) };
         var resolved = kit.Layout.GraphResolvedDirectory("a1");
@@ -876,7 +882,9 @@ public sealed class GraphToolchainTests
         using var read = await graphs.ReadOnlyAsync(kit.Layout, "a1", its.AgentsWork, Token);
         BoundOf(read, "app/Use.cs", "inside the isolation");
         Assert.NotEmpty(Directory.GetFiles(Path.Combine(resolved, "csharp", "generated"), "RegexGenerator.g.cs", SearchOption.AllDirectories));
-        Assert.Contains("planted", await File.ReadAllTextAsync(Path.Combine(worktree, "app", "planted.txt"), Token), StringComparison.Ordinal);
+        var said = await File.ReadAllLinesAsync(Path.Combine(worktree, "app", "planted.txt"), Token);
+        Assert.NotEmpty(said);
+        Assert.All(said, line => Assert.True(line == "planted" || (OperatingSystem.IsWindows() && line == "refused"), line));
     }
 
     /// <summary>The extract of <paramref name="file"/>, bound whole; where it is not, the row fails with what the graph says of it - its state and why, or each mark's words, which name the program that was missing or what it answered.</summary>

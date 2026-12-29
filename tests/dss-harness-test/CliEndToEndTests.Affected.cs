@@ -150,8 +150,7 @@ public sealed partial class CliEndToEndTests
             // With no clang installed, or one too old to tell all it is asked, nothing says what calls what: every test runs, and why is said.
             if (clang is null)
             {
-                Assert.True(chose.GetProperty("whole").GetBoolean());
-                Assert.EndsWith(unserved!, chose.GetProperty("wholeBecause").GetString(), StringComparison.Ordinal);
+                RunsAllForNoClang(chose, unserved);
                 return;
             }
 
@@ -199,6 +198,19 @@ public sealed partial class CliEndToEndTests
 
             return (Assert.Single(said.RootElement.GetProperty("legs").EnumerateArray()).Clone(), said.RootElement.GetProperty("runDirectory").GetString()!);
         }
+    }
+
+    /// <summary>
+    /// Holds that every test of a leg runs as a source its machine reads by no clang changed, for that alone: with none installed, or one too old to tell all it is asked
+    /// (<see cref="ClangReadersTests.InstalledAsync"/>), nothing says what calls what.
+    /// </summary>
+    /// <param name="chose">What was chosen of the leg's tests.</param>
+    /// <param name="unserved">What a command says of the clang it finds none of, or finds too old.</param>
+    private static void RunsAllForNoClang(JsonElement chose, string? unserved)
+    {
+        Assert.NotNull(unserved);
+        Assert.True(chose.GetProperty("whole").GetBoolean(), chose.GetRawText());
+        Assert.EndsWith(unserved, chose.GetProperty("wholeBecause").GetString(), StringComparison.Ordinal);
     }
 
     /// <summary>What generates makefiles for this system's own make, and that make.</summary>
@@ -629,7 +641,8 @@ public sealed partial class CliEndToEndTests
 
     /// <summary>
     /// A worktree never built has the tests of its changes chosen by how the main checkout's build, a real one, compiles the same files, before anything is built there. What a command of that build made
-    /// of a file that is otherwise here, itself or through a program it runs, is taken for nothing, and neither is a build configured from another file: every test runs, and why is said.
+    /// of a file that is otherwise here, itself or through a program it runs, is taken for nothing, and neither is a build configured from another file: every test runs, and why is said. On a machine
+    /// that reads C by no clang every test runs for each changed source, and that is said.
     /// </summary>
     [Fact]
     public async Task TestAffected_InAWorktreeNeverBuilt_ChoosesByTheMainCheckoutsBuild()
@@ -646,7 +659,10 @@ public sealed partial class CliEndToEndTests
         var letter = OperatingSystem.IsMacOS() ? "e" : "\u00e9";
 
         BuildTools.Need(harness.ProcessRunner, "a real build of C test programs", "cmake", "ninja", "ctest", compiler);
-        _ = await ClangReadersTests.ClangAsync();
+
+        var (clang, unserved) = await ClangReadersTests.InstalledAsync();
+
+        BuildTools.NeedClang(unserved);
         await CalculatorAsync(harness, temp.Path, compiler, token);
 
         temp.WriteFile(
@@ -715,12 +731,18 @@ public sealed partial class CliEndToEndTests
             using var said = JsonDocument.Parse(ran.StandardOutput);
             var chose = Assert.Single(said.RootElement.GetProperty("legs").EnumerateArray()).GetProperty("affected");
 
+            if (clang is null && files.Any(file => Path.GetExtension(file.Path) is ".c" or ".h"))
+            {
+                RunsAllForNoClang(chose, unserved);
+                return;
+            }
+
             Assert.True(chose.GetProperty("whole").GetBoolean() == (tests is null), $"{name}: {chose.GetRawText()}");
 
             if (tests is not null)
             {
                 Assert.True(tests.SequenceEqual(chose.GetProperty("units").EnumerateArray().Select(unit => unit.GetProperty("name").GetString())), $"{name}: {chose.GetRawText()}");
-                Assert.Contains("C and C++ are read as the main checkout's build 'build/", ran.StandardError, StringComparison.Ordinal);
+                Assert.True(clang is null || ran.StandardError.Contains("C and C++ are read as the main checkout's build 'build/", StringComparison.Ordinal), ran.StandardError);
             }
 
             if (why is not null)
@@ -733,6 +755,7 @@ public sealed partial class CliEndToEndTests
     /// <summary>
     /// A leg whose tests are a program's own, really built, runs all of them where a command of its build takes a changed file in to make that program, or how it is made changed, and else those the changed code
     /// reaches: a schema of one program and a source of another choose each its own. One nothing changed for is not built, as its last build says; and one never built is.
+    /// On a machine that reads C++ by no clang each program's every test runs as a source changes, and that is said; what is no source is told by the build there too.
     /// </summary>
     [Fact]
     public async Task TestAffected_OfAProgramThatRunsItsOwnTests_RunsAllWhereItsBuildMakesItOtherwise()
@@ -746,6 +769,10 @@ public sealed partial class CliEndToEndTests
         var (c, cxx) = OperatingSystem.IsWindows() ? ("gcc", "g++") : ("cc", "c++");
 
         BuildTools.Need(harness.ProcessRunner, "a real build of C++ test programs", "cmake", "ninja", c, cxx);
+
+        var (clang, unserved) = await ClangReadersTests.InstalledAsync();
+
+        BuildTools.NeedClang(unserved);
 
         ProjectConfig Of(string name) => new()
         {
@@ -829,6 +856,13 @@ public sealed partial class CliEndToEndTests
             await ChoosesAsync("notes.txt", "one\n", table: "", plain: "", built: "nothing was built there before, so nothing says what its commands take in");
             await ChoosesAsync("notes.txt", "two\n", table: "", plain: "", built: null);
             await ChoosesAsync("schema/table.schema", "#define TABLE 2\n", table: "Table.Adds Table.IsOne", plain: "", built: "", ("src/one.cpp", "int one() { return 2 - 1; }\n", "Plain.One"));
+
+            if (clang is null)
+            {
+                // The schema alone, as a source beside it has every test run.
+                await ChoosesAsync("schema/table.schema", "#define TABLE 3\n", table: "Table.Adds Table.IsOne", plain: "", built: "");
+            }
+
             await ChoosesAsync("src/unused.cpp", "int unused() { return 2; }\n", table: "", plain: "", built: null);
             await ChoosesAsync("CMakeLists.txt", Generated, table: "", plain: "", built: "'CMakeLists.txt' says how its build is made, and what that changes only a build tells");
             await ChoosesAsync("src/unused.cpp", "int unused() { return 3; }\n", table: "", plain: "", built: $"a command of its build runs 'writer{(OperatingSystem.IsWindows() ? ".exe" : string.Empty)}', a program of its own, and only a build tells whether a changed source is one of that program's");
@@ -875,11 +909,19 @@ public sealed partial class CliEndToEndTests
             Assert.True(ran.ExitCode == HarnessExit.Success, ran.StandardError + ran.StandardOutput);
 
             using var said = JsonDocument.Parse(ran.StandardOutput);
+            var unread = clang is null && new[] { file, beside?.File }.Any(changed => Path.GetExtension(changed) == ".cpp");
 
             foreach (var (name, tests) in new[] { ("table", table), ("plain", beside?.Plain ?? plain) })
             {
                 var leg = said.RootElement.GetProperty("legs").EnumerateArray().Single(one => one.GetProperty("leg").GetString() == name);
                 var chose = leg.GetProperty("affected");
+
+                if (unread)
+                {
+                    RunsAllForNoClang(chose, unserved);
+                    Assert.Equal("passed", leg.GetProperty("verdict").GetString());
+                    continue;
+                }
 
                 Assert.False(chose.GetProperty("whole").GetBoolean(), chose.GetRawText());
                 Assert.True(tests == string.Join(' ', chose.GetProperty("units").EnumerateArray().Select(unit => unit.GetProperty("name").GetString()).Order(StringComparer.Ordinal)), $"{file}, {name}: {tests}: {leg.GetRawText()}");
@@ -993,11 +1035,14 @@ public sealed partial class CliEndToEndTests
         var chose = await ChoiceAsync(HarnessExit.Success);
 
         // With no clang nothing says what calls what: every test runs.
-        Assert.True((clang is null) == chose.GetProperty("whole").GetBoolean(), chose.GetRawText());
-
-        if (clang is not null)
+        if (clang is null)
         {
-            Assert.Equal(["other"], chose.GetProperty("units").EnumerateArray().Select(unit => unit.GetProperty("name").GetString()));
+            RunsAllForNoClang(chose, unserved);
+        }
+        else
+        {
+            Assert.False(chose.GetProperty("whole").GetBoolean(), chose.GetRawText());
+            Assert.True(NamesOf(chose) == "other", chose.GetRawText());
         }
 
         if (isXcodes && clang is not null)
@@ -1017,8 +1062,7 @@ public sealed partial class CliEndToEndTests
             var none = await ChoiceAsync(HarnessExit.Success);
 
             Assert.False(none.GetProperty("whole").GetBoolean(), none.GetRawText());
-            Assert.Empty(none.GetProperty("units").EnumerateArray());
-            Assert.Empty(none.GetProperty("doubts").EnumerateArray());
+            Assert.True(NamesOf(none).Length == 0 && none.GetProperty("doubts").GetArrayLength() == 0, none.GetRawText());
             await harness.CommitAllAsync(temp.Path, "a note", token);
         }
 
@@ -1029,7 +1073,7 @@ public sealed partial class CliEndToEndTests
         if (!isXcodes)
         {
             Assert.False(whole.GetProperty("whole").GetBoolean(), whole.GetRawText());
-            Assert.Equal(["table"], whole.GetProperty("units").EnumerateArray().Select(unit => unit.GetProperty("name").GetString()));
+            Assert.True(NamesOf(whole) == "table", whole.GetRawText());
             return;
         }
 
@@ -1038,6 +1082,9 @@ public sealed partial class CliEndToEndTests
             + "whether a command of the build takes in 'schema/table.schema' is not read"
             + $" where generator '{generator}' builds the leg: with generator Ninja the tests of it alone run",
             whole.GetProperty("wholeBecause").GetString());
+
+        // What a failure prints the whole answer beside: each test's way says why it is chosen.
+        static string NamesOf(JsonElement chose) => string.Join(' ', chose.GetProperty("units").EnumerateArray().Select(unit => unit.GetProperty("name").GetString()));
 
         async Task<JsonElement> ChoiceAsync(int exit)
         {
@@ -1195,7 +1242,11 @@ public sealed partial class CliEndToEndTests
             using var said = JsonDocument.Parse(ran.StandardOutput);
             var chose = Assert.Single(said.RootElement.GetProperty("legs").EnumerateArray()).GetProperty("affected");
 
-            // With no clang every test runs for that alone.
+            if (clang is null)
+            {
+                RunsAllForNoClang(chose, unserved);
+            }
+
             Assert.True(chose.GetProperty("whole").GetBoolean(), $"{file}: {chose.GetRawText()}");
             Assert.True(clang is null || chose.GetProperty("wholeBecause").GetString()!.EndsWith("; it takes in a C++20 module, which this tool does not read yet", StringComparison.Ordinal), chose.GetRawText());
             await harness.CommitAllAsync(temp.Path, $"changes {file}", token);
@@ -1256,7 +1307,7 @@ public sealed partial class CliEndToEndTests
             // With no clang nothing says what calls what: every test runs.
             if (clang is null)
             {
-                Assert.True(chose.GetProperty("whole").GetBoolean());
+                RunsAllForNoClang(chose, unserved);
                 return;
             }
 
@@ -1333,7 +1384,7 @@ public sealed partial class CliEndToEndTests
             // With no clang nothing says what calls what: every test runs.
             if (clang is null)
             {
-                Assert.True(app.GetProperty("whole").GetBoolean());
+                RunsAllForNoClang(app, unserved);
                 return;
             }
 
@@ -1449,7 +1500,7 @@ public sealed partial class CliEndToEndTests
             // With no clang nothing says what calls what: every test runs.
             if (clang is null)
             {
-                Assert.True(chose.GetProperty("whole").GetBoolean());
+                RunsAllForNoClang(chose, unserved);
                 return;
             }
 

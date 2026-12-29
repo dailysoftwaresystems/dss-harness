@@ -338,7 +338,7 @@ public sealed class PhpUnitShardsTests : IDisposable
 
         Assert.Equal(
             beyond.Length == 0 ? null : $"PHPUnit ends 1 where a test failed and 2 where one errored, and {beyond}",
-            await new PhpUnitShards().BeyondAsync(Shards.Ended(exitCode, output) with { Reported = true, Report = report }, TestContext.Current.CancellationToken));
+            await new PhpUnitShards().BeyondAsync(Shards.Ended(exitCode, output).Reporting(_temp.Path, report), TestContext.Current.CancellationToken));
     }
 
     /// <summary>Another code of its own, a run stopped by its own time limit or by an error of its own, is no test's.</summary>

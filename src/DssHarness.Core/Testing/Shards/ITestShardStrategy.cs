@@ -396,6 +396,48 @@ public sealed record SplitTests
     /// <summary>The results directory <see cref="Command"/> names: a listing's own, where it may also keep what it writes.</summary>
     public required string Results { get; init; }
 
+    /// <summary>
+    /// The directory above <see cref="Results"/> that no work of the leg's writes: the leg's records. What its runner writes below it may be a link, so the
+    /// tool reads, writes and removes there from this directory down, through none.
+    /// </summary>
+    public string Root
+    {
+        get => field ?? Path.GetDirectoryName(Results)!;
+        init;
+    }
+
+    /// <summary>Writes <paramref name="text"/> to <paramref name="path"/>, below <see cref="Root"/>: refused where a link stands on the way, one at its own place replaced.</summary>
+    /// <param name="path">The file.</param>
+    /// <param name="text">What it is to hold.</param>
+    /// <param name="cancellationToken">Stops the write before it begins.</param>
+    public void Write(string path, string text, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        cancellationToken.ThrowIfCancellationRequested();
+        UnfollowedFiles.Write(Files, Root, path, stream => stream.Write(System.Text.Encoding.UTF8.GetBytes(text)));
+    }
+
+    /// <summary>Removes the file at <paramref name="path"/>, below <see cref="Root"/>, through no link.</summary>
+    /// <param name="path">The file.</param>
+    public void Delete(string path) => UnfollowedFiles.Delete(Files, Root, path);
+
+    /// <summary>Whether the runner wrote a file at <paramref name="path"/>: a link there is none.</summary>
+    /// <param name="path">The file.</param>
+    public bool Wrote(string path) => Files.KindOf(path) == PathKind.File;
+
+    /// <summary>The file the runner wrote at <paramref name="path"/>, below <see cref="Root"/>, opened through no link.</summary>
+    /// <param name="path">The file.</param>
+    public Stream OpenRead(string path) => UnfollowedFiles.OpenRead(Files, Root, path);
+
+    /// <summary>The text of the file the runner wrote at <paramref name="path"/>, read through no link.</summary>
+    /// <param name="path">The file.</param>
+    public string ReadText(string path)
+    {
+        using var reader = new StreamReader(OpenRead(path), System.Text.Encoding.UTF8);
+
+        return reader.ReadToEnd();
+    }
+
     /// <summary>Where the runner starts, whole.</summary>
     public required string Start { get; init; }
 
@@ -598,6 +640,13 @@ public sealed record ShardRun(TestCommand Command, string Results)
 {
     /// <summary>The file beside its results directory that what it is given is written to, where its runner reads a file.</summary>
     public string Given => Results + ".given";
+
+    /// <summary>The directory above <see cref="Results"/> that no work of the leg's writes (<see cref="SplitTests.Root"/>): each report is read from there down, through no link.</summary>
+    public string Root
+    {
+        get => field ?? Results;
+        init;
+    }
 
     /// <summary>Which shard it is of, from one.</summary>
     public int Shard { get; init; } = 1;

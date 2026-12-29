@@ -1911,8 +1911,8 @@ public sealed class ClangResolverTests
 
             using var read = (await graphs.ReadOnlyAsync(kit.Layout, agent, work, token))!;
             var extract = read.Extract("main.cpp")!;
-            Assert.Empty(Marks(extract));
-            Assert.Null(extract.Lack);
+            // Said whole: why clang could not read it inside is what tells the cause.
+            Assert.True(Marks(extract) is [] && extract.Lack is null, $"{(work is null ? "outside" : "inside")} the isolation, 'main.cpp' is not bound whole: {string.Join("; ", Marks(extract))}; {extract.Lack}");
             bound[agent] = string.Join('\n', Said(extract));
         }
 

@@ -45,20 +45,20 @@ internal static class ShardReporters
     /// A reporter written beside <paramref name="run"/>'s results directory, where nothing is a report, under its own
     /// ending: the path it was written to.
     /// </summary>
-    /// <param name="files">The file system the run's results are on.</param>
+    /// <param name="tests">The tests the run is of, below whose root its results are.</param>
     /// <param name="run">The run it is given to.</param>
     /// <param name="name">Its logical name.</param>
     /// <param name="ending">Its file's ending, with its dot.</param>
-    public static string Write(IFileSystem files, ShardRun run, string name, string ending)
+    public static string Write(SplitTests tests, ShardRun run, string name, string ending)
     {
-        ArgumentNullException.ThrowIfNull(files);
+        ArgumentNullException.ThrowIfNull(tests);
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(name);
         ArgumentNullException.ThrowIfNull(ending);
 
         var path = run.Results + ending;
 
-        files.WriteAllTextAtomic(path, TextOf(name), CancellationToken.None);
+        tests.Write(path, TextOf(name), CancellationToken.None);
 
         return path;
     }

@@ -471,6 +471,9 @@ public sealed class TestService(
 
         var records = new LegRecords(request.RunDirectory, request.Leg);
         var logFile = records.PhaseLog(request.PhaseName);
+
+        // Whatever this phase starts writes its own results directory, and nothing else of the run's records; what an earlier phase started does not.
+        using var writes = TestResults.Written(_fileSystem, records.Directory, paths.ResultsDirectory!);
         var (inputs, unmeasurable) = await ResolveInputsAsync(settings, request, cancellationToken).ConfigureAwait(false);
 
         var elapsed = Stopwatch.StartNew();
@@ -686,6 +689,7 @@ public sealed class TestService(
             Variables = Variables(request.LegEnvironment.Whole),
             Started = witness is null ? _ => null : witness.Applications,
             Results = paths.ResultsDirectory!,
+            Root = records.Directory,
             Command = resultsIn,
             Cores = cores.Value,
             Asked = request.Again?.Asked,
@@ -749,7 +753,7 @@ public sealed class TestService(
 
             // The run's own results directory, empty before the runner starts: whatever an earlier run of this phase left
             // there is gone, so a results file read after it is this run's.
-            TestResults.MakeEmpty(_fileSystem, paths.ResultsDirectory!);
+            TestResults.MakeEmpty(_fileSystem, records.Directory, paths.ResultsDirectory!);
 
             // The tests whole hold one of their machine's process slots while their runner runs, as each shard holds its own.
             try
@@ -912,6 +916,7 @@ public sealed class TestService(
                         _fileSystem,
                         invocation.Results,
                         paths with { ResultsDirectory = process.Results },
+                        records.Directory,
                         process.Results,
                         parsers,
                         into,
@@ -937,6 +942,7 @@ public sealed class TestService(
         var read = split is null && processes.Count > 0 && (reached.Verdict == LegVerdict.Failed || request.Again is not null || eachTest)
             ? await ReadReportsAsync(
                 ResultsRead(),
+                records.Directory,
                 paths.ResultsDirectory!,
                 working,
                 request.Again?.Asked,
@@ -962,6 +968,18 @@ public sealed class TestService(
         var redTests = reached.Verdict != LegVerdict.Failed || undone ? null
             : split is null ? read?.Red ?? new LegRed([], LegRed.NoReport)
             : LegRed.Of(parts.Select(part => (part.Red, part.RedUnread, part.RedBeyond)));
+
+        // A runner told to write a report that wrote none leaves which tests are red to what it printed: said with what stands there instead, never taken for
+        // a runner that writes none.
+        if (redTests is { Unknown: LegRed.NoReport } && processes.Count > 0 && refusedToRun is null && invocation.Results is { Count: > 0 } awaited && ResultsRead().Count == 0)
+        {
+            // A directory of it that cannot be listed - its runner's own, closed - takes nothing from the verdict: what can be is said.
+            var unwritten = LegRed.Unwritten(awaited, paths.ResultsDirectory!, _fileSystem.KindOf(paths.ResultsDirectory!) == PathKind.Directory
+                ? [.. _fileSystem.EnumerateReachableFiles(paths.ResultsDirectory!, (_, _) => { }).Select(file => PathContainment.Forward(Path.GetRelativePath(paths.ResultsDirectory!, file))).Order(StringComparer.Ordinal)] : null);
+            redTests = redTests with { Unknown = unwritten };
+            _output.Warn(CommandName, $"{request.Leg}: {unwritten}");
+        }
+
         var came = split is null ? read?.Came ?? new Dictionary<string, string>() : AgainOutcomes.Together(parts.Select(part => part.Came));
         var againTests = request.Again is { } askedAgain ? LegAgainTest.Of(askedAgain, affected, came) : null;
 
@@ -1050,6 +1068,7 @@ public sealed class TestService(
     /// run covers.
     /// </summary>
     /// <param name="reports">The files its results name, whole.</param>
+    /// <param name="root">The leg's records, which each report is read from down, through no link.</param>
     /// <param name="results">The leg's results directory, which none is read through a link below.</param>
     /// <param name="start">Where the leg's tests start, which the source file of a red test a report names is named from.</param>
     /// <param name="asked">The red tests a run again asks of (<see cref="AgainAsk.Asked"/>); <see langword="null"/> where none.</param>
@@ -1071,6 +1090,7 @@ public sealed class TestService(
     /// <param name="cancellationToken">Cancels what the strategy reads of the run.</param>
     private async Task<(LegRed Red, IReadOnlyDictionary<string, string> Came, LegReported Reported)> ReadReportsAsync(
         IReadOnlyList<string> reports,
+        string root,
         string results,
         string start,
         AskedTests? asked,
@@ -1100,7 +1120,7 @@ public sealed class TestService(
             try
             {
                 problem = ResultFiles.ReadTests(
-                    () => UnfollowedFiles.OpenRead(_fileSystem, results, report),
+                    () => UnfollowedFiles.OpenRead(_fileSystem, root, report),
                     told =>
                     {
                         names = true;
@@ -1486,7 +1506,7 @@ public sealed class TestService(
         try
         {
             // Every listing below the phase's directory, made empty first, so nothing an earlier run left is read as this one's.
-            TestResults.MakeEmpty(_fileSystem, leg.Results);
+            TestResults.MakeEmpty(_fileSystem, leg.Root, leg.Results);
 
             var listing = await sharding.ListAsync(leg, tests, "to find the red tests it runs again", cancellationToken).ConfigureAwait(false);
             var affected = AffectedTests.Again(request.Leg, again, strategy, listing);
@@ -1607,7 +1627,7 @@ public sealed class TestService(
         try
         {
             // Every listing below the phase's directory, made empty first, so nothing an earlier run left is read as this one's.
-            TestResults.MakeEmpty(_fileSystem, leg.Results);
+            TestResults.MakeEmpty(_fileSystem, leg.Root, leg.Results);
 
             return OwnListing.Of(leg, await sharding.ListAsync(leg, tests, listedFor, cancellationToken).ConfigureAwait(false));
         }
@@ -1733,7 +1753,7 @@ public sealed class TestService(
         try
         {
             // Every listing below the phase's directory, made empty first, so nothing an earlier run left is read as this one's.
-            TestResults.MakeEmpty(_fileSystem, leg.Results);
+            TestResults.MakeEmpty(_fileSystem, leg.Root, leg.Results);
 
             // A leg the ask leaves whole is listed only to be dealt to the shards asked for, as a leg given no ask is, and where
             // units are named for the item, to find each in what its whole run runs, so one it holds nowhere is said
@@ -2005,6 +2025,7 @@ public sealed class TestService(
                 BuildDirectory = request.BuildDirectory,
                 Command = AsRun(cores.Value, results, filters),
                 Results = results,
+                Root = new LegRecords(request.RunDirectory, request.Leg).Directory,
                 Start = start,
                 ApplicationsStart = ApplicationsStart(WitnessOf(request, invocation), start),
                 ApplicationStarts = WitnessOf(request, invocation)?.ApplicationStarts(start),

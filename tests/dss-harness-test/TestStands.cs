@@ -74,8 +74,11 @@ internal static class TestStands
             using var most = new CancellationTokenSource(TestBound.Hang.Span);
             var table = harness.ProcessTable.ReadAsync(most.Token).GetAwaiter().GetResult();
 
-            return string.Join(", ", table.Processes.Where(process => process.ParentId == Environment.ProcessId)
-                .Select(process => $"{process.Name} {process.Id.ToString(CultureInfo.InvariantCulture)} since {process.StartedUtc:HH:mm:ss}"));
+            // Each with its own, and by the words it was started with: what one that hangs is at.
+            var children = table.Processes.Where(process => process.ParentId is not null).ToLookup(process => process.ParentId!.Value);
+
+            return string.Join(", ", DssHarness.Core.Walks.Walk.Visit(children[Environment.ProcessId], process => process.Id, process => children[process.Id])
+                .Select(process => $"{process.Name} {process.Id.ToString(CultureInfo.InvariantCulture)}{(process.ParentId == Environment.ProcessId ? string.Empty : $" of {process.ParentId?.ToString(CultureInfo.InvariantCulture)}")} since {process.StartedUtc:HH:mm:ss}{(process.CommandLine is { } words ? $" '{words}'" : string.Empty)}"));
         }));
 
         return string.Join('\n', lines);

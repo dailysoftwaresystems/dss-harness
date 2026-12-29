@@ -13357,7 +13357,7 @@ public sealed partial class FlowCoordinator
         }
 
         return kind == FlowOriginKind.Value && FlowExpression.Parse(written) is FlowExpression.Path path && reads.Kept.Of(path.Whole) is { From: null } whole && whole.Walked == path.Steps.Count ? null
-            : new FlowOrigin(kind, written, NextOrigin()) { Reads = reads.Close(kind == FlowOriginKind.Text ? FlowTemplate.Named(written) : [written]) };
+            : new FlowOrigin(kind, written, NextOrigin()) { Reads = reads.Close(kind is FlowOriginKind.Text or FlowOriginKind.Asked ? FlowTemplate.Named(written) : [written]) };
     }
 
     /// <summary>
@@ -16529,11 +16529,11 @@ public sealed partial class FlowCoordinator
             var template = instance.Step.Question ?? string.Empty;
             var reads = new FlowReads(ReaderIn(instance.DeclaredScope!, reader: instance));
 
-            if (FlowTemplate.FillChecked(template, reads.Read, CheckedIn(instance.DeclaredScope!), out var problem) is { } question)
+            if (FlowTemplate.FillAsked(template, reads.Read, CheckedIn(instance.DeclaredScope!), out var problem) is { } question)
             {
                 // The advisor, this session's or a resume's, is told the question as its own policy lets it read what the
                 // question was filled with.
-                instance.QuestionFrom = OriginOf(FlowOriginKind.Text, template, reads);
+                instance.QuestionFrom = OriginOf(FlowOriginKind.Asked, template, reads);
 
                 // What an answer lets the run change is always shown with it, in the words of the one owner.
                 question = approves is null ? question : $"{question.TrimEnd()}\n{PlanSubmodules.Said(approves.Submodules)}";

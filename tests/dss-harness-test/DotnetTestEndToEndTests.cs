@@ -813,6 +813,58 @@ public sealed class DotnetTestEndToEndTests
     }
 
     /// <summary>
+    /// What a leg is told where the Windows isolation does not serve its dotnet test is a command this tool reads and starts:
+    /// the advice's own words, in a configuration's test invocation, start the test program the leg's build made, whose
+    /// directory is the build's own for the configuration - release for one named shipped.
+    /// </summary>
+    [Fact]
+    public async Task TheTestProgramItself_AsTheIsolationsAdviceWritesIt_IsStarted()
+    {
+        var harness = new HarnessFactory();
+
+        BuildTools.Need(harness.ProcessRunner, "a real .NET build", "dotnet");
+
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        using var clock = new ClockWatch();
+        var advised = System.Text.RegularExpressions.Regex.Match(Core.Legs.ContainedLeg.TestingPlatformRemedy, "'dotnet ([^']+)'").Groups[1].Value;
+
+        Assert.Equal("{buildDir}/bin/<project>/{configDir}/<project>.dll", advised);
+
+        var config = new HarnessConfig
+        {
+            BuildConfigs = { ["shipped"] = new BuildConfiguration { DotnetConfiguration = "Release" } },
+            Projects = { new ProjectConfig { Name = "main", Type = "dotnet", Path = "App.csproj", Test = Testing([advised.Replace("<project>", "App", StringComparison.Ordinal), "{configDir}"]) } },
+            Legs = { ["shipped"] = new LegConfig { Os = harness.Platform.PlatformKey, Processor = harness.Platform.Processor, Config = "shipped" } },
+        };
+
+        await harness.InitializeHarnessAsync(temp.Path, token, config);
+        temp.WriteFile("App.csproj", Application);
+        temp.WriteFile("App.cs", """
+            public static class App
+            {
+                public static void Main(string[] args) => System.Console.WriteLine($"Passed! total: 1 as {args[0]} at {typeof(App).Assembly.Location}");
+            }
+            """);
+        File.AppendAllText(temp.Combine(".gitignore"), "build/\n");
+        await harness.CommitAllAsync(temp.Path, "a test program started by its path", token);
+
+        try
+        {
+            var tested = await CliRunner.RunAsync(["test", "-v", "-C", temp.Path], token);
+            var made = Path.Combine(VariantKey.For(config, config.Legs["shipped"], harness.Platform.PlatformKey).DirectoryUnder(temp.Path), "bin", "App", "release", "App.dll");
+            var log = Assert.Single(Directory.GetFiles(temp.Path, "test.log", SearchOption.AllDirectories));
+
+            Assert.True(tested.ExitCode == HarnessExit.Success, tested.StandardError + tested.StandardOutput);
+            Assert.Contains($"Passed! total: 1 as release at {made}", await File.ReadAllTextAsync(log, token), StringComparison.Ordinal);
+        }
+        catch (Exception ex) when (clock.Explains(ex))
+        {
+            Assert.Skip($"Its builds did not run on an honest clock - {clock.Seen}: {ex.Message}");
+        }
+    }
+
+    /// <summary>
     /// Tests that a property can leave some of out are unwitnessed, or fail as they would, and each such property is named,
     /// and never what it says: one that a file the project imports sets, before the SDK's own targets or as a target runs,
     /// where it is one that the platform it runs on is given, whatever it holds. One that the leg's args give outranks that

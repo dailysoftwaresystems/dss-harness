@@ -313,7 +313,7 @@ public sealed class PlaywrightShardsTests : IDisposable
 
         Assert.Equal(
             beyond.Length == 0 ? null : beyond == "130" ? "Playwright ended 130, and it ends 1 where a test did not pass" : $"Playwright ends 1 where a test did not pass, and {beyond}",
-            await new PlaywrightShards().BeyondAsync(Shards.Ended(exitCode, tests: Tests(command)) with { Reported = true, Report = report }, TestContext.Current.CancellationToken));
+            await new PlaywrightShards().BeyondAsync(Shards.Ended(exitCode, tests: Tests(command)).Reporting(_temp.Path, report), TestContext.Current.CancellationToken));
     }
 
     /// <summary>How help says Playwright tells it, whole.</summary>

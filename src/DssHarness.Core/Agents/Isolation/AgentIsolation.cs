@@ -431,7 +431,9 @@ public static class ExecutionGrounds
     /// it - written; the step's tree's git files, configuration directory and state, and the leg's own, written by nobody,
     /// but what the leg writes inside them - its copy, and <paramref name="besides"/>. The run's records are none of it:
     /// every log, the ledger, the run's claim and its stop are the tool's own, written from what each phase prints, so
-    /// nothing a phase runs plants a link the tool would then write through, or read a hidden place by.
+    /// nothing a phase runs plants a link the tool would then write through, or read a hidden place by. What a test phase starts writes its
+    /// reports in that phase's own results directory alone, for as long as the phase runs (<see cref="Testing.TestResults.Written"/>), and the tool
+    /// goes there through no link.
     /// </summary>
     /// <param name="config">The configuration, whose worktrees root is among the state.</param>
     /// <param name="mainCheckout">The main checkout, whose slots are hidden.</param>
@@ -1427,7 +1429,33 @@ public sealed class AgentIsolation(
             // Asked outside the work's own view of the machine, as what stands at a hidden place is.
             using var whole = PhaseIsolation.Leave();
 
-            return LedAway(spelt)?.Said();
+            // And each root itself, its temporary directory among them, whose place was its real one as the profile was made.
+            if (LedAway(spelt) is { } away)
+            {
+                return away.Said();
+            }
+
+            return new[] { built.Profile, built.ClaudeCode }.OfType<IsolationProfile>()
+                .SelectMany(profile => profile.Writes.Where(write => write is { Writable: true, Directory: true }).Select(write => write.Path).Concat(profile.Temp is { } own ? [own] : []))
+                .Distinct(PathCase.Comparer)
+                .Select(Elsewhere)
+                .FirstOrDefault(led => led is not null)
+                ?.Said();
+        }
+
+        // The refusal of a place a link stands at that leads away from it: a volume mounted on a folder is told as a link, and is that place itself.
+        UnplacedPlace? Elsewhere(string place)
+        {
+            try
+            {
+                return fileSystem.IsLink(place) && !PathContainment.AreSame(fileSystem.ResolveLinks(place), place, PathCase.Compared)
+                    ? new UnplacedPlace(place, $"'{place}' is a link where the agents' work writes, and what a link there leads to is not theirs to write", $"take the link '{place}' away, or put a directory in its place")
+                    : null;
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                return new UnplacedPlace(place, $"whether '{place}', which the agents' work writes, is a link that leads elsewhere cannot be told: {ex.Message.TrimEnd('.')}", "put right what keeps it from being looked at");
+            }
         }
 
         return new Held(mode, mechanism, built.Profile with { LedAway = LedSince }, built.ClaudeCode is { } claude ? claude with { LedAway = LedSince } : null, null, null, linkedWorktrees, temp is null ? null : () => Removed(temp), async (told, token) => LeftSince(before, await LeftAsync(writtenTrees, told, token).ConfigureAwait(false)))

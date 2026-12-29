@@ -156,6 +156,17 @@ internal static class Shards
         return new RedRunEnded(exitCode, Core.Execution.PhaseOutput.Of(output, errors), tests.Command, tests);
     }
 
+    /// <summary>
+    /// <paramref name="ended"/>, its one report <paramref name="report"/>, below <paramref name="records"/>, which stands for the leg's records: a run's report is always
+    /// read from there down.
+    /// </summary>
+    /// <param name="ended">How the run ended.</param>
+    /// <param name="records">A directory above the report.</param>
+    /// <param name="report">The report, whole.</param>
+    /// <param name="reported">Whether each test it was dealt reported an outcome; none where it is not known.</param>
+    public static RedRunEnded Reporting(this RedRunEnded ended, string records, string report, bool? reported = true)
+        => ended with { Reported = reported, Report = report, Tests = ended.Tests with { Root = records } };
+
     /// <summary>Makes each run of a shard, its command given the run's own results directory in place of the listing's.</summary>
     /// <param name="tests">The leg's tests.</param>
     public static Func<ShardRun> Next(SplitTests tests)

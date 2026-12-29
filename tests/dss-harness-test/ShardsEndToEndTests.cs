@@ -936,7 +936,7 @@ public sealed partial class ShardsEndToEndTests
     /// integration runner, and no developer's machine.
     /// </summary>
     /// <param name="mayFetch">Whether the machine says a test's restore may fetch packages.</param>
-    private static string NuGetConfig(bool mayFetch) => $"""
+    internal static string NuGetConfig(bool mayFetch) => $"""
         <configuration>
           <packageSources>
             <clear />

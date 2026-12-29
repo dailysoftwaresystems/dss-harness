@@ -83,8 +83,8 @@ internal sealed record VstestAssembly(string File, string Framework)
             environment[Before] = before;
         }
 
-        TestResults.MakeEmpty(tests.Files, directory);
-        tests.Files.WriteAllTextAtomic(file, Asked, CancellationToken.None);
+        TestResults.MakeEmpty(tests.Files, tests.Root, directory);
+        tests.Write(file, Asked, CancellationToken.None);
 
         return listing with { Environment = environment };
     }
@@ -99,7 +99,7 @@ internal sealed record VstestAssembly(string File, string Framework)
         [
             .. tests.Files.EnumerateFiles(DirectoryOf(tests), recursive: false)
                 .Where(file => file.EndsWith(Extension, StringComparison.Ordinal))
-                .Select(file => Read(LineEnds.Lines(tests.Files.ReadAllText(file))))
+                .Select(file => Read(LineEnds.Lines(tests.ReadText(file))))
                 .OrderBy(assembly => assembly.File, StringComparer.Ordinal)
                 .ThenBy(assembly => assembly.Framework, StringComparer.Ordinal)
                 .DistinctBy(assembly => (assembly.File, assembly.Framework)),

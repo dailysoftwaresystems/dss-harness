@@ -5626,6 +5626,138 @@ public sealed class GitMirrorTests
     }
 
     /// <summary>
+    /// Where the work writes a submodule of a sealed repository alone - its work tree and its git directory, no place that holds the
+    /// repository's own tree - no git of the tool's in that repository runs what the work wrote in the submodule's configuration, an
+    /// fsmonitor, a filter's clean or a filter's process: not a status, a diff or a merge that moves the submodule, neither staging it
+    /// nor staging its removal, not a commit of it, one with nothing staged, nor one of an index built whole, as a fold's is. One that
+    /// moved is staged at its commit. The person's own status, asked first, runs all three: the scene bites.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASubmoduleTheWorkWrites_OfARepositoryItDoesNot_RunsNothingAsThatRepositoryIsStagedAndCommitted_OverTheRealGit(bool moved)
+    {
+        using var temp = new TempDirectory();
+        using var library = new TempDirectory();
+        using var marks = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        await harness.InitializeGitRepositoryAsync(library.Path, token);
+        library.WriteFile("c.txt", "one\n");
+        library.WriteFile("p.txt", "one\n");
+        library.WriteFile(".gitattributes", "c.txt filter=c\np.txt filter=p\n");
+        await harness.CommitAllAsync(library.Path, "library", token);
+        var main = await CommittedAsync(harness, temp, token);
+        await harness.RunGitAsync(main, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library.Path, "lib"], token);
+        await harness.CommitAllAsync(main, "submodule", token);
+        var git = Path.Combine(main, ".git");
+        var lib = Path.Combine(main, "lib");
+        var modules = Path.Combine(git, "modules", "lib");
+        string[] texts = [Path.Combine(lib, "c.txt"), Path.Combine(lib, "p.txt")];
+
+        async Task<string> AtAsync(string directory, string reference = "HEAD") => (await harness.RunGitAsync(directory, ["rev-parse", reference], token)).StandardOutput.Trim();
+
+        // Another commit of the library, checked out where it moved, and a branch of the repository that records it.
+        await harness.RunGitAsync(lib, ["config", "user.name", "Harness Test"], token);
+        await harness.RunGitAsync(lib, ["config", "user.email", "harness@test.invalid"], token);
+        var first = await AtAsync(lib);
+        Array.ForEach(texts, text => File.WriteAllText(text, "two\n"));
+        await harness.CommitAllAsync(lib, "moved", token);
+        var second = await AtAsync(lib);
+        await harness.RunGitAsync(main, ["branch", "recorded"], token);
+        await harness.RunGitAsync(main, ["add", "lib"], token);
+        var records = (await harness.RunGitAsync(main, ["commit-tree", (await harness.RunGitAsync(main, ["write-tree"], token)).StandardOutput.Trim(), "-p", "HEAD", "-m", "records"], token)).StandardOutput.Trim();
+        await harness.RunGitAsync(main, ["branch", "-f", "recorded", records], token);
+        await harness.RunGitAsync(main, ["reset", "-q"], token);
+
+        if (!moved)
+        {
+            await harness.RunGitAsync(lib, ["checkout", "-q", first], token);
+        }
+
+        var at = moved ? second : first;
+
+        // Changed at the same length, so only the content, through the filter, tells it changed.
+        Array.ForEach(texts, text => File.WriteAllText(text, "six\n"));
+
+        foreach (var (name, mark, then) in new[] { ("core.fsmonitor", "fsmonitor", ":"), ("filter.c.clean", "clean", "cat"), ("filter.p.process", "process", ":") })
+        {
+            await harness.RunGitAsync(main, ["config", "--file", Path.Combine(modules, "config"), name, $"touch '{marks.Combine(mark).Replace('\\', '/')}'; {then}"], token);
+        }
+
+        string[] Left() => [.. Directory.EnumerateFiles(marks.Path).Select(Path.GetFileName).OfType<string>().Order(StringComparer.Ordinal)];
+
+        _ = await harness.ProcessRunner.RunAsync(new ProcessRequest { FileName = "git", Arguments = ["status", "--porcelain"], WorkingDirectory = main }, token);
+        Assert.Equal(["clean", "fsmonitor", "process"], Left());
+        Array.ForEach(Left(), mark => File.Delete(marks.Combine(mark)));
+
+        using var outside = new TempDirectory();
+        var message = outside.Combine("message.txt");
+        File.WriteAllText(message, "subject\n");
+        var pins = new GitDirectoryPins();
+        pins.Pin(main, git, git, written: [lib, modules]);
+        var pinned = new GitClient(harness.ProcessRunner, Substitute.For<IHarnessOutput>(), WindowsDouble.Disks(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem, WindowsDouble.Disks()));
+        var publisher = new GitPublisher(pinned, new DssHarness.Core.Ci.GhProcess(harness.ProcessRunner, harness.LocalVariables));
+
+        async Task Asked(params string[] arguments)
+        {
+            var answered = await pinned.RunAsync(main, arguments, cancellationToken: token);
+            Assert.True(answered.Succeeded, $"git {string.Join(' ', arguments)}: {answered.StandardError}");
+            NothingRan($"git {string.Join(' ', arguments)}");
+        }
+
+        void NothingRan(string what) => Assert.True(Left() is [], $"{what} ran the submodule's {string.Join(", ", Left())}");
+
+        Task<string> CommitAsync() => publisher.CommitAsync(main, message, signOff: false, null, null, token, hooksOff: true);
+        async Task<string> RecordedAsync() => (await harness.RunGitAsync(main, ["ls-tree", "HEAD", "lib"], token)).StandardOutput.Trim();
+
+        var before = await AtAsync(main);
+        await Asked("status", "--porcelain");
+        await Asked("diff", "--name-only");
+        await Asked("diff", "HEAD");
+        await publisher.StageAsync(main, ["lib"], [], null, token);
+        NothingRan("staging the submodule");
+
+        if (moved)
+        {
+            await CommitAsync();
+            NothingRan("the commit of the submodule moved");
+        }
+
+        Assert.StartsWith("git did not commit: ", (await Assert.ThrowsAsync<HarnessException>(CommitAsync)).Message, StringComparison.Ordinal);
+        NothingRan("a commit with nothing staged");
+        Assert.Equal($"160000 commit {at}\tlib", await RecordedAsync());
+        Assert.Equal(moved, before != await AtAsync(main));
+
+        // An index built whole, as a fold's is, that records the submodule at its other commit.
+        var other = moved ? first : second;
+        await pinned.IndexExactlyAsync(main, ["a.txt", ".gitmodules"], new HashSet<string>(), token, new Dictionary<string, string> { ["lib"] = other });
+        NothingRan("an index built whole");
+        await CommitAsync();
+        NothingRan("the commit of an index built whole");
+        Assert.Equal($"160000 commit {other}\tlib", await RecordedAsync());
+
+        // A merge that moves it, and its removal: staged while it stands on Windows, where git runs over the tree itself, and elsewhere
+        // refused so, for the mirror git runs over leaves it out, and staged once it is gone.
+        await harness.RunGitAsync(main, ["reset", "-q", before], token);
+        await Asked("merge", "--quiet", "--no-ff", "-m", "merged", "recorded");
+        Assert.Equal($"160000 commit {second}\tlib", await RecordedAsync());
+
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Contains("the mirror of the tree leaves out", (await Assert.ThrowsAsync<HarnessException>(() => publisher.StageAsync(main, [], ["lib"], null, token))).Message, StringComparison.Ordinal);
+            NothingRan("the refused removal of the submodule");
+            Directory.Delete(lib, recursive: true);
+        }
+
+        await publisher.StageAsync(main, [], ["lib"], null, token);
+        NothingRan("staging the submodule's removal");
+        await CommitAsync();
+        NothingRan("the commit of the submodule's removal");
+        Assert.Equal(string.Empty, await RecordedAsync());
+    }
+
+    /// <summary>
     /// A repository of its own below a pinned tree - as an orchestrator's agent's is below the main checkout - is asked over a
     /// mirror of its own, over the real git: in the place of the tree's mirror, its git directory mirrored there beside the
     /// mirror's work tree, whose own <c>.git</c> leads to it, never read as it stands. Its configuration is made by the tool of the keys that run nothing and name no place - an

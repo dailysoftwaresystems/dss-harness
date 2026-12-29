@@ -184,12 +184,17 @@ public sealed class CiLegsServiceTests
         Assert.True(leg.Overran);
     }
 
+    /// <summary>
+    /// Only a failure is red, and only a leg that ended green is a pass: one still to end, cancelled or timed out is said as
+    /// that, and with none red the answer is incomplete - never every leg green.
+    /// </summary>
     [Theory]
-    [InlineData("cancelled")]
-    [InlineData("timed_out")]
-    [InlineData("neutral")]
-    [InlineData("skipped")]
-    public async Task OnlyFailureIsRed(string conclusion)
+    [InlineData("cancelled", HarnessExit.Incomplete, "cancelled", "unsettled")]
+    [InlineData("timed_out", HarnessExit.Incomplete, "timed_out", "unsettled")]
+    [InlineData(null, HarnessExit.Incomplete, "still to end", "pending")]
+    [InlineData("neutral", HarnessExit.Success, "green", "green")]
+    [InlineData("skipped", HarnessExit.Success, "green", "green")]
+    public async Task OnlyFailureIsRed_AndOnlyALegThatEndedGreenIsAPass(string? conclusion, int exitCode, string said, string state)
     {
         using var temp = new TempDirectory();
         var cancellationToken = TestContext.Current.CancellationToken;
@@ -200,7 +205,13 @@ public sealed class CiLegsServiceTests
         var report = await Service(harness, Run(job)).CheckAsync(temp.Path, Request(), cancellationToken);
 
         Assert.Empty(report.Red);
-        Assert.Equal(HarnessExit.Success, CiLegsReports.Render(report, json: false).ExitCode);
+        var outcome = CiLegsReports.Render(report, json: false);
+        Assert.Equal((exitCode, exitCode == HarnessExit.Success), (outcome.ExitCode, report.Passed));
+        Assert.Contains($"linux-gcc-debug            {said} ", outcome.Data[1], StringComparison.Ordinal);
+        Assert.Equal(conclusion == "skipped", outcome.Message.EndsWith(", 1 of them skipped, which ran nothing", StringComparison.Ordinal));
+
+        var document = CiLegsReports.LegDocument(report.Legs[0]);
+        Assert.Equal((state, state == "green"), (document["state"]!.GetValue<string>(), document["success"]!.GetValue<bool>()));
     }
 
     [Fact]

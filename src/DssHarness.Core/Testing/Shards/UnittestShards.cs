@@ -137,17 +137,17 @@ public sealed class UnittestShards : ITestShardStrategy
             [ListVariable] = "1",
         };
 
-        tests.Files.DeleteFile(list);
+        tests.Delete(list);
 
         var answer = await tests.Ask(Asked(tests.Command, start, start.Own, environment), cancellationToken).ConfigureAwait(false);
 
         // The program writes the file whatever it found; none where unittest could not read the command.
-        if (answer.ExitCode != 0 || !tests.Files.IsFileOrUnlooked(list))
+        if (answer.ExitCode != 0 || !tests.Wrote(list))
         {
             throw new HarnessException(HarnessExit.CommandFailed, $"unittest did not list the tests it would run: {answer.Said}. No test was run.");
         }
 
-        var ids = tests.Files.ReadAllText(list).Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.Length > 0);
+        var ids = tests.ReadText(list).Split('\n').Select(line => line.TrimEnd('\r')).Where(line => line.Length > 0);
 
         return new TestListing([.. ids.Select(id => new TestUnit(id, [new ListedTest(id, id)]))]);
     }

@@ -164,7 +164,7 @@ public sealed class MochaShards : ITestShardStrategy
 
         int? counted = null;
 
-        if (ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Report, stream => counted = Failures(stream)) is { } unread)
+        if (ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Tests.Root, ended.Report, stream => counted = Failures(stream)) is { } unread)
         {
             return unread;
         }
@@ -235,16 +235,16 @@ public sealed class MochaShards : ITestShardStrategy
         var start = StartOf(tests, tests.Command)!;
         var list = Path.Combine(tests.Results, ListName);
 
-        tests.Files.DeleteFile(list);
+        tests.Delete(list);
 
         var answer = await tests.Ask(start.Giving(tests.Command, Options.Read(start.Own).With([DryRun, Reporter, Json, ReporterOption, $"{Output}={list}"], null, Reporter, ReporterOption, DryRun)), cancellationToken).ConfigureAwait(false);
 
-        if (answer.ExitCode != 0 || !tests.Files.IsFileOrUnlooked(list))
+        if (answer.ExitCode != 0 || !tests.Wrote(list))
         {
             throw new HarnessException(HarnessExit.CommandFailed, $"mocha did not list the tests it would run as one JSON document: {answer.Said}. No test was run.");
         }
 
-        var listed = Listed(tests.Files.ReadAllText(list));
+        var listed = Listed(tests.ReadText(list));
 
         if (listed is not { Unread: null })
         {

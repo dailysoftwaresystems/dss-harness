@@ -188,7 +188,7 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
 
         string? suite = null;
         var why = ended.Unreported
-            ?? ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Report, stream =>
+            ?? ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Tests.Root, ended.Report, stream =>
             {
                 using var reader = JUnitReport.ReaderOf(new StreamReader(stream, Encoding.UTF8));
 
@@ -328,15 +328,15 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
         var words = Options.Read(tests.Command.Arguments);
         var list = Path.Combine(tests.Results, name);
 
-        tests.Files.DeleteFile(list);
+        tests.Delete(list);
 
         var answer = await tests.Ask(
             tests.Command with { Arguments = words.With([option, $"--report_sink={list}"], null, Filter, "report_sink") },
             cancellationToken).ConfigureAwait(false);
 
-        return answer.ExitCode != 0 || !tests.Files.IsFileOrUnlooked(list)
+        return answer.ExitCode != 0 || !tests.Wrote(list)
             ? throw Unlisted($"did not list its tests as {option} writes them: {answer.Said}")
-            : tests.Files.ReadAllText(list);
+            : tests.ReadText(list);
     }
 
     private static HarnessException Unlisted(string why) => new(HarnessExit.CommandFailed, $"Boost.Test {why}. No test was run.");
@@ -396,7 +396,7 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
 
         try
         {
-            ResultFiles.ReadTests(() => UnfollowedFiles.OpenRead(tests.Files, run.Results, report), test =>
+            ResultFiles.ReadTests(() => UnfollowedFiles.OpenRead(tests.Files, run.Root, report), test =>
             {
                 if (test.Ran && listed.Contains(test.Name) && !given.Contains(test.Name))
                 {

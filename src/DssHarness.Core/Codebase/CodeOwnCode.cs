@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using DssHarness.Core.FileSystem;
 
@@ -16,8 +17,11 @@ internal static class CodeOwnCode
     /// <summary>What a type's own head does as a value of it is made: its primary constructor, and what that gives its base's.</summary>
     public const char Makes = 'm';
 
+    /// <summary>How a value of a type lies in memory: its fields as they are written, in their order, and what stands between them (<see cref="Laid"/>).</summary>
+    public const char Lies = 'l';
+
     /// <summary>One piece of <paramref name="tokens"/>, of <paramref name="part"/> of its declaration.</summary>
-    /// <param name="part"><see cref="Says"/> or <see cref="Makes"/>.</param>
+    /// <param name="part"><see cref="Says"/>, <see cref="Makes"/> or <see cref="Lies"/>.</param>
     /// <param name="tokens">The piece's tokens, in order.</param>
     public static string Piece(char part, IEnumerable<string> tokens)
     {
@@ -122,9 +126,19 @@ internal static class CodeOwnCode
         var held = new bool[said.Count];
         var codes = new Dictionary<QualifiedName, List<string>>();
 
+        // Each type whose layout is its code, and each of its fields: its own tokens with where each stands.
+        var layouts = (extract.CodeOrders ?? []).Where(order => order.Part == CodeOrder.Layout).ToList();
+        var lying = layouts.SelectMany(order => Work.Each(order.Members).Select(member => member.Id).Append(order.Type.Whole())).Distinct(StringComparer.Ordinal)
+            .ToDictionary(id => id, _ => new List<(int At, string Text)>(), StringComparer.Ordinal);
+        var names = declared.Where(node => lying.ContainsKey(node.Id.Whole())).DistinctBy(node => node.Id).ToDictionary(node => node.Id.Whole(), node => node.Name, StringComparer.Ordinal);
+
+        // Each constant of an enumeration, by where its list begins, with where it stands and the value it says.
+        var constants = new List<(CodeCounted In, int At, QualifiedName Id, string? Value)>();
+
         foreach (var node in runs)
         {
             var own = new List<string>();
+            var lies = lying.GetValueOrDefault(node.Id.Whole());
 
             foreach (var (first, last) in node.Start <= node.End ? holding.Of(node).Runs(node.Start, node.End) : [])
             {
@@ -132,12 +146,14 @@ internal static class CodeOwnCode
                 {
                     held[at] = true;
                     own.Add(said[at].Text);
+                    lies?.Add((at, said[at].Text));
                 }
             }
 
             if (node.Written is not null && own is [.., "," or ";"])
             {
                 own.RemoveAt(own.Count - 1);
+                lies?.RemoveAt(lies.Count - 1);
             }
 
             if (!codes.TryGetValue(node.Id, out var pieces))
@@ -147,6 +163,11 @@ internal static class CodeOwnCode
 
             pieces.Add(Piece(Says, own));
 
+            if (node.Counted is { } counted)
+            {
+                constants.Add((counted, node.Start, node.Id, own.IndexOf("=") is var says and >= 0 ? Piece(Says, own.Skip(says + 1)) : null));
+            }
+
             // What a member holds is told from what else it says by no reader of tokens: a value it is made with is among it.
             if (node.Kind == CodeNodeKinds.Member)
             {
@@ -154,10 +175,35 @@ internal static class CodeOwnCode
             }
         }
 
+        // One that says no value is as many past the last before it that says one, or past none, so one put before it is a change of it.
+        foreach (var list in constants.GroupBy(constant => constant.In.List))
+        {
+            var (from, past) = (string.Empty, 0);
+
+            foreach (var constant in list.OrderBy(constant => constant.At))
+            {
+                Work.Step();
+                (from, past) = constant is { Value: { } value, In.Always: false } ? (value, 0) : (from, past + 1);
+
+                if (constant.Value is null || constant.In.Always)
+                {
+                    codes[constant.Id].Add(Piece(Says, [from, string.Create(CultureInfo.InvariantCulture, $"+{past}")]));
+                }
+            }
+        }
+
+        // A field put in, taken out, moved or given another type is another layout, which each value of the type has and no name of the field says.
+        foreach (var order in layouts)
+        {
+            (codes.TryGetValue(order.Type, out var pieces) ? pieces : codes[order.Type] = []).Add(Piece(Lies,
+                [.. order.Points ? ["virtual"] : (string[])[], .. Laid(lying[order.Type.Whole()], [.. order.Members.Select(field => (names[field.Id], lying[field.Id]))])]));
+        }
+
         var outside = said.Where((_, at) => !held[at]).Select(token => token.Text).ToList();
 
         return extract with
         {
+            CodeOrders = extract.CodeOrders?.Where(order => order.Part != CodeOrder.Layout).ToList(),
             Codes = codes.ToDictionary(code => code.Key, code => Of(code.Value)),
             CodeWhole = Piece(Says, said.Select(token => token.Text)),
             CodeOutside = outside.Count == 0 ? string.Empty : Piece(Says, outside),
@@ -168,7 +214,48 @@ internal static class CodeOwnCode
         ExtractNode Run(ExtractNode node, Func<CodeToken, bool> begun, Func<CodeToken, bool> past)
             => node with { Start = Walks.Bisect.First(said.Count, at => begun(said[at])), End = Walks.Bisect.First(said.Count, at => past(said[at])) - 1 };
     }
+
+    /// <summary>
+    /// What says how a value of a type lies: its fields in their order, each by all of its code but the value it is given, which
+    /// is told as what makes a value of its type - and the type's own code where it stands among them, so a field put into a
+    /// union or out of one, or behind a width that names no field, lies otherwise. Work linear in both.
+    /// </summary>
+    /// <param name="type">The type's own tokens, each with where it stands.</param>
+    /// <param name="fields">Each field's name, after which its value stands, and its tokens, in the fields' order.</param>
+    private static IEnumerable<string> Laid(List<(int At, string Text)> type, IReadOnlyList<(string Name, List<(int At, string Text)> Tokens)> fields)
+    {
+        var next = 0;
+
+        foreach (var (name, field) in fields)
+        {
+            for (; field.Count > 0 && next < type.Count && type[next].At < field[^1].At; next++)
+            {
+                yield return type[next].Text;
+            }
+
+            var (named, depth) = (false, 0);
+
+            foreach (var (_, text) in Work.Each(field).TakeWhile(token => !named || depth > 0 || token.Text is not ("=" or "{")))
+            {
+                named |= text == name;
+                depth += text switch { "(" or "[" => 1, ")" or "]" => -1, _ => 0 };
+                yield return text;
+            }
+
+            yield return ";";
+        }
+
+        for (; next < type.Count; next++)
+        {
+            yield return type[next].Text;
+        }
+    }
 }
+
+/// <summary>What a constant of an enumeration is counted in (<see cref="ExtractNode.Counted"/>).</summary>
+/// <param name="List">Where the list that holds it begins in the file's text, which each constant of the list says alike.</param>
+/// <param name="Always">Whether its place says what it is even where it says a value; else it counts from the last before it that says one, by <c>=</c>.</param>
+internal readonly record struct CodeCounted(long List, bool Always = false);
 
 /// <summary>
 /// The members of one part of a type whose order is code, in the order they are written in (<see cref="FileExtract.CodeOrders"/>).
@@ -179,13 +266,16 @@ internal static class CodeOwnCode
 /// <param name="Members">Each member by its id, with whether where it stands may say what it is: what it is given names or makes something.</param>
 internal sealed record CodeOrder(QualifiedName Type, string Build, char Part, IReadOnlyList<(string Id, bool Reads)> Members)
 {
+    /// <summary>Of a layout, whether a value begins with where its type's virtual functions are, which its first one puts there.</summary>
+    public bool Points { get; init; }
+
     /// <summary>The static members given a value, which are given it in order as the type is first used.</summary>
     public const char Static = 's';
 
     /// <summary>The members of a value given one, in order as it is made.</summary>
     public const char Making = 'm';
 
-    /// <summary>The fields of a value, where they stand in memory in the order they are written in.</summary>
+    /// <summary>The fields of a value, where they stand in memory in the order they are written in: a file's tokens are told with them (<see cref="CodeOwnCode.Lies"/>), and no change is.</summary>
     public const char Layout = 'l';
 
     /// <summary>The members of a record its compiler prints, in the order they are written in.</summary>

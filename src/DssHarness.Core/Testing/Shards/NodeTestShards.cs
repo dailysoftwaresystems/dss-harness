@@ -533,7 +533,7 @@ public sealed class NodeTestShards : ITestShardStrategy
             {
                 var run = next();
                 var report = Path.Combine(run.Results, ReportName);
-                var reporter = ShardReporters.UrlOf(ShardReporters.Write(tests.Files, run, ShardReporters.Node, ReporterFile));
+                var reporter = ShardReporters.UrlOf(ShardReporters.Write(tests, run, ShardReporters.Node, ReporterFile));
 
                 return run with
                 {

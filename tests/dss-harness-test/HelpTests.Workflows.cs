@@ -636,7 +636,7 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             "The commands commit, push and pull-request run are a closed list - git branch --no-track -- (15 minutes); git symbolic-ref HEAD (15 minutes); git --literal-pathspecs add -- (15 minutes); "
-                + "git --literal-pathspecs rm --cached --ignore-unmatch -q -- (15 minutes); git --literal-pathspecs reset -q -- (15 minutes); "
+                + "git --literal-pathspecs update-index --force-remove -- (15 minutes); git --literal-pathspecs update-index --cacheinfo (15 minutes); git --literal-pathspecs reset -q -- (15 minutes); "
                 + "git commit --cleanup=whitespace -F (15 minutes); git ls-remote --symref (5 minutes); git push --porcelain (5 minutes); "
                 + "gh pr list --state open --json number,url,isCrossRepository (5 minutes); gh pr create (5 minutes) - each given the step's "
                 + $"timeoutMinutes where it says one, else its own; one past it is not done ({HarnessExit.Incomplete}), and the step runs "
@@ -1360,7 +1360,7 @@ public sealed partial class HelpTests
                 + "{run.toReview} gives a reviewer its own part of it. "
                 + "ci-read reads the legs check-ci-legs reads, of its branch - the one checked out "
                 + "in the main checkout where it names none - and its newest limit runs, answering passed, branch, matrixRan, legs and red, each leg as "
-                + "check-ci-legs --json gives it. ci-wait waits for every check run and commit status the forge lists for its commit - the "
+                + "check-ci-legs --json gives it: passed only where every leg is green, so never while one is still to end. ci-wait waits for every check run and commit status the forge lists for its commit - the "
                 + $"commit the run last pushed where it names none, refused ({HarnessExit.Refused}) where it pushed none - less those its ignore "
                 + "names - a job by its own name, as its workflow names it, a status by its context - written out or with * for any run of "
                 + $"characters, reading them every pollSeconds ({CiChecksRequest.DefaultPollSeconds}): "

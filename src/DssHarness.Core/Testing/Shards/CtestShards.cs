@@ -1143,7 +1143,7 @@ public sealed partial class CtestShards : ITestShardStrategy
         {
             var run = next();
 
-            tests.Files.WriteAllTextAtomic(run.Given, string.Concat(units.Select(unit => unit.Name + "\n")), CancellationToken.None);
+            tests.Write(run.Given, string.Concat(units.Select(unit => unit.Name + "\n")), CancellationToken.None);
 
             return [Reported(tests, run.With(FileOption, run.Given))];
         }

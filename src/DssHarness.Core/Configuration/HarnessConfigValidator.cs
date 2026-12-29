@@ -850,6 +850,7 @@ public static partial class HarnessConfigValidator
             ValidateBuildOutputs(config, project, problems);
             ValidateSolutionName(config, project, problems);
             ValidateTest(config, project.Test, $"project '{project.Name}'", problems);
+            ValidateConfigDirectoryNamed(config, project, problems);
         }
     }
 
@@ -908,14 +909,50 @@ public static partial class HarnessConfigValidator
 
         foreach (var (leg, os) in LegsBuilding(config, project))
         {
-            if (config.Legs.TryGetValue(leg, out var declared)
-                && Build.BuildAdapters.Find(project.Type) is { } adapter
-                && adapter.ConfigDirectoryOf(config, project, Build.VariantKey.For(config, declared, os)) is null)
+            RequireConfigDirectory(config, project, leg, os, owner, problems);
+        }
+    }
+
+    /// <summary>
+    /// Checks that each leg building <paramref name="project"/> whose tests' settings name
+    /// <see cref="LegPathNames.ConfigDirectory"/> has a build system that names one, in the invocation its own system takes:
+    /// found here, it has not cost the build the tests come after. A shard form has names of its own, none of a leg's.
+    /// </summary>
+    private static void ValidateConfigDirectoryNamed(HarnessConfig config, ProjectConfig project, List<string> problems)
+    {
+        foreach (var (leg, os) in LegsBuilding(config, project))
+        {
+            if (TestInvocationResolver.SettingsFor(config, config.Legs[leg], project) is not { } settings)
             {
-                problems.Add(
-                    $"{owner} names {BuildOutput.ConfigDirectoryPlaceholder}, which a '{adapter.Type}' build that leg '{leg}' "
-                    + "makes names no directory for; name the path its build leaves as written");
+                continue;
             }
+
+            var invocation = TestInvocationResolver.InvocationFor(settings, os);
+            string?[] written =
+            [
+                .. invocation.Args, .. invocation.CoresArgs, invocation.WorkingDirectory, .. invocation.KeepOnFailure ?? [], .. invocation.Results ?? [],
+            ];
+
+            if (written.SelectMany(LegPathNames.NamesIn).Contains(LegPathNames.ConfigDirectory, StringComparer.Ordinal))
+            {
+                RequireConfigDirectory(config, project, leg, os, $"the test invocation of leg '{leg}'", problems);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Records a problem where the build of <paramref name="project"/> that <paramref name="leg"/> makes names no directory
+    /// for its configuration, which <paramref name="owner"/> names (<see cref="BuildOutput.ConfigDirectoryPlaceholder"/>).
+    /// </summary>
+    private static void RequireConfigDirectory(HarnessConfig config, ProjectConfig project, string leg, string os, string owner, List<string> problems)
+    {
+        if (config.Legs.TryGetValue(leg, out var declared)
+            && Build.BuildAdapters.Find(project.Type) is { } adapter
+            && Build.VariantKey.For(config, declared, os).ConfigDirectory(config, project) is null)
+        {
+            problems.Add(
+                $"{owner} names {BuildOutput.ConfigDirectoryPlaceholder}, which a '{adapter.Type}' build that leg '{leg}' "
+                + "makes names no directory for; name the path its build leaves as written");
         }
     }
 

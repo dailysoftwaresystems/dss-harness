@@ -541,20 +541,20 @@ public sealed class CSharpExtractorTests : CodeGraphExtractorContractTests<CShar
     ];
 
     /// <summary>
-    /// 0.7.2 read C# at 4 and 0.8.1 at 26; every reading since, unreleased, is held in 28 (<see cref="CSharpExtractor.Version"/>), its extracts
+    /// 0.7.2 read C# at 4, 0.8.1 at 26 and 0.8.3 at 28; every reading since, unreleased, is held in 29 (<see cref="CSharpExtractor.Version"/>), its extracts
     /// named by it: a graph a build of either stored names extracts no sync takes for this reading's, so each of its C# files is
     /// read and bound again, as a raised version reads its files again
-    /// (<see cref="CodebaseGraphServiceTests.ARaisedVersion_ReadsItsFilesAgain_AndNoOther"/>). Red with the version left at 26,
-    /// or at any version but 28.
+    /// (<see cref="CodebaseGraphServiceTests.ARaisedVersion_ReadsItsFilesAgain_AndNoOther"/>). Red with the version left at 28,
+    /// or at any version but 29.
     /// </summary>
     [Fact]
-    public void ItsReadingSinceTheLastRelease_IsTwentyEight_SoWhatAReleaseStoredIsReadAgain()
+    public void ItsReadingSinceTheLastRelease_IsTwentyNine_SoWhatAReleaseStoredIsReadAgain()
     {
         const string Blob = "0123456789abcdef0123456789abcdef01234567";
         var version = new CSharpExtractor().Version;
 
-        Assert.Equal(28, version);
-        Assert.All((int[])[4, 26], released => Assert.NotEqual(CodeGraphIds.ExtractName(Blob, "src/App.cs", CSharpExtractor.Name, released), CodeGraphIds.ExtractName(Blob, "src/App.cs", CSharpExtractor.Name, version)));
+        Assert.Equal(29, version);
+        Assert.All((int[])[4, 26, 28], released => Assert.NotEqual(CodeGraphIds.ExtractName(Blob, "src/App.cs", CSharpExtractor.Name, released), CodeGraphIds.ExtractName(Blob, "src/App.cs", CSharpExtractor.Name, version)));
     }
 
     /// <summary>

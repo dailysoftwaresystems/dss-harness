@@ -299,6 +299,47 @@ public sealed class DotnetFirstCommandTests : IDisposable
         Assert.EndsWith(".dotnetFirstUseSentinel", mark, StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// A leg of a .NET repository builds inside this machine's own isolation in an account its SDK never ran a command in, as right after it is installed, for the first is run before it:
+    /// started without that, the same build ends at the folder of its marks, which it cannot write.
+    /// </summary>
+    [Fact]
+    public async Task InsideTheSystemsOwnIsolation_ALegBuilds_InAnAccountTheSdkNeverRanIn()
+    {
+        var machine = RealIsolation.Runner();
+        Assert.SkipUnless(machine.Locate("dotnet").Present, "The build tool is not on this machine.");
+        using var temp = new TempDirectory();
+        using var home = RealIsolation.Home();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var platform = RealIsolation.Platform();
+        await RealIsolation.ProvedAsync(platform, kit.Main, system: true, string.Empty, "isolation");
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var worktree = await kit.CreateAgentAsync("a1");
+        await File.WriteAllTextAsync(Path.Combine(worktree, "nuget.config"), "<configuration><packageSources><clear /></packageSources></configuration>", Token);
+        await File.WriteAllTextAsync(Path.Combine(worktree, "App.csproj"), "<Project Sdk=\"Microsoft.NET.Sdk\"><PropertyGroup><TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework></PropertyGroup></Project>", Token);
+        await File.WriteAllTextAsync(Path.Combine(worktree, "Limits.cs"), "public static class Limits { public static int Most => 10; }", Token);
+
+        foreach (var readied in new[] { false, true })
+        {
+            var account = Directory.CreateDirectory(home.Combine(readied ? "readied" : "bare")).FullName;
+            var first = new DotnetFirstCommand(
+                readied ? new InAccount(machine, account) : new Dotnet(_temp) { Fails = "not run" },
+                kit.Harness.FileSystem,
+                new HomedPlatform(account, roaming: new HostPlatform().RoamingApplicationData),
+                _ => null);
+            using var held = await RealIsolation.Isolation(platform, kit.Harness.GitClient, kit.Harness.FileSystem, home.Path, dotnet: first)
+                .ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, worktree), kit.Main, Token);
+            var environment = new Dictionary<string, string?> { ["DOTNET_CLI_HOME"] = account };
+
+            var built = await RealIsolation.InsideAsync(Assert.IsType<ProcessIsolation>(held.ForProcess), worktree, environment, machine.Locate("dotnet").Path!, "build", "App.csproj");
+            var said = $"{string.Join("; ", held.UnreadiedSdks)} exit {built.ExitCode}: {built.StandardOutput}{built.StandardError}";
+
+            Assert.True(readied == (built.ExitCode == 0), said);
+            Assert.True(readied == (held.UnreadiedSdks.Count == 0), said);
+            Assert.True(readied != $"{built.StandardOutput}{built.StandardError}".Contains(Path.Combine(account, ".dotnet"), StringComparison.OrdinalIgnoreCase), said);
+        }
+    }
+
     private DotnetFirstCommand Command(HomedPlatform? account = null) => new(_dotnet, new HarnessFactory().FileSystem, account ?? _account, _ => null);
 
     /// <summary>The machine's runner, each child of which has <paramref name="account"/> for the .NET CLI's home.</summary>

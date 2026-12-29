@@ -202,6 +202,47 @@ public static class FlowTemplate
         => FillAroundSkills(template, read, spell: null, values: null, check, out problem) is { } filled ? Joined(filled) : null;
 
     /// <summary>
+    /// Fills <paramref name="template"/>, the text of a question, as <see cref="FillChecked"/> does, but each list and each
+    /// object said to the person asked in plain words, never as JSON (<see cref="FlowAskedText"/>).
+    /// </summary>
+    /// <param name="template">The question, as the definition spells it.</param>
+    /// <param name="read">Reads one path of a name, as the run's expressions read it.</param>
+    /// <param name="check">Gives a placeholder's expression back, or raises why it is refused for what it reads.</param>
+    /// <param name="problem">Why it could not be filled; null where it was.</param>
+    /// <returns>The question filled; null where it could not be.</returns>
+    internal static string? FillAsked(string template, Func<FlowExpression.Path, FlowExpression.PathRead> read, Func<FlowExpression, FlowExpression> check, out string? problem)
+        => FillAsked(template, name => Asked(read, check(FlowExpression.Parse(name)).Evaluate), out problem);
+
+    /// <summary>
+    /// The value of a question's placeholder: where it is the one text of what the run's loops left, whose lists are JSON, each
+    /// loop with what it left in its place, said as every other object is. Every operator reads the text, as in a prompt and as
+    /// the check types it.
+    /// </summary>
+    /// <param name="read">Reads one path of a name.</param>
+    /// <param name="valueBy">The placeholder's value by a reader of its paths.</param>
+    internal static FlowValue Asked(Func<FlowExpression.Path, FlowExpression.PathRead> read, Func<Func<FlowExpression.Path, FlowExpression.PathRead>, FlowValue> valueBy)
+    {
+        FlowExpression.PathRead? loops = null;
+        var value = valueBy(path =>
+        {
+            var one = read(path);
+            loops = one.Left is null ? loops : one;
+
+            return one;
+        });
+
+        return loops is { Left: { } left } text && value.AsTemplateText() == text.Value.AsTemplateText() ? FlowValue.Of(left) : value;
+    }
+
+    /// <summary>Fills <paramref name="template"/> as the overload beside it does, each placeholder's value the one <paramref name="valueOf"/> gives its name.</summary>
+    /// <param name="template">The question, as the definition spells it.</param>
+    /// <param name="valueOf">The value of one placeholder's name, as its braces hold it.</param>
+    /// <param name="problem">Why it could not be filled; null where it was.</param>
+    /// <returns>The question filled; null where it could not be.</returns>
+    internal static string? FillAsked(string template, Func<string, FlowValue> valueOf, out string? problem)
+        => FillAroundSkills(template, valueOf, spell: null, values: null, out problem, asked: true) is { } filled ? Joined(filled) : null;
+
+    /// <summary>
     /// Fills <paramref name="template"/> as <see cref="Fill"/> does, but each placeholder that names a skill
     /// (<see cref="AgentSkills.Names"/>) kept in its place as a piece of its own: a reason step's prompt, whose skills
     /// its runner hands over. What was filled is never read as a template again - a brace a value holds stays a brace,
@@ -278,7 +319,8 @@ public static class FlowTemplate
     /// <param name="spell">What a placeholder that reads nothing is filled with; null where nothing is.</param>
     /// <param name="values">Where each value filled in is added, in order; null where none is kept.</param>
     /// <param name="problem">Why it could not be filled; null where it was.</param>
-    internal static IReadOnlyList<Piece>? FillAroundSkills(string template, Func<string, FlowValue> valueOf, Func<string, string?>? spell, ICollection<string>? values, out string? problem)
+    /// <param name="asked">Whether the template is a question's, whose lists and objects are said in plain words (<see cref="FlowAskedText"/>).</param>
+    internal static IReadOnlyList<Piece>? FillAroundSkills(string template, Func<string, FlowValue> valueOf, Func<string, string?>? spell, ICollection<string>? values, out string? problem, bool asked = false)
     {
         ArgumentNullException.ThrowIfNull(template);
         ArgumentNullException.ThrowIfNull(valueOf);
@@ -353,7 +395,25 @@ public static class FlowTemplate
                     return null;
                 }
 
-                var text = value.AsTemplateText();
+                // On lines of its own, a list begins one: the blanks that led to it on a line end nothing.
+                if (asked && EndsItsLine(template, piece) && FlowAskedText.Lines(value) is { } lines)
+                {
+                    while (filled.Length > 0 && filled[^1] is ' ' or '\t')
+                    {
+                        filled.Length--;
+                    }
+
+                    if (filled.Length > 0 && filled[^1] != '\n')
+                    {
+                        filled.Append('\n');
+                    }
+
+                    filled.Append(lines);
+                    values?.Add(lines);
+                    continue;
+                }
+
+                var text = asked ? FlowAskedText.Within(value) : value.AsTemplateText();
                 filled.Append(text);
                 values?.Add(text);
             }
@@ -372,6 +432,27 @@ public static class FlowTemplate
         Close(template.Length);
         problem = null;
         return pieces;
+    }
+
+    /// <summary>Whether nothing but blanks stands after <paramref name="placeholder"/> on its line of <paramref name="template"/>.</summary>
+    private static bool EndsItsLine(string template, Piece placeholder)
+    {
+        var after = template.AsSpan(placeholder.At + placeholder.Text.Length + 2);
+
+        foreach (var character in after)
+        {
+            if (character is '\n' or '\r')
+            {
+                return true;
+            }
+
+            if (character is not (' ' or '\t'))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     /// <summary>The names <paramref name="template"/>'s placeholders read, each time one is written, a skill's none of them.</summary>

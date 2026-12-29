@@ -108,6 +108,28 @@ public sealed record LegRed(IReadOnlyList<LegRedTest> Tests, string? Unknown = n
     public const string NoReport = "its tests write no report of each test that the harness reads, so which of them are red is not known";
 
     /// <summary>
+    /// What a red leg says whose runner was to write a report and left none its results name: where it was looked for, and what stands there. Which tests are red
+    /// is not known from a report, so whatever goes by their names - who broke them, a run again of them alone - takes the leg whole.
+    /// </summary>
+    /// <param name="named">What the leg's results name.</param>
+    /// <param name="directory">The run's results directory.</param>
+    /// <param name="holds">The files in it, by their paths there; null where there is no directory.</param>
+    public static string Unwritten(IReadOnlyList<string> named, string directory, IReadOnlyList<string>? holds)
+    {
+        ArgumentNullException.ThrowIfNull(named);
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+
+        var stands = holds switch
+        {
+            null => "no directory is there",
+            [] => "nothing is there",
+            [var first, ..] => $"none of the {ReportText.Counted(holds.Count, "file")} there is one of them, '{first}' the first",
+        };
+
+        return $"its runner wrote no report its results name ({string.Join(", ", named)}) in '{directory}', where {stands}, so which of its tests are red is not known from one: what its runner printed says it alone";
+    }
+
+    /// <summary>
     /// What a red read back says of why its run may have failed beyond its named tests where what wrote it does not say it was
     /// told - an earlier release, which never asked: whether its failure is theirs alone is not known.
     /// </summary>

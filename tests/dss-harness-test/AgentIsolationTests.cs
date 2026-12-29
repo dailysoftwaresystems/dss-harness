@@ -235,8 +235,8 @@ public sealed class AgentIsolationTests
 
     /// <summary>
     /// A profile's anchors are the directories above any place a rule stands at - a place written by nobody above a
-    /// writable root inside it among them - and the writable roots themselves, each only where the directory holding it is
-    /// written, parent first; the machine is written nowhere a rule does not write, the nearest rule above a place deciding
+    /// writable root inside it among them - each only where the directory holding it is written, and the writable roots
+    /// themselves, the child's temporary directory among them, whatever holds them, parent first; the machine is written nowhere a rule does not write, the nearest rule above a place deciding
     /// it and the child's temporary directory among the rules.
     /// </summary>
     [Fact]
@@ -249,7 +249,7 @@ public sealed class AgentIsolationTests
             Temp = "/t/x",
         };
 
-        Assert.Equal(["/r/w/c", "/r/w/a", "/r/w/a/b", "/r/w/a/b/sealed"], profile.Anchors);
+        Assert.Equal(["/r/w", "/t/x", "/r/w/c", "/r/w/a", "/r/w/a/b", "/r/w/a/b/sealed", "/r/w/a/b/sealed/root"], profile.Anchors);
         Assert.Equal(
             (false, true, true, false, true, true, false),
             (profile.Writable("/r"), profile.Writable("/r/w"), profile.Writable("/r/w/a/b"), profile.Writable("/r/w/a/b/sealed/x"), profile.Writable("/r/w/a/b/sealed/root/x"), profile.Writable("/t/x/y"), profile.Writable("/t/xy")));
@@ -1783,6 +1783,73 @@ public sealed class AgentIsolationTests
         using var main = await Of(persons);
         Assert.False(main.Refused);
         Assert.True(main.Profile!.Writable(kit.Harness.FileSystem.ResolveLinks(elsewhere)));
+    }
+
+    /// <summary>
+    /// The tree the work writes is looked at as each command line is made: a link at it starts nothing, naming it, while a volume mounted there, told as a link too and
+    /// leading nowhere else, is the tree itself. Red where the tree is never looked at, and where a mounted volume is taken for a link that leads away.
+    /// </summary>
+    /// <param name="mounted">Whether a volume is mounted there.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALinkAtTheTreeItself_StartsNothing_AndAVolumeMountedThereDoes(bool mounted)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var tree = await kit.CreateAgentAsync("a1");
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = AgentIsolationMode.Preferred } };
+        var files = new MountedOn(kit.Harness.FileSystem, kit.Harness.FileSystem.ResolveLinks(tree));
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, files, new HomedPlatform(home.Path), _ => null);
+        using var held = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfProgram(config, kit.Main, tree, [tree]), kit.Main, Token);
+
+        if (mounted)
+        {
+            files.Mounted = true;
+            Assert.Equal("program", held.ForProcess!.Command("program", []).Program);
+            return;
+        }
+
+        var moved = Path.Combine(temp.Path, "moved");
+        Directory.Move(tree, moved);
+        TestLinks.DirectoryLink(tree, moved);
+
+        Assert.Contains("is a link where the agents' work writes, and what a link there leads to is not theirs to write", Assert.Throws<ProgramStartException>(() => held.ForProcess!.Command("program", [])).Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A tree the machine would not look at starts nothing either, and is said as that, with the machine's own words: never as a link, which nobody saw.
+    /// </summary>
+    [Fact]
+    public async Task ATreeThatCannotBeLookedAt_StartsNothing_AndIsCalledNoLink()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var tree = await kit.CreateAgentAsync("a1");
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = AgentIsolationMode.Preferred } };
+        var place = kit.Harness.FileSystem.ResolveLinks(tree);
+        var files = new MountedOn(kit.Harness.FileSystem, place);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, files, new HomedPlatform(home.Path), _ => null);
+        using var held = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfProgram(config, kit.Main, tree, [tree]), kit.Main, Token);
+
+        files.Unread = "the disk gave an error.";
+        var said = Assert.Throws<ProgramStartException>(() => held.ForProcess!.Command("program", [])).Message;
+
+        Assert.Contains($"whether '{place}', which the agents' work writes, is a link that leads elsewhere cannot be told: the disk gave an error; put right what keeps it from being looked at", said, StringComparison.Ordinal);
+        Assert.DoesNotContain("take the link", said, StringComparison.Ordinal);
+    }
+
+    /// <summary>The machine's files, a volume mounted on one folder of them once it is said so: told as a link, and its own real place; or that folder not to be looked at.</summary>
+    private sealed class MountedOn(IFileSystem inner, string folder) : PassThroughFileSystem(inner)
+    {
+        public bool Mounted { get; set; }
+
+        /// <summary>What the machine says as it is asked of the folder; null where it answers.</summary>
+        public string? Unread { get; set; }
+
+        public override bool IsLink(string path) => path == folder && Unread is { } why ? throw new IOException(why) : (Mounted && path == folder) || base.IsLink(path);
     }
 
     /// <summary>
