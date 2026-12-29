@@ -823,7 +823,7 @@ public sealed class FlowIdeasTests
             var advisor = new HoldsTheRecommendationOf("q2", new Advisor(Recommends("approve"), Taken("revise", "leave the reader")), runner.Starts);
             var coordinator = Coordinator(definition, runner, advisor, new UpdatesRefused(records));
             var asked = await AskedAsync(coordinator);
-            Assert.True(coordinator.TryAnswer(asked.Id, "approve", null, out _));
+            coordinator.Takes(asked.Id, "approve", null);
             var session = coordinator.RunAsync(Token);
             _ = await runner.StartedAsync("asking of q2");
 

@@ -5650,7 +5650,7 @@ public sealed partial class FlowCoordinatorTests
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal(["notes"], runner.Started);
-        Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", out _));
+        coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go");
 
         end = await coordinator.EndsAsync(cancel);
 

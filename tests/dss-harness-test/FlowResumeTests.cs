@@ -6860,7 +6860,7 @@ public sealed class FlowResumeTests
         {
             var coordinator = TestAdvice.Coordinator(definition, held, new RunnerFacts(), resume: TakeUp(harness, layout, definition), records: answering);
 
-            Assert.True(coordinator.TryAnswer("q1", "yes", null, out _, FlowService.AnswerCommand));
+            coordinator.Takes("q1", "yes", null, FlowService.AnswerCommand);
 
             var session = coordinator.RunAsync(Token);
             await held.StartedAsync("work");
@@ -7657,7 +7657,7 @@ public sealed class FlowResumeTests
         {
             var coordinator = TestAdvice.Coordinator(definition, held, new RunnerFacts(), resume: TakeUp(harness, layout, definition), records: answering);
 
-            Assert.True(coordinator.TryAnswer("q1", "allow", null, out _, FlowService.AnswerCommand));
+            coordinator.Takes("q1", "allow", null, FlowService.AnswerCommand);
             _ = coordinator.RunAsync(Token);
             await held.StartedAsync("fold");
 
@@ -7733,10 +7733,12 @@ public sealed class FlowResumeTests
 
         using (records)
         {
-            _ = TestAdvice.Coordinator(definition, killed, new RunnerFacts(), records: records).RunAsync(Token);
+            var written = new QuestionsWatched(killed.Starts, records);
+            _ = TestAdvice.Coordinator(definition, killed, new RunnerFacts(), records: written).RunAsync(Token);
             await killed.StartedAsync("fold");
+            await written.AnswerableAsync("q1");
 
-            // The crash, while the fold writes.
+            // The crash, while the fold writes and the question beside it waits for a person alone.
         }
 
         var lacking = FlowStepResult.Standing(new FlowDryRun(RequestStanding.NeedsConsent, [ConsentKind.FoldNewRows], [new FlowNamed(ConsentKind.FoldNewRows, ["row 12"])], [], "1 new row"));
@@ -7747,7 +7749,7 @@ public sealed class FlowResumeTests
         {
             var coordinator = TestAdvice.Coordinator(definition, asking, new RunnerFacts(), resume: Taken(), records: second);
 
-            Assert.True(coordinator.TryAnswer("q1", "go", null, out _, FlowService.AnswerCommand));
+            Assert.True(coordinator.TryAnswer("q1", "go", null, out var problem, FlowService.AnswerCommand), problem);
             Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
             Assert.Equal(FlowInstanceState.Done, coordinator.Instances["bare"].State);
             Assert.All(takers, name => Assert.Equal(cutOff ? FlowInstanceState.NotStarted : FlowInstanceState.Done, coordinator.Instances[name].State));
@@ -7763,7 +7765,7 @@ public sealed class FlowResumeTests
         {
             var coordinator = TestAdvice.Coordinator(definition, answered, new RunnerFacts(), resume: Taken(), records: third);
 
-            Assert.True(coordinator.TryAnswer("q2", "allow", null, out _, FlowService.AnswerCommand));
+            Assert.True(coordinator.TryAnswer("q2", "allow", null, out var problem, FlowService.AnswerCommand), problem);
             Assert.Equal(FlowRunStatus.Done, (await coordinator.EndsAsync(Token)).Status);
         }
 
@@ -7896,10 +7898,12 @@ public sealed class FlowResumeTests
 
         using (records)
         {
-            _ = TestAdvice.Coordinator(definition, killed, new RunnerFacts(), records: records).RunAsync(Token);
+            var written = new QuestionsWatched(killed.Starts, records);
+            _ = TestAdvice.Coordinator(definition, killed, new RunnerFacts(), records: written).RunAsync(Token);
             await killed.StartedAsync("fold");
+            await written.AnswerableAsync("q1");
 
-            // The crash, while the fold writes.
+            // The crash, while the fold writes and the question beside it waits for a person alone.
         }
 
         var lacking = FlowStepResult.Standing(new FlowDryRun(RequestStanding.NeedsConsent, [ConsentKind.FoldNewRows], [new FlowNamed(ConsentKind.FoldNewRows, ["row 12"])], [], "1 new row"));
@@ -7910,7 +7914,7 @@ public sealed class FlowResumeTests
         {
             var coordinator = TestAdvice.Coordinator(definition, next, new RunnerFacts(), resume: TakeUp(harness, layout, definition) with { FoldsPartWay = [IdOf(harness, layout, "fold")] }, records: again);
 
-            Assert.True(coordinator.TryAnswer("q1", "go", null, out _, FlowService.AnswerCommand));
+            Assert.True(coordinator.TryAnswer("q1", "go", null, out var problem, FlowService.AnswerCommand), problem);
             Assert.Equal(FlowRunStatus.Failed, (await coordinator.EndsAsync(Token)).Status);
             Assert.Contains("last", next.Started);
             Assert.Equal(FlowInstanceState.Done, coordinator.Instances["last"].State);
@@ -8001,7 +8005,7 @@ public sealed class FlowResumeTests
             if (!answered)
             {
                 Assert.Equal(["q1", "q1"], new[] { "first", "second" }.Select(step => coordinator.Instances[step].WaitingQuestion));
-                Assert.True(coordinator.TryAnswer("q1", "choose", "1", out _, FlowService.AnswerCommand));
+                coordinator.Takes("q1", "choose", "1", FlowService.AnswerCommand);
             }
 
             Assert.Equal(FlowRunStatus.Done, (await coordinator.EndsAsync(Token)).Status);
@@ -8049,7 +8053,7 @@ public sealed class FlowResumeTests
         {
             var coordinator = TestAdvice.Coordinator(definition, next, new RunnerFacts(), resume: TakeUp(harness, layout, definition), records: again);
 
-            Assert.True(coordinator.TryAnswer("q1", "retry", null, out _, FlowService.AnswerCommand));
+            coordinator.Takes("q1", "retry", null, FlowService.AnswerCommand);
 
             var end = await coordinator.EndsAsync(Token);
 
@@ -8218,7 +8222,7 @@ public sealed class FlowResumeTests
         {
             var coordinator = TestAdvice.Coordinator(definition, new Runner(), new RunnerFacts(), resume: TakeUp(harness, layout, definition), records: answering);
 
-            Assert.True(coordinator.TryAnswer("q1", "accept", null, out _, FlowService.AnswerCommand));
+            coordinator.Takes("q1", "accept", null, FlowService.AnswerCommand);
 
             var end = await coordinator.EndsAsync(Token);
 
@@ -8308,7 +8312,7 @@ public sealed class FlowResumeTests
         {
             var coordinator = TestAdvice.Coordinator(definition, new Runner(), new RunnerFacts(), resume: TakeUp(harness, layout, definition), records: answering);
 
-            Assert.True(coordinator.TryAnswer("q1", "fail", null, out _, FlowService.AnswerCommand));
+            coordinator.Takes("q1", "fail", null, FlowService.AnswerCommand);
             Assert.Equal(FlowRunStatus.Done, (await coordinator.EndsAsync(Token)).Status);
         }
 
@@ -10693,7 +10697,7 @@ public sealed class FlowResumeTests
             var bound = Assert.Single(coordinator.OpenQuestions);
 
             Assert.Equal("loopBound", bound.Kind);
-            Assert.True(coordinator.TryAnswer(bound.Id, "more", null, out _));
+            coordinator.Takes(bound.Id, "more", null);
 
             var end = await coordinator.EndsAsync(Token);
 

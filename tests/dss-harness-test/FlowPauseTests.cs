@@ -1085,7 +1085,7 @@ public sealed class FlowPauseTests
         Assert.Equal(FlowInstanceState.Paused, coordinator.Instances["ask"].State);
         Assert.Equal("q1", coordinator.Instances["ask"].WaitingQuestion);
 
-        Assert.True(coordinator.TryAnswer("q1", "approve", out _));
+        coordinator.Takes("q1", "approve");
         runner.On("gate", FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
         end = await coordinator.EndsAsync(cancel);
@@ -1474,7 +1474,7 @@ public sealed class FlowPauseTests
         notes.Done();
 
         var asked = Assert.Single(coordinator.OpenQuestions);
-        Assert.True(coordinator.TryAnswer(asked.Id, "go", out _));
+        coordinator.Takes(asked.Id, "go");
 
         var resumed = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
@@ -1561,7 +1561,7 @@ public sealed class FlowPauseTests
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal("failure", coordinator.OpenQuestions.Single().Kind);
-        Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "retry", out _));
+        coordinator.Takes(coordinator.OpenQuestions.Single().Id, "retry");
         runner.On("gate", FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
         end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
@@ -2721,7 +2721,7 @@ public sealed class FlowPauseTests
         end = await paused.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
-        Assert.True(paused.TryAnswer(paused.OpenQuestions.Single().Id, "yes", out _));
+        paused.Takes(paused.OpenQuestions.Single().Id, "yes");
 
         end = await paused.EndsAsync(TestContext.Current.CancellationToken);
 
@@ -2761,7 +2761,7 @@ public sealed class FlowPauseTests
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var question = coordinator.OpenQuestions.Single();
         Assert.Equal("the run has spent 45.10 of 50.00 USD (its reserve of 10% was reached)", question.Problem);
-        Assert.True(coordinator.TryAnswer(question.Id, "yes", out _));
+        coordinator.Takes(question.Id, "yes");
 
         // Each amount is allowed once again: the same spend no longer reaches the reserve, and the run goes on.
         end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
@@ -2794,7 +2794,7 @@ public sealed class FlowPauseTests
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Contains("27.5 of 30.0 minutes", run.OpenQuestions.Single().Problem);
-        Assert.True(run.TryAnswer(run.OpenQuestions.Single().Id, "abort", out _));
+        run.Takes(run.OpenQuestions.Single().Id, "abort");
 
         end = await run.EndsAsync(TestContext.Current.CancellationToken);
 

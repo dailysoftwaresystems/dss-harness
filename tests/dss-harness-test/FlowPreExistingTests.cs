@@ -10563,7 +10563,7 @@ public sealed partial class FlowPreExistingTests
         Assert.Equal([], second.GoesOnWith);
 
         var asked = coordinator.OpenQuestions.Single(question => question.Kind == "failure");
-        Assert.True(coordinator.TryAnswer(asked.Id, "retry", out _));
+        coordinator.Takes(asked.Id, "retry");
         var end = await coordinator.EndsAsync(cancel);
 
         // The retry is the first issue's second visit: its diagnosis goes on with the first's, in that agent, and with
@@ -19081,7 +19081,7 @@ public sealed partial class FlowPreExistingTests
             Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
             Assert.Equal(("triage+3", 2), (coordinator.Instances["recover+2"].RaisedBy!.Spelling, coordinator.Instances["recover+2"].Visit));
             var failure = coordinator.OpenQuestions.Single(question => question.Kind == "failure");
-            Assert.True(coordinator.TryAnswer(failure.Id, "retry", out _));
+            coordinator.Takes(failure.Id, "retry");
 
             Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(cancel)).Status);
 

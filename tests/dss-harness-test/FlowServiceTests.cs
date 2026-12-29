@@ -1937,6 +1937,16 @@ public sealed class FlowServiceTests
     /// <summary>What a session's process meets where a test makes it end, as a crash would end it: nothing of the session catches it.</summary>
     private sealed class Crashed() : Exception("the process ended here");
 
+    /// <summary>
+    /// Waits until the run's state says it pauses by its poller's own pause, for what the poller met: a row that then lets a step
+    /// end knows that nothing after it starts. The poller says what it met first and asks for the pause next, so its warning tells
+    /// nothing of the pause: a step let end at the warning ends before the pause, or after it, by the machine's load.
+    /// </summary>
+    /// <param name="repository">The run's repository.</param>
+    /// <param name="run">The run.</param>
+    private static Task PausedByThePollerAsync(Repository repository, OrchestratorLayout run)
+        => TestWaits.UntilAsync(() => repository.Harness.OrchestrationStore.ReadSpeltFlow(run)?.Pause?.Cause == FlowPauseRequest.Poller, Token);
+
     /// <summary>An output that keeps every warning it is given, says when the first comes, and passes everything on.</summary>
     internal sealed class Warned(IHarnessOutput inner, Action<string>? also = null) : IHarnessOutput
     {
@@ -18298,7 +18308,7 @@ public sealed class FlowServiceTests
             files.Breaks(run.InboxFile);
             repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
 
-            await warned.First.WaitAsync(Bound, Token);
+            await PausedByThePollerAsync(repository, run);
             files.Mends(run.InboxFile);
             _ = release.TrySetResult();
 
@@ -18339,7 +18349,7 @@ public sealed class FlowServiceTests
             var untold = files.Untold(run.InboxFile);
             repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
 
-            await warned.First.WaitAsync(Bound, Token);
+            await PausedByThePollerAsync(repository, run);
             files.Mends(run.InboxFile);
             _ = release.TrySetResult();
 
@@ -18377,7 +18387,7 @@ public sealed class FlowServiceTests
             var carried = files.RaisesOnRead(run.InboxFile, KnownCauses.Refusal(new UntoldPathException(run.InboxFile, run.Directory, UntoldPast.Why)));
             repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
 
-            await warned.First.WaitAsync(Bound, Token);
+            await PausedByThePollerAsync(repository, run);
             files.Mends(run.InboxFile);
             _ = release.TrySetResult();
 
@@ -18414,7 +18424,7 @@ public sealed class FlowServiceTests
             var untold = files.Untold(run.InboxFile);
             repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
 
-            await warned.First.WaitAsync(Bound, Token);
+            await PausedByThePollerAsync(repository, run);
             var broke = files.BreaksWrites(run.FlowFile);
             files.Mends(run.InboxFile);
             _ = release.TrySetResult();
@@ -18448,7 +18458,7 @@ public sealed class FlowServiceTests
             var untold = files.Untold(run.InboxFile);
             repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
 
-            await warned.First.WaitAsync(Bound, Token);
+            await PausedByThePollerAsync(repository, run);
             _ = release.TrySetResult();
 
             var outcome = await driving.WaitAsync(Bound, Token);
@@ -19707,7 +19717,7 @@ public sealed class FlowServiceTests
             var polled = files.Untold(run.InboxFile);
             repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
 
-            await warned.First.WaitAsync(Bound, Token);
+            await PausedByThePollerAsync(repository, run);
             files.Mends(run.InboxFile);
             _ = release.TrySetResult();
 
@@ -19804,7 +19814,7 @@ public sealed class FlowServiceTests
             files.Breaks(run.InboxFile);
             repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
 
-            await warned.First.WaitAsync(Bound, Token);
+            await PausedByThePollerAsync(repository, run);
             files.Mends(run.InboxFile);
             _ = release.TrySetResult();
 

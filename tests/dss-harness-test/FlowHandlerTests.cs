@@ -2034,7 +2034,7 @@ public sealed class FlowHandlerTests
         {
             var resumed = TestAdvice.Coordinator(definition, new FakeRunner(), new RunnerFacts(), clock, records: again, resume: taken);
 
-            Assert.True(resumed.TryAnswer(Assert.Single(resumed.OpenQuestions).Id, "ship", out _));
+            resumed.Takes(Assert.Single(resumed.OpenQuestions).Id, "ship");
 
             var done = await resumed.EndsAsync(cancel);
 
@@ -3805,7 +3805,7 @@ public sealed class FlowHandlerRecordsTests
                 }
 
                 armed = true;
-                Assert.True(first.TryAnswer(asked.Id, "fail", out _));
+                first.Takes(asked.Id, "fail");
 
                 if (cut > 0 && !crashing.Ended)
                 {

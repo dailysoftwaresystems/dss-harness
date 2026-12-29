@@ -124,7 +124,7 @@ public sealed class FlowItemsTests
             if (how == "retry")
             {
                 Assert.Equal(FlowRunStatus.Paused, end.Status);
-                Assert.True(first.TryAnswer(Assert.Single(first.OpenQuestions).Id, "retry", out _));
+                first.Takes(Assert.Single(first.OpenQuestions).Id, "retry");
                 end = await counting.EndedAsync(first, "items+2[0].make", "items+2[0].fold", "items+2[0].verify", "check");
             }
         }
@@ -459,7 +459,7 @@ public sealed class FlowItemsTests
 
             if (!resumed)
             {
-                Assert.True(coordinator.TryAnswer(Assert.Single(coordinator.OpenQuestions).Id, "retry", out _));
+                coordinator.Takes(Assert.Single(coordinator.OpenQuestions).Id, "retry");
                 end = await counting.EndedAsync(coordinator, again);
             }
         }
