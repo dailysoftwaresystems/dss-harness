@@ -211,6 +211,26 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
     }
 
     /// <summary>
+    /// Empties the git directory of each of <paramref name="listed"/> placed in the copy at <paramref name="tree"/>, a repository of its own, of what ran there left - a
+    /// tag, a branch, a setting - for <see cref="PlaceMovedAsync"/> to lay it again (<see cref="AgentRepositories.Empty"/>).
+    /// </summary>
+    /// <param name="tree">The copy's root.</param>
+    /// <param name="listed">What <see cref="TakeOutAsync"/> answered.</param>
+    /// <exception cref="IOException">A file of one could not be removed.</exception>
+    public void PutBack(string tree, IReadOnlyList<AgentSubmodule>? listed)
+    {
+        foreach (var one in listed ?? [])
+        {
+            var gitDirectory = Path.Combine(tree, GitFile.Name, one.GitDirectory);
+
+            if (one.Missing is null && fileSystem.KindOf(gitDirectory) == PathKind.Directory)
+            {
+                AgentRepositories.Empty(fileSystem, tree, gitDirectory);
+            }
+        }
+    }
+
+    /// <summary>
     /// What the move of the tree at <paramref name="tree"/> from <paramref name="from"/> to <paramref name="to"/> discards of
     /// what an agent changed in its submodules, which no fold takes: a line for each that goes or moves, asked before the move,
     /// naming each file but one git ignores. git is asked only where the tree holds a submodule.
@@ -265,7 +285,7 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
     /// Places the submodules of <paramref name="to"/> in the tree at <paramref name="tree"/>, which git has just moved there: one
     /// that stands there already brought to the commit recorded, and any other placed as at the tree's making.
     /// </summary>
-    /// <param name="name">The tree's address, which names each ref; null for a copy made again where a commit is gone, which keeps none alive.</param>
+    /// <param name="name">The tree's address, which names each ref.</param>
     /// <param name="mainCheckoutRoot">The main checkout.</param>
     /// <param name="tree">The tree's root.</param>
     /// <param name="to">The commit it stands at now.</param>
@@ -273,7 +293,7 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
     /// <param name="discards">Whether whatever was written in one is discarded, as in the tree of an agent that only reads; else one that stands at its commit is left as it is.</param>
     /// <param name="cancellationToken">Stops git.</param>
     /// <returns>What is said of each, and why one could not be placed; null where all were.</returns>
-    public async Task<(IReadOnlyList<string> Said, string? Failure)> PlaceMovedAsync(string? name, string mainCheckoutRoot, string tree, string to, IReadOnlyList<AgentSubmodule>? listed, bool discards, CancellationToken cancellationToken)
+    public async Task<(IReadOnlyList<string> Said, string? Failure)> PlaceMovedAsync(string name, string mainCheckoutRoot, string tree, string to, IReadOnlyList<AgentSubmodule>? listed, bool discards, CancellationToken cancellationToken)
     {
         if (listed is null && !NamesAny(tree))
         {
@@ -488,14 +508,14 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
     /// leaves it out - is passed over with those inside it. Why one could not be, with the refs written for the tree taken
     /// back; null where all were.
     /// </summary>
-    /// <param name="name">The tree's address, which names each ref; null where none is kept.</param>
+    /// <param name="name">The tree's address, which names each ref.</param>
     /// <param name="tree">The tree's root, a repository of its own.</param>
     /// <param name="common">The main checkout's common directory, whole.</param>
     /// <param name="submodules">What <see cref="ListAsync"/> listed.</param>
     /// <param name="discards">Whether whatever was written in one that stands there already is discarded.</param>
     /// <param name="cancellationToken">Stops git.</param>
     /// <exception cref="IOException">A file of one could not be written: a link on the way among it.</exception>
-    public async Task<string?> PlaceAsync(string? name, string tree, string common, IReadOnlyList<AgentSubmodule> submodules, bool discards, CancellationToken cancellationToken)
+    public async Task<string?> PlaceAsync(string name, string tree, string common, IReadOnlyList<AgentSubmodule> submodules, bool discards, CancellationToken cancellationToken)
     {
         var place = await PlaceOfAsync(tree, cancellationToken).ConfigureAwait(false);
         var stood = HoldsAny(place);
@@ -545,7 +565,7 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
         finally
         {
             // A move stopped part way is finished by the next, which the refs of what stands there already must outlive.
-            if (!whole && !stood && name is not null)
+            if (!whole && !stood)
             {
                 foreach (var one in placed)
                 {
@@ -555,13 +575,12 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
         }
     }
 
-    private async Task<string?> PlaceOneAsync(string? name, TreePlace place, string common, AgentSubmodule one, IReadOnlyList<AgentSubmodule> submodules, bool discards, CancellationToken cancellationToken)
+    private async Task<string?> PlaceOneAsync(string name, TreePlace place, string common, AgentSubmodule one, IReadOnlyList<AgentSubmodule> submodules, bool discards, CancellationToken cancellationToken)
     {
         var lender = LenderOf(common, one);
         var tree = place.Tree;
 
-        if (name is not null
-            && await gitClient.RunInRepositoryAsync(lender, ["update-ref", WorktreeKeepalive.BaseRef(name), one.Commit], cancellationToken).ConfigureAwait(false) is { Succeeded: false } kept)
+        if (await gitClient.RunInRepositoryAsync(lender, ["update-ref", WorktreeKeepalive.BaseRef(name), one.Commit], cancellationToken).ConfigureAwait(false) is { Succeeded: false } kept)
         {
             return $"its commit {ReportText.Commit(one.Commit)} could not be kept alive in '{ReportText.Printable(lender)}': {kept.FailureMessage}";
         }

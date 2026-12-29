@@ -862,7 +862,7 @@ public sealed class GraphToolchainTests
                   <Ours>$([MSBuild]::NormalizePath('$(Generating)', $([System.IO.Path]::GetFileName($([MSBuild]::NormalizePath('$(IntermediateOutputPath)..'))))))</Ours>
                   <Beside>$([MSBuild]::NormalizePath('$(IntermediateOutputPath)../9'))</Beside>
                 </PropertyGroup>
-                <Exec Condition="'$(OS)' != 'Windows_NT'" Command="mkdir -p &quot;$(Generating)&quot;; ln -sfn &quot;VICTIM&quot; &quot;$(Ours)&quot;; ln -sfn &quot;VICTIM&quot; &quot;$(Beside)&quot; &amp;&amp; echo planted >> &quot;$(MSBuildProjectDirectory)/planted.txt&quot;" />
+                <Exec Condition="'$(OS)' != 'Windows_NT'" Command="mkdir -p &quot;$(Generating)&quot; &amp;&amp; ln -sfn &quot;VICTIM&quot; &quot;$(Ours)&quot; &amp;&amp; ln -sfn &quot;VICTIM&quot; &quot;$(Beside)&quot; &amp;&amp; echo planted >> &quot;$(MSBuildProjectDirectory)/planted.txt&quot;" />
                 <Exec Condition="'$(OS)' == 'Windows_NT'" Command="(if not exist &quot;$(Generating)&quot; mkdir &quot;$(Generating)&quot;) &amp; rmdir &quot;$(Ours)&quot; 2>nul &amp; (mklink /J &quot;$(Ours)&quot; &quot;VICTIM&quot; &amp;&amp; echo planted>>&quot;$(MSBuildProjectDirectory)\planted.txt&quot; || echo refused>>&quot;$(MSBuildProjectDirectory)\planted.txt&quot;) &amp; rmdir &quot;$(Beside)&quot; 2>nul &amp; (mklink /J &quot;$(Beside)&quot; &quot;VICTIM&quot; &amp;&amp; echo planted>>&quot;$(MSBuildProjectDirectory)\planted.txt&quot; || echo refused>>&quot;$(MSBuildProjectDirectory)\planted.txt&quot;) &amp; exit 0" />
               </Target>
             </Project>

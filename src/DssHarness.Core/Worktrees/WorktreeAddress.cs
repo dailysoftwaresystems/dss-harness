@@ -18,10 +18,17 @@ public sealed record WorktreeAddress
     /// </summary>
     public const string CopySeparator = "--";
 
-    private WorktreeAddress(IReadOnlyList<string> segments)
+    /// <summary>What a copy's name begins with (<see cref="OfCopy"/>): no agent's and no worktree's name holds two hyphens together, so none is ever one.</summary>
+    private const string CopyPrefix = "copy" + CopySeparator;
+
+    private WorktreeAddress(IReadOnlyList<string> segments, bool isCopy = false)
     {
         Segments = segments;
+        IsCopy = isCopy;
     }
+
+    /// <summary>Whether this is a copy of a commit the engine keeps in a run's directory, nobody's worktree (<see cref="OfCopy"/>).</summary>
+    public bool IsCopy { get; }
 
     /// <summary>The names, outermost first: one for a plain worktree; an orchestrator's and its agent's for an agent's.</summary>
     public IReadOnlyList<string> Segments { get; }
@@ -30,7 +37,7 @@ public sealed record WorktreeAddress
     public string Name => string.Join(Separator, Segments);
 
     /// <summary>Whether this is an orchestrator's agent's worktree.</summary>
-    public bool IsNested => Segments.Count == 2;
+    public bool IsNested => !IsCopy && Segments.Count == 2;
 
     /// <summary>The name the worktree's copies on hosts are kept under: <c>name</c>, or <c>orchestrator--agent</c>.</summary>
     public string CopyName => string.Join(CopySeparator, Segments);
@@ -52,6 +59,41 @@ public sealed record WorktreeAddress
         ArgumentException.ThrowIfNullOrWhiteSpace(agent);
         return new WorktreeAddress([orchestrator, agent]);
     }
+
+    /// <summary>
+    /// The address of the copy of a commit the engine keeps at <paramref name="path"/>: by the run in whose directory it is, below
+    /// <paramref name="orchestratorsDirectory"/>, and its own directory's name - or, where that name can be no part of a ref's, or the
+    /// copy is in no run's directory, a digest of its place - so what keeps its commit alive is named for it alone, and a run's copies are found by the
+    /// run's name once its directory is gone (<see cref="CopiesOf"/>). It is no address a person types, and never an agent's.
+    /// </summary>
+    /// <param name="orchestratorsDirectory">The directory the runs' own are in.</param>
+    /// <param name="path">The copy's directory.</param>
+    /// <param name="comparison">How this machine compares paths.</param>
+    public static WorktreeAddress OfCopy(string orchestratorsDirectory, string path, StringComparison comparison)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(orchestratorsDirectory);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        var whole = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var name = Path.GetFileName(whole);
+        var own = CopyPrefix + (name.Length is > 0 and < 100 && name.All(letter => char.IsAsciiLetterOrDigit(letter) || letter is '-' or '_') ? name : FileSystem.HeldDirectory.KeyOf(whole));
+
+        return RunOf(orchestratorsDirectory, whole, comparison) is { } run ? new([run, own], isCopy: true) : new([CopyPrefix + FileSystem.HeldDirectory.KeyOf(whole)], isCopy: true);
+    }
+
+    /// <summary>What the name of every copy in the directory of a run begins with (<see cref="OfCopy"/>), where <paramref name="directory"/> is a run's or in one; null where it is not.</summary>
+    /// <param name="orchestratorsDirectory">The directory the runs' own are in.</param>
+    /// <param name="directory">The directory.</param>
+    /// <param name="comparison">How this machine compares paths.</param>
+    public static string? CopiesOf(string orchestratorsDirectory, string directory, StringComparison comparison)
+        => RunOf(orchestratorsDirectory, Path.GetFullPath(directory), comparison) is { } run ? $"{run}{Separator}{CopyPrefix}" : null;
+
+    /// <summary>The run whose directory <paramref name="whole"/> is or is in, by its name; null where it is in none, or that name is no run's.</summary>
+    private static string? RunOf(string orchestratorsDirectory, string whole, StringComparison comparison)
+        => FileSystem.PathContainment.IsStrictlyInside(orchestratorsDirectory, whole, comparison)
+            && WorktreeName.ValidateFormat(FileSystem.PathContainment.Forward(Path.GetRelativePath(Path.GetFullPath(orchestratorsDirectory), whole)).Split(Separator)[0]).TryGetName(out var run, out _)
+                ? run
+                : null;
 
     /// <summary>
     /// Reads an address as typed: one name, or an orchestrator's and its agent's joined by <see cref="Separator"/>,

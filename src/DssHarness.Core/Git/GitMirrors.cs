@@ -668,7 +668,10 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
                 // the stamp written anew now, so every other holder knows the same of its own, counting a write where a mirror is
                 // made - none held yet, or one dropped just now - or the git writes.
                 var stamps = _stamps.GetOrAdd(locked, _ => new Stamped());
-                var dropped = !string.Equals(exclusive.Stamp, stamps.Last, StringComparison.Ordinal);
+
+                // So is one whose place is gone: its repository was taken away, and one stands at its path again.
+                var dropped = !string.Equals(exclusive.Stamp, stamps.Last, StringComparison.Ordinal)
+                    || (held.GitPath is { } mirrored && fileSystem.KindOf(mirrored) != PathKind.Directory);
 
                 if (dropped)
                 {
@@ -2511,6 +2514,18 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
             FinishedTold = false;
             Marked = new HashSet<string>(StringComparer.Ordinal);
             MarkedFor = null;
+        }
+
+        /// <summary>Where the mirror made holds the git directory (<see cref="TreeMirror.GitPath"/>); null where none is made.</summary>
+        public string? GitPath
+        {
+            get
+            {
+                lock (_making)
+                {
+                    return _mirror?.GitPath;
+                }
+            }
         }
 
         /// <summary>How many times a git let the mirror go (<see cref="Let"/>).</summary>

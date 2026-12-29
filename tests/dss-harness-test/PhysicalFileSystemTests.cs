@@ -3496,6 +3496,35 @@ public sealed class PhysicalFileSystemTests
     }
 
     /// <summary>
+    /// An open file named by its volume's device is named as by its drive's letter, however it was opened - through a link, in another case, a directory, a drive's
+    /// root - and by none where no drive's root is on the device: what stands in where a container may not ask the letter (<see cref="OpenedFiles.ByDevice"/>).
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void AnOpenFile_IsNamedByItsVolumesDevice_AsByItsDrivesLetter()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows names a drive by a letter.");
+
+        using var temp = new TempDirectory();
+        temp.WriteFile(Path.Combine("target", "a.txt"), "a");
+        TestLinks.DirectoryLink(temp.Combine("way"), temp.Combine("target"));
+
+        foreach (var path in new[] { temp.Combine("target", "a.txt"), temp.Combine("way", "A.TXT"), temp.Combine("way"), Path.GetPathRoot(temp.Path)! })
+        {
+            using var opened = Win32Files.OpenDirectory(path);
+
+            Assert.Equal(OpenedFiles.FinalPath(opened, path), OpenedFiles.ByDevice(opened, path));
+
+            // The drive the path names is asked first, and is no more than that.
+            Assert.Equal(OpenedFiles.FinalPath(opened, path), OpenedFiles.ByDevice(opened, @"Q:\elsewhere"));
+        }
+
+        using var none = new SafeFileHandle(IntPtr.Zero, ownsHandle: false);
+
+        Assert.Null(OpenedFiles.ByDevice(none, temp.Path));
+    }
+
+    /// <summary>
     /// The name the system gives an open file, or what is at a path, is taken only once it is walked by name to that very
     /// file: one that names another - here a file beside it - or only the last names of its path, as macOS gives for a path
     /// deeper than it keeps, is refused, naming why; the true one is taken. Linux names what is at a path where its links

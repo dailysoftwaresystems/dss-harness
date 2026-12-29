@@ -375,7 +375,7 @@ public sealed class FlowInputFiles : IDisposable
         {
             try
             {
-                fileSystem.WriteAtomic(run.InputCopy(name, given), copy => content.CopyTo(copy), cancellationToken);
+                fileSystem.WriteOnDisk(run.InputCopy(name, given), copy => content.CopyTo(copy), cancellationToken);
             }
             catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {

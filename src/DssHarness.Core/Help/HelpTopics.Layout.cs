@@ -139,19 +139,17 @@ public static partial class HelpTopics
             + "CLAUDE_CODE_TMPDIR, its /tmp under bubblewrap - held for the run's life and never in the user's own places; "
             + "taken away whole with the run's directory"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorTempDirectoryName}/{OrchestratorLayout.AdvisorCopyName}[-<n>]/",
-            "ignored; the copy of the main tree's HEAD the run's advisor reads for a step that works in no agent's tree: a "
-            + "worktree of that commit, moved to each new one in place, a numbered one for an asking that reads another "
+            "ignored; the copy of the main tree's HEAD the run's advisor reads for a step that works in no agent's tree: a repository of its own at that commit, borrowing this checkout's objects as an agent's tree does, moved to each new one in place, a numbered one for an asking that reads another "
             + "commit beside it, taken away after unless it was stopped; all taken away with the run"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorTempDirectoryName}/{OrchestratorLayout.AdvisorTestsName}[-<n>]/",
-            "ignored; the worktree an advisor that asked for one runs tests in: gone once it ends, or with the run"),
+            "ignored; the copy an advisor that asked for one runs tests in: gone once it ends, or with the run"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorTempDirectoryName}/{OrchestratorLayout.RerunCopyName}[-<agent>]/",
             "ignored; the copy of the main tree, or of an agent's tree, that red tests are run again in without one work "
-            + "item's changes: a worktree of the commit the tree stands on, moved to it in place where that moves - made again "
+            + "item's changes: a repository of its own at the commit the tree stands on, borrowing this checkout's objects as an agent's tree does, moved to it in place where that moves - made again "
             + "only where it cannot be, saying why - holding what git ignores only as its own runs leave it; kept between runs "
             + "and moves so its builds stay incremental, and taken away with its agent and with the run"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorTempDirectoryName}/{Orchestration.Flow.SweepStepRunner.CopyPrefix}<step-key>/",
-            $"ignored; the copy a {MutationService.CommandName} step sweeps its arms on: a worktree of the commit its base "
-            + "names, the item's own newest where it names the item, made as the step starts and taken away as its legs end, "
+            $"ignored; the copy a {MutationService.CommandName} step sweeps its arms on: a repository of its own at the commit its base names, borrowing this checkout's objects as an agent's tree does, the item's own newest where it names the item, made as the step starts and taken away as its legs end, "
             + "however they end, both under the main tree's write lock; one an earlier attempt of the step left - a stop, a "
             + "pause or a crash - taken away as it runs again, and made again where it was: under the step's dotted instance id where an "
             + "earlier release left it there"),
@@ -411,7 +409,14 @@ public static partial class HelpTopics
         builder.AppendLine("told by its system alike and never taken back from the other - each recording its system");
         builder.AppendLine("in a file beside it, '<record>.systems', which a release before this one never reads,");
         builder.AppendLine("so each record still reads as that release wrote it; a record with none beside it is");
-        builder.AppendLine("told by its machine's name, as before. Each hold on a host's copy is written in the");
+        builder.AppendLine("told by its machine's name, as before. A record of holds a power cut left empty or");
+        builder.AppendLine("as zeros names nobody, so no --force-lock is asked for it: it holds nothing where");
+        builder.AppendLine("this machine started after it was written, which ended every run here, said once and");
+        builder.AppendLine("written anew by its next change, and is refused where that start does not tell it - in");
+        builder.AppendLine("a WSL distribution, for Windows to judge, or on a share this machine reaches. A tree");
+        builder.AppendLine("this machine itself shares is judged by its start too, though a run on another machine");
+        builder.AppendLine("may have written the record: after a power cut of the machine that keeps the tree, let");
+        builder.AppendLine("no run on another go on in it. Each hold on a host's copy is written in the");
         builder.AppendLine("tree's own run lock as well, where a release before this one looks for it, so a");
         builder.AppendLine("run of that release on the same system never takes a copy this one holds, and a");
         builder.AppendLine("hold that release keeps there is honoured too; a run of that release on the other");

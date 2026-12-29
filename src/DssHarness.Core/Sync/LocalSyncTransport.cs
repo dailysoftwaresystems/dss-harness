@@ -198,7 +198,7 @@ public sealed partial class LocalSyncTransport(
 
             try
             {
-                UnfollowedFiles.Write(_fileSystem, Home(root), path, stream => JsonStateFile.Encode(stream, marker, MarkerOptions));
+                UnfollowedFiles.WriteOnDisk(_fileSystem, Home(root), path, stream => JsonStateFile.Encode(stream, marker, MarkerOptions));
             }
             catch (Exception unwritten) when (written)
             {
@@ -3814,7 +3814,7 @@ public sealed partial class LocalSyncTransport(
             List<MarkerOrigin> origins = standing is not null && OriginOf(standing) is { } before ? [now, before] : [now];
 
             // As every file beside a record is written, so its one reader reads it (BesideRecord.Read).
-            UnfollowedFiles.Write(_fileSystem, Home(root), path, stream => JsonStateFile.Encode(stream, origins));
+            UnfollowedFiles.WriteOnDisk(_fileSystem, Home(root), path, stream => JsonStateFile.Encode(stream, origins));
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {

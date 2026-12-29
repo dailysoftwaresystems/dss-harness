@@ -1,5 +1,6 @@
 using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
 using DssHarness.Core.Legs;
 using DssHarness.Core.Results;
 
@@ -316,6 +317,29 @@ public sealed class KeepGoingTests
         => Assert.Equal(
             "which units failed to build was not read: only ninja's and make's output is read for them, and this build ran MSBuild: its log names each unit that failed",
             FailedUnits.NotRead("MSBuild", keptGoing: false, stopsAtFirst: false).Describe());
+
+    /// <summary>
+    /// A leg's line says that a build's failed units were not read only where no error of it was read either: beside one, the
+    /// errors beneath the line name each place. The document says it either way.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void ALegsLine_SaysTheUnitsWereNotRead_OnlyWhereNoErrorWas(bool read)
+    {
+        var entry = new LegEntry
+        {
+            Leg = "native",
+            Verdict = LegVerdict.Failed,
+            Detail = "build exited 1",
+            FailedUnits = FailedUnits.NotRead("dotnet", keptGoing: false, stopsAtFirst: false),
+            Digest = ResultDigest.Of(read ? [new Diagnostic("msbuild", "error", "CS0103", "no such name", "src/A.cs", 1)] : [], [], ["what failed"]),
+        };
+        var report = LedgerReport.From([entry], durationWarningFactor: 0);
+
+        Assert.Equal(!read, report.Render().Any(row => row.Contains("which units failed to build", StringComparison.Ordinal)));
+        Assert.Contains("which units failed to build", report.ToJson(cancelled: false, unfinished: []), StringComparison.Ordinal);
+    }
 
     /// <summary>
     /// A unit's source is named relative to the leg's tree with forward slashes where it is in the tree - absolute as CMake

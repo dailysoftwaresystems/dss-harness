@@ -879,7 +879,7 @@ public sealed class LegRunService(
             record,
             new OutageRecords(_fileSystem, runDirectory, _output, commandName));
 
-        IgnoreRunRecords(context.Layout);
+        RunRecordsIgnore.Keep(_fileSystem, context.Layout);
 
         foreach (var entry in skipped)
         {
@@ -1084,37 +1084,6 @@ public sealed class LegRunService(
         record.End(result.ExitCode, result.Message, result.Stopped ? null : result.Report.Verdict, result.Unfinished);
 
         return result;
-    }
-
-    /// <summary>
-    /// Makes the tree's runs directory ignore itself, before a run writes into it.
-    /// </summary>
-    /// <exception cref="HarnessException">
-    /// The file could not be written: in the code of a file failure the harness met (<see cref="HarnessExit.FileFailed"/>),
-    /// naming it, the end of the run.
-    /// </exception>
-    /// <remarks>
-    /// Whatever the tree's own .gitignore says; see <see cref="HarnessLayout.RunsIgnoreFile"/>. Written
-    /// through the rule every file a run decides by is written through, so a runs directory nobody can
-    /// write ends the run here in that code, naming it, as the claim below would end it.
-    /// </remarks>
-    private void IgnoreRunRecords(HarnessLayout layout)
-    {
-        var ignore = layout.RunsIgnoreFile;
-
-        if (_fileSystem.FileExists(ignore))
-        {
-            return;
-        }
-
-        MachineWideFile.Written(
-            $"The runs directory's own ignore file '{ignore}'",
-            "Until it can be, a run's records would show in git status and be committed with the tree.",
-            () =>
-            {
-                _fileSystem.CreateDirectory(layout.RunsDirectory);
-                _fileSystem.WriteAllTextAtomic(ignore, HarnessLayout.SelfIgnoreRule, CancellationToken.None);
-            });
     }
 
     /// <summary>

@@ -136,53 +136,59 @@ public interface IWorktreeService : IUseCase
 
     /// <summary>
     /// Makes a copy of <paramref name="commit"/> at <paramref name="path"/> to work on beside the main checkout at
-    /// <paramref name="mainCheckoutRoot"/>, one no fold of the main tree moves: a detached worktree of git's, outside the
-    /// worktrees root, nobody's to keep. A copy an earlier attempt left at the same path - a stop, a pause or a crash
+    /// <paramref name="mainCheckoutRoot"/>, one no fold of the main tree moves: a repository of its own that borrows the main
+    /// checkout's objects, made as an agent's is by their one owner (<see cref="AgentRepositories"/>) - so what runs in it writes
+    /// its git directory as in an agent's tree, and git writes no record of it in the main checkout's, which work run there may have
+    /// written - outside the worktrees root, nobody's to keep. A copy an earlier attempt left at the same path - a stop, a pause or a crash
     /// before it was taken away - is taken away first, as <see cref="RemoveCopyAsync"/> takes one, so making it again
     /// never meets what is there. What was made is looked for, never taken on git's word.
     /// </summary>
-    /// <param name="mainCheckoutRoot">The main checkout, whose worktree the copy is.</param>
+    /// <param name="mainCheckoutRoot">The main checkout, whose objects the copy borrows.</param>
     /// <param name="path">Where the copy goes.</param>
     /// <param name="commit">The commit it is a copy of.</param>
-    /// <param name="cancellationToken">Stops the making before git is asked to make it; a copy half made is taken back by the next attempt's making.</param>
+    /// <param name="cancellationToken">Stops the making; what was made of it is taken back.</param>
     Task<WorktreeOutcome> CreateCopyAsync(string mainCheckoutRoot, string path, string commit, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Moves the copy at <paramref name="path"/> a <see cref="CreateCopyAsync"/> made to stand detached on
     /// <paramref name="commit"/> in place - what git tracks checked out as the commit holds it, whatever the copy held,
-    /// what git ignores, its builds' outputs among it, left where it is - so builds run in it after stay incremental. What
+    /// what git ignores, its builds' outputs among it, left where it is - so builds run in it after stay incremental. Its git directory
+    /// is put back as its making laid it, refs, tags, configuration and hooks among it, so nothing what ran in the copy left there meets what runs in it
+    /// next (<see cref="AgentRepositories.PutBackAsync"/>). One that stands on the commit already is put back so too, its files left as they are for its caller to put back, and
+    /// nothing is written in the main checkout but for its submodules. What
     /// git does not track and does not ignore is left too, for its caller to put back. Where git cannot move it, nothing is
     /// made in its place: it says why, and its caller makes it again. A link at its place is no copy, and nothing is checked
     /// out through it.
     /// </summary>
-    /// <param name="mainCheckoutRoot">The main checkout, whose worktree the copy is.</param>
+    /// <param name="mainCheckoutRoot">The main checkout, whose objects the copy borrows.</param>
     /// <param name="path">The copy's directory.</param>
-    /// <param name="commit">The commit it is to stand on.</param>
+    /// <param name="commit">The commit it is to stand on, one the main checkout holds.</param>
     /// <param name="cancellationToken">Stops git; a copy moved part way is moved again, or made again, by its next use.</param>
     Task<WorktreeOutcome> MoveCopyAsync(string mainCheckoutRoot, string path, string commit, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Takes away the copy at <paramref name="path"/> a <see cref="CreateCopyAsync"/> made, whatever it holds: its
-    /// directory and git's record of it, forced, the record cleared where git cannot remove it, and looked for after - in
-    /// the directory git's records kept it in, read before, or among git's records where none named it - never interrupted, for
+    /// directory, and what keeps its commit alive in the main checkout; one an earlier version made, a linked worktree of git's, with git's record of it,
+    /// forced, the record cleared where git cannot remove it. Looked for after, and never interrupted, for
     /// a copy taken away part way is one the next making meets. What could not be taken away is said, with how to finish. A
-    /// link at its place is removed as itself before git is asked anything, and nothing it leads to.
+    /// link at its place is removed as itself before anything else is, and nothing it leads to.
     /// </summary>
-    /// <param name="mainCheckoutRoot">The main checkout, whose worktree the copy is.</param>
+    /// <param name="mainCheckoutRoot">The main checkout, whose objects the copy borrows.</param>
     /// <param name="path">The copy's directory.</param>
     Task<WorktreeOutcome> RemoveCopyAsync(string mainCheckoutRoot, string path);
 
     /// <summary>
-    /// Takes away, as <see cref="RemoveCopyAsync"/> takes one, every copy git records strictly inside
-    /// <paramref name="directory"/>: what a run that was cut off before it took its copies away left, so deleting the run
-    /// leaves no record of git's naming a directory that is gone. Never interrupted. Each copy that could not be taken
+    /// Takes away, as <see cref="RemoveCopyAsync"/> takes one, every copy inside the run's directory
+    /// <paramref name="directory"/>, there still or gone: what a run that was cut off before it took its copies away left, so deleting the run
+    /// leaves no commit kept alive for a copy that is gone, and - of the copies an earlier version made, which git records strictly inside it - no record
+    /// of git's naming a directory that is gone. Never interrupted. Each copy that could not be taken
     /// away is said, one line each; none where every one was, or there was none - and a list git could not give is said,
     /// every copy left. A worktree git lists that no reader can tell, which may be inside, is said by name and remedy, one
     /// line each, and left (<see cref="GitWorktreeList.Unplaced"/>): every other copy inside is still taken away. A copy
     /// whose taking away a place the walk could not see past stopped part way is said as every copy left is, every other
     /// copy still taken away, and the first such place answered beside the lines (<see cref="CopiesLeft.Untold"/>).
     /// </summary>
-    /// <param name="mainCheckoutRoot">The main checkout, whose worktrees the copies are.</param>
+    /// <param name="mainCheckoutRoot">The main checkout, whose objects the copies borrow.</param>
     /// <param name="directory">The directory the copies were made in.</param>
     /// <exception cref="UntoldPathException">
     /// Where <paramref name="directory"/> itself leads cannot be told past a place the harness cannot look into: nothing is
@@ -205,17 +211,17 @@ public interface IWorktreeService : IUseCase
     Task<IReadOnlyList<string>> RemoveCopiesOnHostsAsync(HarnessContext context, string directory, RemovalRecords records, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// git's record of a worktree at <paramref name="path"/> - a copy a <see cref="CreateCopyAsync"/> made, the commit it
-    /// stands on among it - whether or not its directory is there still; null where git records none there, and where a link
-    /// stands there, which is no copy whatever worktree it leads to. Nothing is
+    /// The copy a <see cref="CreateCopyAsync"/> made at <paramref name="path"/>, with the commit it stands on - none where its making was cut before its files were
+    /// all there - or git's record of the linked worktree there, as an earlier version made its copies; null where nothing is there,
+    /// where it is no copy, and where a link stands there, whatever it leads to. Nothing is
     /// written: a copy kept between uses is asked whether it is still the one it was made as before it is used again.
     /// </summary>
-    /// <param name="mainCheckoutRoot">The main checkout, whose list of worktrees is read.</param>
+    /// <param name="mainCheckoutRoot">The main checkout, whose objects the copy borrows.</param>
     /// <param name="path">Where the copy is, or was.</param>
     /// <param name="cancellationToken">Stops the question.</param>
     /// <exception cref="HarnessException">
-    /// git's list could not be read, or names the copy in a way no reader can tell; another worktree it names so keeps the copy
-    /// from nothing (<see cref="WorktreeInspector.ListedAsync"/>; <see cref="GitFailure.Exit"/>).
+    /// git could not say where the copy stands; or, of a linked worktree there, its list could not be read, or names it in a way no reader can tell
+    /// (<see cref="WorktreeInspector.ListedAsync"/>; <see cref="GitFailure.Exit"/>).
     /// </exception>
     Task<GitWorktree?> FindCopyAsync(string mainCheckoutRoot, string path, CancellationToken cancellationToken = default);
 
@@ -2807,28 +2813,14 @@ public sealed class WorktreeService(
             return refused;
         }
 
-        var name = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
-        var inspector = new WorktreeInspector(_gitClient, _fileSystem, _platform, _output);
-
-        // A copy an earlier attempt left - its directory, or git's record of it with the directory gone - is taken away
-        // first: git refuses to make a worktree where a directory is, whatever --force says, and where its record names a
-        // directory that is gone.
-        string? recorded;
-
-        try
-        {
-            recorded = await inspector.RecordDirectoryAsync(mainCheckoutRoot, path, cancellationToken).ConfigureAwait(false);
-        }
-        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
-        {
-            return Failed(ex, $"The copy of commit {ReportText.Commit(commit)} at '{ReportText.Printable(path)}' was not made: whether git records one there already could not be told: {ReportText.Sentence(ex.Message)} Nothing was made.");
-        }
-
-        if (recorded is not null || _fileSystem.StandsAtNameOrUnlooked(path))
+        // What an earlier attempt left there is taken away first: a repository is made where nothing is.
+        if (_fileSystem.StandsAtNameOrUnlooked(path))
         {
             var left = await RemoveCopyAsync(mainCheckoutRoot, path).ConfigureAwait(false);
 
-            if (!left.Succeeded)
+            // One an earlier version made whose directory is gone and whose record git would not clear, as in a main checkout whose git directory the
+            // work wrote, stands in nothing's way: the run's deletion clears it.
+            if (!left.Succeeded && _fileSystem.StandsAtNameOrUnlooked(path))
             {
                 // A place the walk could not see past that stopped the taking away part way ends the making refused,
                 // naming it, through the one owner of a stop part way, and goes on with the answer for its caller.
@@ -2840,42 +2832,34 @@ public sealed class WorktreeService(
             }
         }
 
-        _fileSystem.CreateDirectory(Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(path))!);
+        AgentRepositoryMade made;
 
-        var made = await _gitClient
-            .RunAsync(mainCheckoutRoot, ["worktree", "add", "--detach", path, commit], cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
-
-        if (!made.Succeeded)
+        try
         {
             // A commit the repository does not hold is what was asked for, and the same however often it is asked: refused.
-            try
+            if (await _gitClient.ResolveCommitAsync(mainCheckoutRoot, commit, cancellationToken).ConfigureAwait(false) is not { } whole)
             {
-                if (await _gitClient.ResolveCommitAsync(mainCheckoutRoot, commit, cancellationToken).ConfigureAwait(false) is null)
-                {
-                    return Refused($"'{ReportText.Printable(commit)}' names no commit of the repository, so no copy of it was made at '{ReportText.Printable(path)}'.");
-                }
-            }
-            catch (HarnessException ex) when (KnownCauses.Answerable(ex))
-            {
-                // git does not say that either: what it said of the copy is its answer.
+                return Refused($"'{ReportText.Printable(commit)}' names no commit of the repository, so no copy of it was made at '{ReportText.Printable(path)}'.");
             }
 
-            return WorktreeOutcome.Failed(GitFailure.Answer($"git could not make the copy of commit {ReportText.Commit(commit)} at '{ReportText.Printable(path)}': {made.FailureSentence}"));
+            made = await new AgentRepositories(_gitClient, _fileSystem).MakeAsync(mainCheckoutRoot, CopyAddress(mainCheckoutRoot, path), path, cancellationToken, commit: whole).ConfigureAwait(false);
+        }
+        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
+        {
+            return Failed(ex, $"The copy of commit {ReportText.Commit(commit)} at '{ReportText.Printable(path)}' was not made: {ReportText.Sentence(ex.Message)}");
         }
 
-        // git's exit code is not taken as proof the copy exists: a hook, a filter or a scanner can take it away between
-        // git's success and here.
-        return _fileSystem.IsDirectory(path, out var unlooked)
-            ? await new AgentSubmodules(_gitClient, _fileSystem).PlaceMovedAsync(null, mainCheckoutRoot, path, commit, listed: null, discards: false, cancellationToken).ConfigureAwait(false) is { Failure: { } unplaced }
-            ? WorktreeOutcome.Failed(GitFailure.Answer($"git made the copy of commit {ReportText.Commit(commit)} at '{ReportText.Printable(path)}', and {ReportText.Sentence(unplaced)}"))
-            : new WorktreeOutcome(CommandOutcome.Ok($"made a copy of commit {ReportText.Commit(commit)}", [path]), name, path) { BaseCommit = commit }
-            : LookedFiles.MayBeThere(unlooked)
-            ? Failed(
-                KnownCauses.UnplacedCode(unlooked),
-                $"git reported the copy of commit {ReportText.Commit(commit)} made, but whether '{ReportText.Printable(path)}' is there could not be told: {ReportText.Sentence(unlooked.Message)}")
-            : WorktreeOutcome.Failed(GitFailure.Answer($"git reported the copy of commit {ReportText.Commit(commit)} made, but '{ReportText.Printable(path)}' does not exist."));
+        // A stop that cut the making is the caller's, once what was made is taken back.
+        cancellationToken.ThrowIfCancellationRequested();
+
+        return made.Failure is { } failure
+            ? WorktreeOutcome.Failed(failure)
+            : new WorktreeOutcome(CommandOutcome.Ok($"made a copy of commit {ReportText.Commit(commit)}", [path]), Path.GetFileName(Path.TrimEndingDirectorySeparator(path)), path) { BaseCommit = made.BaseCommit };
     }
+
+    /// <summary>The address of the copy at <paramref name="path"/> (<see cref="WorktreeAddress.OfCopy"/>).</summary>
+    private WorktreeAddress CopyAddress(string mainCheckoutRoot, string path)
+        => WorktreeAddress.OfCopy(new HarnessLayout(mainCheckoutRoot, mainCheckoutRoot).OrchestratorsDirectory, path, _platform.PathComparison);
 
     public Task<WorktreeOutcome> MoveCopyAsync(string mainCheckoutRoot, string path, string commit, CancellationToken cancellationToken = default)
     {
@@ -2900,22 +2884,61 @@ public sealed class WorktreeService(
             return Failed($"git was not asked to move the copy at '{ReportText.Printable(path)}' to commit {ReportText.Commit(commit)}: a link stands there, and nothing it leads to is the copy's.");
         }
 
+        // The commit it goes to is kept alive first, as its making keeps the one it is made at: the copy borrows it, and holds no
+        // ref the main checkout's gc reads.
+        var address = CopyAddress(mainCheckoutRoot, path);
+
+        if (await _gitClient.ResolveCommitAsync(mainCheckoutRoot, commit, cancellationToken).ConfigureAwait(false) is not { } whole)
+        {
+            return Refused($"'{ReportText.Printable(commit)}' names no commit of the repository, so the copy at '{ReportText.Printable(path)}' was not moved to it.");
+        }
+
+        commit = whole;
+
+        if (await WorktreeKeepalive.ReadBaseAsync(_gitClient, mainCheckoutRoot, address.Name, cancellationToken).ConfigureAwait(false) != commit
+            && await WorktreeKeepalive.WriteBaseAsync(_gitClient, mainCheckoutRoot, address.Name, commit, cancellationToken).ConfigureAwait(false) is { } unkept)
+        {
+            return Failed($"The copy at '{ReportText.Printable(path)}' was not moved to commit {ReportText.Commit(commit)}, which could not be kept alive in the main checkout as '{WorktreeKeepalive.BaseRef(address.Name)}': {ReportText.Sentence(unkept)}");
+        }
+
         // Its submodules move with it, as an agent's tree's do; what a build left in one stays, as in the copy.
         var modules = new AgentSubmodules(_gitClient, _fileSystem);
+        var stands = await _gitClient.ResolveCommitAsync(path, "HEAD", cancellationToken).ConfigureAwait(false) == commit;
         var listed = await modules.TakeOutAsync(mainCheckoutRoot, path, from: null, commit, cancellationToken).ConfigureAwait(false);
 
-        // One that stands at the commit already is asked for its submodules alone, which a stop kept from being placed: nothing
-        // else of it is written.
-        var moved = modules.NamesAny(path) && await _gitClient.ResolveCommitAsync(path, "HEAD", cancellationToken).ConfigureAwait(false) == commit
-            ? null
+        // What ran in it may have left a tag, a branch or a setting, which would make a test of the next view answer otherwise than in a new tree.
+        try
+        {
+            modules.PutBack(path, listed);
+
+            if (await new AgentRepositories(_gitClient, _fileSystem).PutBackAsync(mainCheckoutRoot, address, path, commit, cancellationToken).ConfigureAwait(false) is { } unlaid)
+            {
+                return Failed($"The copy at '{ReportText.Printable(path)}' was not moved to commit {ReportText.Commit(commit)}: {unlaid.TrimEnd('.')}.");
+            }
+        }
+        catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
+        {
+            return StoppedPartWay(ex, why => $"The git directory of the copy at '{ReportText.Printable(path)}' could not be put back: {ReportText.Sentence(why)}");
+        }
+
+        SessionTrees.Forget(path);
+
+        // One that stands at the commit already has its index alone brought to it, so no file its caller is to put back, or to leave, is written.
+        var moved = stands
+            ? await _gitClient.RunAsync(path, ["update-ref", "--no-deref", "HEAD", commit], cancellationToken: cancellationToken).ConfigureAwait(false)
             : await _gitClient.RunAsync(path, ["checkout", "--detach", "--force", commit], cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        if (moved is null or { Succeeded: true } && await modules.PlaceMovedAsync(null, mainCheckoutRoot, path, commit, listed, discards: false, cancellationToken).ConfigureAwait(false) is { Failure: { } unplaced })
+        if (moved.Succeeded && stands)
+        {
+            moved = await _gitClient.RunAsync(path, ["reset", "--mixed", "--quiet", commit, "--"], cancellationToken: cancellationToken).ConfigureAwait(false);
+        }
+
+        if (moved.Succeeded && await modules.PlaceMovedAsync(address.Name, mainCheckoutRoot, path, commit, listed, discards: false, cancellationToken).ConfigureAwait(false) is { Failure: { } unplaced })
         {
             return WorktreeOutcome.Failed(GitFailure.Answer($"The copy at '{ReportText.Printable(path)}' was moved to commit {ReportText.Commit(commit)}, and {ReportText.Sentence(unplaced)}"));
         }
 
-        return moved is null or { Succeeded: true }
+        return moved.Succeeded
             ? new WorktreeOutcome(CommandOutcome.Ok($"moved the copy to commit {ReportText.Commit(commit)}", [path]), Path.GetFileName(Path.TrimEndingDirectorySeparator(path)), path) { BaseCommit = commit }
             : Failed($"git could not move the copy at '{ReportText.Printable(path)}' to commit {ReportText.Commit(commit)}: {moved.FailureMessage.TrimEnd('.')}.");
     }
@@ -2933,19 +2956,72 @@ public sealed class WorktreeService(
                 return refused;
             }
 
-            var inspector = new WorktreeInspector(_gitClient, _fileSystem, _platform, _output);
-            var finish = $"make the copy again, which takes it away first, or delete '{ReportText.Printable(path)}' and run 'git worktree prune'";
-
-            // A link goes before git's record is looked for, which would be that of the worktree it leads to.
-            return UnlinkedAt(path, finish) ?? await RemoveForcedAsync(
-                    mainCheckoutRoot,
-                    Path.GetFileName(Path.TrimEndingDirectorySeparator(path)),
-                    path,
-                    await CopyRecordAsync(inspector, mainCheckoutRoot, path).ConfigureAwait(false),
-                    inspector,
-                    finish)
-                .ConfigureAwait(false);
+            // A copy an earlier version made is one of git's linked worktrees, told by its .git file.
+            return _fileSystem.KindOf(Path.Combine(path, GitDirectoryName)) == PathKind.File && !WorktreeInspector.IsLinkAt(_fileSystem, path)
+                ? await RemoveLinkedCopyAsync(mainCheckoutRoot, path).ConfigureAwait(false)
+                : await RemoveOwnCopyAsync(mainCheckoutRoot, path).ConfigureAwait(false);
         });
+    }
+
+    /// <summary>Takes away a copy that is a repository of its own, or what is left of one: its directory, through no link, then what keeps its commit alive.</summary>
+    private async Task<WorktreeOutcome> RemoveOwnCopyAsync(string mainCheckoutRoot, string path)
+    {
+        var finish = $"make the copy again, which takes it away first, or delete '{ReportText.Printable(path)}'";
+
+        if (UnlinkedAt(path, finish) is { } kept)
+        {
+            return kept;
+        }
+
+        var repositories = new AgentRepositories(_gitClient, _fileSystem);
+
+        try
+        {
+            repositories.DeleteDirectory(mainCheckoutRoot, path);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
+        {
+            return StoppedPartWay(ex, why =>
+                $"Could not finish deleting '{path}'; part of it may already be gone: {ReportText.Sentence(why)} "
+                + $"Close whatever is using it, then {finish}.");
+        }
+
+        if (Left(
+            path,
+            () => Failed($"'{path}' still exists after it was deleted."),
+            why => $"Whether '{path}' still exists after it was deleted could not be told: {why} Once it can be looked at, {finish}.") is { } left)
+        {
+            return left;
+        }
+
+        // The copy is gone: a ref that could not be removed keeps a commit from being pruned and stands in nothing's way.
+        foreach (var (reference, why) in await WorktreeKeepalive.ForgetAsync(_gitClient, _fileSystem, mainCheckoutRoot, CopyAddress(mainCheckoutRoot, path).Name, CancellationToken.None).ConfigureAwait(false))
+        {
+            _output.Warn(DeleteCommand, $"the copy '{ReportText.Printable(path)}' is taken away, but {Unforgotten(reference, why)}");
+        }
+
+        return new WorktreeOutcome(CommandOutcome.Ok($"took away the copy '{ReportText.Printable(path)}'"), Path.GetFileName(Path.TrimEndingDirectorySeparator(path)), path);
+    }
+
+    /// <summary>What is said of a ref that kept a copy's commit alive and could not be removed.</summary>
+    private static string Unforgotten(string reference, string why)
+        => $"'{ReportText.Printable(reference)}', which kept its commit alive, could not be removed: {why.TrimEnd('.')}; remove it with 'git update-ref -d'";
+
+    /// <summary>Takes away a copy an earlier version made, a linked worktree of git's: its directory and git's record of it, there or gone.</summary>
+    private async Task<WorktreeOutcome> RemoveLinkedCopyAsync(string mainCheckoutRoot, string path)
+    {
+        var inspector = new WorktreeInspector(_gitClient, _fileSystem, _platform, _output);
+        var finish = $"make the copy again, which takes it away first, or delete '{ReportText.Printable(path)}' and run 'git worktree prune'";
+
+        // A link goes before git's record is looked for, which would be that of the worktree it leads to.
+        return UnlinkedAt(path, finish) ?? await RemoveForcedAsync(
+                mainCheckoutRoot,
+                Path.GetFileName(Path.TrimEndingDirectorySeparator(path)),
+                path,
+                await CopyRecordAsync(inspector, mainCheckoutRoot, path).ConfigureAwait(false),
+                inspector,
+                finish)
+            .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -2971,7 +3047,13 @@ public sealed class WorktreeService(
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckoutRoot);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        return StoppedByALinkAbove(mainCheckoutRoot, path, string.Empty) is not null || WorktreeInspector.IsLinkAt(_fileSystem, path) ? Task.FromResult<GitWorktree?>(null) : new WorktreeInspector(_gitClient, _fileSystem, _platform, _output).ListedAsync(mainCheckoutRoot, path, cancellationToken);
+        return StoppedByALinkAbove(mainCheckoutRoot, path, string.Empty) is not null || WorktreeInspector.IsLinkAt(_fileSystem, path) ? Task.FromResult<GitWorktree?>(null)
+            : _fileSystem.KindOf(Path.Combine(path, GitDirectoryName)) switch
+            {
+                PathKind.Directory => new AgentRepositories(_gitClient, _fileSystem).CopyAtAsync(mainCheckoutRoot, CopyAddress(mainCheckoutRoot, path), path, cancellationToken),
+                PathKind.File => new WorktreeInspector(_gitClient, _fileSystem, _platform, _output).ListedAsync(mainCheckoutRoot, path, cancellationToken),
+                _ => Task.FromResult<GitWorktree?>(null),
+            };
     }
 
     /// <summary>Where a copy git records that no reader can tell sits against a directory, weighed under every reading of it.</summary>
@@ -3009,8 +3091,9 @@ public sealed class WorktreeService(
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
 
         var inspector = new WorktreeInspector(_gitClient, _fileSystem, _platform, _output);
-        GitWorktreeList listed;
-        string resolved;
+        var left = new List<string>();
+        var listed = new GitWorktreeList(mainCheckoutRoot, [], []);
+        var resolved = directory;
 
         try
         {
@@ -3019,16 +3102,15 @@ public sealed class WorktreeService(
         }
         catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
-            // Nothing removed: git's list could not be read, and what stopped it is named. Where the directory leads past a
+            // git's list could not be read, and what stopped it is named: it names the copies an earlier version made alone, and every other is
+            // told without it. Where the directory leads past a
             // place the harness cannot look into is raised, naming the place - never then looked in by its spelling.
-            return new CopiesLeft([$"the copies git records inside '{ReportText.Printable(directory)}' could not be looked for, and any is left: {ex.Message.TrimEnd('.')}"], null);
+            left.Add($"the copies an earlier version made inside '{ReportText.Printable(directory)}', which git records, could not be looked for, and any is left: {ex.Message.TrimEnd('.')}");
         }
 
         // A worktree git lists that no reader can tell is weighed under every reading of it (PlatformPaths.Readings): one inside
         // under each, or of which the readings part or none can be told, is said, by name and remedy, and left - never
         // trimmed into another place, and never keeping the rest from being taken away; one outside under each is no copy here.
-        var left = new List<string>();
-
         foreach (var untold in listed.Unplaced)
         {
             var weighed = Weighed(resolved, untold.Spelled);
@@ -3048,18 +3130,63 @@ public sealed class WorktreeService(
         // the first such place goes back beside the lines, never in their stead: every other copy is still taken away.
         UntoldPathException? untoldPlace = null;
 
+        // Those an earlier version made, by git's records of them, whose directories may be gone; then those that are repositories
+        // of their own and stand there still.
         foreach (var copy in listed.Placed.Where(worktree => !worktree.IsMain && PathContainment.IsStrictlyInside(resolved, worktree.Path, _platform.PathComparison)))
         {
-            var removed = await RemoveCopyAsync(mainCheckoutRoot, copy.Path).ConfigureAwait(false);
+            Say(copy.Path, StoppedByALinkAbove(mainCheckoutRoot, copy.Path, $"The copy at '{ReportText.Printable(copy.Path)}' was not taken away")
+                ?? await ForgettingAsync(copy.Path, () => RemoveLinkedCopyAsync(mainCheckoutRoot, copy.Path)).ConfigureAwait(false));
+        }
+
+        IReadOnlyList<string>? standing = null;
+        var stays = new HashSet<string>(StringComparer.Ordinal);
+
+        try
+        {
+            standing = new AgentRepositories(_gitClient, _fileSystem).CopiesIn(mainCheckoutRoot, directory, path => CopyAddress(mainCheckoutRoot, path));
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            left.Add($"the copies inside '{ReportText.Printable(directory)}' could not be looked for, and any is left: {ex.Message.TrimEnd('.')}");
+        }
+
+        foreach (var copy in standing ?? [])
+        {
+            var removed = await RemoveCopyAsync(mainCheckoutRoot, copy).ConfigureAwait(false);
+            Say(copy, removed);
 
             if (!removed.Succeeded)
             {
-                left.Add($"the copy '{ReportText.Printable(copy.Path)}' is left: {removed.Outcome.Message.TrimEnd('.')}");
-                untoldPlace ??= removed.Outcome.Untold;
+                _ = stays.Add(CopyAddress(mainCheckoutRoot, copy).Name);
+            }
+        }
+
+        // What kept alive the commits of those gone with the directory already: found by the run's name, for nothing else is left of them. One that stands still keeps its own.
+        if (standing is not null && WorktreeAddress.CopiesOf(new HarnessLayout(mainCheckoutRoot, mainCheckoutRoot).OrchestratorsDirectory, directory, _platform.PathComparison) is { } copies)
+        {
+            var kept = await _gitClient.RunAsync(mainCheckoutRoot, ["for-each-ref", "--format=%(refname)", $"{WorktreeKeepalive.BasePrefix}{copies}*"], cancellationToken: CancellationToken.None).ConfigureAwait(false);
+
+            if (!kept.Succeeded)
+            {
+                left.Add($"what keeps alive the commits of the copies that were in '{ReportText.Printable(directory)}' could not be looked for, and any is left: {kept.FailureMessage.TrimEnd('.')}");
+            }
+
+            foreach (var name in kept.Succeeded ? kept.OutputLines.Select(line => line.Trim()[WorktreeKeepalive.BasePrefix.Length..]).Where(name => !stays.Contains(name)) : [])
+            {
+                left.AddRange((await WorktreeKeepalive.ForgetAsync(_gitClient, _fileSystem, mainCheckoutRoot, name, CancellationToken.None).ConfigureAwait(false)).Select(one => $"the copy '{name}' is gone, but {Unforgotten(one.Ref, one.Why)}"));
             }
         }
 
         return new CopiesLeft(left, untoldPlace);
+
+        void Say(string copy, WorktreeOutcome removed)
+        {
+            if (!removed.Succeeded)
+            {
+                left.Add($"the copy '{ReportText.Printable(copy)}' is left: {removed.Outcome.Message.TrimEnd('.')}");
+                untoldPlace ??= removed.Outcome.Untold;
+            }
+        }
     }
 
     public async Task<IReadOnlyList<string>> RemoveCopiesOnHostsAsync(HarnessContext context, string directory, RemovalRecords records, CancellationToken cancellationToken = default)

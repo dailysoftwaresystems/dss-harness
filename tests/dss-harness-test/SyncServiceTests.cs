@@ -7919,6 +7919,50 @@ public sealed class SyncServiceTests
     }
 
     /// <summary>
+    /// A copy's marker and the file beside it are on the disk before either is in its place: a marker a power cut left as
+    /// zeros refuses every sync of the copy until a person judges whose it is. The copy's own files are not, for a sync makes
+    /// them again. Red where either is left to the system.
+    /// </summary>
+    [Fact]
+    public async Task ACopysMarkerAndItsOrigin_AreOnTheDiskBeforeTheyAreInTheirPlace()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var copy = SyncKit.CopyPath(temp);
+        var marker = Path.Combine(copy, HarnessLayout.DirectoryName, HarnessLayout.SyncedCopyMarkerName);
+        var origin = BesideRecord.FileOf(marker, LocalSyncTransport.OriginKind);
+        var files = new LandedSizes(harness.FileSystem);
+        var transport = SyncKit.Transport(harness, files);
+
+        try
+        {
+            await transport.MarkFinishedAsync(copy, new CopyReading("20261219-101500-1a2b3c4d", null, 0), new CopiedFrom("/mnt/d/work/repo", "a-machine", null), TestContext.Current.CancellationToken);
+
+            Assert.Equal([new FileInfo(origin).Length, new FileInfo(marker).Length], files.Landed);
+
+            await transport.WriteFileAsync(copy, "a.txt", "a file of the tree"u8.ToArray(), executable: false, TestContext.Current.CancellationToken);
+            Assert.Equal(2, files.Landed.Count);
+        }
+        finally
+        {
+            SyncKit.DeleteIfPresent(copy);
+        }
+    }
+
+    /// <summary>The real file system, noting how many bytes each file put on the disk held as it was.</summary>
+    /// <param name="inner">The file system every member passes through to.</param>
+    private sealed class LandedSizes(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        public List<long> Landed { get; } = [];
+
+        public override void PutOnDisk(Stream written)
+        {
+            base.PutOnDisk(written);
+            Landed.Add(written.Length);
+        }
+    }
+
+    /// <summary>
     /// A first marker that names neither a machine nor a place, and cannot be written, is refused for that alone: nothing was
     /// written beside it, so nothing there is taken back - an earlier marker's file, whose marker somebody removed, is left as it
     /// is. Red where what stands beside it is taken back whatever was written (LocalSyncTransport.MarkAsync): the refusal

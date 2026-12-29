@@ -40,8 +40,8 @@ internal sealed record CodeComparedSides(string Path, FileExtract? Then, FileExt
 /// declaration by it, in whichever file, and no other. What a condition leaves to a build is told build by build
 /// (<see cref="FileExtract.Builds"/>); a file its compiler bound to nothing, before the change or after it, is a change itself where it writes otherwise
 /// than what lays it out and nothing else of it is told, for no reference of it says what a <c>using</c> moved; and the order of the members of a type given a value by those whose value may be
-/// another by it (<see cref="CodeOrder"/>). The work is linear in what the compared files declare, and in the references of
-/// the files whose binding the change moved.
+/// another by it (<see cref="CodeOrder"/>). The work is linear in what the compared files declare, in the references of
+/// the files whose binding the change moved, and in what the calls of static values run whose place may say what they are, walked once for them all.
 /// </summary>
 internal static class CodebaseCodeChanges
 {
@@ -174,6 +174,8 @@ internal static class CodebaseCodeChanges
             var before = files.Where(file => !file.Alike).SelectMany(file => (file.Then?.CodeOrders ?? []).Select(order => (file.Path, Order: order)))
                 .ToLookup(one => (moved.Now(one.Order.Type.Whole()), one.Order.Build, one.Order.Part));
 
+            var orders = new List<(string Path, char Part, IReadOnlyList<string> Otherwise, List<(string Member, IReadOnlyList<string> Statics, IReadOnlyList<string> Instances)> Fed)>();
+
             foreach (var (path, order) in files.Where(file => !file.Alike).SelectMany(file => (file.Now?.CodeOrders ?? []).Select(order => (file.Path, Order: order))))
             {
                 Work.Step();
@@ -185,11 +187,24 @@ internal static class CodebaseCodeChanges
                     continue;
                 }
 
-                var otherwise = CodeOrder.Otherwise(then.Members.Select(member => moved.Now(member.Id)), order.Members).ToList();
+                var stood = then.Members.Select(member => moved.Now(member.Id)).ToList();
+                var otherwise = order.Part == CodeOrder.Listed ? order.Members.Select(member => member.Id).SequenceEqual(stood, StringComparer.Ordinal) ? [] : [type]
+                    : CodeOrder.Otherwise(stood, order.Members).ToList();
 
-                foreach (var member in order.Part == CodeOrder.Static ? otherwise : otherwise.Take(1).Select(_ => type))
+                orders.Add((path, order.Part, order.Part == CodeOrder.Static ? otherwise : [.. otherwise.Take(1).Select(_ => type)], order.Part == CodeOrder.Static ? Fed(then, order) : []));
+            }
+
+            // What the sources of every order run is walked once for them all.
+            var keeping = Keeping(orders.SelectMany(order => order.Fed).SelectMany(fed => fed.Statics.Concat(fed.Instances)));
+
+            foreach (var (path, orderOf, otherwise, fed) in orders)
+            {
+                Work.Step();
+                var otherwiseFed = fed.Where(one => one.Statics.Any(keeping.InStatics.Contains) || one.Instances.Any(keeping.InInstances.Contains)).Select(one => one.Member);
+
+                foreach (var member in otherwise.Union(otherwiseFed, StringComparer.Ordinal))
                 {
-                    var part = order.Part switch { CodeOrder.Static => GraphAffecting.Own, CodeOrder.Making => GraphAffecting.Making, CodeOrder.Printed => GraphAffecting.Printed, _ => null };
+                    var part = orderOf switch { CodeOrder.Static => GraphAffecting.Own, CodeOrder.Making => GraphAffecting.Making, CodeOrder.Printed => GraphAffecting.Printed, _ => null };
                     Work.Step();
 
                     if (!placed.TryGetValue(member, out var at))
@@ -202,6 +217,110 @@ internal static class CodebaseCodeChanges
                         changes[at] = changes[at] with { Part = Together(changes[at].Part, part) };
                     }
                 }
+            }
+        }
+
+        // The static members given a value of what others call before them too, more or fewer times than it was - one put in, taken out or given another value, before one whose own
+        // tokens stand -, each with what it calls so: a source by itself, which may keep something in a static value from one call to the next, and, where a static value that others
+        // name before it too is named more or fewer times, whatever it calls, which may keep something in that very instance.
+        List<(string Member, IReadOnlyList<string> Statics, IReadOnlyList<string> Instances)> Fed(CodeOrder before, CodeOrder after)
+        {
+            var was = MetBefore(then, before, moved.Now);
+            var fed = new List<(string Member, IReadOnlyList<string> Statics, IReadOnlyList<string> Instances)>();
+
+            foreach (var (member, met) in MetBefore(now, after, id => id))
+            {
+                Work.Step();
+
+                if (!was.TryGetValue(member, out var stood))
+                {
+                    continue;
+                }
+
+                var otherwise = met.Where(one => stood.TryGetValue(one.Key, out var old) && old.Times != one.Value.Times).ToList();
+                IReadOnlyList<string> statics = [.. otherwise.Where(one => one.Value.Runs).Select(one => one.Key)];
+                IReadOnlyList<string> instances = otherwise.Any(one => !one.Value.Runs && IsKept(one.Key)) ? [.. met.Where(one => one.Value.Runs).Select(one => one.Key)] : [];
+
+                if (statics.Count + instances.Count > 0)
+                {
+                    fed.Add((member, statics, instances));
+                }
+            }
+
+            return fed;
+        }
+
+        // Of each member, how often each of what its value runs or names is run or named by the values before it.
+        static Dictionary<string, Dictionary<string, (bool Runs, int Times)>> MetBefore(CodebaseGraphQueries view, CodeOrder order, Func<string, string> named)
+        {
+            var (met, times) = (new Dictionary<string, Dictionary<string, (bool Runs, int Times)>>(StringComparer.Ordinal), new Dictionary<string, int>(StringComparer.Ordinal));
+
+            foreach (var member in order.Members.Where(member => member.Reads))
+            {
+                var its = new Dictionary<string, (bool Runs, int Times)>(StringComparer.Ordinal);
+
+                foreach (var step in Edges(view, member.Id).Where(step => step.Kind is CodeEdgeKinds.Calls or CodeEdgeKinds.Instantiates or CodeEdgeKinds.Uses))
+                {
+                    var to = named(step.To);
+                    its[to] = (step.Kind != CodeEdgeKinds.Uses || (its.TryGetValue(to, out var known) && known.Runs), times.GetValueOrDefault(to));
+                }
+
+                met[named(member.Id)] = its;
+
+                foreach (var to in its.Keys)
+                {
+                    times[to] = times.GetValueOrDefault(to) + 1;
+                }
+            }
+
+            return met;
+        }
+
+        // Whether it is a static value that is no constant: one for all who name it.
+        bool IsKept(string id) => VariableOf(id) is { } node && IsShared(node);
+
+        ExtractNode? VariableOf(string id) => now.PartsOf(id).Select(part => part.Node).FirstOrDefault() is { } node && ExtractMembers.IsVariable(node) ? node : null;
+
+        static bool IsShared(ExtractNode node)
+            => node.SubKind != "constant" && node.Modifiers.Contains(CodeModifiers.Static, StringComparer.Ordinal) && !node.Modifiers.Contains(CodeModifiers.Constant, StringComparer.Ordinal);
+
+        // Those of what the sources run, themselves among it, where one call leaves what the next one finds: in a static value that is no constant, and in a field of an instance
+        // that may be given another value. Each is walked once.
+        (HashSet<string> InStatics, HashSet<string> InInstances) Keeping(IEnumerable<string> sources)
+        {
+            var callers = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+            var (statics, instances) = (new HashSet<string>(StringComparer.Ordinal), new HashSet<string>(StringComparer.Ordinal));
+
+            _ = Walks.Walk.Visit(sources, id => id, Runs, comparer: StringComparer.Ordinal).Count();
+            return (Callers(statics), Callers(instances));
+
+            HashSet<string> Callers(HashSet<string> keeping) => [.. Walks.Walk.Visit(keeping.ToList(), id => id, id => callers.GetValueOrDefault(id) ?? [], comparer: StringComparer.Ordinal)];
+
+            List<string> Runs(string id)
+            {
+                var runs = new List<string>();
+
+                foreach (var step in Edges(now, id).Where(step => step.Kind is CodeEdgeKinds.Calls or CodeEdgeKinds.Instantiates or CodeEdgeKinds.Uses))
+                {
+                    if (VariableOf(step.To) is { } value)
+                    {
+                        if (IsShared(value))
+                        {
+                            statics.Add(id);
+                        }
+                        else if (value.SubKind == CodeSubKinds.Field && !value.Modifiers.Contains("readonly", StringComparer.Ordinal))
+                        {
+                            instances.Add(id);
+                        }
+                    }
+                    else if (now.PartsOf(step.To).Any())
+                    {
+                        (callers.TryGetValue(step.To, out var held) ? held : callers[step.To] = []).Add(id);
+                        runs.Add(step.To);
+                    }
+                }
+
+                return runs;
             }
         }
 

@@ -56,6 +56,10 @@ public sealed class TypeScriptExtractor : ICodeGraphExtractor
         ("type-transformers", "a value a compiler's plug-in makes of a type argument (ts-auto-mock's createMock<Order>()): the type is taken as erased, but one a decorator's class, member or parameter is written with, and one a Vue component's defineProps, defineEmits or defineModel is given"),
     ];
 
+    /// <summary>A name of a value, which a constant of an enumeration may be given and the next be counted from.</summary>
+    /// <param name="named">A declaration.</param>
+    public bool LaysOut(ExtractNode named) => JsReading.IsOfAValue(named);
+
     /// <inheritdoc/>
     public bool NamesByPath => true;
 
@@ -73,6 +77,6 @@ public sealed class TypeScriptExtractor : ICodeGraphExtractor
     public FileExtract Extract(CodeFileInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        return new JsReading(Language, input.Path, input.Text, typescript: true).Read();
+        return new JsReading(Language, input.Path, input.Text, typescript: true) { Compared = input.Compared }.Read();
     }
 }

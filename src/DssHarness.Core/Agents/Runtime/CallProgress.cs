@@ -309,7 +309,7 @@ public static class CallProgressFile
 
     /// <summary>Writes one state, whole, over the one before it.</summary>
     internal static void Write(IFileSystem fileSystem, string stepDirectory, ToolCallProgressed progress, CancellationToken cancellationToken)
-        => fileSystem.WriteAllTextAtomic(Of(stepDirectory, progress.Id), JsonSerializer.Serialize<AgentEvent>(progress, JsonStateFile.LineOptions) + "\n", cancellationToken);
+        => fileSystem.WriteAllTextUnflushed(Of(stepDirectory, progress.Id), JsonSerializer.Serialize<AgentEvent>(progress, JsonStateFile.LineOptions) + "\n", cancellationToken);
 
     /// <summary>Takes the file away as its call ends; one that cannot be is left, for nobody reads the progress of a call that ended.</summary>
     internal static void Remove(IFileSystem fileSystem, string stepDirectory, string call)

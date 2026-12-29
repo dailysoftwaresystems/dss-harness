@@ -733,6 +733,44 @@ public sealed class ResultDigestRecordTests
     }
 
     /// <summary>
+    /// A digest says how far of its log it says: to the last line anything it holds was printed on, an error a build prints again
+    /// as it ends among them, though the error is one and stands where it was met first. A host's is read back with it.
+    /// </summary>
+    [Fact]
+    public void ADigest_SaysTheLastLineOfItsLogItSays_AThingPrintedAgainAmongThem()
+    {
+        var output = PhaseOutput.Of("building\nx.c:1: error: x undeclared\nfailed\nx.c:1: error: x undeclared\n1 error\n");
+        var digest = PhaseDigest.Of(output, 1, [ResultParsers.Of("gcc")!], new DigestTree(Path.GetFullPath("tree"), null, new Holding()), _ => false)!;
+
+        Assert.Equal((2, 2), Assert.Single(digest.Diagnostics).Log);
+        Assert.Equal((4, 4), (digest.SaidTo, ResultDigest.Read(digest.Document())!.SaidTo));
+    }
+
+    /// <summary>A failure the log alone says, of a test a results file that names others does not, is held nowhere: the digest does not say its line.</summary>
+    [Fact]
+    public void AFailureOfTheLogTheResultsFileDoesNotName_IsNoLineTheDigestSays()
+    {
+        var log = new PhaseFindings([], [new TestFailure("xunit", "held", Log: (2, 3)), new TestFailure("xunit", "dropped", Log: (8, 9))]);
+
+        Assert.Equal(3, Digest(filed: true).SaidTo);
+        Assert.Equal(9, Digest(filed: false).SaidTo);
+
+        ResultDigest Digest(bool filed)
+        {
+            var gathering = new ResultDigest.Gathering();
+
+            if (filed)
+            {
+                gathering.Add(new TestFailure("junit", "held"));
+            }
+
+            gathering.Beside(log, file => file);
+
+            return gathering.Digest();
+        }
+    }
+
+    /// <summary>
     /// A digest that holds what a results file gave is handed as its root whatever the log beside it costs, for the log holds
     /// no line of that item; it says so in its document, which a host's is read back from, so a leg a host ran is handed as
     /// one this machine ran; and one its log alone gave says nothing of it. Red where the log's cost alone decided

@@ -68,8 +68,7 @@ public static partial class HelpTopics
         AppendWrapped(
             builder,
             "A run keeps, in its temp, a copy of each tree whose red tests it runs again without one work item's changes - "
-            + $"{OrchestratorLayout.RerunCopyName} for the main tree, {OrchestratorLayout.RerunCopyName}-<agent> for an agent's ('help layout') - "
-            + "each a worktree of the commit the tree stands on, with the build directories of the legs run in it: the room "
+            + $"{OrchestratorLayout.RerunCopyName} for the main tree, {OrchestratorLayout.RerunCopyName}-<agent> for an agent's ('help layout') - each a repository of its own at the commit the tree stands on, with the build directories of the legs run in it: the room "
             + "a build of that tree takes, kept while its agent lives so each build there stays incremental. clean leaves "
             + "them; the agent's deletion takes its copy away, and the run's deletion takes away every one left. A copy of the main "
             + $"tree's HEAD, {OrchestratorLayout.AdvisorCopyName}, is there from the first question its advisor reads one for, with nothing built in it.");

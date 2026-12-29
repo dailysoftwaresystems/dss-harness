@@ -244,6 +244,7 @@ and every member of its input.
   - `query-codebase-graph`: the graph tool answers it;
   - `follow-submodules`: it commits and pushes, with the person's own credential;
   - `check-ci-legs`: it reaches GitHub with the person's own credential, and a run's ci-read and ci-wait steps read CI;
+  - `read-ci-failures`: it reaches GitHub with the person's own credential, and a run's ci-read and ci-wait steps read CI;
   - `run-side-task`: a side-task is a person's own conversation in the person's terminal, with no limit of a run's, and
     no agent starts one;
   - every other verb the tool has: it reads a credential slot or writes this tool's own state or install, which a

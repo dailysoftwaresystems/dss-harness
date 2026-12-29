@@ -53,19 +53,22 @@ public static class DotnetInContainer
         var own = arguments.TakeWhile(argument => argument != "--").ToList();
         var at = own.FindIndex(argument => !argument.StartsWith('-'));
 
-        if (at < 0 || !Building.Contains(own[at], StringComparer.Ordinal) || (own[at] == "test" ? own.Where((argument, word) => word > at && own[word - 1] != "--filter").Any(BuiltFile) : own.Where((argument, word) => word > at && !IsProperty(argument, own[word - 1])).Any(argument => argument.EndsWith(".cs", StringComparison.OrdinalIgnoreCase))))
+        if (at < 0 || !Building.Contains(own[at], StringComparer.Ordinal) || own.Where((argument, word) => word > at && IsFile(argument, own[word - 1])).Any(own[at] == "test" ? IsBuilt : IsApp))
         {
             return arguments;
         }
 
         return [.. own, OneNode, .. arguments.Skip(own.Count)];
 
-        // What a property is set to may end as an app's file does (-p Page=a.cs).
-        static bool IsProperty(string argument, string before)
-            => argument.StartsWith('-') || (before.StartsWith('-') && argument.Contains('='));
+        // Neither a switch nor what one is given: a property's value (-p Page=a.cs, /p:Tool=a.dll) and a filter's word may end as a file's name does.
+        static bool IsFile(string argument, string before)
+            => !IsSwitch(argument) && before != "--filter" && !(IsSwitch(before) && argument.Contains('='));
 
-        // A filter's word may end so too, and names no file.
-        static bool BuiltFile(string argument)
-            => !argument.StartsWith('-') && Path.GetExtension(argument).ToLowerInvariant() is ".dll" or ".exe";
+        // On Windows, the container's one system, a '/' begins one too.
+        static bool IsSwitch(string argument) => argument.StartsWith('-') || argument.StartsWith('/');
+
+        static bool IsApp(string file) => file.EndsWith(".cs", StringComparison.OrdinalIgnoreCase);
+
+        static bool IsBuilt(string file) => Path.GetExtension(file).ToLowerInvariant() is ".dll" or ".exe";
     }
 }

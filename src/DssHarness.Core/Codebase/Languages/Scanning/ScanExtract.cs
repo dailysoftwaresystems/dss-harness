@@ -516,8 +516,30 @@ internal sealed class ScanExtract
             FolderUnit = FolderUnit,
             PublishesTaken = PublishesTaken,
             LoadRoots = LoadRoots,
-        }.Renamed(key => given[key]);
+        }.Renamed(key => given[key]) with
+        {
+            CodeOrders = _orders.Count > 0 ? [.. _orders.Select(order => new CodeOrder(given[order.Key.Type], string.Empty, order.Key.Part, [.. order.Value.Select(member => (given[member].Whole(), true))]))] : null,
+        };
     }
+
+    /// <summary>Says that <paramref name="member"/> stands next, in the order the text writes them, among the members of <paramref name="type"/> whose order is code (<see cref="CodeOrder"/>).</summary>
+    /// <param name="type">The type, by its key.</param>
+    /// <param name="part">What their order is of.</param>
+    /// <param name="member">The member, by its key; null where the type is said to have such an order before any is read, so one of none is told from none.</param>
+    public void Ordered(QualifiedName type, char part, QualifiedName? member = null)
+    {
+        if (!_orders.TryGetValue((type, part), out var members))
+        {
+            _orders[(type, part)] = members = [];
+        }
+
+        if (member is not null)
+        {
+            members.Add(member);
+        }
+    }
+
+    private readonly Dictionary<(QualifiedName Type, char Part), List<QualifiedName>> _orders = [];
 
     private static int IndexOf(QualifiedName key) => int.Parse(key.Whole().AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture);
 }

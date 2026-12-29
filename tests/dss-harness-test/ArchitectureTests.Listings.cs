@@ -127,7 +127,7 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Repository\CommittedHarness.cs|CommittedHarness.WhollyThere: FileExists(Under(root,place.At))"] = Again,
         [@"DssHarness.Core\Repository\ManagedIgnoreCheck.cs|ManagedIgnoreCheck.RepositoryAsync: DirectoryExists(Path.Combine(repository,"".git""))"] = Written,
         [@"DssHarness.Core\Results\ResultDigest.cs|ResultDigest.WithInTree: FileExists(Path.Combine(tree.Root,below))"] = Programs,
-        [@"DssHarness.Core\Runs\LegRunService.cs|LegRunService.IgnoreRunRecords: FileExists(ignore)"] = Written,
+        [@"DssHarness.Core\Repository\RunRecordsIgnore.cs|RunRecordsIgnore.Keep: FileExists(ignore)"] = Written,
         [@"DssHarness.Core\Secrets\HostSecretsStore.cs|HostSecretsStore.ReadEnvironment: FileExists(layout.SyncedCopyMarkerFile)"] = WordsAlone,
         [@"DssHarness.Core\SetUps\SetUpConfinement.cs|SetUpConfinement.Moved: DirectoryExists(named)"] = Confined,
         [@"DssHarness.Core\SetUps\SetUpConfinement.cs|SetUpConfinement.Moved: FileExists(named)"] = Confined,

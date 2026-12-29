@@ -1,0 +1,699 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using DssHarness.Core.Agents;
+using DssHarness.Core.Agents.Isolation;
+using DssHarness.Core.Agents.Policy;
+using DssHarness.Core.Agents.SideTasks;
+using DssHarness.Core.Ci;
+using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Git;
+using DssHarness.Core.Orchestration;
+using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
+using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
+using DssHarness.Core.Worktrees;
+using NSubstitute;
+
+namespace DssHarness.Tests;
+
+/// <summary>
+/// The copy of a commit the engine keeps in a run's directory - red tests are run again in one, an advisor reads one, a sweep
+/// works on one - is a repository of its own that borrows the main checkout's objects, as an agent's tree is.
+/// </summary>
+public sealed class EngineCopiesTests
+{
+    private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    /// <summary>
+    /// After every kind of work the tool starts over the main checkout, whatever of its git directory it wrote, the copy red
+    /// tests are run again in is made, its legs are decided, it is moved and taken away, a commit is made and its push reaches the remote - a server on
+    /// this machine, which refuses it: git over an isolated work's tree is let reach none by a path - and an agent's leg is decided.
+    /// Red for each that writes the main checkout's git directory where the copy is a linked worktree of git's, whose making git is refused there.
+    /// </summary>
+    /// <param name="work">The work.</param>
+    /// <param name="writes">What it writes but the isolation's own places, below the repository's holder.</param>
+    [Theory]
+    [InlineData("the codebase graph's toolchain, its generators, and its readers of Node.js and Python", ".|.orchestrators/o1/graph/resolved/base")]
+    [InlineData("a step's legs in the main checkout, before one is placed", ".|.git")]
+    [InlineData("a leg of build or test in the main checkout: the baseline's, the gate's", ".|.git")]
+    [InlineData("a leg of the main checkout with an action's build directory", ".|.git|.harness-config/build/r")]
+    [InlineData("a sweep's leg, its workers in the state", ".|.git|.mutations/s")]
+    [InlineData("a program an agent runs that writes the main checkout", ".|.git")]
+    [InlineData("a side-task's launch", null)]
+    [InlineData("a commit with its hooks", ".|.git")]
+    [InlineData("a push with its hooks", ".|.git")]
+    [InlineData("work with no isolation", null)]
+    public async Task AfterAnyWorkOverTheMainCheckout_TheCopyIsMade_AndACommitAndAPushPass(string work, string? writes)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        using var remote = new TcpListener(IPAddress.Loopback, 0);
+        remote.Start();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var agent = await kit.CreateAgentAsync("a1");
+        var tool = Tool.Over(kit, home, new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())));
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = AgentIsolationMode.Preferred } };
+        var layout = new HarnessLayout(kit.Main, kit.Main);
+        string In(params string[] below) => Path.Combine([kit.Main, .. below]);
+
+        ExecutionGround? ground = work switch
+        {
+            "the codebase graph's toolchain, its generators, and its readers of Node.js and Python" => ExecutionGrounds.OfToolchain(config, kit.Main, kit.Main, [In(".orchestrators", "o1", "graph", "resolved", "base")], []),
+            "a step's legs in the main checkout, before one is placed" => ExecutionGrounds.OfLegs(config, kit.Main, kit.Main),
+            "a leg of build or test in the main checkout: the baseline's, the gate's" => ExecutionGrounds.OfLeg(config, kit.Main, kit.Main, kit.Main, []),
+            "a leg of the main checkout with an action's build directory" => ExecutionGrounds.OfLeg(config, kit.Main, kit.Main, kit.Main, [In(".harness-config", "build", "r")]),
+            "a sweep's leg, its workers in the state" => ExecutionGrounds.OfLeg(config, kit.Main, kit.Main, kit.Main, [In(".mutations", "s")]),
+            "a program an agent runs that writes the main checkout" => ExecutionGrounds.OfProgram(config, kit.Main, kit.Main, [kit.Main], "dotnet"),
+            "a commit with its hooks" => ExecutionGrounds.OfHooks(config, kit.Main, kit.Main, sshAgent: false),
+            "a push with its hooks" => ExecutionGrounds.OfHooks(config, kit.Main, kit.Main, sshAgent: false, pushesTo: "origin"),
+            _ => null,
+        };
+
+        if (ground is not null)
+        {
+            using var held = await tool.Isolation.ForExecutionAsync(config, ground, kit.Main, Token);
+            Assert.Null(held.Without);
+        }
+        else if (work == "work with no isolation")
+        {
+            tool.Records.Record([], null);
+        }
+        else
+        {
+            using var held = await tool.Isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, HiddenGround.None), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
+            Assert.Null(held.Without);
+        }
+
+        if (writes is not null)
+        {
+            var root = kit.Harness.FileSystem.ResolveLinks(kit.Main);
+            var said = Assert.Single(JsonStateFile.Read<GitWorkRecordFile>(kit.Harness.FileSystem, tool.File)!.Records);
+            Assert.Equal(writes, string.Join('|', said.Writes!.Where(place => PathContainment.IsInsideOrSame(root, place, PathCase.Compared)).Select(place => Path.GetRelativePath(root, place).Replace('\\', '/')).Order(StringComparer.Ordinal)));
+        }
+
+        var first = await HeadAsync(kit);
+        var copy = kit.Layout.RerunCopy("a1");
+        await tool.StandAsync(kit, copy, first);
+        Assert.Equal(first, (await tool.Worktrees.FindCopyAsync(kit.Main, copy, Token))?.Commit);
+
+        using (var inCopy = await tool.Isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, copy), kit.Main, Token))
+        {
+            Assert.Null(inCopy.Without);
+            Assert.True(inCopy.Profile!.Writable(Path.Combine(kit.Harness.FileSystem.ResolveLinks(copy), ".git", "index.lock")));
+        }
+
+        await File.WriteAllTextAsync(In("made.txt"), "made", Token);
+        var publisher = new GitPublisher(tool.Git, new GhProcess(kit.Harness.ProcessRunner, kit.Harness.LocalVariables));
+        await publisher.StageAsync(kit.Main, ["made.txt"], [], null, Token);
+        await File.WriteAllTextAsync(temp.Combine("message.txt"), "made", Token);
+        var second = await publisher.CommitAsync(kit.Main, temp.Combine("message.txt"), signOff: false, null, null, Token, hooksOff: true);
+        var asked = AskedAsync(remote);
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => publisher.PushAsync(kit.Main, $"http://127.0.0.1:{((IPEndPoint)remote.LocalEndpoint).Port}/r.git", second, "pushed", null, null, Token, hooksOff: true));
+        Assert.Contains("403", refused.Message, StringComparison.Ordinal);
+        Assert.Equal("GET /r.git/info/refs?service=git-receive-pack HTTP/1.1", await asked);
+
+        await tool.StandAsync(kit, copy, second);
+        Assert.True(File.Exists(Path.Combine(copy, "made.txt")));
+        Assert.DoesNotContain("made again", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+        Assert.True((await tool.Worktrees.RemoveCopyAsync(kit.Main, copy)).Succeeded);
+        Assert.False(Directory.Exists(copy));
+        Assert.Empty(await RefsAsync(kit));
+
+        using var next = await tool.Isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, agent), kit.Main, Token);
+        Assert.Null(next.Without);
+    }
+
+    /// <summary>
+    /// Inside this machine's own isolation, in the order of a run: a test of the baseline's that commits in its own tree is run in the main checkout,
+    /// the copy red tests are run again in is made after it, and the same test ends alike in a work item's tree, in the copy and in the main
+    /// checkout again, the gate's: it passes in each, and in each fails on Windows, whose container lets git make no lock file in a git directory that
+    /// holds a sealed place. The tool then commits in the main checkout. Red where the copy is a linked worktree of
+    /// git's: it is not made after the baseline, and the test fails in one made before.
+    /// </summary>
+    [Fact]
+    public async Task InsideTheSystemsOwnIsolation_ATestThatCommitsInItsTree_IsJudgedAlike_InTheMainCheckoutTheItemAndTheCopy()
+    {
+        using var temp = new TempDirectory();
+        using var home = RealIsolation.Home();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var platform = RealIsolation.Platform();
+        await RealIsolation.ProvedAsync(platform, kit.Main, system: true, string.Empty, "isolation");
+        var agent = await kit.CreateAgentAsync("a1");
+        var tool = Tool.Over(kit, home, platform);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var head = await HeadAsync(kit);
+
+        await EndsAlikeAsync(kit.Main);
+
+        var copy = kit.Layout.RerunCopy("a1");
+        await tool.StandAsync(kit, copy, head);
+        await EndsAlikeAsync(agent);
+        await EndsAlikeAsync(copy);
+
+        // The main checkout keeps the tag the test left, as a person's own run of it there would.
+        if (!OperatingSystem.IsWindows())
+        {
+            await kit.GitAsync(kit.Main, "tag", "--delete", "tested");
+        }
+
+        await EndsAlikeAsync(kit.Main);
+
+        // Brought back to its commit in place, whatever the test committed in it, and the tag it left gone: it ends there as before.
+        await tool.StandAsync(kit, copy, head);
+        Assert.Equal(head, await tool.Git.ResolveCommitAsync(copy, "HEAD", Token));
+        await EndsAlikeAsync(copy);
+        await tool.StandAsync(kit, copy, head);
+        Assert.DoesNotContain("made again", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+
+        await File.WriteAllTextAsync(Path.Combine(kit.Main, "made.txt"), "made", Token);
+        var publisher = new GitPublisher(tool.Git, new GhProcess(kit.Harness.ProcessRunner, kit.Harness.LocalVariables));
+        await publisher.StageAsync(kit.Main, ["made.txt"], [], null, Token);
+        await File.WriteAllTextAsync(temp.Combine("message.txt"), "made", Token);
+        Assert.Equal(await publisher.CommitAsync(kit.Main, temp.Combine("message.txt"), signOff: false, null, null, Token, hooksOff: true), await HeadAsync(kit));
+
+        async Task EndsAlikeAsync(string tree)
+        {
+            using var work = await tool.Isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, tree), kit.Main, Token);
+            Assert.True(work.ForProcess is not null, work.Without);
+            await File.WriteAllTextAsync(Path.Combine(tree, "tested.txt"), Guid.NewGuid().ToString(), Token);
+
+            if (OperatingSystem.IsWindows())
+            {
+                var refused = await RealIsolation.InsideAsync(work.ForProcess!, tree, "git", "add", "tested.txt");
+                Assert.True(refused.ExitCode != 0 && refused.StandardError.Contains(".git/index.lock': Permission denied", StringComparison.Ordinal), $"git add in '{tree}' ended with {refused.ExitCode}: {refused.StandardError}");
+
+                // What GitVersion keeps for its next run is kept where its directory was made outside.
+                Directory.CreateDirectory(Path.Combine(tree, ".git", "gitversion_cache"));
+                using var again = await tool.Isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, tree), kit.Main, Token);
+                var kept = await RealIsolation.InsideAsync(again.ForProcess!, tree, "cmd.exe", "/c", "mkdir", $@".git\gitversion_cache\{Guid.NewGuid():N}");
+                Assert.True(kept.ExitCode == 0, $"a directory made in the cache in the git directory of '{tree}': {kept.StandardError}");
+                return;
+            }
+
+            foreach (var words in new string[][] { ["add", "tested.txt"], ["-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "--quiet", "-m", "tested"], ["tag", "tested"] })
+            {
+                var ran = await RealIsolation.InsideAsync(work.ForProcess!, tree, "git", words);
+                Assert.True(ran.ExitCode == 0, $"git {string.Join(' ', words)} in '{tree}': {ran.StandardError}");
+            }
+
+            // What GitVersion keeps for its next run.
+            var cached = await RealIsolation.InsideAsync(work.ForProcess!, tree, "mkdir", "-p", ".git/gitversion_cache");
+            Assert.True(cached.ExitCode == 0, $"a directory made in the git directory of '{tree}': {cached.StandardError}");
+        }
+    }
+
+    /// <summary>
+    /// The commit a copy stands on lives in the main checkout while the copy does, though nothing else there names it and the main checkout is
+    /// pruned - the one it is moved to as the one it was made at - and is pruned once the copy is gone.
+    /// </summary>
+    [Fact]
+    public async Task ThePruningOfTheMainCheckout_KeepsWhatACopyBorrows_WhileItLives()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktrees = kit.Harness.WorktreeService;
+        var start = await HeadAsync(kit);
+        var (first, second) = (await LooseAsync("one"), await LooseAsync("two"));
+        var copy = kit.Layout.AdvisorCopy(1);
+
+        Assert.True((await worktrees.CreateCopyAsync(kit.Main, copy, first, Token)).Succeeded);
+        await PruneAsync();
+        await kit.GitAsync(copy, "fsck", "--no-dangling");
+        Assert.Null(await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, second, Token));
+
+        second = await LooseAsync("three");
+        Assert.True((await worktrees.MoveCopyAsync(kit.Main, copy, second, Token)).Succeeded);
+        await PruneAsync();
+        await kit.GitAsync(copy, "fsck", "--no-dangling");
+        Assert.Equal("three", (await File.ReadAllTextAsync(Path.Combine(copy, "loose.txt"), Token)).Trim());
+        Assert.Null(await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, first, Token));
+
+        Assert.True((await worktrees.RemoveCopyAsync(kit.Main, copy)).Succeeded);
+        await PruneAsync();
+        Assert.Null(await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, second, Token));
+
+        async Task<string> LooseAsync(string text)
+        {
+            await File.WriteAllTextAsync(Path.Combine(kit.Main, "loose.txt"), text, Token);
+            await kit.Harness.CommitAllAsync(kit.Main, text, Token);
+            var made = await HeadAsync(kit);
+            await kit.GitAsync(kit.Main, "reset", "--quiet", "--hard", start);
+            return made;
+        }
+
+        async Task PruneAsync()
+        {
+            await kit.GitAsync(kit.Main, "reflog", "expire", "--expire=all", "--all");
+            await kit.GitAsync(kit.Main, "gc", "--quiet", "--prune=now");
+        }
+    }
+
+    /// <summary>
+    /// A copy is made as an agent's tree is of a main checkout whose history is cut short, whose checkout is sparse, and whose large files are kept
+    /// elsewhere: its history is cut in the same place, its files are the sparse ones, and its large files are read where the main checkout's are.
+    /// </summary>
+    [Fact]
+    public async Task ACopyOfAShallowSparseMainCheckout_IsAsAnAgentsTreeIs()
+    {
+        using var temp = new TempDirectory();
+        using var made = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeGitRepositoryAsync(temp.Path, Token);
+        temp.WriteFile("kept/a.txt", "a");
+        temp.WriteFile("left/b.txt", "b");
+        await harness.CommitAllAsync(temp.Path, "two directories", Token);
+        temp.WriteFile("kept/a.txt", "more");
+        await harness.CommitAllAsync(temp.Path, "a second", Token);
+        var main = made.Combine("main");
+        await harness.RunGitAsync(made.Path, ["clone", "--quiet", "--depth", "1", new Uri(temp.Path).AbsoluteUri, main], Token);
+        await harness.RunGitAsync(main, ["sparse-checkout", "set", "kept"], Token);
+        await harness.RunGitAsync(main, ["config", "lfs.storage", "large"], Token);
+        var copy = made.Combine("copy");
+
+        var outcome = await harness.WorktreeService.CreateCopyAsync(main, copy, "HEAD", Token);
+
+        Assert.True(outcome.Succeeded, outcome.Outcome.Message);
+        Assert.Equal((true, false), (File.Exists(Path.Combine(copy, "kept", "a.txt")), File.Exists(Path.Combine(copy, "left", "b.txt"))));
+        Assert.Equal("1", (await harness.RunGitAsync(copy, ["rev-list", "--count", "HEAD"], Token)).StandardOutput.Trim());
+        PathAssert.Same(Path.Combine(main, ".git", "large"), (await harness.RunGitAsync(copy, ["config", "lfs.storage"], Token)).StandardOutput.Trim());
+        Assert.Equal(string.Empty, (await harness.RunGitAsync(copy, ["status", "--porcelain"], Token)).StandardOutput);
+        Assert.Single((await harness.GitClient.ListWorktreesAsync(main, Token)).Placed);
+    }
+
+    /// <summary>
+    /// A copy an earlier version made, a linked worktree of git's, is made again where one is needed, saying why, git's record of it gone; one left in a
+    /// run's directory is taken away with the run's copies, its directory there or gone, and so is what kept the commits of the new
+    /// ones alive - and a person's own worktree, wherever else it is, and another run's copy stand as they did.
+    /// </summary>
+    [Fact]
+    public async Task ACopyAnEarlierVersionMade_IsMadeAgain_AndTakenAwayWithItsRun_NeverAPersonsWorktree()
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktrees = kit.Harness.WorktreeService;
+        var head = await HeadAsync(kit);
+        var persons = elsewhere.Combine("persons");
+        var others = Path.Combine(Path.GetDirectoryName(kit.Layout.Directory)!, "o2", "temp", "rerun");
+        var (again, there, gone, own, ownGone) = (kit.Layout.RerunCopy("a1"), kit.Layout.RerunCopy("a2"), kit.Layout.RerunCopy("a3"), kit.Layout.RerunCopy("a4"), kit.Layout.RerunCopy("a5"));
+
+        foreach (var place in new[] { persons, again, there, gone })
+        {
+            await kit.GitAsync(kit.Main, "worktree", "add", "--quiet", "--detach", place);
+        }
+
+        foreach (var place in new[] { others, own, ownGone })
+        {
+            Assert.True((await worktrees.CreateCopyAsync(kit.Main, place, head, Token)).Succeeded);
+        }
+
+        await new KeptCopy(worktrees, kit.Harness.FileSystem, kit.Harness.Output, "rerun", "red tests are run again in", ", its builds cold").StandAsync(kit.Main, again, head, Token);
+
+        Assert.True(Directory.Exists(Path.Combine(again, ".git")));
+        Assert.Contains("the copy red tests are run again in is made again, its builds cold: it is one of git's linked worktrees, as an earlier version made it", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+        Assert.DoesNotContain(await ListedAsync(), path => Path.GetFileName(path) == Path.GetFileName(again));
+
+        kit.Harness.FileSystem.DeleteDirectory(gone);
+        kit.Harness.FileSystem.DeleteDirectory(ownGone);
+        var left = await worktrees.RemoveCopiesUnderAsync(kit.Main, kit.Layout.Directory);
+
+        Assert.Empty(left.Lines);
+        Assert.All(new[] { again, there, gone, own, ownGone }, place => Assert.False(Directory.Exists(place), place));
+        Assert.True(File.Exists(Path.Combine(persons, "a.txt")) && File.Exists(Path.Combine(others, "a.txt")));
+        Assert.Equal(["main", "persons"], (await ListedAsync()).Select((path, at) => at == 0 ? "main" : Path.GetFileName(path)));
+        Assert.Equal(["refs/harness/worktree-base/o2/copy--rerun"], await RefsAsync(kit));
+
+        async Task<IReadOnlyList<string>> ListedAsync() => [.. (await kit.Harness.GitClient.ListWorktreesAsync(kit.Main, Token)).Placed.Select(worktree => worktree.Path)];
+    }
+
+    /// <summary>
+    /// A run's copies are taken away and what kept their commits alive is, though git's own list of worktrees is refused, as where a person has a worktree and work ran over
+    /// the main checkout outside the isolation; that the list was is said, for it alone names those an earlier version made.
+    /// </summary>
+    [Fact]
+    public async Task ARunsCopies_AreForgotten_ThoughGitsListOfWorktreesIsRefused()
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.GitAsync(kit.Main, "worktree", "add", "--quiet", "--detach", elsewhere.Combine("persons"));
+        var harness = kit.Harness;
+        var git = new InterceptingGitClient(harness.GitClient) { ListWorktreesFailure = new HarnessException(HarnessExit.CommandFailed, "'git worktree list --porcelain' is refused") };
+        var worktrees = new WorktreeService(harness.ContextLoader, git, harness.FileSystem, harness.PathBudget, harness.Platform, harness.Output, harness.HostCopies, harness.LocalTransport, harness.RunLock, harness.ProcessContext);
+        var head = await HeadAsync(kit);
+        var (gone, there) = (kit.Layout.RerunCopy("a1"), kit.Layout.RerunCopy("a2"));
+
+        foreach (var place in new[] { gone, there })
+        {
+            Assert.True((await worktrees.CreateCopyAsync(kit.Main, place, head, Token)).Succeeded);
+        }
+
+        harness.FileSystem.DeleteDirectory(gone);
+
+        var left = await worktrees.RemoveCopiesUnderAsync(kit.Main, kit.Layout.Directory);
+
+        Assert.StartsWith("the copies an earlier version made inside ", Assert.Single(left.Lines), StringComparison.Ordinal);
+        Assert.False(Directory.Exists(there));
+        Assert.Empty(await RefsAsync(kit));
+        Assert.True(File.Exists(Path.Combine(elsewhere.Combine("persons"), "a.txt")));
+    }
+
+    /// <summary>
+    /// A copy is taken up as its making laid its git directory - at the commit it stands on as at another - whatever ran in it left there: a branch HEAD is on, tags,
+    /// a stash, a setting, a hook, an exclusion, a staged file, a lock. No file that is as the commit holds it is written again, so builds stay incremental, and what git ignores stays.
+    /// </summary>
+    /// <param name="moves">Whether it is taken up at another commit.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACopyTakenUp_HoldsNothingOfWhatRanInItsGitDirectory(bool moves)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await File.WriteAllTextAsync(Path.Combine(kit.Main, ".gitignore"), ".orchestrators/\n.worktrees/\nbuilt/\n", Token);
+        await kit.Harness.CommitAllAsync(kit.Main, "ignores", Token);
+        var copies = new KeptCopy(kit.Harness.WorktreeService, kit.Harness.FileSystem, kit.Harness.Output, "rerun", "red tests are run again in", string.Empty);
+        var copy = kit.Layout.RerunCopy("a1");
+        await copies.StandAsync(kit.Main, copy, await HeadAsync(kit), Token);
+        string In(params string[] below) => Path.Combine([copy, .. below]);
+        var laid = (Names(), await ConfigAsync());
+
+        await kit.GitAsync(copy, "checkout", "--quiet", "-b", "tested");
+        await kit.GitAsync(copy, "tag", "tested");
+        await kit.GitAsync(copy, "config", "core.autocrlf", "input");
+        await File.AppendAllTextAsync(In("a.txt"), "stashed", Token);
+        await kit.GitAsync(copy, "stash");
+        await File.WriteAllTextAsync(In("staged.txt"), "staged", Token);
+        await kit.GitAsync(copy, "add", "staged.txt");
+        Directory.CreateDirectory(In(".git", "hooks"));
+        Directory.CreateDirectory(In(".git", "info"));
+        Directory.CreateDirectory(In("built"));
+        await File.WriteAllTextAsync(In(".git", "hooks", "pre-commit"), "#!/bin/sh\nexit 1\n", Token);
+        await File.WriteAllTextAsync(In(".git", "info", "exclude"), "*.txt\n", Token);
+        await File.WriteAllTextAsync(In(".git", "packed-refs.lock"), string.Empty, Token);
+        await File.WriteAllTextAsync(In("built", "out"), "built", Token);
+        var written = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(In("a.txt"), written);
+        await kit.GitAsync(copy, "update-index", "--refresh");
+
+        if (moves)
+        {
+            await File.WriteAllTextAsync(Path.Combine(kit.Main, "next.txt"), "next", Token);
+            await kit.Harness.CommitAllAsync(kit.Main, "next", Token);
+        }
+
+        var head = await HeadAsync(kit);
+        await copies.StandAsync(kit.Main, copy, head, Token);
+
+        Assert.Equal(head, (await kit.Harness.RunGitAsync(copy, ["rev-parse", "HEAD"], Token)).StandardOutput.Trim());
+        Assert.Equal("HEAD", (await kit.Harness.RunGitAsync(copy, ["rev-parse", "--abbrev-ref", "HEAD"], Token)).StandardOutput.Trim());
+        Assert.Equal(string.Empty, (await kit.Harness.RunGitAsync(copy, ["for-each-ref"], Token)).StandardOutput);
+        Assert.Equal(laid, (Names(), await ConfigAsync()));
+        Assert.Equal(moves ? string.Empty : "?? staged.txt", (await kit.Harness.RunGitAsync(copy, ["status", "--porcelain"], Token)).StandardOutput.Trim());
+        Assert.Equal((written, "built", moves), (File.GetLastWriteTimeUtc(In("a.txt")), await File.ReadAllTextAsync(In("built", "out"), Token), File.Exists(In("next.txt"))));
+        Assert.DoesNotContain("made again", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+
+        // The fresh log of HEAD's making is the one entry a taking up may write or not.
+        string Names() => string.Join('|', Directory.EnumerateFileSystemEntries(In(".git")).Select(Path.GetFileName).Where(name => name != "ORIG_HEAD").Order(StringComparer.Ordinal));
+        Task<string> ConfigAsync() => File.ReadAllTextAsync(In(".git", "config"), Token);
+    }
+
+    /// <summary>
+    /// A copy a leg ran over is taken up in the same process - at the commit it stands on and at another - without being made again, git's index split or whole;
+    /// and once it is taken away, one made at its place is taken up too, though the tool's git ran over a mirror of the one before.
+    /// </summary>
+    /// <param name="split">Whether the person has git split the index.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ACopyALegRanOver_IsTakenUp_AndOneMadeAtItsPlaceAfterIt(bool split)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.GitAsync(kit.Main, "config", "core.splitIndex", split ? "true" : "false");
+        await kit.GitAsync(kit.Main, "config", "splitIndex.maxPercentChange", "100");
+        var tool = Tool.Over(kit, home, new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())));
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = AgentIsolationMode.Preferred } };
+        var copy = kit.Layout.RerunCopy("a1");
+        var head = await HeadAsync(kit);
+
+        await tool.StandAsync(kit, copy, head);
+        Assert.Equal(split, Directory.EnumerateFiles(Path.Combine(copy, ".git"), "sharedindex.*").Any());
+        await LegAsync();
+        await tool.StandAsync(kit, copy, head);
+        await LegAsync();
+        await File.WriteAllTextAsync(Path.Combine(kit.Main, "next.txt"), "next", Token);
+        await kit.Harness.CommitAllAsync(kit.Main, "next", Token);
+        await tool.StandAsync(kit, copy, await HeadAsync(kit));
+        await CleanAsync();
+        await LegAsync();
+
+        Assert.True((await tool.Worktrees.RemoveCopyAsync(kit.Main, copy)).Succeeded);
+        await tool.StandAsync(kit, copy, head);
+        await CleanAsync();
+        await LegAsync();
+        await tool.StandAsync(kit, copy, head);
+        await CleanAsync();
+
+        Assert.DoesNotContain("made again", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+
+        async Task LegAsync()
+        {
+            using var leg = await tool.Isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, copy), kit.Main, Token);
+            Assert.Null(leg.Without);
+            await CleanAsync();
+            await kit.GitAsync(copy, "tag", "tested");
+        }
+
+        async Task CleanAsync() => Assert.Equal((0, string.Empty), await tool.Git.RunAsync(copy, ["status", "--porcelain"], cancellationToken: Token) is var said ? (said.ExitCode, said.StandardOutput) : default);
+    }
+
+    /// <summary>
+    /// A copy's repository is git's own making of one, whatever way the main checkout's keeps its objects and its refs: made, and put back after a leg, its git directory holds
+    /// what an agent's tree's does, git reads it as one of the main checkout's object format, and commits in it.
+    /// </summary>
+    /// <param name="objects">The main checkout's object format.</param>
+    /// <param name="refs">How the main checkout keeps its refs.</param>
+    [Theory]
+    [InlineData("sha1", "files")]
+    [InlineData("sha256", "files")]
+    [InlineData("sha1", "reftable")]
+    [InlineData("sha256", "reftable")]
+    public async Task ACopysRepository_IsAsGitMakesOne_WhateverTheMainCheckoutsIs(string objects, string refs)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        Directory.Move(Path.Combine(kit.Main, ".git"), temp.Combine("git-before"));
+        var made = await kit.Harness.GitClient.RunAsync(kit.Main, ["init", "--quiet", $"--object-format={objects}", .. refs == "files" ? (string[])[] : [$"--ref-format={refs}"], "-b", "main", "."], cancellationToken: Token);
+        Assert.SkipUnless(made.Succeeded, $"this git keeps no refs so: {made.FailureMessage}");
+        await NamedAsync(kit, kit.Main);
+        await kit.Harness.CommitAllAsync(kit.Main, "made again", Token);
+        await kit.CreateAgentAsync("a1");
+        var agent = await LaidAsync(kit.Worktree("a1"));
+        var tool = Tool.Over(kit, home, new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())));
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = AgentIsolationMode.Preferred } };
+        var copy = kit.Layout.RerunCopy("a1");
+        var head = await HeadAsync(kit);
+
+        await tool.StandAsync(kit, copy, head);
+        Assert.Equal(agent, await LaidAsync(copy));
+
+        using (var leg = await tool.Isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, copy), kit.Main, Token))
+        {
+            Assert.Null(leg.Without);
+            Assert.Equal(0, (await tool.Git.RunAsync(copy, ["status", "--porcelain"], cancellationToken: Token)).ExitCode);
+        }
+
+        await tool.StandAsync(kit, copy, head);
+        Assert.Equal(agent, await LaidAsync(copy));
+        Assert.DoesNotContain("made again", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+        Assert.False(Directory.Exists(copy + ".laid"));
+
+        await File.WriteAllTextAsync(Path.Combine(copy, "tested.txt"), "tested", Token);
+        await kit.Harness.CommitAllAsync(copy, "tested", Token);
+        await kit.GitAsync(copy, "fsck", "--no-dangling");
+
+        // What git laid, but for what the isolation and the mirror put there: each entry, the format git reads, and every setting of its own but the one that names the tree.
+        async Task<string> LaidAsync(string tree)
+        {
+            var git = Path.Combine(tree, ".git");
+            var entries = Directory.EnumerateFileSystemEntries(git).Select(entry => Path.GetFileName(entry)!)
+                .Concat(new[] { "objects", "refs" }.SelectMany(at => Directory.EnumerateDirectories(Path.Combine(git, at)).Select(entry => at + "/" + Path.GetFileName(entry))))
+                .Where(name => name is "HEAD" or "config" or "index" or "objects" or "refs" || name.Contains('/'))
+                .Order(StringComparer.Ordinal);
+            var formats = (await kit.Harness.RunGitAsync(tree, ["rev-parse", "--show-object-format", "HEAD"], Token)).StandardOutput;
+            var settings = (await kit.Harness.RunGitAsync(tree, ["config", "--local", "--no-includes", "--list"], Token)).StandardOutput
+                .Split('\n').Where(line => !line.StartsWith("harness.", StringComparison.Ordinal));
+            var borrowed = await File.ReadAllTextAsync(Path.Combine(git, "objects", "info", "alternates"), Token);
+
+            return string.Join('\n', [.. entries, formats, .. settings, borrowed]);
+        }
+    }
+
+    /// <summary>
+    /// A copy that stands on its commit and could not be put back - as where another program holds a file of its git directory - names no commit by then, and is made again
+    /// saying what kept it, never that it stands on no commit.
+    /// </summary>
+    [Fact]
+    public async Task ACopyThatCouldNotBePutBack_IsMadeAgain_SayingWhatKeptIt()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeGitRepositoryAsync(temp.Path, Token);
+        var copy = temp.Combine("copy");
+        Directory.CreateDirectory(Path.Combine(copy, ".git"));
+        var commit = new string('a', 40);
+        var worktrees = Substitute.For<IWorktreeService>();
+        worktrees.FindCopyAsync(temp.Path, copy, Token).Returns(new GitWorktree(copy, commit, null, IsMain: false, IsBare: false), new GitWorktree(copy, null, null, IsMain: false, IsBare: false));
+        worktrees.MoveCopyAsync(temp.Path, copy, commit, Arg.Any<CancellationToken>()).Returns(WorktreeOutcome.Failed(CommandOutcome.Failed(HarnessExit.CommandFailed, "'config.lock' is held.")));
+        worktrees.CreateCopyAsync(temp.Path, copy, commit, Arg.Any<CancellationToken>()).Returns(new WorktreeOutcome(CommandOutcome.Ok("made"), "copy", copy));
+
+        await new KeptCopy(worktrees, harness.FileSystem, harness.Output, "rerun", "red tests are run again in", string.Empty).StandAsync(temp.Path, copy, commit, Token);
+
+        Assert.Contains("the copy red tests are run again in is made again: 'config.lock' is held" + Environment.NewLine, harness.StandardError.ToString(), StringComparison.Ordinal);
+        await worktrees.Received(1).CreateCopyAsync(temp.Path, copy, commit, Arg.Any<CancellationToken>());
+    }
+
+    /// <summary>
+    /// Where a fetch during the run cuts the main checkout's history at the commit a copy and an agent's tree are brought to, the history of each is cut
+    /// there too, and git walks it.
+    /// </summary>
+    [Fact]
+    public async Task AHistoryCutWhileTheRunGoesOn_IsCutInACopyMovedAndInAnAgentsTreeMovedToo()
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.CreateAgentAsync("a1");
+        var agent = kit.Worktree("a1");
+        var copies = new KeptCopy(kit.Harness.WorktreeService, kit.Harness.FileSystem, kit.Harness.Output, "rerun", "red tests are run again in", string.Empty);
+        var copy = kit.Layout.RerunCopy("a1");
+        await copies.StandAsync(kit.Main, copy, await HeadAsync(kit), Token);
+
+        var origin = elsewhere.Combine("origin");
+        await kit.GitAsync(elsewhere.Path, "clone", "--quiet", kit.Main, origin);
+        await NamedAsync(kit, origin);
+
+        foreach (var text in new[] { "one", "two" })
+        {
+            await File.WriteAllTextAsync(Path.Combine(origin, "fetched.txt"), text, Token);
+            await kit.Harness.CommitAllAsync(origin, text, Token);
+        }
+
+        await kit.GitAsync(kit.Main, "fetch", "--quiet", "--depth", "1", new Uri(origin).AbsoluteUri, "HEAD");
+        await kit.GitAsync(kit.Main, "reset", "--quiet", "--hard", "FETCH_HEAD");
+        var head = await HeadAsync(kit);
+
+        await copies.StandAsync(kit.Main, copy, head, Token);
+        var moved = await kit.Harness.AgentService.RebaseAsync(kit.Main, OrchestrationKit.Orchestrator, "a1", new RebaseRequest(), apply: true, Token);
+        Assert.True(moved.Succeeded, moved.Message);
+
+        foreach (var tree in new[] { copy, agent })
+        {
+            Assert.Equal((head, "1"), (await HeadIn(tree), (await kit.Harness.RunGitAsync(tree, ["rev-list", "--count", "HEAD"], Token)).StandardOutput.Trim()));
+        }
+
+        Assert.DoesNotContain("made again", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+
+        async Task<string> HeadIn(string tree) => (await kit.Harness.RunGitAsync(tree, ["rev-parse", "HEAD"], Token)).StandardOutput.Trim();
+    }
+
+    /// <summary>
+    /// A copy whose making was cut before its files were all written stands on no commit, so it is made again, whole, saying why; and one whose making
+    /// a stop ends is taken back, nothing of it left.
+    /// </summary>
+    [Fact]
+    public async Task ACopyWhoseMakingWasCut_StandsOnNoCommit_AndIsMadeAgain()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktrees = kit.Harness.WorktreeService;
+        var head = await HeadAsync(kit);
+        var copy = kit.Layout.AdvisorCopy(1);
+        Assert.True((await worktrees.CreateCopyAsync(kit.Main, copy, head, Token)).Succeeded);
+
+        // As git leaves a new repository until its first checkout has written every file.
+        await File.WriteAllTextAsync(Path.Combine(copy, ".git", "HEAD"), "ref: refs/heads/main\n", Token);
+        File.Delete(Path.Combine(copy, "a.txt"));
+        Assert.Null((await worktrees.FindCopyAsync(kit.Main, copy, Token))!.Commit);
+
+        await new KeptCopy(worktrees, kit.Harness.FileSystem, kit.Harness.Output, "advisor", "the advisor reads", string.Empty).StandAsync(kit.Main, copy, head, Token);
+
+        Assert.True(File.Exists(Path.Combine(copy, "a.txt")));
+        Assert.Contains("advisor: WARN - the copy the advisor reads is made again: it stands on no commit, as one whose files were not all written", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A copy is named by its run and its own directory, or by a digest of its place where that directory's name can be no part of a ref's or no run's directory
+    /// holds it; its name is no address a person types and no agent's, whatever an agent of the run is called.
+    /// </summary>
+    [Fact]
+    public void ACopysAddress_NamesItsRunAndItself_AndIsNoAgents()
+    {
+        var runs = Path.Combine(Path.GetTempPath(), "runs");
+        string Name(params string[] below) => WorktreeAddress.OfCopy(runs, Path.Combine([runs, .. below]), PathCase.Compared).Name;
+
+        Assert.Equal("r1/copy--advisor", Name("r1", "temp", "advisor"));
+        Assert.Matches("^r1/copy--[0-9A-F]{64}$", Name("r1", "temp", "sweep-rounds#1.items@0"));
+        Assert.Matches("^copy--[0-9A-F]{64}$", Name("..", "elsewhere"));
+        Assert.False(WorktreeAddress.OfCopy(runs, Path.Combine(runs, "r1", "temp", "advisor"), PathCase.Compared).IsNested);
+        Assert.False(WorktreeAddress.TryParse("r1/copy--advisor", out _, out _));
+        Assert.Equal("r1/copy--", WorktreeAddress.CopiesOf(runs, Path.Combine(runs, "r1"), PathCase.Compared));
+        Assert.Null(WorktreeAddress.CopiesOf(runs, runs, PathCase.Compared));
+    }
+
+    /// <summary>Has git know who commits in the repository at <paramref name="repository"/>.</summary>
+    private static async Task NamedAsync(OrchestrationKit kit, string repository)
+    {
+        await kit.GitAsync(repository, "config", "user.name", "t");
+        await kit.GitAsync(repository, "config", "user.email", "t@example.com");
+    }
+
+    /// <summary>What the first who asks <paramref name="remote"/> asks for; it is refused.</summary>
+    private static async Task<string?> AskedAsync(TcpListener remote)
+    {
+        using var client = await remote.AcceptTcpClientAsync(Token);
+        await using var stream = client.GetStream();
+        using var reader = new StreamReader(stream, Encoding.ASCII, false, 1024, leaveOpen: true);
+        var first = await reader.ReadLineAsync(Token);
+
+        while (await reader.ReadLineAsync(Token) is { Length: > 0 })
+        {
+        }
+
+        await stream.WriteAsync("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(), Token);
+        return first;
+    }
+
+    private static async Task<string> HeadAsync(OrchestrationKit kit) => (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!;
+
+    /// <summary>The refs that keep the commits of the engine's copies alive.</summary>
+    private static async Task<IReadOnlyList<string>> RefsAsync(OrchestrationKit kit)
+        => [.. (await kit.Harness.RunGitAsync(kit.Main, ["for-each-ref", "--format=%(refname)", "refs/harness"], Token)).StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Where(name => name.Contains("copy--", StringComparison.Ordinal))];
+
+    /// <summary>The tool's own git, its isolation and its copies over one set of pins, as one process of it runs.</summary>
+    private sealed record Tool(string File, GitWorkRecords Records, GitClient Git, AgentIsolation Isolation, WorktreeService Worktrees, KeptCopy Copies)
+    {
+        public static Tool Over(OrchestrationKit kit, TempDirectory home, IIsolationPlatform platform)
+        {
+            var harness = kit.Harness;
+            var homed = new HomedPlatform(home.Path);
+            var file = Path.Combine(UserState.AccountIsolationDirectory(homed)!, GitWorkRecords.FileName);
+            var records = new GitWorkRecords(harness.FileSystem, new ProcessIdentity(new HostPlatform()), file);
+            var pins = new GitDirectoryPins(records);
+            var git = new GitClient(harness.ProcessRunner, harness.Output, WindowsDouble.Disks(), localVariables: harness.LocalVariables, pins: pins);
+            var worktrees = new WorktreeService(harness.ContextLoader, git, harness.FileSystem, harness.PathBudget, harness.Platform, harness.Output, harness.HostCopies, harness.LocalTransport, harness.RunLock, harness.ProcessContext);
+
+            return new(file, records, git, IsolationOver.Environment(platform, git, harness.FileSystem, homed, _ => null, pins), worktrees, new KeptCopy(worktrees, harness.FileSystem, harness.Output, "rerun", "red tests are run again in", ", its builds cold"));
+        }
+
+        public Task StandAsync(OrchestrationKit kit, string copy, string commit) => Copies.StandAsync(kit.Main, copy, commit, Token);
+    }
+}

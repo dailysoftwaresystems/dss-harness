@@ -36,7 +36,7 @@ internal sealed record AdvisorTestGround(FlowLegToolsGround Legs, string? Commit
 
 /// <summary>
 /// The tests an advisor may run: <c>list_tests</c> and <c>measure</c>, which answer once it asked for a tree to test in
-/// (<c>request_test_tree</c>). For a commit it reads, that tree is a worktree of the commit of this asking's own
+/// (<c>request_test_tree</c>). For a commit it reads, that tree is a repository of its own at the commit of this asking's own
 /// (<see cref="KeptCopy"/>), taken away as the asking ends; for a tree that may hold changes in no commit, the legs' own local copy
 /// of that tree. The room on the disk either takes is claimed first (<see cref="AgentTreeRooms"/>): where there is none, the call
 /// waits - its asking holds no seat of the run's, its model is asked nothing meanwhile, no time limit of it counts the wait, and its question says
@@ -198,7 +198,7 @@ internal sealed class AdvisorTests : IAsyncDisposable
 
             try
             {
-                var (claim, held) = await RoomAsync(tree, commit, "the worktree the advisor tests in", cancellationToken).ConfigureAwait(false);
+                var (claim, held) = await RoomAsync(tree, commit, "the copy the advisor tests in", cancellationToken).ConfigureAwait(false);
                 waited = held;
 
                 using (claim)

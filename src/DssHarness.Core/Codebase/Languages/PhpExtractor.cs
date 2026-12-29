@@ -18,7 +18,7 @@ public sealed class PhpExtractor : ICodeGraphExtractor
     public string Language => "php";
 
     /// <inheritdoc/>
-    public int Version => 12;
+    public int Version => 13;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".php", ".phtml");

@@ -1120,7 +1120,8 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// This extract with every node's digest set from <paramref name="text"/>, the file's text it was made from: what the
     /// core does once an implementation has answered, and nothing else does - a digest an implementation set is never
     /// kept. Each is read from the text by position (<see cref="CodeGraphIds.Digest(CodeText, int, int)"/>), so a node over
-    /// a whole file of any size is digested without its lines made strings. A node whose lines are not the file's is left
+    /// a whole file of any size is digested without its lines made strings, and once for all the nodes of the same lines, so a
+    /// file written on one line is read once, however many it declares there. A node whose lines are not the file's is left
     /// without one, for <see cref="Problem"/> to refuse.
     /// </summary>
     /// <param name="text">The file's text.</param>
@@ -1130,14 +1131,25 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
 
         var count = text.LineIndex.Count;
         using var digests = new LineDigests();
+        Dictionary<(int Start, int End), string> made = [];
 
         return this with
         {
             Nodes = [.. (Nodes ?? []).Select(node => node is null ? node! : node with
             {
-                Digest = node.Start >= 1 && node.End >= node.Start && node.End <= count ? digests.Of(text, node.Start, node.End) : null,
+                Digest = node.Start >= 1 && node.End >= node.Start && node.End <= count ? Of(node.Start, node.End) : null,
             })],
         };
+
+        string Of(int start, int end)
+        {
+            if (!made.TryGetValue((start, end), out var digest))
+            {
+                made[(start, end)] = digest = digests.Of(text, start, end);
+            }
+
+            return digest;
+        }
     }
 
     /// <summary>Each name of <see cref="LeftOut"/> with each line that writes it, of an extract its reader made in this process; on no line of one that was stored, which keeps the names alone.</summary>

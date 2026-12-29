@@ -12,6 +12,50 @@ public sealed class WrittenPlacesInIsolationTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
+    /// <summary>The child that says how the system names the file it is given, opened: as every reader of the tool's asks it, and on Windows by its volume's device too.</summary>
+    internal const string NameOpened = "name-opened";
+
+    /// <summary>What <see cref="NameOpened"/> does.</summary>
+    internal static int NameOpenedFrom(TextWriter output, IReadOnlyList<string> arguments)
+    {
+        using var opened = File.OpenHandle(arguments[0], share: FileShare.ReadWrite | FileShare.Delete);
+
+        output.WriteLine(Core.FileSystem.OpenedFiles.FinalPath(opened, arguments[0]));
+
+        if (OperatingSystem.IsWindows())
+        {
+            output.WriteLine(Core.FileSystem.OpenedFiles.ByDevice(opened, arguments[0]) ?? "not told by its device");
+        }
+
+        return 0;
+    }
+
+    /// <summary>
+    /// A file the work opens is named inside the isolation as outside it, whether or not Windows lets the container ask which letter its drive has: a reader that
+    /// cannot name what it opened takes no file for the tree's, and clang then binds none. Each way is asked, for which one this Windows denies is its own.
+    /// </summary>
+    [Fact]
+    public async Task AnOpenFile_IsNamedInsideAsOutside()
+    {
+        using var temp = new TempDirectory();
+        using var home = RealIsolation.Home();
+        var (work, launch) = await RealIsolation.HeldAsync(temp, home);
+        var file = Path.Combine(launch.Worktree, "Named.txt");
+        await File.WriteAllTextAsync(file, "x", Token);
+        string named;
+
+        using (var opened = File.OpenHandle(file))
+        {
+            named = Core.FileSystem.OpenedFiles.FinalPath(opened, file);
+        }
+
+        var child = TestHost.ChildRequest(NameOpened, OperatingSystem.IsLinux() ? file : Path.Combine(launch.Worktree, OperatingSystem.IsWindows() ? "nAMED.TXT" : "Named.txt"));
+        var inside = await RealIsolation.InsideAsync(work, launch.Worktree, child.Environment, child.FileName, [.. child.Arguments]);
+
+        Assert.True(inside.ExitCode == 0, inside.StandardError);
+        Assert.Equal(OperatingSystem.IsWindows() ? [named, named] : [named], inside.StandardOutput.ReplaceLineEndings("\n").TrimEnd('\n').Split('\n'));
+    }
+
     /// <summary>
     /// No command renames or removes a root the work writes - the tree it works in, its temporary directory, its phase's results - and the next launch writes what it was
     /// given alone.

@@ -150,7 +150,7 @@ public sealed class AgentCallRecords : IDisposable
         }
 
         _fileSystem.CreateDirectory(Path.GetDirectoryName(file)!);
-        _fileSystem.WriteAtomic(file, stream => stream.Write(bytes), CancellationToken.None);
+        _fileSystem.WriteOnDisk(file, stream => stream.Write(bytes), CancellationToken.None);
 
         return (first, file);
     }
@@ -608,7 +608,7 @@ public sealed class ResultLines : IAsyncDisposable
         }
 
         return KeptByAsync(Task.Factory.StartNew(
-            () => _fileSystem.WriteAtomic(file, stream =>
+            () => _fileSystem.WriteOnDisk(file, stream =>
             {
                 using var reader = new StreamReader(_fileSystem.OpenRead(file), Utf8NoMark);
 
@@ -699,13 +699,13 @@ public sealed class ResultLines : IAsyncDisposable
         try
         {
             _fileSystem.CreateDirectory(Path.GetDirectoryName(_file)!);
-            _fileSystem.WriteAtomic(_file, stream =>
+            _fileSystem.WriteOnDisk(_file, stream =>
             {
                 using var hash = FileContentHash.Running();
 
                 if (Pump(stream, hash, blocks: null) is { } first)
                 {
-                    _fileSystem.WriteAtomic(TextBlocks.FileOf(_file), kept =>
+                    _fileSystem.WriteOnDisk(TextBlocks.FileOf(_file), kept =>
                     {
                         var blocks = new TextBlocks.Writer(kept);
 

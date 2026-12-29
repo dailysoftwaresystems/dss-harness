@@ -237,6 +237,24 @@ public static class UnfollowedFiles
     public static void Write(IFileSystem fileSystem, string root, string path, Action<Stream> write) => Written(fileSystem, root, path, write, mode: null);
 
     /// <summary>
+    /// Writes the file at <paramref name="path"/>, below <paramref name="root"/>, as <see cref="Write"/> does, its bytes on the
+    /// disk before it is in its place, as every record that nothing makes again is (<see cref="WholeFiles.WriteOnDisk"/>).
+    /// </summary>
+    /// <param name="fileSystem">Holds the file's directory.</param>
+    /// <param name="root">The place's root.</param>
+    /// <param name="path">The file.</param>
+    /// <param name="write">Writes what it is to hold.</param>
+    /// <exception cref="LinkOnTheWayException">A link stands on the way.</exception>
+    /// <exception cref="IOException">The file could not be written.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not write it.</exception>
+    public static void WriteOnDisk(IFileSystem fileSystem, string root, string path, Action<Stream> write)
+        => Write(fileSystem, root, path, stream =>
+        {
+            write(stream);
+            fileSystem.PutOnDisk(stream);
+        });
+
+    /// <summary>
     /// Writes <paramref name="contents"/> to the file at <paramref name="path"/>, below <paramref name="root"/>, whole and
     /// atomically, as <see cref="Write"/> writes.
     /// </summary>

@@ -251,7 +251,19 @@ public static class JsonStateFile
 
         using var stream = fileSystem.OpenRead(path);
 
-        return Parsed<T>(stream, options);
+        try
+        {
+            return Parsed<T>(stream, options);
+        }
+        catch (JsonException ex)
+        {
+            if (IsZeros(stream))
+            {
+                throw new ZerosException(ex, stream.Length == 0);
+            }
+
+            throw;
+        }
     }
 
     /// <summary>Reads a state file <see cref="WriteDeflated"/> wrote, as <see cref="Read"/> reads one: inflated as it is parsed, never held whole.</summary>
@@ -286,6 +298,28 @@ public static class JsonStateFile
         {
             throw new JsonException($"it does not inflate: {ex.Message.TrimEnd('.')}", ex);
         }
+    }
+
+    /// <summary>Whether <paramref name="stream"/>, a record that did not parse, holds zeros alone, or nothing: read again from its start, to its first other byte.</summary>
+    private static bool IsZeros(Stream stream)
+    {
+        if (!stream.CanSeek)
+        {
+            return false;
+        }
+
+        _ = stream.Seek(0, SeekOrigin.Begin);
+        var piece = new byte[16 * 1024];
+
+        while (stream.Read(piece) is var read and > 0)
+        {
+            if (piece.AsSpan(0, read).ContainsAnyExcept((byte)0))
+            {
+                return false;
+            }
+        }
+
+        return true;
     }
 
     private static T? Parsed<T>(Stream stream, JsonSerializerOptions? options)
@@ -324,7 +358,23 @@ public static class JsonStateFile
 
         using var stream = fileSystem.OpenRead(path);
 
-        if (JsonSerializer.Deserialize<SchemaAlone>(stream, Options) is not { } said)
+        SchemaAlone? said;
+
+        try
+        {
+            said = JsonSerializer.Deserialize<SchemaAlone>(stream, Options);
+        }
+        catch (JsonException ex)
+        {
+            if (IsZeros(stream))
+            {
+                throw new ZerosException(ex, stream.Length == 0);
+            }
+
+            throw;
+        }
+
+        if (said is null)
         {
             return null;
         }
@@ -382,7 +432,8 @@ public static class JsonStateFile
     /// Writes a state file whole and atomically, ending with a newline, serialized straight to the disk a little at a
     /// time: never made into one text first. A list of reference items is written whole before any of it reaches the disk,
     /// for the reason <see cref="Read"/> gives; a record that grows with what it describes is kept as lines instead
-    /// (<see cref="WriteLines"/>).
+    /// (<see cref="WriteLines"/>). Its bytes are on the disk before it is in its place (<see cref="WholeFiles.WriteOnDisk"/>), so
+    /// a power loss never leaves zeros where it was, which every later run would be refused by.
     /// </summary>
     /// <typeparam name="T">The record.</typeparam>
     /// <param name="fileSystem">The file system it is written through.</param>
@@ -394,12 +445,13 @@ public static class JsonStateFile
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
 
-        fileSystem.WriteAtomic(path, stream => Encode(stream, record, options), cancellationToken);
+        fileSystem.WriteOnDisk(path, stream => Encode(stream, record, options), cancellationToken);
     }
 
     /// <summary>
     /// Writes a state file as <see cref="Write"/> does, deflated (gzip) as it is serialized: for a record there are thousands of, each larger than what it
-    /// describes, that is read by this tool alone (<see cref="ReadDeflated"/>).
+    /// describes, that is read by this tool alone (<see cref="ReadDeflated"/>). What it holds is made again where it is lost, so it is the one
+    /// record not put on the disk before it is in its place: one a power loss left without its bytes does not inflate.
     /// </summary>
     /// <typeparam name="T">The record.</typeparam>
     /// <param name="fileSystem">The file system it is written through.</param>
@@ -670,7 +722,7 @@ public static class JsonStateFile
         }
     }
 
-    /// <summary>Writes a state file as lines (<see cref="JsonLineWriter"/>), whole and atomically, as <paramref name="write"/> gives them.</summary>
+    /// <summary>Writes a state file as lines (<see cref="JsonLineWriter"/>), whole, atomically and on the disk as <see cref="Write"/> does, as <paramref name="write"/> gives them.</summary>
     /// <param name="fileSystem">The file system it is written through.</param>
     /// <param name="path">The file.</param>
     /// <param name="write">Writes the record's lines, each value on one of its own.</param>
@@ -680,6 +732,20 @@ public static class JsonStateFile
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentNullException.ThrowIfNull(write);
 
-        fileSystem.WriteAtomic(path, stream => write(new JsonLineWriter(stream)), cancellationToken);
+        fileSystem.WriteOnDisk(path, stream => write(new JsonLineWriter(stream)), cancellationToken);
     }
+}
+
+/// <summary>
+/// A record that holds nothing but zeros, or no byte at all: a file is in its place before its bytes are on the disk, so that is
+/// what a power cut left of one a release before this one wrote (<see cref="WholeFiles.WriteOnDisk"/>), each file system in its way - no record is written empty. Nothing it held can be read back, which
+/// is what whoever is told to remove it asks first.
+/// </summary>
+/// <param name="unread">How its reader refused it.</param>
+/// <param name="empty">Whether it holds no byte at all.</param>
+internal sealed class ZerosException(JsonException unread, bool empty)
+    : JsonException($"{(empty ? "it is empty" : "it holds nothing but zeros")}: a power cut came before what was written had reached the disk, and nothing it held is left to read", unread)
+{
+    /// <summary>Whether it holds no byte at all.</summary>
+    public bool Empty { get; } = empty;
 }

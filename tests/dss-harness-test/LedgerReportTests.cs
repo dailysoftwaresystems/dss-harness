@@ -1635,7 +1635,7 @@ public sealed class LedgerReportTests
     /// <summary>
     /// The first error of each red leg that holds one is printed under its verdict, as a block below the table, before
     /// the units and the tails - the place a reader starts - every other item of its digest under it, one line each by
-    /// its id, none left out; and the JSON ledger carries the digest whole: every diagnostic and failure typed, for a
+    /// its id, none left out, the rest of a message of several lines below it; and the JSON ledger carries the digest whole: every diagnostic and failure typed, for a
     /// reader that asks. A leg that digested nothing says neither.
     /// </summary>
     [Fact]
@@ -1650,7 +1650,7 @@ public sealed class LedgerReportTests
                 Digest = ResultDigest.Of(
                     [],
                     [
-                        new TestFailure("ctest", "git_state", "git_state", Message: "state mismatch"),
+                        new TestFailure("ctest", "git_state", "git_state", Message: "state mismatch\n\n  expected: clean\n  got: dirty"),
                         .. Enumerable.Range(2, 299).Select(at => new TestFailure("ctest", $"t{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}", Outcome: "timedOut")),
                     ],
                     ["Errors while running CTest"]),
@@ -1665,10 +1665,13 @@ public sealed class LedgerReportTests
         Assert.Equal("mac-release: first error: ctest git_state: state mismatch", first);
         Assert.Equal(
             [
+                "  |   expected: clean",
+                "  |   got: dirty",
                 .. Enumerable.Range(2, 299).Select(at => $"  f{at.ToString(System.Globalization.CultureInfo.InvariantCulture)} timedOut: ctest t{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}"),
                 "  u1 unparsed: Errors while running CTest",
             ],
-            rows.Skip(rows.IndexOf(first) + 1).Take(300));
+            rows.Skip(rows.IndexOf(first) + 1).Take(302));
+
         Assert.DoesNotContain(rows, row => row.StartsWith("win-msvc-release: first error:", StringComparison.Ordinal));
 
         using var json = System.Text.Json.JsonDocument.Parse(report.ToJson(cancelled: false, unfinished: []));
@@ -1677,8 +1680,41 @@ public sealed class LedgerReportTests
 
         Assert.Equal(1, digest.GetProperty("failed").GetInt32());
         Assert.Equal("git_state", digest.GetProperty("failures")[0].GetProperty("id").GetString());
-        Assert.Equal("state mismatch", digest.GetProperty("failures")[0].GetProperty("message").GetString());
+        Assert.Equal(1, legs[0].GetProperty("logTail").GetArrayLength());
+        Assert.Equal("state mismatch\n\n  expected: clean\n  got: dirty", digest.GetProperty("failures")[0].GetProperty("message").GetString());
         Assert.False(legs[1].TryGetProperty("digest", out var none) && none.ValueKind != System.Text.Json.JsonValueKind.Null);
+    }
+
+    /// <summary>
+    /// The last lines of a red leg are those its digest does not say: none where nothing was printed after its last item, its log
+    /// named all the same; those after it where the run went on - and hung, or was ended - and every one where which line is the
+    /// last is not known, or the digest holds no error.
+    /// </summary>
+    [Theory]
+    [InlineData(12L, 12, true, new[] { "native: its phase printed nothing after that, the whole in 'runs/r1/native/test.log'" })]
+    [InlineData(14L, 12, true, new[] { "native: the last 2 line(s) its phase printed, the whole in 'runs/r1/native/test.log'", "  | running removes_all", "  | still running" })]
+    [InlineData(null, 12, true, new[] { "native: the last 3 line(s) its phase printed, the whole in 'runs/r1/native/test.log'", "  | FAILED cart removes", "  | running removes_all", "  | still running" })]
+    [InlineData(12L, 12, false, new[] { "native: the last 3 line(s) its phase printed, the whole in 'runs/r1/native/test.log'", "  | FAILED cart removes", "  | running removes_all", "  | still running" })]
+    public void TheLastLinesOfARedLeg_AreThoseItsDigestDoesNotSay(long? ends, int said, bool problem, string[] expected)
+    {
+        var digest = ResultDigest.Of(problem ? [] : [new Diagnostic("gcc", "warning", null, "unused x")], problem ? [new TestFailure("suite", "cart removes")] : [], []).Document();
+        digest["saidTo"] = said;
+
+        var report = LedgerReport.From(
+        [
+            Entry("native", LegVerdict.Failed, TimeSpan.FromSeconds(80), "test timed out") with
+            {
+                LogTail = ["FAILED cart removes", "running removes_all", "still running"],
+                LogTailEnds = ends,
+                TailPhase = "test",
+                Logs = [new PhaseLogFile("test", "runs/r1/native/test.log")],
+                Digest = ResultDigest.Read(digest),
+            },
+        ],
+        durationWarningFactor: 0);
+
+        Assert.Equal(expected, report.Render().SkipWhile(row => !row.Contains("its phase printed", StringComparison.Ordinal)).Take(expected.Length));
+        Assert.Equal(ends, LedgerDocument.Read(report.ToJson(cancelled: false, unfinished: []))!.Legs![0]!.LogTailEnds);
     }
 
     /// <summary>

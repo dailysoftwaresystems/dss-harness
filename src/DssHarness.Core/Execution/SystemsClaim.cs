@@ -80,6 +80,16 @@ public sealed class SystemsClaim(IFileSystem fileSystem, IProcessIdentity identi
     /// <param name="path">The record.</param>
     public static string Of(string path) => BesideRecord.FileOf(path, Kind);
 
+    /// <summary>
+    /// Why a claim does not read, a sentence. One made at its place stands there empty until its maker has written what it
+    /// names, so an empty one is said as that before it is said as what a power cut left (<see cref="ZerosException"/>): its
+    /// maker may live.
+    /// </summary>
+    private static string Unread(Exception unread)
+        => unread is ZerosException { Empty: true }
+            ? "It is empty: its maker has not written yet whose it is, or ended before it did."
+            : ReportText.Sentence(unread.Message);
+
     /// <summary>What the file beside a record a claim is says it is, as its name says it (<see cref="BesideRecord.FileOf"/>): named as an append log's claim is.</summary>
     public static string Kind { get; } = PhysicalAppendFile.ClaimSuffix[1..];
 
@@ -194,7 +204,7 @@ public sealed class SystemsClaim(IFileSystem fileSystem, IProcessIdentity identi
                 // Never removed: part-made, its maker live or ended, or whole in a later release's shape, nothing in it tells
                 // whose it is - so its holder is waited for as one this process cannot ask after.
                 return FileHolds.Held<Claimed>(
-                    $"its claim '{claim}' cannot be read, so whose it is cannot be told: {ReportText.Sentence(unread.Message)} Nothing here can ask its holder whether it still runs; {removing.Said}");
+                    $"its claim '{claim}' cannot be read, so whose it is cannot be told: {Unread(unread)} Nothing here can ask its holder whether it still runs; {removing.Said}");
             }
 
             if (holder is null)
@@ -409,7 +419,7 @@ public sealed class SystemsClaim(IFileSystem fileSystem, IProcessIdentity identi
             if (!MachineWideFile.TryRead<ClaimHolder>(fileSystem, claim, out var holder, out var unread))
             {
                 // One an open holds refuses every other on Windows, whoever's that open is.
-                return Untold(FileHolds.HeldWhy(unread) is null ? ReportText.Sentence(unread.Message) : HeldThere);
+                return Untold(FileHolds.HeldWhy(unread) is null ? Unread(unread) : HeldThere);
             }
 
             if (holder is null || !identity.IsThisProcess(holder))
@@ -460,7 +470,7 @@ public sealed class SystemsClaim(IFileSystem fileSystem, IProcessIdentity identi
         {
             if (!MachineWideFile.TryRead<ClaimHolder>(fileSystem, claim, out var holder, out var unread))
             {
-                return Left($"it is not the one this process made there, and whose it is cannot be told: {ReportText.Sentence(unread.Message)}");
+                return Left($"it is not the one this process made there, and whose it is cannot be told: {Unread(unread)}");
             }
 
             if (holder is null)

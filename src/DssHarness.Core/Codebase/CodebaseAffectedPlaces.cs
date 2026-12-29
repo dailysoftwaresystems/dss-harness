@@ -1167,10 +1167,10 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>
     /// Each type that holds a field whose place or size <paramref name="id"/> says (<see cref="ICodeGraphExtractor.LiesBy"/>): a type it holds by value, or a constant or a macro
     /// a bound is of. A value of it is laid out by that, so what makes, measures or holds one is reached, which names the field nowhere. And each constant of an enumeration counted
-    /// from one whose value names it, which names nothing itself.
+    /// from one whose value names it, which names nothing itself. None of what no field lies by, a method's say, so the file of nothing that names one is read for this.
     /// </summary>
     private IEnumerable<GraphStep> OfLying(string id)
-        => queries.PartsOf(id) is [var part, ..]
+        => queries.PartsOf(id) is [var part, ..] && ReaderOf(part.Path)?.LaysOut(part.Node) == true
             ? _index.Sure(id, Naming).Where(step => step.Side == GraphSide.In).SelectMany(step => Work.Each(queries.PartsOf(step.To)))
                 .Where(field => TypeOf(field.Node) is { } type && IsLaidOut(type) && ReaderOf(field.Path) is { } reader && reader.LiesBy(field.Node, part.Node))
                 .Select(field => Step(Key(Type, TypeOf(field.Node)!), Lies))

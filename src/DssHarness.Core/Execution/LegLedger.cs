@@ -167,6 +167,12 @@ public sealed record LegEntry
     public IReadOnlyList<string> LogTail { get; init; } = [];
 
     /// <summary>
+    /// Which line of its phase's output the last of <see cref="LogTail"/> is, never less than its number in the log: by it, what
+    /// was printed after the last thing <see cref="Digest"/> says is told apart. Null where no phase of its own failed, or it is not known.
+    /// </summary>
+    public long? LogTailEnds { get; init; }
+
+    /// <summary>
     /// The phase <see cref="LogTail"/>'s lines are of - the leg's last phase that did not pass - or <see langword="null"/>
     /// where it holds none: what a reader is told first of where the leg stopped.
     /// </summary>

@@ -235,6 +235,13 @@ public interface ICodeGraphExtractor
     bool GivesWay(ExtractNode node) => false;
 
     /// <summary>
+    /// Whether a value of some type may lie by <paramref name="named"/> (<see cref="LiesBy"/>), or a constant of an enumeration be counted from one that names it
+    /// (<see cref="ExtractNode.CountsOn"/>): asked of a changed declaration alone, before the file of anything that names it is read, which is read for one of which this is so.
+    /// </summary>
+    /// <param name="named">A declaration.</param>
+    bool LaysOut(ExtractNode named) => false;
+
+    /// <summary>
     /// Whether a value of its type lies otherwise in memory where <paramref name="named"/> does or is another,
     /// for its field <paramref name="field"/> names that: the field's type, held by its value and by no pointer to it, or what a bound, a width or an alignment is of.
     /// Where the field's own text does not tell, it does.

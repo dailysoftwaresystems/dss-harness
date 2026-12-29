@@ -17,7 +17,7 @@ public sealed class DartExtractor : ICodeGraphExtractor
     public string Language => Name;
 
     /// <inheritdoc/>
-    public int Version => 10;
+    public int Version => 11;
 
     /// <inheritdoc/>
     public IReadOnlyList<string> RootTypes { get; } = [DartReading.ObjectType];
@@ -75,6 +75,6 @@ public sealed class DartExtractor : ICodeGraphExtractor
     public FileExtract Extract(CodeFileInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        return new DartReading(Language, input.Path, input.Text).Read();
+        return new DartReading(Language, input.Path, input.Text) { Compared = input.Compared }.Read();
     }
 }

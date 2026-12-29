@@ -158,7 +158,7 @@ public sealed class StepCopyRoomTests
 
         var view = await ViewAsync();
 
-        Assert.True(File.Exists(Path.Combine(view.Copy, ".git")));
+        Assert.True(Directory.Exists(Path.Combine(view.Copy, ".git")));
         Assert.Equal(2, events.On.Count);
         Assert.StartsWith("room on the disk: the copy red tests are run again in needs ", events.On[0], StringComparison.Ordinal);
 

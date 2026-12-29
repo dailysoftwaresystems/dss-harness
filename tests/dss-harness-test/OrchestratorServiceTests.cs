@@ -466,8 +466,8 @@ public sealed class OrchestratorServiceTests
 
     /// <summary>
     /// A copy of a commit a run's sweep made in the run's temp and never took away - the run cut off before it could -
-    /// goes with the orchestrator, and so does git's record of it: no worktree of the main checkout is left naming a
-    /// directory the deletion took.
+    /// goes with the orchestrator, and so does what kept its commit alive; of one an earlier version made, a linked worktree, git's record of it: no worktree of
+    /// the main checkout is left naming a directory the deletion took.
     /// </summary>
     [Fact]
     public async Task AnOrchestratorsDeletion_TakesAwayTheCopiesItsRunsLeft_AndGitsRecordOfThem()
@@ -477,13 +477,17 @@ public sealed class OrchestratorServiceTests
         var kit = await OrchestrationKit.PrepareAsync(temp, processes: inner => counted = new CountingProcesses(inner));
         var commit = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!;
         var copy = Path.Combine(kit.Layout.TempDirectory, "sweep-rounds#1.items@0.item-arms");
-        Assert.True((await kit.Harness.WorktreeService.CreateCopyAsync(kit.Main, copy, commit, Token)).Succeeded);
+        var own = kit.Layout.RerunCopy("a1");
+        Assert.True((await kit.Harness.WorktreeService.CreateCopyAsync(kit.Main, own, commit, Token)).Succeeded);
+        await kit.GitAsync(kit.Main, "worktree", "add", "--quiet", "--detach", copy);
         var recorded = Assert.Single((await kit.Harness.GitClient.ListWorktreesAsync(kit.Main, Token)).Placed, worktree => !worktree.IsMain);
 
         var deleted = await kit.Harness.OrchestratorService.DeleteAsync(kit.Main, "o1", deleteEvidence: false, Token);
 
         Assert.True(deleted.Succeeded, OrchestrationKit.Describe(deleted));
         Assert.False(Directory.Exists(copy), $"{copy} was left behind");
+        Assert.False(Directory.Exists(own), $"{own} was left behind");
+        Assert.Equal(string.Empty, (await kit.Harness.RunGitAsync(kit.Main, ["for-each-ref", "refs/harness/worktree-base/o1"], Token)).StandardOutput);
         Assert.True((await kit.Harness.GitClient.ListWorktreesAsync(kit.Main, Token)).Placed.All(worktree => worktree.IsMain), $"git still records {copy}: {OrchestrationKit.Describe(deleted)}");
 
         // By git's own text of it: with the directory it was in gone too, some gits know a worktree by nothing else.

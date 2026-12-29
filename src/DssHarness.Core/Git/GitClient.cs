@@ -564,8 +564,9 @@ public sealed partial class GitClient(
         // A directory git names as one untracked entry may hold a new file beside the tracked one, so it stays listed.
         var files = untracked.Where(path => !path.EndsWith('/')).ToList();
 
-        // Where the repository says it ignores case, git already finds an untracked name in the index in any case.
-        if (files.Count == 0 || await IgnoresCaseAsync(directory, cancellationToken).ConfigureAwait(false))
+        // Where the repository says it ignores case, git already finds an untracked name in the index in any case; and where no directory finds a name of
+        // theirs in another case, as on most Linux disks, none is another's, and git is asked nothing.
+        if (files.Count == 0 || !FoundInAnotherCase(directory, files) || await IgnoresCaseAsync(directory, cancellationToken).ConfigureAwait(false))
         {
             return indexed;
         }
@@ -592,6 +593,45 @@ public sealed partial class GitClient(
         // below one that does not, and the other way round.
         indexed.UnionWith(files.Where(file => held[file].Any(spelling => spelling != file && SameFileInAnotherCase(_fileSystem, top, file, spelling))));
         return indexed;
+    }
+
+    /// <summary>
+    /// Whether anything stands, on the way to one of <paramref name="files"/> or at it, by its name in another case, without which none can be a file the index
+    /// spells otherwise (<see cref="SameFileInAnotherCase"/>). True where that cannot be told, and where <paramref name="directory"/> is no top of a tree, from
+    /// which git gives each path. Each name of each directory is looked at once.
+    /// </summary>
+    private bool FoundInAnotherCase(string directory, List<string> files)
+    {
+        var looked = new HashSet<string>(StringComparer.Ordinal);
+
+        try
+        {
+            if (_fileSystem.KindAtName(Path.Combine(directory, ".git")) == PathKind.None)
+            {
+                return true;
+            }
+
+            foreach (var file in files)
+            {
+                // From the file up, until what was looked at already.
+                for (var at = file; at.Length > 0 && looked.Add(at); at = at.LastIndexOf('/') is > 0 and var slash ? at[..slash] : string.Empty)
+                {
+                    Work.Step();
+
+                    if (PathCase.OtherCase(at[(at.LastIndexOf('/') + 1)..]) is { } other
+                        && _fileSystem.KindOf(Path.Combine(directory, at[..(at.LastIndexOf('/') + 1)], other)) != PathKind.None)
+                    {
+                        return true;
+                    }
+                }
+            }
+
+            return false;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return true;
+        }
     }
 
     /// <summary>

@@ -713,6 +713,7 @@ internal sealed class PythonReading
             Bodies();
             BoundTests();
             ProtocolMembers();
+            FieldsByPlace();
 
             // What the top does outside its declarations is the module's own code; a name the module assigns is what it declares,
             // so a read of it there is a use of it, as anywhere else.
@@ -1624,6 +1625,11 @@ internal sealed class PythonReading
                 else
                 {
                     keys.Add(AssignName(target.At, from, signatureEnd, value, end, frame));
+
+                    if (value >= 0 && frame is { Owner: not null, Parent: { } valued })
+                    {
+                        _valued.Add((valued, keys[^1]));
+                    }
                 }
             }
 
@@ -1633,6 +1639,12 @@ internal sealed class PythonReading
                 // where the code runs.
                 var annotation = _scan.Next(_scan.Next(group.Names[0].At));
                 var annotated = keys.Count > 0 ? keys[0] : frame.Parent!;
+
+                if (keys.Count > 0 && frame is { Owner: not null, Parent: { } fielded })
+                {
+                    _fields.Add((fielded, keys[0], annotation));
+                }
+
                 var annotationEnd = group.AnnotationEnd;
                 Defer(annotation, annotationEnd, frame, () => TypeNames(_scan, annotation, annotationEnd, annotated, null));
                 Keep(_scan.Next(group.Names[0].At), group.AnnotationEnd);
@@ -3020,6 +3032,11 @@ internal sealed class PythonReading
                     TypeParameterBounds(types, key, null);
                     var bases = 0;
 
+                    if (decorators.Any(decorator => Packaged(decorator, frame.Parent!) is { } decorated && ByPlace.Contains(decorated)))
+                    {
+                        _byPlace.Add(key);
+                    }
+
                     foreach (var (from, endOf) in pieces)
                     {
                         abstracted |= IsAbstract(from, endOf, key);
@@ -3028,6 +3045,16 @@ internal sealed class PythonReading
                         {
                             Reference(key, bases++ == 0 ? CodeEdgeKinds.Inherits : CodeEdgeKinds.MixesIn, Simple(named.Written), _scan[from].Line, qualifier: named.Qualifier, at: named.At);
                             cases = (Cases)Math.Max((int)cases, (int)CasesOf(named));
+
+                            if (named.Whole is "typing.NamedTuple" or "typing_extensions.NamedTuple")
+                            {
+                                _byPlace.Add(key);
+                            }
+
+                            if (named.Whole is "enum.Enum" or "enum.IntEnum" or "enum.StrEnum" or "enum.Flag" or "enum.IntFlag" or "enum.ReprEnum")
+                            {
+                                _enums.Add(key);
+                            }
 
                             if (named.Whole is "typing.Protocol" or "typing_extensions.Protocol")
                             {
@@ -3181,6 +3208,44 @@ internal sealed class PythonReading
         }
 
         return new BaseNamed(written, chain.Count > 1 && _classes.Contains(Text(chain[0])) ? new ExtractQualifier(CodeQualifierKinds.Type, QualifiedName.Of(Text(chain[0]))) : null, subscript, null, at);
+    }
+
+    /// <summary>The decorators that make a class take its fields by place, in the order they are written in.</summary>
+    private static readonly HashSet<string> ByPlace = new(StringComparer.Ordinal)
+    {
+        "dataclasses.dataclass", "pydantic.dataclasses.dataclass", "attrs.define", "attrs.frozen", "attrs.mutable", "attr.define", "attr.frozen", "attr.mutable", "attr.dataclass",
+    };
+
+    /// <summary>The classes made of values given by place - a dataclass (<see cref="ByPlace"/>), a <c>NamedTuple</c> - by key.</summary>
+    private readonly HashSet<QualifiedName> _byPlace = [];
+
+    /// <summary>Each name a class annotates, in the order they are written in: the class, the name's key, and where its annotation begins.</summary>
+    private readonly List<(QualifiedName Class, QualifiedName Key, int Annotation)> _fields = [];
+
+    /// <summary>The classes built on one of the <c>enum</c> module's, by key.</summary>
+    private readonly HashSet<QualifiedName> _enums = [];
+
+    /// <summary>Each name a class's body gives a value, in the order they are written in: the class, and the name's key.</summary>
+    private readonly List<(QualifiedName Class, QualifiedName Key)> _valued = [];
+
+    /// <summary>
+    /// Says the order of the fields of each class made of values given by place, which no name says: a <c>ClassVar</c> is none of them. And that of the values of each enum, which it is gone
+    /// through in, and which <c>auto()</c> counts them by.
+    /// </summary>
+    private void FieldsByPlace()
+    {
+        foreach (var (holder, key) in _valued.Where(value => _enums.Contains(value.Class)))
+        {
+            _extract.Ordered(holder, CodeOrder.Listed, key);
+        }
+
+        foreach (var (holder, key, annotation) in _fields.Where(field => _byPlace.Contains(field.Class)))
+        {
+            if (!_scan.IsName(annotation) || Dotted([.. Chain(_scan, annotation).Select(Text)], holder) is not ("typing.ClassVar" or "typing_extensions.ClassVar"))
+            {
+                _extract.Ordered(holder, CodeOrder.Making, key);
+            }
+        }
     }
 
     /// <summary>The classes that name <c>Protocol</c> a base, by key: a class that gives each member of one meets it, whatever it names.</summary>

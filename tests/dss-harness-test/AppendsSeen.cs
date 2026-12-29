@@ -38,6 +38,50 @@ internal sealed class PutsSeen(IFileSystem inner) : PassThroughFileSystem(inner)
 }
 
 /// <summary>
+/// The real file system on a machine whose power may be cut: a file written whole whose bytes its writer did not put on the
+/// disk keeps its place and its length, and holds zeros, as such a cut leaves it.
+/// </summary>
+/// <param name="inner">The file system every member passes through to.</param>
+internal sealed class PowerCut(IFileSystem inner) : PassThroughFileSystem(inner)
+{
+    private readonly Dictionary<Stream, long> _landed = [];
+    private readonly HashSet<string> _unlanded = new(StringComparer.Ordinal);
+
+    public override void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
+        => base.WriteAtomic(path, stream => Written(path, stream, write), cancellationToken);
+
+    public override void WriteAtomicIntoExisting(string path, Action<Stream> write, CancellationToken cancellationToken)
+        => base.WriteAtomicIntoExisting(path, stream => Written(path, stream, write), cancellationToken);
+
+    public override void PutOnDisk(Stream written)
+    {
+        base.PutOnDisk(written);
+        _landed[written] = written.Length;
+    }
+
+    /// <summary>The power is cut: the files left without their bytes, by their names.</summary>
+    public IReadOnlyList<string> Cut()
+    {
+        var torn = _unlanded.Where(File.Exists).ToList();
+
+        foreach (var path in torn)
+        {
+            File.WriteAllBytes(path, new byte[new FileInfo(path).Length]);
+        }
+
+        return [.. torn.Select(path => Path.GetFileName(path)!).Order(StringComparer.Ordinal)];
+    }
+
+    private void Written(string path, Stream stream, Action<Stream> write)
+    {
+        write(stream);
+
+        // What is written after the last put is not on the disk either.
+        _ = _landed.Remove(stream, out var landed) && landed == stream.Length ? _unlanded.Remove(path) : _unlanded.Add(path);
+    }
+}
+
+/// <summary>
 /// A file system whose logs take every line and put none on the disk while it is told to, as a disk that fails at the flush
 /// does: a writer that says a line is on the disk is told, and one that only handed it to the system is not.
 /// </summary>

@@ -44,7 +44,7 @@ internal sealed class ClangTexts(IFileSystem files, Func<string, string> textOf)
             {
                 files.CreateDirectory(_folder);
                 var written = Path.Combine(_folder, _written.Count.ToString(CultureInfo.InvariantCulture));
-                files.WriteAllTextAtomic(written, textOf(path), cancellationToken);
+                files.WriteAllTextUnflushed(written, textOf(path), cancellationToken);
                 _written[path] = written;
             }
 
@@ -65,7 +65,7 @@ internal sealed class ClangTexts(IFileSystem files, Func<string, string> textOf)
             ["roots"] = _laid.OrderBy(laid => laid.Key, StringComparer.Ordinal).Select(laid => new Dictionary<string, string>(StringComparer.Ordinal) { ["type"] = "file", ["name"] = laid.Key, ["external-contents"] = _written[laid.Value] }).ToList(),
         };
         var file = Path.Combine(_folder, "overlay");
-        files.WriteAllTextAtomic(file, JsonSerializer.Serialize(overlay, Json), cancellationToken);
+        files.WriteAllTextUnflushed(file, JsonSerializer.Serialize(overlay, Json), cancellationToken);
 
         // As clang itself takes it, whichever compiler's options the build writes.
         Options = ["-Xclang", "-ivfsoverlay", "-Xclang", file];

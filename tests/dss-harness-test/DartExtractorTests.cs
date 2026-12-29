@@ -368,7 +368,7 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
         Assert.Equal(
             [
                 ("A", "class", "sealed"), ("B", "class", "abstract base"), ("C", "class", "interface"), ("D", "class", "final"), ("E", "class", "mixin"),
-                ("M", "mixin", "base"), ("Color", "enum", ""), ("red", "constant", ""), ("green", "constant", ""), ("extension", "extension", ""),
+                ("M", "mixin", "base"), ("Color", "enum", ""), ("values", "constant", "static"), ("red", "constant", ""), ("green", "constant", ""), ("extension", "extension", ""),
                 ("twice", "getter", ""), ("Id", "extensionType", ""), ("value", "field", "final"), ("_", "constructor", ""), ("Pair", "typedef", ""),
                 ("Compare", "typedef", ""), ("limit", "constant", "const"), ("count", "variable", ""), ("total", "variable", ""), ("Box", "class", ""),
                 ("new", "constructor", ""), ("empty", "constructor", "redirecting"), ("of", "constructor", "factory redirecting"),

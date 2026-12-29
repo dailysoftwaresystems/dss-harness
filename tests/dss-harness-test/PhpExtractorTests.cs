@@ -645,7 +645,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
                 ("Shop.Cart.$store", "property"), ("Shop.Cart.$parent", "property"), ("Shop.Cart.count", "method"), ("Shop.Cart.make", "method"),
                 ("Shop.Cart.log", "method"),
                 ("Shop.Sized", "interface"), ("Shop.Sized.size", "method"), ("Shop.Loggable", "trait"), ("Shop.Loggable.log", "method"),
-                ("Shop.Suit", "enum"), ("Shop.Suit.Hearts", "case"), ("Shop.Suit.Spades", "case"), ("Shop.Suit.Wild", "constant"),
+                ("Shop.Suit", "enum"), ("Shop.Suit.cases", "method"), ("Shop.Suit.from", "method"), ("Shop.Suit.tryFrom", "method"), ("Shop.Suit.Hearts", "case"), ("Shop.Suit.Spades", "case"), ("Shop.Suit.Wild", "constant"),
                 ("Shop.Suit.size", "method"), ("Shop.Point", "class"), ("Shop.Point.__construct", "constructor"), ("Shop.Point.$x", "property"),
             ],
             extract.Nodes.Select(node => (node.Qualified.Whole(), node.SubKind!)));
@@ -1704,6 +1704,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
             [
                 (List, "DEFAULT_MODE", 13, "scope App"), (List, "$name", 15, "type App.User"), (List, "DEBUG_LEVEL", 16, "scope App"), (List, "INFO_LEVEL", 16, "scope App"),
                 (List, "FALLBACK_LEVEL", 17, "scope App"), (List, "VALUE", 19, "scope App"),
+                ("php:App.Status.cases", "Active", 26, "type App.Status"), ("php:App.Status.from", "Active", 26, "type App.Status"), ("php:App.Status.tryFrom", "Active", 26, "type App.Status"),
             ],
             extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Uses).Select(reference => (reference.From.Whole(), reference.Name, reference.Line, $"{reference.Qualifier?.Kind} {extract.Written(reference.Qualifier)}".Trim())));
     }

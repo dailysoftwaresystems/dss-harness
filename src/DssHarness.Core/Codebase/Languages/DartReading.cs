@@ -93,6 +93,12 @@ internal sealed class DartReading
         Main = "main",
         Override = "@override";
 
+    /// <summary>Whether it is read to be compared (<see cref="CodeFileInput.Compared"/>): each member of an enum then says where it is written, and how it is counted (<see cref="CodeCounted"/>).</summary>
+    public bool Compared { get; init; }
+
+    /// <summary>The constant Dart gives every enum, which holds each value of it.</summary>
+    internal const string Listed = "values";
+
     /// <summary>Dart's reserved words.</summary>
     private static readonly HashSet<string> Reserved = new(StringComparer.Ordinal)
     {
@@ -1062,6 +1068,17 @@ internal sealed class DartReading
     {
         var stop = ScanCalls.TopLevel(_scan, at, inner, ";", DartTypes);
 
+        // What Dart itself gives the enum, which no code writes and code reads: each value, in the order they are written in, which no name says. What names one alone reads none of it.
+        var values = _extract.Add(new ExtractNode(Id(frame.Qualify(Listed)), CodeNodeKinds.Member, Listed, frame.Qualify(Listed), _scan[at - 1].Line, _scan[at - 1].Line, $"static const List<{frame.Owner}> {Listed}")
+        {
+            SubKind = "constant",
+            Scope = frame.Scope,
+            Parent = enumKey,
+            Modifiers = [CodeModifiers.Static],
+            Written = [],
+        });
+        _extract.Ordered(values, CodeOrder.Listed);
+
         foreach (var (pieceStart, pieceEnd) in ScanCalls.Split(_scan, at, stop, DartTypes))
         {
             var marks = new List<string>();
@@ -1082,8 +1099,16 @@ internal sealed class DartReading
                 ValueType = frame.Owner,
                 SeenIn = IsPrivate(_scan.Text(name)) ? _library : null,
                 At = PlaceOf(name),
+
+                // With the comma that ends it, which would else be the enum's own.
+                Written = Compared ? [(_scan[pieceStart].Start, _scan[_scan.Is(pieceEnd, ",") ? pieceEnd : _scan.LastOf(pieceEnd)].End)] : null,
+
+                // Its index is where it stands, whatever its constructor is given.
+                Counted = Compared ? new CodeCounted(_scan[at].Start, Always: true) : null,
             });
 
+            _extract.Ordered(values, CodeOrder.Listed, key);
+            _extract.Reference(values, CodeEdgeKinds.Uses, _scan.Text(name), _scan[name].Line, qualifier: new ExtractQualifier(CodeQualifierKinds.Own, key));
             Code(key, pieceStart, name);
             Code(key, _scan.Next(name), pieceEnd);
 

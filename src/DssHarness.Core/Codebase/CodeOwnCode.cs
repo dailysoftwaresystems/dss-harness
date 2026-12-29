@@ -260,9 +260,9 @@ internal readonly record struct CodeCounted(long List, bool Always = false);
 /// <summary>
 /// The members of one part of a type whose order is code, in the order they are written in (<see cref="FileExtract.CodeOrders"/>).
 /// </summary>
-/// <param name="Type">The type.</param>
+/// <param name="Type">The type; of <see cref="Listed"/>, the member that lists them where its language gives the type one.</param>
 /// <param name="Build">The build that compiles them so, where the file's conditions are told build by build; empty where all do.</param>
-/// <param name="Part">What their order is of: <see cref="Static"/>, <see cref="Making"/>, <see cref="Layout"/> or <see cref="Printed"/>.</param>
+/// <param name="Part">What their order is of: <see cref="Static"/>, <see cref="Making"/>, <see cref="Layout"/>, <see cref="Listed"/> or <see cref="Printed"/>.</param>
 /// <param name="Members">Each member by its id, with whether where it stands may say what it is: what it is given names or makes something.</param>
 internal sealed record CodeOrder(QualifiedName Type, string Build, char Part, IReadOnlyList<(string Id, bool Reads)> Members)
 {
@@ -277,6 +277,9 @@ internal sealed record CodeOrder(QualifiedName Type, string Build, char Part, IR
 
     /// <summary>The fields of a value, where they stand in memory in the order they are written in: a file's tokens are told with them (<see cref="CodeOwnCode.Lies"/>), and no change is.</summary>
     public const char Layout = 'l';
+
+    /// <summary>The constants of an enumeration its language lists in the order they are written in - PHP's <c>cases()</c>, Dart's <c>values</c>, a Python enum gone through: one put in, taken out or moved is another list.</summary>
+    public const char Listed = 'e';
 
     /// <summary>The members of a record its compiler prints, in the order they are written in.</summary>
     public const char Printed = 'p';

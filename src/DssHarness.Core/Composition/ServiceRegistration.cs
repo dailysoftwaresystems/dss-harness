@@ -668,6 +668,7 @@ public static class ServiceRegistration
         services.AddSingleton<ICiJobSource, GhCiJobSource>();
         services.AddSingleton<ICiLegsService, CiLegsService>();
         services.AddSingleton<ICiChecksService, CiChecksService>();
+        services.AddSingleton<CiFailuresService>();
 
         services.AddSingleton<VerifyGitService>();
         services.AddSingleton<ShippedCopiesUpdate>();

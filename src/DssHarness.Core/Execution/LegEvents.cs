@@ -63,7 +63,7 @@ public sealed record LegFinished(string Command, LegEntry Entry) : RunEvent
             Entry.SetUps,
             Entry.Admission,
             testCountNote: null,
-            Entry.FailedUnits,
+            Build.FailedUnits.SaidBeside(Entry.FailedUnits, Entry.Digest),
             Entry.Retried,
             Entry.Shards,
             Entry.Affected,

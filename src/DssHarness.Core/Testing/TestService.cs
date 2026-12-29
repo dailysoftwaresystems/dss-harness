@@ -1043,6 +1043,7 @@ public sealed class TestService(
             // Read from each phase's timing record each time they are asked for, never gathered here.
             Timings = processes.SelectMany(process => process.Phase.Timings.Select(timing => new TimingMark(process.Phase.Phase, timing.Text, timing.Value))),
             LogTail = failing?.LastLines ?? [],
+            LogTailEnds = failing?.LastLinesEnd,
             TailPhase = failing?.Phase,
         };
 

@@ -172,7 +172,8 @@ public static class BesideRecord
     /// <see cref="Indexed{T, TKey}(IFileSystem, string, string, Func{T, TKey})"/>, refused as <paramref name="refusal"/> says
     /// where it cannot be read (<see cref="MachineWideFile.Read{T}"/>): for a record refused alike where it cannot be. Where it
     /// does not read as this build's JSON, the refusal ends saying what removing it does (<see cref="Removing"/>) - never what
-    /// removing the record would, which it is not.
+    /// removing the record would, which it is not. The systems of processes that ended with their machine are none
+    /// (<see cref="MachineWideFile.ReadHolds{T}"/>); a copy's places are no hold, and are never read as none.
     /// </summary>
     /// <typeparam name="T">One item it holds.</typeparam>
     /// <typeparam name="TKey">What an item names, compared as written.</typeparam>
@@ -185,7 +186,11 @@ public static class BesideRecord
     public static BesideIndex<T, TKey> Indexed<T, TKey>(IFileSystem fileSystem, string record, string kind, Func<T, TKey> keyOf, Func<Exception, string> refusal)
         where T : class
         where TKey : notnull
-        => new(MachineWideFile.Read<List<T>>(fileSystem, FileOf(record, kind), refusal, Removing(kind)) ?? [], keyOf);
+        => new(
+            (string.Equals(kind, RecordedSystems.Kind, StringComparison.Ordinal)
+                ? MachineWideFile.ReadHolds<List<T>>(fileSystem, FileOf(record, kind), refusal, Removing(kind))
+                : MachineWideFile.Read<List<T>>(fileSystem, FileOf(record, kind), refusal, Removing(kind))) ?? [],
+            keyOf);
 
     /// <summary>
     /// What removing the file beside a record holding <paramref name="kind"/> does, as a refusal of that file that cannot be

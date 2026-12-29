@@ -1047,7 +1047,7 @@ public sealed class PhpAffectedTests
     {
         var help = new PhpExtractor().Help;
 
-        Assert.Equal(12, new PhpExtractor().Version);
+        Assert.Equal(13, new PhpExtractor().Version);
         Assert.Contains("each path the code makes of them", help.Reads, StringComparison.Ordinal);
         Assert.Contains("what a runner lists each test by", help.Reads, StringComparison.Ordinal);
         Assert.Equal(

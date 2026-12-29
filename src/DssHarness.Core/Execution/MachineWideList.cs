@@ -275,7 +275,7 @@ internal sealed class MachineWideList<TEntry>(
     /// <exception cref="HarnessException">The file or the one beside it could not be read, or is not this build's JSON.</exception>
     public IReadOnlyList<TEntry> Read()
     {
-        var entries = MachineWideFile.Read<List<TEntry>>(_fileSystem, Path, Refusal(subject, Path), unreadable) ?? [];
+        var entries = MachineWideFile.ReadHolds<List<TEntry>>(_fileSystem, Path, Refusal(subject, Path), unreadable) ?? [];
 
         if (systems is null || entries.Count == 0)
         {

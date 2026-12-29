@@ -59,6 +59,11 @@ internal static class MachineWideFile
     /// </exception>
     public static T? Read<T>(IFileSystem fileSystem, string path, Func<Exception, string> refusal, string remedy)
         where T : class
+        => ReadBy<T>(fileSystem, path, refusal, remedy, holds: false);
+
+    /// <summary>The one read of both (<see cref="Read{T}"/>, <see cref="ReadHolds{T}"/>), told whether what it reads is what processes <paramref name="holds"/>.</summary>
+    private static T? ReadBy<T>(IFileSystem fileSystem, string path, Func<Exception, string> refusal, string remedy, bool holds)
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentNullException.ThrowIfNull(refusal);
@@ -71,6 +76,11 @@ internal static class MachineWideFile
             return read.Value;
         }
 
+        if (holds && PowerCuts.Ended(fileSystem, path, unread))
+        {
+            return null;
+        }
+
         var refused = KnownCauses.FileFailure(unread)
             ? KnownCauses.InAFileEveryRunDecidesBy(unread, _ => refusal(unread))
             : new HarnessException(HarnessExit.Refused, Damaged(refusal(unread), remedy), unread);
@@ -78,6 +88,21 @@ internal static class MachineWideFile
         Unreads.AddOrUpdate(refused, refused);
         throw refused;
     }
+
+    /// <summary>
+    /// What <paramref name="path"/>, a record of what processes hold, holds: read and refused as <see cref="Read{T}"/> does it,
+    /// but one a power cut left as zeros before this machine last started holds nothing, for whatever it named has ended with
+    /// the machine (<see cref="PowerCuts.Ended"/>).
+    /// </summary>
+    /// <typeparam name="T">What the file holds.</typeparam>
+    /// <param name="fileSystem">Reads the file.</param>
+    /// <param name="path">The file.</param>
+    /// <param name="refusal">Says the refusal, from why the file could not be read.</param>
+    /// <param name="remedy">What to do about a file that does not read as this build's JSON.</param>
+    /// <exception cref="HarnessException">As <see cref="Read{T}"/> raises it.</exception>
+    public static T? ReadHolds<T>(IFileSystem fileSystem, string path, Func<Exception, string> refusal, string remedy)
+        where T : class
+        => ReadBy<T>(fileSystem, path, refusal, remedy, holds: true);
 
     /// <summary>What one read of a file gave: what it holds, null where nothing is there, or why it could not be read.</summary>
     /// <typeparam name="T">What the file holds.</typeparam>

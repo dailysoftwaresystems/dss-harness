@@ -1230,20 +1230,16 @@ public sealed class CiWaitStepRunner(
 
         foreach (var check in reading.Red)
         {
-            string? kept = null;
-            string? masked = null;
+            // Its log kept and the check digested, by the owner a person's reading of CI has them by; beside the digest only the raw
+            // lines it does not say, every line once - or the whole log alone, each line numbered as its pages number it, where
+            // that costs less.
+            var (kept, masked, digest) = CiRedKept.Of(fileSystem, logs, check, mask.Redact, context.Config.Results.Matchers, cancellationToken);
             long? lines = null;
             IReadOnlyList<string> failing = [];
+            digests.Add(digest);
 
-            // Named for its job and the job's id: two red jobs of one name - in two workflows, or named apart only by
-            // case or by a character no path carries - would otherwise keep one file, each the other's log.
-            if (check.Log is { } log && check.Check.JobId is { } jobId)
+            if (kept is not null)
             {
-                masked = mask.Redact(log);
-                kept = Path.Combine(logs, $"{PhaseLogs.NameFor(check.Job ?? check.Check.Name)}.{jobId.ToString(CultureInfo.InvariantCulture)}{PhaseLogs.Extension}");
-                fileSystem.CreateDirectory(logs);
-                fileSystem.WriteAllTextAtomic(kept, masked, cancellationToken);
-
                 // The log is given by reference, kept whole: its pages laid in one pass over the kept file, and the page
                 // where the job failed given first, each line by its number, so every other line is read from the log by
                 // its own - never its last lines alone, which a job's clean-up after its failing step fills.
@@ -1256,15 +1252,8 @@ public sealed class CiWaitStepRunner(
                     numbered: true,
                     cancellationToken).ConfigureAwait(false);
                 lines = pages.Lines;
-                failing = [.. (await FailingPageAsync(pages, masked.Contains(ErrorMark, StringComparison.Ordinal), cancellationToken).ConfigureAwait(false)).Entries.Select(entry => entry.Text)];
+                failing = [.. (await FailingPageAsync(pages, masked!.Contains(ErrorMark, StringComparison.Ordinal), cancellationToken).ConfigureAwait(false)).Entries.Select(entry => entry.Text)];
             }
-
-            // The check digested: its annotations with a place first, then its kept log read by every form a CI log holds,
-            // each path placed against the job's own workspace on its runner - so a red job's entry starts from what
-            // failed, not from a page; and beside it only the raw lines it does not say, every line once - or the whole log
-            // alone, each line numbered as its pages number it, where that costs less.
-            var digest = CiDigest.Of(masked, check.Annotations, check.Check.Repository, mask.Redact, context.Config.Results.Matchers);
-            digests.Add(digest);
 
             var handed = Handed(kept is null ? null : WholeLog.OfText(masked!, TextPages.Numbered));
 

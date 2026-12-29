@@ -395,12 +395,14 @@ public sealed class SystemsClaimTests
     /// whole in a shape this build does not read, a later release's. Whose it is cannot be told, so it is waited on until
     /// the work's stop, its wait naming its file, removed once its holder has ended, and what removing it does - the claim
     /// as it was found. Removed once a second look found it part-made, a live maker's claim was taken from it, and a later
-    /// release's, read as part-made, was removed while its holder changed the record.
+    /// release's, read as part-made, was removed while its holder changed the record. One still empty is said as that, never as what a
+    /// power cut left, for its maker may live.
     /// </summary>
     [Theory]
     [InlineData("{\"machine\": \"the-mach")]
+    [InlineData("", "It is empty: its maker has not written yet whose it is, or ended before it did.")]
     [InlineData("{\"machine\": \"the-machine\", \"processId\": 200, \"processStamp\": \"stamp-200\", \"system\": \"the-distributions-machine-id\", \"since\": \"2026-12-19T10:00:00Z\"}")]
-    public void AClaimThatCannotBeRead_IsNeverRemoved_ButWaitedOn_NamingItsFile(string found)
+    public void AClaimThatCannotBeRead_IsNeverRemoved_ButWaitedOn_NamingItsFile(string found, string? why = null)
     {
         using var temp = new TempDirectory();
         var record = temp.Combine("host-copy-locks.json");
@@ -420,7 +422,7 @@ public sealed class SystemsClaimTests
 
         Assert.Equal(4, files.Looks);
         Assert.Equal(found, File.ReadAllText(claimPath));
-        Assert.StartsWith($"waits for the claim '{claimPath}' on '{record}' to be let go: another program holds it (its claim '{claimPath}' cannot be read, so whose it is cannot be told: ", told[0], StringComparison.Ordinal);
+        Assert.StartsWith($"waits for the claim '{claimPath}' on '{record}' to be let go: another program holds it (its claim '{claimPath}' cannot be read, so whose it is cannot be told: {why}", told[0], StringComparison.Ordinal);
         Assert.Contains(
             $" Nothing here can ask its holder whether it still runs; once it has ended, '{claimPath}' may be removed: removing it lets the next change of the record go on; "
                 + "removed while a change of the record still holds it, two changes of the record would each write over the other's); tries again ",

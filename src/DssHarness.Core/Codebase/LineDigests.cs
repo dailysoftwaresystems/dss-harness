@@ -58,6 +58,12 @@ internal sealed class LineDigests : IDisposable
                 text.CopyTo(at, _piece.AsSpan(0, count));
                 Encode(_piece.AsSpan(0, count), flush: false);
                 at += count;
+
+                // Each piece after a line's first is a step: a long line read once for each thing that stands on it is seen as that.
+                if (at < to)
+                {
+                    Work.Step();
+                }
             }
         }
 

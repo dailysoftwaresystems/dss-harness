@@ -68,7 +68,7 @@ public sealed class AdvisorTestsTests
         Assert.Equal(["Suite.One"], ran.Tests);
         Assert.False(Directory.Exists(kit.Place));
         Assert.Equal(status, (await kit.Git(["status", "--porcelain"])).StandardOutput);
-        Assert.DoesNotContain("advisor-tests", (await kit.Git(["worktree", "list"])).StandardOutput, StringComparison.Ordinal);
+        Assert.DoesNotContain("advisor-tests", (await kit.Git(["for-each-ref", "refs/harness"])).StandardOutput, StringComparison.Ordinal);
 
         var prompt = Assert.Single(kit.Agents.Asked).Prompt;
         Assert.Contains($"\n\n## What you may test\n\nLook first at what the run's records and its legs' logs already show. Only where they do not answer, ask for a tree with request_test_tree, ", prompt, StringComparison.Ordinal);
@@ -157,7 +157,7 @@ public sealed class AdvisorTestsTests
 
         Assert.Equal(new AgentTestTreeAnswer(Ready: true, $"commit {ReportText.Commit(kit.Head)}", Why: null, RoomFloorWatch.Every.TotalSeconds), tree);
         Assert.Equal(2, said.Count);
-        Assert.StartsWith("the advisor waits to run tests, for room on the disk: the worktree the advisor tests in needs ", said[0], StringComparison.Ordinal);
+        Assert.StartsWith("the advisor waits to run tests, for room on the disk: the copy the advisor tests in needs ", said[0], StringComparison.Ordinal);
         Assert.DoesNotContain("anothers", said[0], StringComparison.Ordinal);
         Assert.Null(said[1]);
         Assert.Contains("anothers-run", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);

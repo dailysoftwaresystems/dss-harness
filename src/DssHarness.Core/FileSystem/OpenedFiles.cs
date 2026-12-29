@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Core.FileSystem;
@@ -25,6 +26,12 @@ internal static class OpenedFiles
 {
     /// <summary>FILE_NAME_NORMALIZED and VOLUME_NAME_DOS: the path as its drive letter or share names it, every link followed.</summary>
     private const uint NormalizedDosName = 0;
+
+    /// <summary>FILE_NAME_NORMALIZED and VOLUME_NAME_NT: the same path by the device its volume is.</summary>
+    private const uint NormalizedDeviceName = 2;
+
+    /// <summary>FILE_NAME_NORMALIZED and VOLUME_NAME_NONE: the same path from its volume's root.</summary>
+    private const uint NormalizedBareName = 4;
 
     /// <summary>PROC_PIDFDVNODEPATHINFO: what <c>proc_pidfdinfo</c> answers of a descriptor on a vnode, its path among it.</summary>
     private const int VnodePathInfo = 2;
@@ -212,12 +219,79 @@ internal static class OpenedFiles
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
 
-    /// <summary>The path Windows names the file by, every link followed, without its device prefix.</summary>
+    /// <summary>
+    /// The path Windows names the file by, every link followed, without its device prefix. The letter of its drive is the mount manager's to tell, which an
+    /// application's container may not ask on every Windows: denied there, it is told by the volume's device (<see cref="ByDevice"/>).
+    /// </summary>
     [SupportedOSPlatform("windows")]
     private static string OnWindows(SafeFileHandle handle, string path)
-        => NamedByWindows(path, buffer => GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Length, NormalizedDosName) is > 0 and var length
-            ? (length, 0)
-            : (0, Marshal.GetLastPInvokeError()));
+    {
+        try
+        {
+            return Named(handle, path, NormalizedDosName);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            if (ByDevice(handle, path) is { } named)
+            {
+                return named;
+            }
+
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// The same path told by what the open file says of itself alone, the device its volume is and its path from that volume's root, under the letter of the
+    /// drive whose own root is on that device - the one <paramref name="path"/> names, else another; null where Windows does not say it, or no drive's is.
+    /// </summary>
+    /// <param name="handle">The open file.</param>
+    /// <param name="path">The path it was opened by.</param>
+    [SupportedOSPlatform("windows")]
+    internal static string? ByDevice(SafeFileHandle handle, string path)
+    {
+        if (Volume(handle, path) is not var (device, bare))
+        {
+            return null;
+        }
+
+        var own = Path.GetPathRoot(PlatformPaths.WindowsUndeviced(path) ?? path);
+        var drives = Environment.GetLogicalDrives();
+
+        foreach (var root in drives.OrderBy(drive => string.Equals(drive, own, StringComparison.OrdinalIgnoreCase) ? 0 : 1))
+        {
+            using var opened = CreateFileW(root, ReadAttributes, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
+
+            // A letter that stands for a directory of another drive's is no volume's: its root has a path of its own.
+            if (!opened.IsInvalid && Volume(opened, root) is (var its, @"\") && string.Equals(its, device, StringComparison.OrdinalIgnoreCase))
+            {
+                return root[..^1] + bare;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>The device the volume of the open <paramref name="handle"/> is, and its path from that volume's root; null where Windows does not say both.</summary>
+    [SupportedOSPlatform("windows")]
+    private static (string Device, string Bare)? Volume(SafeFileHandle handle, string path)
+    {
+        try
+        {
+            var whole = Named(handle, path, NormalizedDeviceName);
+            var bare = Named(handle, path, NormalizedBareName);
+
+            return bare.StartsWith('\\') && whole.Length > bare.Length && whole.EndsWith(bare, StringComparison.Ordinal) ? (whole[..^bare.Length], bare) : null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return null;
+        }
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static string Named(SafeFileHandle handle, string path, uint kind)
+        => NamedByWindows(path, buffer => GetFinalPathNameByHandleW(handle, buffer, (uint)buffer.Length, kind) is > 0 and var length ? (length, 0) : (0, Marshal.GetLastPInvokeError()));
 
     /// <summary>
     /// <see cref="OnWindows"/>, the name asked through <paramref name="ask"/> - which fills the room it is handed and answers

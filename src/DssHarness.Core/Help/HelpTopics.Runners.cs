@@ -449,6 +449,8 @@ public static partial class HelpTopics
         builder.AppendLine("logTail and that phase's name as tailPhase - a host's leg among them, whose log of that phase");
         builder.AppendLine("is brought back into this run's records as the leg ends, named as logBroughtBack, so the whole");
         builder.AppendLine("of it is one read away here too. Each leg's line carries its phases with their times as phases.");
+        builder.AppendLine("In text each error and failure of what the phase printed is said below the table with its whole");
+        builder.AppendLine("message, once, and of those last lines the ones printed after the last of them.");
         builder.AppendLine();
         builder.AppendLine("A leg's line in --json names each file its steps kept as keptOutputs, relative to the");
         builder.AppendLine($"tree - the path '{ToolPackage.Command} sync --pull' takes to bring it back from the host that");

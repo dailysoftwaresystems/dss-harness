@@ -544,6 +544,7 @@ public sealed class RunnerRunService(
             // The last step that did not pass, for a leg that did not: one whose failure was excused, or
             // that went on past its failure, is the last only where nothing after it failed.
             LogTail = decided.Verdict.Verdict == LegVerdict.Passed ? [] : PhaseResult.TailOf(state.Phases),
+            LogTailEnds = decided.Verdict.Verdict == LegVerdict.Passed ? null : PhaseResult.TailEndOf(state.Phases),
             TailPhase = decided.Verdict.Verdict == LegVerdict.Passed ? null : PhaseResult.TailPhaseOf(state.Phases),
 
             // What the failing step printed, digested, where the step's own failure is the leg's verdict - as a

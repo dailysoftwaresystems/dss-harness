@@ -137,6 +137,9 @@ public sealed record PhaseResult(
     /// </summary>
     public IReadOnlyList<string> LastLines { get; init; } = [];
 
+    /// <summary>Which line of the phase's output the last of <see cref="LastLines"/> is (<see cref="LastLinesRing.Ends"/>); 0 where it printed none.</summary>
+    public long LastLinesEnd { get; init; }
+
     /// <summary>
     /// What the phase's end could not reach or end, and why (<see cref="Processes.ProcessResult.Uncontained"/>) - a contained
     /// phase's container, a process of its tree a stop could not end - for what it started may still run, warned as the
@@ -166,6 +169,10 @@ public sealed record PhaseResult(
     /// </summary>
     /// <param name="phases">The phases, in the order they ran.</param>
     public static IReadOnlyList<string> TailOf(IEnumerable<PhaseResult> phases) => LastFailing(phases)?.Tail ?? [];
+
+    /// <summary>Which line of its phase's output the last line <see cref="TailOf"/> takes is; null where every one passed.</summary>
+    /// <param name="phases">The phases, in the order they ran.</param>
+    public static long? TailEndOf(IEnumerable<PhaseResult> phases) => LastFailing(phases)?.LastLinesEnd;
 
     /// <summary>
     /// The name of the phase <see cref="TailOf"/> takes its lines from - the last of <paramref name="phases"/> that did not

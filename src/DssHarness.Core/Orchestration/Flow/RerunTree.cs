@@ -35,11 +35,11 @@ public sealed record RerunView(string Copy, IReadOnlyList<string> TakenOut, IRea
 /// </summary>
 /// <remarks>
 /// <para>
-/// The copy is a detached worktree of the commit the tree stands on, in the run's temp (<see cref="OrchestratorLayout.RerunCopy"/>),
+/// The copy is a repository of its own at the commit the tree stands on, borrowing the main checkout's objects as an agent's tree does, in the run's temp (<see cref="OrchestratorLayout.RerunCopy"/>),
 /// made by the one owner of such copies (<see cref="IWorktreeService.CreateCopyAsync"/>) under the main tree's lock - its
-/// making writes into the repository's git directory, as a fold's commit does (<see cref="KeptCopy"/>) - moved to the commit in place where it
+/// making writes into the main checkout's git directory, as a fold's commit does (<see cref="KeptCopy"/>) - moved to the commit in place where it
 /// stands on another (<see cref="IWorktreeService.MoveCopyAsync"/>), what its builds left kept, and made again only where
-/// it cannot be moved, saying why, or git no longer records it. It is kept between views and moves, so the builds of the
+/// it cannot be moved, saying why, or is there no longer. It is kept between views and moves, so the builds of the
 /// legs run in it stay incremental, and taken away with its agent (<see cref="TakeAwayAsync(OrchestratorLayout, HarnessContext, string?, CancellationToken)"/>) or with the run.
 /// </para>
 /// <para>
@@ -405,7 +405,7 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
     /// asked once the main tree's lock is let go, and of no host while the copy itself is left here.
     /// </summary>
     /// <param name="layout">The run's layout.</param>
-    /// <param name="context">The repository, whose main checkout the copy is a worktree of.</param>
+    /// <param name="context">The repository, whose main checkout's objects the copy borrows.</param>
     /// <param name="agent">The agent whose tree's copy it is; null for the main tree's.</param>
     /// <param name="cancellationToken">The step's stop, which ends the wait for the main tree's lock, and the asking of hosts.</param>
     /// <exception cref="OperationCanceledException">As the other says.</exception>

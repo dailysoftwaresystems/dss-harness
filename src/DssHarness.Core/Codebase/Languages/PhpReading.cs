@@ -1021,9 +1021,53 @@ internal sealed class PhpReading
         var inside = frame.Inside(qualified, qualified, key, name);
 
         AttributeArguments(_text, start, head, key, inside.Prefix);
+
+        if (subKind == "enum")
+        {
+            OwnMethods(inside, start, isBacked: Enumerable.Range(nameAt, open - nameAt).Any(at => _scan.Is(at, ":")));
+        }
+
         Members(open, inner, inside, new Holder(subKind, name, testing, extends || implements, CarriedTags.None.With(said.Tags)));
         return close;
     }
+
+    /// <summary>
+    /// The methods PHP itself gives the enum of <paramref name="frame"/>, which no code writes and code calls: <c>cases()</c>, which answers its cases in the order they are written in, and of a
+    /// backed one <c>from()</c> and <c>tryFrom()</c>, which find one by its value. Each names every case (<see cref="Case"/>), so what calls one is reached by a change of any, and by one put in or
+    /// taken out; and what names a case alone is not.
+    /// </summary>
+    private void OwnMethods(ScanFrame frame, int start, bool isBacked)
+    {
+        foreach (var (name, takes, signature) in isBacked ? Backed : [Listed])
+        {
+            var qualified = frame.Qualify(name);
+            var key = _extract.Add(new ExtractNode(Id(qualified), CodeNodeKinds.Member, name, qualified, _scan[start].Line, _scan[start].Line, signature)
+            {
+                SubKind = "method",
+                Scope = frame.Scope,
+                Parent = frame.Parent,
+                Modifiers = ["public", CodeModifiers.Static],
+                Written = [],
+                MinArity = takes,
+                MaxArity = takes,
+            });
+
+            if (name == Listed.Name)
+            {
+                _extract.Ordered(key, CodeOrder.Listed);
+            }
+
+            (_listing.TryGetValue(frame.Parent!, out var held) ? held : _listing[frame.Parent!] = []).Add(key);
+        }
+    }
+
+    private static readonly (string Name, int Takes, string Signature) Listed = ("cases", 0, "public static function cases(): array");
+
+    private static readonly (string Name, int Takes, string Signature)[] Backed =
+        [Listed, ("from", 1, "public static function from(int|string $value): static"), ("tryFrom", 1, "public static function tryFrom(int|string $value): ?static")];
+
+    /// <summary>The methods PHP gives each enum (<see cref="OwnMethods"/>), by the enum's key.</summary>
+    private readonly Dictionary<QualifiedName, List<QualifiedName>> _listing = [];
 
     /// <summary>The class every test class of PHPUnit's is built on, as the model names it.</summary>
     private const string PhpUnitCase = "PHPUnit.Framework.TestCase";
@@ -1331,6 +1375,19 @@ internal sealed class PhpReading
             Modifiers = marks,
             ValueType = frame.Prefix?.Whole(),
         });
+
+        var listings = frame.Parent is { } holder ? _listing.GetValueOrDefault(holder) ?? [] : [];
+
+        // cases(), the first of them, answers them in the order they are written in, which no name says.
+        foreach (var listing in listings.Take(1))
+        {
+            _extract.Ordered(listing, CodeOrder.Listed, key);
+        }
+
+        foreach (var listing in listings)
+        {
+            _extract.Reference(listing, CodeEdgeKinds.Uses, name, _scan[start].Line, qualifier: new ExtractQualifier(CodeQualifierKinds.Type, frame.Prefix!));
+        }
 
         // A backed case's value, and what its attributes say.
         AttributeArguments(_text, start, at, key, frame.Prefix);

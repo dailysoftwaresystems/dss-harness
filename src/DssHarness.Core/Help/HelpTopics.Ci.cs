@@ -35,6 +35,31 @@ public static partial class HelpTopics
     {
         var builder = new StringBuilder();
 
+        builder.AppendLine("Reading CI");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            $"{CiFailuresService.CommandName} says what a commit's red checks failed by, as they stand when it is typed: the commit checked out, "
+            + "the one --commit names, or the jobs of the one workflow run --run numbers. It needs nothing of config.json's ci section. "
+            + "Each failed test is said once, however many jobs it failed: its name, how it ended, its message, the first line of the repository's own its "
+            + "stack names, and each job it failed in. What two messages of one test share is told once, a JSON document a test dumped is told by the "
+            + "values in it that hold something, and a record of several JSON lines by how many they are; what is left out is marked, and --json and --item hold it. A job no test of which failed is said by its errors - a compiler's, a script's - and one "
+            + "that printed none this tool reads by what the step it failed in printed, with that step, and whether it ran past its time budget "
+            + "where the ci section tells it. A job's log is never in the answer: it is kept whole, "
+            + $"masked by the repository's runner secrets, in {HarnessLayout.RunsDirectoryRelative}/{CiFailuresService.DirectoryName} of the tree the command is typed in, and read of the forge once by one build of the tool. What of a job could "
+            + "not be read is said with why, and the job is red all the same.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            $"One failure is read whole - every frame of its stack, each cause - by the name in brackets beside its job: {CiFailuresService.CommandName} --item "
+            + "162022028868/f1, which asks the forge nothing. Both digest a job as a ci-wait step does for an agent ('dssharness help workflows').");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            $"It exits {CiExit.LegRed} where a check is red, though others are still to end, which its last line counts; {CiExit.MatrixDidNotRun} where the forge lists no check of the "
+            + $"commit; {HarnessExit.Incomplete} where none is red and one is still to end, or ended neither green nor red - cancelled, timed out - "
+            + $"which only a second run of it settles; and {HarnessExit.Success} where every one is green.");
+        builder.AppendLine();
         builder.AppendLine("CI legs");
         builder.AppendLine();
         builder.AppendLine("check-ci-legs reads each leg's CI verdict from the forge's job metadata - through gh,");

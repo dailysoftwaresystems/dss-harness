@@ -70,7 +70,7 @@ internal sealed class CSharpOwnCode(IReadOnlyList<(SyntaxNode Syntax, QualifiedN
             }
         }
 
-        return [.. orders.Where(order => order.Value.Count > 1).Select(order => new CodeOrder(ids[order.Key.Type], string.Empty, order.Key.Part, order.Value))];
+        return [.. orders.Where(order => order.Value.Count > 1 || order.Key.Part == CodeOrder.Static).Select(order => new CodeOrder(ids[order.Key.Type], string.Empty, order.Key.Part, order.Value))];
 
         void Add(SyntaxNode type, char part, (string Id, bool Reads) member)
             => (orders.TryGetValue((type, part), out var held) ? held : orders[(type, part)] = []).Add(member);

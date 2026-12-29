@@ -3,14 +3,15 @@ using DssHarness.Core.Git;
 using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Waiting;
 using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
 /// <summary>
-/// The one owner of a copy of a commit the engine keeps in a run's temp between its uses: a detached worktree of the main
-/// checkout's, brought to stand on a commit and taken away, each under the main tree's lock, for both write into the
-/// repository's git directory as a fold's commit does. What is read or built in it holds nothing of the main tree. Whoever
+/// The one owner of a copy of a commit the engine keeps in a run's temp between its uses: a repository of its own that borrows the main
+/// checkout's objects, as an agent's tree is, brought to stand on a commit and taken away, each under the main tree's lock, for both write into the
+/// main checkout's git directory as a fold's commit does. What is read or built in it holds nothing of the main tree. Whoever
 /// uses one says who else may (<see cref="RerunTree"/>, <see cref="AdvisorCopies"/>); the run's deletion takes away every one left.
 /// </summary>
 /// <param name="worktrees">Makes, moves, finds and takes away the copy.</param>
@@ -19,15 +20,15 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="command">The word what it says is said under.</param>
 /// <param name="what">What the copy is for, as its messages name it: <c>red tests are run again in</c>.</param>
 /// <param name="again">What making one again costs, as its message ends the clause: <c>, its builds cold</c>.</param>
-internal sealed class KeptCopy(IWorktreeService worktrees, IFileSystem fileSystem, IHarnessOutput output, string command, string what, string again)
+/// <param name="clock">Measures how long git has been at a copy, which is told while it lasts; the system's where null.</param>
+internal sealed class KeptCopy(IWorktreeService worktrees, IFileSystem fileSystem, IHarnessOutput output, string command, string what, string again, TimeProvider? clock = null)
 {
     /// <summary>
-    /// The copy at <paramref name="copy"/> standing on <paramref name="commit"/>: kept where git records it there, detached at
-    /// that commit, with its directory a worktree still; moved to it in place, what its builds left kept so they stay
-    /// incremental, where it stands detached on another; made - an old one taken away first - where git records none, and
-    /// where one it records cannot be moved, saying why. One git holds locked is made again as well: git locks a worktree until
-    /// its first files are all written, and records its commit before them, so one whose making was killed says it stands
-    /// there and holds a part of it. One that stands ready is found without the main tree's lock, which a leg on the main tree
+    /// The copy at <paramref name="copy"/> standing on <paramref name="commit"/>: kept where it stands there already, its git directory put back as its making laid it; moved to it in place, what its builds left kept so they stay
+    /// incremental, where it stands on another; made - an old one taken away first - where none is there, and
+    /// where one there cannot be moved, saying why. One that stands on no commit is made again as well: git names a commit in a new repository once
+    /// its files are all written, so one whose making was killed names none and holds a part of it; and so is a linked worktree of the main checkout's, as an
+    /// earlier version made its copies. One that stands ready is found without the main tree's lock, which a leg on the main tree
     /// may hold for as long as it runs.
     /// </summary>
     /// <param name="main">The main checkout's root.</param>
@@ -51,24 +52,30 @@ internal sealed class KeptCopy(IWorktreeService worktrees, IFileSystem fileSyste
     /// <summary>Has the copy stand once: null where it does, and what it is short of, nothing made, where the disk has no room for it.</summary>
     private async Task<TreeRoomShort?> StoodAsync(string main, string copy, string commit, Func<CancellationToken, Task<(TreeRoomShort? Short, IDisposable Claim)>>? room, CancellationToken cancellationToken)
     {
+        // Put back as its making laid it before each use, for what ran in it - a test that leaves a tag - would answer for the next.
+        string? unput = null;
+
         if (Ready(await worktrees.FindCopyAsync(main, copy, cancellationToken).ConfigureAwait(false), copy, commit))
         {
-            return null;
+            var put = await ToldAsync(output, command, $"put back the copy '{copy}' {what}, on commit {ReportText.Commit(commit)}", stop => worktrees.MoveCopyAsync(main, copy, commit, stop), clock, cancellationToken).ConfigureAwait(false);
+
+            if (put.Succeeded)
+            {
+                return null;
+            }
+
+            unput = put.Outcome.Message.TrimEnd('.');
         }
 
         using (await MainTreeWriteLock.TakeAsync(main, cancellationToken).ConfigureAwait(false))
         {
             var found = await worktrees.FindCopyAsync(main, copy, cancellationToken).ConfigureAwait(false);
             string? cold;
+            var own = fileSystem.KindOf(Path.Combine(copy, ".git")) == PathKind.Directory;
 
-            if (Ready(found, copy, commit))
+            if (found is { Commit: not null } && own)
             {
-                return null;
-            }
-
-            if (found is { Branch: null, Commit: not null, LockReason: null } && fileSystem.KindOf(Path.Combine(copy, ".git")) == PathKind.File)
-            {
-                var moved = await worktrees.MoveCopyAsync(main, copy, commit, cancellationToken).ConfigureAwait(false);
+                var moved = await ToldAsync(output, command, $"move the copy '{copy}' {what}, to commit {ReportText.Commit(commit)}", stop => worktrees.MoveCopyAsync(main, copy, commit, stop), clock, cancellationToken).ConfigureAwait(false);
 
                 if (moved.Succeeded)
                 {
@@ -81,11 +88,10 @@ internal sealed class KeptCopy(IWorktreeService worktrees, IFileSystem fileSyste
             {
                 cold = found switch
                 {
+                    _ when unput is not null => unput,
                     null => null,
-                    { LockReason: not null } => "git holds it locked, as it does one whose files were not all written",
-                    { Branch: { } branch } => $"it stands on branch '{branch}', not detached on a commit",
-                    { Commit: null } => "git records no commit it stands on",
-                    _ => "its directory holds no .git file of a worktree, so git cannot move it",
+                    _ when !own => "it is one of git's linked worktrees, as an earlier version made it",
+                    _ => "it stands on no commit, as one whose files were not all written",
                 };
             }
 
@@ -102,7 +108,7 @@ internal sealed class KeptCopy(IWorktreeService worktrees, IFileSystem fileSyste
                 return lacks;
             }
 
-            var made = await worktrees.CreateCopyAsync(main, copy, commit, cancellationToken).ConfigureAwait(false);
+            var made = await ToldAsync(output, command, $"make the copy '{copy}' {what}, of commit {ReportText.Commit(commit)}", stop => worktrees.CreateCopyAsync(main, copy, commit, stop), clock, cancellationToken).ConfigureAwait(false);
 
             if (!made.Succeeded)
             {
@@ -127,14 +133,31 @@ internal sealed class KeptCopy(IWorktreeService worktrees, IFileSystem fileSyste
     }
 
     /// <summary>
-    /// Whether the copy git records as <paramref name="found"/> stands whole on <paramref name="commit"/>. One whose commit
+    /// git's work on a copy of a commit, told every <see cref="Waits.SaidEvery"/> while it lasts: a filter or a hook of the repository's may never end, and whoever waits for the copy, or for the main
+    /// tree's lock held meanwhile, is told which one it is, and ends it with the run's stop. The one owner of it, for the copies kept between uses and for a sweep's.
+    /// </summary>
+    /// <param name="output">Where it is told.</param>
+    /// <param name="command">The word it is told under.</param>
+    /// <param name="does">What git does, as the line says it after <c>git to</c>.</param>
+    /// <param name="work">The work, given the token that ends it.</param>
+    /// <param name="clock">Measures how long it lasts; the system's where null.</param>
+    /// <param name="cancellationToken">Ends the work.</param>
+    internal static async Task<WorktreeOutcome> ToldAsync(IHarnessOutput output, string command, string does, Func<CancellationToken, Task<WorktreeOutcome>> work, TimeProvider? clock, CancellationToken cancellationToken)
+    {
+        var ended = await Waits.ForAsync(work, new WaitWatch($"git to {does}", told => output.Info(command, told.Line()), Bound: null, clock ?? TimeProvider.System), cancellationToken).ConfigureAwait(false);
+
+        return ended.Kind == WaitEndKind.Done ? ended.Value! : throw ended.Stopped(cancellationToken);
+    }
+
+    /// <summary>
+    /// Whether the copy found as <paramref name="found"/> stands whole on <paramref name="commit"/>. One whose commit
     /// names submodules is never said to: git moves the copy's HEAD before they are placed, so a stop between them left a copy
     /// that stands at the commit and holds none, or another's.
     /// </summary>
     private bool Ready(GitWorktree? found, string copy, string commit)
-        => found is { Branch: null, Commit: { } stands, LockReason: null }
+        => found is { Commit: { } stands }
             && string.Equals(stands, commit, StringComparison.OrdinalIgnoreCase)
-            && fileSystem.KindOf(Path.Combine(copy, ".git")) == PathKind.File
+            && fileSystem.KindOf(Path.Combine(copy, ".git")) == PathKind.Directory
             && !fileSystem.StandsAtNameOrUnlooked(Path.Combine(copy, AgentSubmodules.FileName));
 
     /// <summary>
@@ -193,7 +216,7 @@ internal sealed class KeptCopy(IWorktreeService worktrees, IFileSystem fileSyste
         }
         catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode) && ex.Untold is null)
         {
-            left = $"whether git records a copy there could not be told: {ex.Message.TrimEnd('.')}";
+            left = $"whether a copy is there could not be told: {ex.Message.TrimEnd('.')}";
         }
 
         return left is null ? null : Left(copy, left);

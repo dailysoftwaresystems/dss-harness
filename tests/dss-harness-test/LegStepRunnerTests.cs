@@ -1781,7 +1781,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
         PathAssert.Same(Path.Combine(layout.TempDirectory, SweepStepRunner.CopyPrefix + OrchestratorLayout.StepDirectoryName("rounds#1.items[0].item-arms")), copy!);
         Assert.Equal("the rate\n", swept);
         Assert.False(Directory.Exists(copy), $"{copy} was left behind");
-        Assert.Empty(await CopiesOfAsync(harness, repository.Path));
+        Assert.Empty(CopiesIn(repository.Path));
         Assert.Equal(new JsonObject { ["path"] = copy, ["left"] = null }.ToJsonString(), byItem.Output!["copy"]!.ToJsonString());
         Assert.Equivalent(
             new MutationLegsRequest { Directory = copy!, ArmNames = ["A-ONE"], Pending = true, Watch = legs.Asked[0].Watch, WaitsForLocks = true, Isolation = legs.Asked[0].Isolation },
@@ -1950,7 +1950,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
         Assert.True(again.Passed, again.Error);
         PathAssert.Same(path, legs.Asked.Single().Directory);
         Assert.False(Directory.Exists(path), $"{path} was left behind");
-        Assert.Empty(await CopiesOfAsync(harness, repository.Path));
+        Assert.Empty(CopiesIn(repository.Path));
 
         // A stop while the legs run: the step is cancelled, and its copy goes all the same.
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
@@ -1968,7 +1968,39 @@ public sealed partial class LegStepRunnerTests : IDisposable
 
         Assert.Single(stopped.Asked);
         Assert.False(Directory.Exists(path), $"{path} was left behind by the stop");
-        Assert.Empty(await CopiesOfAsync(harness, repository.Path));
+        Assert.Empty(CopiesIn(repository.Path));
+    }
+
+    /// <summary>A git that does not end as it makes a sweep's copy, which holds the main tree's lock meanwhile, is told with the copy's place, and ends with the step's stop. Red where the sweep makes its copy and says nothing.</summary>
+    [Fact]
+    public async Task AGitThatDoesNotEndMakingASweepsCopy_IsTold()
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        var commit = (await harness.GitClient.ResolveCommitAsync(repository.Path, "HEAD", Token))!;
+        var step = new WorkflowStep { Name = "item-arms", Type = "check-mutations", Base = commit };
+        var worktrees = NSubstitute.Substitute.For<DssHarness.Core.Worktrees.IWorktreeService>();
+        _ = NSubstitute.SubstituteExtensions.Returns(
+            worktrees.CreateCopyAsync(NSubstitute.Arg.Any<string>(), NSubstitute.Arg.Any<string>(), NSubstitute.Arg.Any<string>(), NSubstitute.Arg.Any<CancellationToken>()),
+            call => NeverAsync(call.ArgAt<CancellationToken>(3)));
+        var clock = new TimerClock();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var runner = new SweepStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, new FakeLegs(), new TestIsolation(), worktrees, harness.GraphSyncs, clock: clock);
+
+        var sweeping = runner.RunAsync(Run(step, repository.Path, instance: "rounds#1.items[0].item-arms"), stop.Token);
+
+        await TestWaits.UntilAsync(() => clock.Waiting > 0, Token, sweeping);
+        clock.Advance(Core.Waiting.Waits.SaidEvery);
+        await TestWaits.UntilAsync(() => clock.Waiting > 0, Token, sweeping);
+        await stop.CancelAsync();
+        _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => sweeping);
+
+        Assert.Contains("has waited 5m00s for git to make the copy '", harness.StandardOutput.ToString() + harness.StandardError, StringComparison.Ordinal);
+
+        static async Task<DssHarness.Core.Worktrees.WorktreeOutcome> NeverAsync(CancellationToken stop)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, stop);
+            throw new InvalidOperationException("it ended");
+        }
     }
 
     /// <summary>
@@ -2034,7 +2066,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
         Assert.False(leftThere, "the earlier copy was swept as it was left");
         Assert.False(Directory.Exists(dotted), $"{dotted} was left behind");
         Assert.False(Directory.Exists(keyed), $"{keyed} was made beside it");
-        Assert.Empty(await CopiesOfAsync(harness, repository.Path));
+        Assert.Empty(CopiesIn(repository.Path));
     }
 
     /// <summary>
@@ -2152,7 +2184,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
 
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => running);
         Assert.True(Directory.Exists(path), $"{path} was taken away though the stop ended the wait for the main tree's lock");
-        Assert.Single(await CopiesOfAsync(harness, repository.Path));
+        Assert.Single(CopiesIn(repository.Path));
     }
 
     /// <summary>
@@ -2180,7 +2212,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
             """{"passed":true,"exitCode":0,"verdicts":[],"red":[],"runDirectory":null,"swept":"no arm: its arms 'implement.latest.arms' yielded none, so nothing was swept"}""",
             none.Output!.ToJsonString(new System.Text.Json.JsonSerializerOptions { Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
         Assert.Empty(legs.Asked);
-        Assert.Empty(await CopiesOfAsync(harness, repository.Path));
+        Assert.Empty(CopiesIn(repository.Path));
 
         var every = await runner.RunAsync(Run(new WorkflowStep { Name = "sweep", Type = "check-mutations" }, repository.Path), Token);
 
@@ -2188,9 +2220,9 @@ public sealed partial class LegStepRunnerTests : IDisposable
         Assert.Null(Assert.IsType<MutationLegsRequest>(Assert.Single(legs.Asked)).ArmNames);
     }
 
-    /// <summary>The worktrees git records of <paramref name="repository"/> besides its main checkout.</summary>
-    private static async Task<IReadOnlyList<string>> CopiesOfAsync(HarnessFactory harness, string repository)
-        => [.. (await harness.GitClient.ListWorktreesAsync(repository, Token)).Placed.Where(worktree => !worktree.IsMain).Select(worktree => worktree.Path)];
+    /// <summary>The trees git works in that stand inside <paramref name="repository"/>, each by its git directory, or the file that names it.</summary>
+    private static IReadOnlyList<string> CopiesIn(string repository)
+        => [.. Directory.EnumerateFileSystemEntries(repository, ".git", new EnumerationOptions { RecurseSubdirectories = true, AttributesToSkip = FileAttributes.ReparsePoint }).Where(entry => Path.GetDirectoryName(entry) != repository)];
 
     /// <summary>
     /// A leg run something other than its legs ended - refused part way, or stopped - ends the step with the run's own

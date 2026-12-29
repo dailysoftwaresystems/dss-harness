@@ -5501,7 +5501,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
             // reads a map whose rest is missing.
             for (var page = 2; page <= made.Pages.Count; page++)
             {
-                _fileSystem.WriteAllTextAtomic(orchestrator.GraphMapPageFileOf(reads, page), made.Pages[page - 1], Stopping);
+                _fileSystem.WriteAllTextUnflushed(orchestrator.GraphMapPageFileOf(reads, page), made.Pages[page - 1], Stopping);
             }
 
             var first = made.Pages is [var head, ..] ? head : string.Empty;

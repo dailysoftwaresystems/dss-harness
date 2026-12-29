@@ -245,6 +245,7 @@ public sealed record BuildResult(
         TimingNotes = Notes,
         Compilers = Compilers,
         LogTail = Tail,
+        LogTailEnds = PhaseResult.TailEndOf(Phases),
         TailPhase = TailPhase,
         FailedUnits = FailedUnits,
         Digest = Digest,

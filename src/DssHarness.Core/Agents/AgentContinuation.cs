@@ -1460,7 +1460,7 @@ public sealed class AgentContinuation(IFileSystem fileSystem, Output.IHarnessOut
     private void WriteEnd(string file, long length, CancellationToken cancellationToken)
     {
         var bytes = Encoding.ASCII.GetBytes(length.ToString(CultureInfo.InvariantCulture));
-        _fileSystem.WriteAtomic(EndFileOf(file), stream => stream.Write(bytes), cancellationToken);
+        _fileSystem.WriteOnDisk(EndFileOf(file), stream => stream.Write(bytes), cancellationToken);
     }
 
     /// <summary>How every record of <paramref name="work"/> begins: what a record read back is known as this work's by.</summary>
@@ -1707,7 +1707,7 @@ public sealed class AgentContinuation(IFileSystem fileSystem, Output.IHarnessOut
 
         _fileSystem.CreateDirectory(Path.GetDirectoryName(file)!);
         FileHolds.RemoveRecord(_fileSystem, EndFileOf(file));
-        _fileSystem.WriteAtomic(file, stream => stream.Write(bytes), cancellationToken);
+        _fileSystem.WriteOnDisk(file, stream => stream.Write(bytes), cancellationToken);
     }
 
     /// <summary>

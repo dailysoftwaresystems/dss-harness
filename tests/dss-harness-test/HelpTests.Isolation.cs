@@ -663,7 +663,14 @@ public sealed partial class HelpTests
                 + "its own, a linked worktree's none, its common directory read-only to the work: so the work run over the main "
                 + "checkout can move any branch, tag, stash or remote-tracking ref, which a person's checkout outside then takes, "
                 + "and, as git's checkout reads an object as it lies without hashing it again, put other "
-                + "content under a name the store already holds, which a checkout outside then writes.",
+                + "content under a name the store already holds, which a checkout outside then writes. One rule holds for every tree a leg "
+                + "runs in but a plain worktree - the main checkout, for the baseline, the first build and the gate, an agent's, and the copies the "
+                + "engine makes: the leg writes the git directory of the repository it is in, so a test that commits there and a tool that "
+                + "keeps a cache there, as GitVersion does, run alike in each, and in each git's configuration and hooks are written by "
+                + "nobody: git config, git lfs install --local and what installs hooks, as husky does by setting core.hooksPath, are "
+                + "refused there. On Windows, where nothing is made directly inside a git directory that holds a sealed place, such a "
+                + "test fails alike in each, and such a cache is kept where its own directory stands already. "
+                + "A copy's git directory is put back as its making laid it before each use, a cache there among it.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(

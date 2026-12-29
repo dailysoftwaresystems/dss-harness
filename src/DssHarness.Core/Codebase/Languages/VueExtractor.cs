@@ -98,6 +98,10 @@ public sealed class VueExtractor : ICodeGraphExtractor
         Holds = "AngleSharp's text source, which keeps every character the tokenizer decodes - its HTML tokenizer reads a source of its buffered kind alone (a TextSource over a stream), and the source that lets go of what it read is offered to its parser alone, which builds a document rather than the tokens this reader matches - so reading a file holds its markup's text once, in pieces, never as one string",
     };
 
+    /// <summary>A name of a value, which a constant of an enumeration may be given and the next be counted from.</summary>
+    /// <param name="named">A declaration.</param>
+    public bool LaysOut(ExtractNode named) => JsReading.IsOfAValue(named);
+
     /// <inheritdoc/>
     public bool NamesByPath => true;
 

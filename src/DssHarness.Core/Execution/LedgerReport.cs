@@ -135,6 +135,9 @@ public sealed record LedgerLine(
     /// <summary>The last lines the leg's last phase that did not pass printed, as <see cref="LegEntry.LogTail"/> says.</summary>
     public IReadOnlyList<string> LogTail { get; init; } = [];
 
+    /// <summary>Which line of its phase's output the last of <see cref="LogTail"/> is, as <see cref="LegEntry.LogTailEnds"/> says.</summary>
+    public long? LogTailEnds { get; init; }
+
     /// <summary>The phase <see cref="LogTail"/>'s lines are of, as <see cref="LegEntry.TailPhase"/> says.</summary>
     public string? TailPhase { get; init; }
 
@@ -545,6 +548,7 @@ public sealed class LedgerReport
                     Named = entry.Named,
                     Lacks = entry.Lacks,
                     LogTail = entry.LogTail,
+                    LogTailEnds = entry.LogTailEnds,
                     TailPhase = entry.TailPhase,
                     Compilers = entry.Compilers,
                     DeveloperEnvironment = entry.DeveloperEnvironment,
@@ -646,7 +650,7 @@ public sealed class LedgerReport
             line.Leg,
             Verdicts.Display(line.Verdict),
             FormatDuration(line.Duration),
-            Marked(line.Detail, line.Tree, line.TimingNotes, line.Compilers, line.DeveloperEnvironment, line.SetUps, line.Admission, line.TestCountNote, line.FailedUnits, line.Retried, line.Shards, line.Affected, line.Outages, line.OutagesRecord),
+            Marked(line.Detail, line.Tree, line.TimingNotes, line.Compilers, line.DeveloperEnvironment, line.SetUps, line.Admission, line.TestCountNote, Build.FailedUnits.SaidBeside(line.FailedUnits, line.Digest), line.Retried, line.Shards, line.Affected, line.Outages, line.OutagesRecord),
             leg,
             verdict,
             duration)));
@@ -668,7 +672,8 @@ public sealed class LedgerReport
     /// What each leg's digest holds, as a block below the table: its first error on the leg's line, under its verdict -
     /// the place a reader starts, before the units, the tails or any log - then every other item the digest holds, one
     /// indented line each, none left out, as a model's root lists them (<see cref="ResultDigest.Rows"/>): its id, its
-    /// kind, its one line and the place it stands at where a failure names no file. A digest that holds no error or
+    /// kind, its one line and the place it stands at where a failure names no file - and under it the rest of its message,
+    /// where that has more lines (<see cref="ResultDigest.MoreSaid"/>). A digest that holds no error or
     /// failure says its items under the leg alone. Nothing where the leg digested nothing, for a verdict that failed
     /// without a tool's saying why is said by its detail alone.
     /// </summary>
@@ -680,7 +685,9 @@ public sealed class LedgerReport
         {
             var digest = line.Digest!;
             var first = digest.FirstSaid();
-            var items = digest.Rows(_ => true).Select(row => $"  {row.Id} {row.Kind}: {row.Said}{(row.At is { } at ? $" (at {at})" : string.Empty)}").ToList();
+            var items = digest.Rows(_ => true)
+                .SelectMany(row => digest.MoreSaid(row.Id).Prepend($"  {row.Id} {row.Kind}: {row.Said}{(row.At is { } at ? $" (at {at})" : string.Empty)}"))
+                .ToList();
 
             if (first is null && items.Count == 0)
             {
@@ -689,6 +696,7 @@ public sealed class LedgerReport
 
             rows.Add(string.Empty);
             rows.Add(first is null ? $"{line.Leg}: what its digest holds:" : $"{line.Leg}: first error: {first}");
+            rows.AddRange(digest.FirstItem() is { } met ? digest.MoreSaid(met) : []);
             rows.AddRange(items);
         }
 
@@ -903,6 +911,9 @@ public sealed class LedgerReport
     /// a reader needs first, and where the whole is, the phase's log, read by page: on this machine where it is here
     /// (<see cref="LedgerLine.FailingLog"/>) - a host's brought back - else where the leg's records name it
     /// (<see cref="LedgerLine.TailLog"/>). Below rather than in the table, as the timings are, so no row is pushed apart.
+    /// Of a leg whose digest holds an error or a failure, the lines printed after the last of its log it says
+    /// (<see cref="Unsaid"/>): the block of what it digested says the rest, so its last lines would say it all a second time -
+    /// but where a run hung or was ended after an earlier failure, what tells where is there.
     /// </summary>
     private IReadOnlyList<string> RenderTails()
     {
@@ -911,13 +922,33 @@ public sealed class LedgerReport
         foreach (var line in Lines.Where(line => line.LogTail.Count > 0))
         {
             var whole = line.FailingLog ?? line.TailLog;
+            var last = Unsaid(line);
+
+            if (last.Count == 0 && whole is null)
+            {
+                continue;
+            }
 
             rows.Add(string.Empty);
-            rows.Add($"{line.Leg}: the last {ReportText.Counted(line.LogTail.Count, "line")} its phase printed{(whole is null ? string.Empty : $", the whole in '{whole}'")}");
-            rows.AddRange(line.LogTail.Select(QuotedLine.Of));
+            rows.Add($"{line.Leg}: {(last.Count == 0 ? "its phase printed nothing after that" : $"the last {ReportText.Counted(last.Count, "line")} its phase printed")}{(whole is null ? string.Empty : $", the whole in '{whole}'")}");
+            rows.AddRange(last.Select(QuotedLine.Of));
         }
 
         return rows;
+    }
+
+    /// <summary>
+    /// The last lines of a leg its digest says nothing of: every one where that holds no error and no failure, or tells no place in
+    /// the log, or it is not known which line the last one is; else those after the last line of the log it says (<see cref="ResultDigest.SaidTo"/>).
+    /// </summary>
+    private static IReadOnlyList<string> Unsaid(LedgerLine line)
+    {
+        if (line.LogTailEnds is not { } ends || line.Digest is not { HoldsAProblem: true } digest)
+        {
+            return line.LogTail;
+        }
+
+        return digest.SaidTo is { } to ? [.. line.LogTail.TakeLast((int)Math.Clamp(ends - to, 0, line.LogTail.Count))] : line.LogTail;
     }
 
     /// <summary>
@@ -1203,6 +1234,7 @@ public sealed class LedgerReport
                 // Only for a leg that has one: a phase of its own did not pass.
                 LogTail = line.LogTail.Count > 0 ? line.LogTail : null,
                 line.TailPhase,
+                line.LogTailEnds,
 
                 // The digest of the phase that did not pass, whole and typed, where one was read - the errors a model
                 // reads rendered, and everything kept for a reader that asks.
@@ -1681,7 +1713,7 @@ public sealed class LedgerReport
     /// <param name="setUps">What it did with each set-up its work named.</param>
     /// <param name="admission">How its machine took it, where it is heavy and the machine declares admission.</param>
     /// <param name="testCountNote">Why its test count stands apart from its siblings', if it does.</param>
-    /// <param name="failedUnits">The units its build failed to build, where its build's own tool failed it.</param>
+    /// <param name="failedUnits">What it says of the units its build failed to build (<see cref="Build.FailedUnits.SaidBeside"/>).</param>
     /// <param name="retried">What each start of its command on its host that failed before anything ran said, if any did.</param>
     /// <param name="shards">The shards its tests were split into, if they were.</param>
     /// <param name="affected">What a work item's changes chose of its tests, if it was given their ask.</param>

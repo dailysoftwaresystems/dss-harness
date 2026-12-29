@@ -50,6 +50,10 @@ public sealed class JavaScriptExtractor : ICodeGraphExtractor
         "JavaScript (.js, .mjs, .cjs, .jsx), through the structural scanner C, C++ and Dart are read by: every class, function, variable - a function, an arrow or a class bound to one read as one - method, accessor and field with its signature, summary and body; ECMAScript's and CommonJS's imports and exports, each tried as Node tries it - a directory by what its package.json names, then by its index; a name that begins with a # by what a page's import map or a tsconfig's paths map it to, then by what the imports of the nearest package.json over the file give it, and by nothing where none of them gives it a file - a module one scope whose own names no importer sees; extends; each call with what its receiver is where the file says, a JSX element's component among them, and a JSX attribute's className, class and id a use of each rule it names, as markup's are; " + JsHelp.Frameworks + "; each member a member reads or writes without calling it, and each string literal the file holds - a template's constant parts each one of its own, a JSX attribute's text, a regular expression none - by its value as JavaScript reads its escapes, a String.raw template's as written, its line and the node it is written in; " + JsHelp.Seen,
         JsHelp.Unbound);
 
+    /// <summary>A name of a value, which a constant of TypeScript's enumeration may be given and the next be counted from.</summary>
+    /// <param name="named">A declaration.</param>
+    public bool LaysOut(ExtractNode named) => JsReading.IsOfAValue(named);
+
     /// <inheritdoc/>
     public bool NamesByPath => true;
 

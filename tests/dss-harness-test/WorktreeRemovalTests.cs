@@ -576,7 +576,7 @@ public sealed class WorktreeRemovalTests
             .CreateCopyAsync(temp.Path, path, "HEAD", cancellationToken);
 
         Assert.Equal(HarnessExit.FileFailed, made.Outcome.ExitCode);
-        Assert.Equal($"git reported the copy of commit HEAD made, but whether '{path}' is there could not be told: {UnlookedAt.Why}.", made.Outcome.Message);
+        Assert.StartsWith($"The copy could not be made at '{path}': {UnlookedAt.Why}.", made.Outcome.Message, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1250,8 +1250,8 @@ public sealed class WorktreeRemovalTests
             (HarnessExit.Refused, false, $"'{none}' names no commit of the repository, so no copy of it was made at '{path}'."),
             (refused.Outcome.ExitCode, refused.Outcome.GitFailed, refused.Outcome.Message));
 
-        // A file where git keeps its worktrees' records: it can make none.
-        temp.WriteFile(".git/worktrees", "in the way");
+        // A file where git keeps the refs that keep a copy's commit alive: it can write none.
+        temp.WriteFile(".git/refs/harness", "in the way");
         var unmade = await harness.WorktreeService.CreateCopyAsync(temp.Path, path, "HEAD", cancellationToken);
 
         Assert.Equal((HarnessExit.FileFailed, true), (unmade.Outcome.ExitCode, unmade.Outcome.GitFailed));

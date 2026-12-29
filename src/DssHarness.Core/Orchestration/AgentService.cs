@@ -1832,6 +1832,7 @@ public sealed class AgentService(
                 // before the record names the new base, so a move stopped between them is finished by the next.
                 // What goes with them is asked first, and said however the move ends: run again, it finds them gone.
                 lost = await modules.DiscardedAsync(main, path, from, to, CancellationToken.None).ConfigureAwait(false);
+                await new AgentRepositories(_gitClient, _fileSystem).CutAsThereAsync(main, path, CancellationToken.None).ConfigureAwait(false);
                 var listed = await modules.TakeOutAsync(main, path, from, to, CancellationToken.None).ConfigureAwait(false);
 
                 try
@@ -6362,6 +6363,8 @@ public sealed class AgentService(
         // whatever was written in one discarded as in the tree.
         var modules = new AgentSubmodules(_gitClient, _fileSystem);
         var listed = await modules.TakeOutAsync(mainCheckoutRoot, path, from, head, CancellationToken.None).ConfigureAwait(false);
+
+        await new AgentRepositories(_gitClient, _fileSystem).CutAsThereAsync(mainCheckoutRoot, path, CancellationToken.None).ConfigureAwait(false);
 
         var checkedOut = await _gitClient.RunAsync(path, ["checkout", "--quiet", "--force", "--detach", head], cancellationToken: CancellationToken.None).ConfigureAwait(false);
 

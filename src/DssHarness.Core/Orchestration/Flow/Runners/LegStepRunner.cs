@@ -1490,7 +1490,7 @@ public sealed class SweepStepRunner(IHarnessContextLoader contextLoader, IHostPl
 
         using (await MainTreeWriteLock.TakeAsync(main, cancellationToken).ConfigureAwait(false))
         {
-            var made = await worktrees.CreateCopyAsync(main, path, commit, cancellationToken).ConfigureAwait(false);
+            var made = await KeptCopy.ToldAsync(Says, Type, $"make the copy '{path}' '{run.Spelling}' sweeps on, of commit {ReportText.Commit(commit)}", stop => worktrees.CreateCopyAsync(main, path, commit, stop), clock, cancellationToken).ConfigureAwait(false);
 
             if (!made.Succeeded)
             {
@@ -1596,7 +1596,7 @@ public sealed class SweepStepRunner(IHarnessContextLoader contextLoader, IHostPl
 /// taken away is said in the step's output; an attempt that never took it away - a crash, or a stop that ended its wait
 /// for the main tree's lock - leaves it for the next attempt's making, which takes it away first, or for the run's deletion.
 /// </summary>
-/// <param name="Path">The copy's directory, a detached worktree of the commit it was made of.</param>
+/// <param name="Path">The copy's directory, a repository of its own at the commit it was made of.</param>
 /// <param name="takeAway">
 /// Takes the copy away, called once the step is done with it, however its legs ended, with the step's stop, which ends
 /// only its wait for the main tree's lock; answers what was left, or null.

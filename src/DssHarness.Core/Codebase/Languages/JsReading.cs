@@ -66,6 +66,9 @@ internal sealed class JsReading
         ComputedCode = "computed-code",
         AnyValue = "any-value";
 
+    /// <summary>Whether it is read to be compared (<see cref="CodeFileInput.Compared"/>): each member of an enum then says where it is written, and how it is counted (<see cref="CodeCounted"/>).</summary>
+    public bool Compared { get; init; }
+
     /// <summary>The words that begin a declaration of locals, none of which an expression holds where code is strict, as a module's is.</summary>
     private static readonly HashSet<string> DeclaringWords = new(StringComparer.Ordinal) { "const", "let", "var" };
 
@@ -1033,6 +1036,13 @@ internal sealed class JsReading
         }
 
         return Specifier(_scan.Next(open)) is { } specifier && _scan.Next(_scan.Next(open)) == close ? (specifier, _scan.Next(close)) : null;
+    }
+
+    /// <summary>Whether <paramref name="named"/> is a name of a value and of nothing called: a constant, an enumeration's among them, or a variable.</summary>
+    internal static bool IsOfAValue(ExtractNode named)
+    {
+        ArgumentNullException.ThrowIfNull(named);
+        return named.SubKind is "constant" or "variable";
     }
 
     /// <summary>
@@ -3341,6 +3351,10 @@ internal sealed class JsReading
                     Summary = ScanComments.Summary(_scan, pieceStart),
                     ValueType = name,
                     CountsOn = follows && assign >= pieceEnd,
+
+                    // With the comma that ends it, which would else be the enum's own.
+                    Written = Compared ? [(_scan[pieceStart].Start, _scan[_scan.Is(pieceEnd, ",") ? pieceEnd : _scan.LastOf(pieceEnd)].End)] : null,
+                    Counted = Compared ? new CodeCounted(_scan[open].Start) : null,
                 });
 
             follows = true;

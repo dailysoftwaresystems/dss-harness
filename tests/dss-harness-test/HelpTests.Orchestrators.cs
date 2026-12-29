@@ -640,7 +640,7 @@ public sealed partial class HelpTests
         Assert.StartsWith(DssHarness.Core.Orchestration.Flow.SweepStepRunner.CopyPrefix, Path.GetFileName(new OrchestratorLayout("r1", Path.GetTempPath()).SweepCopy("sweep")), StringComparison.Ordinal);
         Assert.Contains(
             $"temp/{DssHarness.Core.Orchestration.Flow.SweepStepRunner.CopyPrefix}<step-key>/ "
-                + "the copy a check-mutations step sweeps its arms on: a worktree of the commit its base names, the item's own newest where it "
+                + "the copy a check-mutations step sweeps its arms on: a repository of its own at the commit its base names, borrowing this checkout's objects as an agent's tree does, the item's own newest where it "
                 + "names the item, made as the step starts and taken away as its legs end, however they end, both under the main tree's write "
                 + "lock; one an earlier attempt of the step left - a stop, a pause or a crash - taken away as it runs again, and made again "
                 + "where it was: under the step's dotted instance id where an earlier release left it there",

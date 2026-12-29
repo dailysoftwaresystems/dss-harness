@@ -731,7 +731,10 @@ public sealed partial class CliEndToEndTests
             using var said = JsonDocument.Parse(ran.StandardOutput);
             var chose = Assert.Single(said.RootElement.GetProperty("legs").EnumerateArray()).GetProperty("affected");
 
-            if (clang is null && files.Any(file => Path.GetExtension(file.Path) is ".c" or ".h"))
+            // Where the main checkout's build is not taken nothing says how a source is compiled: a clang too old is asked of none, and what is said is why that build is not.
+            var asked = name != "configured" || unserved == ClangInstalls.Missing(harness.Platform.Current);
+
+            if (clang is null && asked && files.Any(file => Path.GetExtension(file.Path) is ".c" or ".h"))
             {
                 RunsAllForNoClang(chose, unserved);
                 return;

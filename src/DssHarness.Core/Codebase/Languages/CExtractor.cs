@@ -41,6 +41,10 @@ public sealed class CExtractor : ICodeGraphExtractor
     /// <inheritdoc/>
     public bool GivesWay(ExtractNode node) => CFamilyReading.GivesWay(node);
 
+    /// <summary>Any may be: a bound calls a function, and a field is of the type of what one gives (<c>decltype</c>).</summary>
+    /// <param name="named">A declaration.</param>
+    public bool LaysOut(ExtractNode named) => true;
+
     /// <inheritdoc/>
     public bool LiesBy(ExtractNode field, ExtractNode named) => CFamilyReading.LiesBy(field, named);
 

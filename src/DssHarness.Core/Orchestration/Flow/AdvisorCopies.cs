@@ -20,7 +20,7 @@ internal sealed class AdvisorCopies(IWorktreeService worktrees, IFileSystem file
     /// <summary>The runs whose copies are read, chosen or waited for now, by their temp: of the process, which alone runs a run's engine, whatever session asked. One nobody asks of is held no more.</summary>
     private static readonly Dictionary<string, OfRun> Runs = new(StringComparer.Ordinal);
 
-    /// <summary>The copies of one run, which another run's never wait for: a git that hangs making one holds up the askings of its own run alone.</summary>
+    /// <summary>The copies of one run, chosen apart from another's: a git that hangs making one holds up no run of another repository. One of the same repository that needs a copy made waits for the main tree's lock, which is held meanwhile (<see cref="KeptCopy"/>), and that wait is told.</summary>
     private sealed class OfRun
     {
         /// <summary>The copies read now, by their place, each with the commit it stands on and how many read it.</summary>

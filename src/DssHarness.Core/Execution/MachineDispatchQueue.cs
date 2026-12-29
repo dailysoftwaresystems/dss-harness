@@ -1104,7 +1104,7 @@ public sealed class MachineDispatchQueue(
         var standing = new HashSet<SlotEntry>(line);
         var starts = new Dictionary<SlotEntry, LegStart>();
         var path = StartsPathFor(File.Path);
-        var kept = MachineWideFile.Read<List<LegStart>>(
+        var kept = MachineWideFile.ReadHolds<List<LegStart>>(
             _fileSystem,
             path,
             ex => $"{StartsSubject} '{path}' could not be read: {ReportText.Sentence(ex.Message)} {StartsConsequence}",
@@ -1534,7 +1534,7 @@ public sealed class MachineDispatchQueue(
         /// Read only while the slots' record is held.
         /// </summary>
         public DispatchRecord Queued()
-            => MachineWideFile.Read<DispatchRecord>(
+            => MachineWideFile.ReadHolds<DispatchRecord>(
                 fileSystem,
                 QueuePath,
                 ex => ex is System.Text.Json.JsonException

@@ -16,7 +16,11 @@ namespace DssHarness.Core.Ci;
 /// The code the forge says a step's process completed with, where this is the line the runner ends a failed step with -
 /// <c>Process completed with exit code N.</c> under its error marker; null on every other line.
 /// </param>
-public readonly record struct CiLine(NumberedLine Line, bool Marked, int? StepExit = null);
+public readonly record struct CiLine(NumberedLine Line, bool Marked, int? StepExit = null)
+{
+    /// <summary>Whether a step's own output begins below it: the title the runner folds what it runs under (<c>Run ...</c>).</summary>
+    public bool StepBegins { get; init; }
+}
 
 /// <summary>
 /// A CI job's log as a digest reads it: every line of the kept log, in order and numbered as the kept file numbers it by
@@ -36,6 +40,9 @@ public static class CiLog
 
     /// <summary>A group marker a workflow folds its log with, its title after it where it has one.</summary>
     private static readonly Regex Group = LinearRegex.Compile(@"^##\[(?:group|endgroup)\]");
+
+    /// <summary>How the title the runner folds a step's command under begins.</summary>
+    private const string StepTitle = "##[group]Run ";
 
     /// <summary>The marker the forge writes ahead of the line of an annotation it made, and the line under it.</summary>
     private static readonly Regex Annotation = LinearRegex.Compile(@"^##\[(?<kind>error|warning|notice)\](?<text>.*)$");
@@ -81,7 +88,7 @@ public static class CiLog
 
         if (Group.IsMatch(line) || line.StartsWith(EchoOpens, StringComparison.Ordinal) && line.EndsWith(EchoCloses, StringComparison.Ordinal))
         {
-            return new CiLine(new NumberedLine(number, number, string.Empty), false);
+            return new CiLine(new NumberedLine(number, number, string.Empty), false) { StepBegins = line.StartsWith(StepTitle, StringComparison.Ordinal) };
         }
 
         if (Annotation.Match(line) is not { Success: true } annotation)

@@ -18,7 +18,7 @@ Implemented today: `init`, `verify-git`, `create-worktree`, `delete-worktree`,
 `fold-agent`, `delete-agent`), the run commands (`run-orchestrator`, `resume-orchestrator`,
 `answer-orchestrator`, `amend-orchestrator-request`, `follow-submodules`, `note-agent`, `pause-orchestrator`, `stop-orchestrator`, `ask-orchestrator-status`, `ask-orchestrator`, `read-orchestrator-report`, `read-orchestrator-state`, `analyze-orchestrator-report`; the steps `FlowStepRunners.Served` lists are served - `orient`, `graphify-codebase`, `validate-plan`, `create-agent`, `reason`, `build`, `test`, `run`, `check-mutations`, `shard-form`, `anchor-balance`, `anchor-citations`, `class-closure`, `route-findings`, `review-delta`, `ci-read`, `ci-wait`, `fold`, `delete-agent`, `refresh`, `rebase`, `commit`, `push`, `pull-request` - and a step of any other type fails until its runner lands), the side-task commands (`run-side-task`, `list-side-tasks`), `validate-workflow`, `export-workflow`, `list-agent-providers`, `check-root-litter`, the anchor commands (`write-anchor`, `set-anchor`,
 `read-anchor`, `read-anchors`, `check-anchor-balance`, `check-anchor-arms`, `check-anchor-citations`),
-`fix-line-endings`, `check-ci-legs`, `legs`, `host-exec`, `install-missing-tools`,
+`fix-line-endings`, `check-ci-legs`, `read-ci-failures`, `legs`, `host-exec`, `install-missing-tools`,
 `update-tool`, `sync`, `build`, `test`, `run`, `check-mutations`, `read-run-state`, `stop-run`, `query-codebase-graph`, `clean`, `up`,
 `down`, `queue` and `help`.
 
@@ -313,7 +313,22 @@ atomic writes, each writing a temporary file beside the target and renaming it o
 what is made as it is written - a record, a text - and `WriteAllBytesAtomicAsync` for bytes already in hand, which a
 tree sync, a fold's copy and a mutation write, waiting between its attempts without holding a thread. Its bytes are on
 the disk when the system puts them there - a power loss soon after may leave the file in its place without them - unless
-its writer puts them there before the rename (`IFileSystem.PutOnDisk`), as a log made again whole is (`AppendLog.Make`). A write that
+its writer puts them there before the rename (`IFileSystem.PutOnDisk`), as a log made again whole is (`AppendLog.Make`)
+and as every record of what stands or was done is (`WholeFiles.WriteOnDisk`): each JSON state file the harness writes
+(`JsonStateFile.Write`, `WriteLines`) - the run lock, a machine's queue and its room, an owner's, a run's, a step's -, a held
+run's journal, a copy's marker and the file beside it (`UnfollowedFiles.WriteOnDisk`), an agent's kept answers, the copy a run keeps of an input, and each text (`WholeFiles.WriteAllTextAtomic`): an
+anchor registry, `config.json`, a step's ledger, fix plan and handoff. What is made again where it is lost is not: a
+graph's extract (`JsonStateFile.WriteDeflated`), the texts its making hands a compiler, its map's pages and a call's
+progress (`WholeFiles.WriteAllTextUnflushed`), an exported archive. The flush costs a few milliseconds a
+write, and a run already puts each change's line of `steps.jsonl` on the disk before its `flow.json`. A record that holds nothing but
+zeros, or no byte, as a power cut left one an earlier release wrote, is refused as that (`ZerosException`), never by a character of
+JSON - save a record of what processes hold (`MachineWideFile.ReadHolds`: the run lock, the holds on hosts' copies, a
+machine's queue and rooms, a directory's owner, and the file beside each that tells systems), which holds nothing where
+the machine started after it was written, for whoever it named on this machine ended with it - a run of another machine
+in a tree this one shares cannot be told from it, which the layout topic says: said once a command
+(`PowerCuts`), and written anew by its next change. That is judged by this system's own start (`MachineBoot.StartedUtc`)
+and only where it ends every process that writes there: never in a WSL distribution, which starts again while Windows
+goes on - Windows judges for both -, nor on a share or a folder a host lends, which stays refused. A write that
 ends before its file is in place - whatever ended it: a failure, a stop, what its writer or a check of what it wrote
 raised of its own, a defect - takes its temporary back, and one that cannot be is said beside why the write ended,
 never in its place nor dropped - by the one rule every whole write keeps, these two, a held directory's, a verified
@@ -2349,9 +2364,8 @@ stand, and the rest are brought or placed after it (`PlaceMovedAsync`), in a reb
 a move stopped between them is finished by the next. What an agent changed in one that goes or moves is discarded, as no fold
 takes it, and the rebase names each file, in its dry run and where it stops part way too (`DiscardedAsync`). One that stands at its commit is left as it is, but in the worktree of an
 agent that only reads, where whatever was written in it is discarded as in the worktree itself. The copy of a commit the
-engine builds in, a red test's proof and a `check-mutations` with a `base` (`WorktreeService.CreateCopyAsync`, `MoveCopyAsync`), is one of git's linked
-worktrees and holds its submodules the same way, their git directories in its own record in the main checkout's
-`worktrees/`; no ref is written for one, as a copy whose commit is gone is made again. A deletion counts a commit of a
+engine builds in, a red test's proof and a `check-mutations` with a `base` (`WorktreeService.CreateCopyAsync`, `MoveCopyAsync`), is a
+repository made the same way by the same owner, and holds its submodules the same way. A deletion counts a commit of a
 submodule as kept where a ref of the repository it borrows from reaches it, as it counts the worktree's own: those refs are asked of
 that repository and handed to the count (`RefCommits`) wherever git's own `--alternate-refs`, which finds none beside the mirror of
 objects a live launch's work may write, leaves a commit counted. It
@@ -8366,18 +8380,28 @@ run's ledger attributes to the item that a commit made (`FlowCommitEntry.Committ
 naming none), so a rearm's refold is the bytes a re-run sweeps. An arms expression that yields none sweeps nothing
 (`SweepStepRunner.NothingToRun`: the step done, its `swept` saying so, no copy made and no leg asked), and no
 builder writes a list beside its record; a check given one, as 0.7.2's workflow gives it, holds it to the arms the record
-names (`ClassClosureProof.ListedArms`, an id one arm whatever its case, as `MutationRegistry.Find` reads it). The copy is a detached worktree under the run's
+names (`ClassClosureProof.ListedArms`, an id one arm whatever its case, as `MutationRegistry.Find` reads it). The copy is a repository of its own under the run's
 temp at a path of the instance's own, `sweep-` and the step's key, or its dotted id where an earlier release left a copy
 there (`OrchestratorLayout.InstancePlace`), made and taken away under `MainTreeWriteLock` by
 the one owner of such copies (`IWorktreeService.CreateCopyAsync`, `RemoveCopyAsync`): its making takes away first a
-copy an earlier attempt left at the path, directory and git's record of it - a stop, a pause, a crash - its taking away
+copy an earlier attempt left at the path, directory and what kept its commit alive - a stop, a pause, a crash - its taking away
 runs whatever ended the legs, the step's stop ending only its wait for the lock (`MainTreeWriteLock.TakeAsync`, the
-copy then left for the next making or the run's deletion) and never the removal once held, by the same forced removal a
-worktree's deletion uses, and the step's `copy` says its path and what could not be taken away - save a taking away a
+copy then left for the next making or the run's deletion) and never the removal once held, and the step's `copy` says its path and what could not be taken away - save a taking away a
 place the harness cannot look into stopped part way, which raises the place in the removal's own code and words
 (`CommandOutcome.RaiseUntold`, `KnownCauses.RefusalOf`), beside what ended the legs where they ended otherwise (`KnownCauses.BesideFailure`), neither
 hidden; `delete-orchestrator`
-takes away each copy git still records under the run's directory (`RemoveCopiesUnderAsync`). An item whose ledger holds no commit that was made is refused with
+takes away each copy left under the run's directory, there or gone (`RemoveCopiesUnderAsync`).
+Such a copy, a sweep's as a red test's proof's and an advisor's, is made by the owner that makes an agent's tree
+(`AgentRepositories.MakeAsync`), never by `git worktree add`: a leg, a program and a commit's hooks run in the main checkout
+write its git directory, and in one the work may have written the tool runs no verb of worktrees, whose records it could not
+trust (`GitMirrors`); and one of git's linked worktrees shares the main checkout's refs and objects, which the
+isolation holds from the work there, so a test that commits in its own tree would be red in the copy for that alone, and
+never in the tree it was red in. So a baseline, a work item, the copy its red tests are proved in and the gate stand under one rule: the
+work writes the git directory of the tree it is in. A copy's address names its run and its own directory
+(`WorktreeAddress.OfCopy`), which no agent's name can be: its mark carries it, and its commit is kept alive under
+`refs/harness/worktree-base/<orchestrator>/copy--<name>`, written before it is made or moved and removed with it - by the
+run's name where its directory is gone already. A copy an earlier version made is one of git's linked worktrees, told by
+its `.git` file: it is made again where one is needed (`KeptCopy`), and taken away with git's record of it. An item whose ledger holds no commit that was made is refused with
 nothing swept, and so is a base that names nothing as the step starts - a template whose value is blank is never read as
 no base, which would sweep the main tree as it moves; `base: item` in a step no `forEach` holds - the forEach of a
 workflow that uses its file among them, as the ledger attributes an item's commits to whichever instances carry it
@@ -11404,7 +11428,7 @@ not, the advisor reads that agent's tree and, of the main checkout, the run's re
 on while it advises. For a step that works in no agent's tree, and for the run's own question, it reads a copy of the main
 tree's HEAD as it is asked (`AdvisorCopies`), by the same ground: one kept in the run's temp (`OrchestratorLayout.AdvisorCopy`)
 and moved to each new HEAD, read by every asking at its commit together, and another beside it, taken away after, for an
-asking that finds it read at another commit. A copy is chosen and made under a gate of its run's own, so a git that hangs making one holds up no other run's advisor. Its prompt says the commit and names each path the main checkout holds changed in no
+asking that finds it read at another commit. A copy is chosen and made under a gate of its run's own, so a git that hangs making one holds up no run of another repository; one of the same repository waits for the main tree's lock, held while a copy is made, and says so (`MainTreeWriteLock`). What git does at a kept copy, or at a sweep's, is told every five minutes while it lasts, with its place (`KeptCopy.ToldAsync`), and ends with the run's stop. Its prompt says the commit and names each path the main checkout holds changed in no
 commit that its ground lets it read (`DecidedPlaces`), the others counted; where no copy can be made, or its room cannot be claimed
 (`AgentTreeRooms.ForACopyAsync`, asked by `KeptCopy` as one is about to be made, in the record the agents' worktrees claim theirs in, and
 never waited for: an advice holds no step up for a disk), it is held to the records and the logs, and told so (`AgentStepGround`, a commit named and
@@ -12348,15 +12372,14 @@ contents are source, and are read only where the run's records are: `.orchestrat
 by git, carried by no sync, handed, folded, refreshed or rebased with no agent, and listed by no graph
 (`HarnessLayout.NamedRootSlots`), and the output logs hold them to their mask, or leave them out.
 
-**The copy red tests are run again in** (`RerunTree`; a view of it a `RerunView`) is one kept copy per tree: a detached
-worktree of the commit the tree stands on, in the run's temp (`OrchestratorLayout.RerunCopy`: `rerun` for the main tree,
+**The copy red tests are run again in** (`RerunTree`; a view of it a `RerunView`) is one kept copy per tree: a
+repository of its own at the commit the tree stands on, in the run's temp (`OrchestratorLayout.RerunCopy`: `rerun` for the main tree,
 `rerun-<agent>` for an agent's, so no agent's name makes one the other's), kept by the one owner of a copy kept in a run's temp
 (`KeptCopy`, the advisor's too) and made by the one owner of such copies
-(`IWorktreeService.CreateCopyAsync`) under `MainTreeWriteLock`; where git's record of it
-(`IWorktreeService.FindCopyAsync`) stands detached on another commit - a checkpoint or a rebase moved the tree - it is
+(`IWorktreeService.CreateCopyAsync`) under `MainTreeWriteLock`; where it
+(`IWorktreeService.FindCopyAsync`) stands on another commit - a checkpoint or a rebase moved the tree - it is
 moved to the new one in place (`IWorktreeService.MoveCopyAsync`: what git tracks checked out as the commit holds it, what
-git ignores, its builds' outputs, left where it is), and made again only where it cannot be moved, saying why, or where git
-no longer records it, or it is no worktree. It is kept between views and moves, so the builds of the legs run in it stay
+git ignores, its builds' outputs, left where it is), and made again only where it cannot be moved, saying why, or where it stands on no commit, or an earlier version made it. It is kept between views and moves, so the builds of the legs run in it stay
 incremental; a `delete-agent` that deleted its agent takes it away (`RerunTree.TakeAwayAsync`, one that cannot be said
 and the deletion done all the same, save one a place the harness cannot look into stopped part way, which is raised,
 ending the step 13 naming it; the step's stop ends its wait for the lock, nothing taken away, and never the taking
@@ -15031,7 +15054,7 @@ An extract is sound by `FileExtract.Problem` - every span inside the file, every
 parent present, holding its child and no cycle, ids unique and of its implementation, text whole
 UTF-16, every link to a reference before its own, each literal's value once with its places inside
 the file - and every
-node's digest is the core's to set (`WithDigests`), whatever the implementation set. The C#
+node's digest is the core's to set (`WithDigests`, once for all the nodes of the same lines), whatever the implementation set. The C#
 reader parses on a thread whose stack the file's own measured nesting needs
 (`DeepCalls.RunSized`), again on twice that where the parser's own guard still stops it, and
 reads the tree on stacks of its own; a file whose depth no thread can be given is marked dynamic
@@ -17429,7 +17452,13 @@ declaration into it or out of it, changes that declaration, one that comes to th
 compiles is none; of a file no build is known of, one that defines none of the symbols and one that defines all. The order of
 a type's members given a value is code too (`CodeOrder`): a static one that names or makes something, and now stands on the
 other side of another, is changed itself; one of a value changes what makes the type; and the values a record's compiler prints change what it prints them by
-(`GraphAffecting.Printed`), beside what makes the record where they are given a value (`GraphAffecting.MakingAndPrinted`). Every other language's are its scanner's (`ICodeGraphExtractor.TokensOf`, `CodeTokens`, `JsTokens`), given to the declaration whose
+(`GraphAffecting.Printed`), beside what makes the record where they are given a value (`GraphAffecting.MakingAndPrinted`). A static value
+is also what the calls before its own left: where one that calls what it calls, by the graph's own edges, is put in before it, taken out or given another
+value, it is changed too, if what they call comes to a static value that is no constant, or to a field an instance may be given another value of, where a static value
+both name holds that instance (`Fed`, `Keeping`, what every such call runs walked once). The constants PHP's `cases()` and Dart's `values` list are an
+order of that member (`CodeOrder.Listed`), which the language gives the enum and no code writes: the graph holds it as the enum's own, with `from()` and `tryFrom()` of a backed one of PHP's, each
+naming every constant, so a constant put in, taken out or moved changes what reads the list, and nothing that names another constant alone. Those a Python enum is gone through and its `auto()` counts
+by are an order of the enum itself; a TypeScript enum with its values said is changed by none, though `Object.values` lists them in it, and the fields of a Python class made of values given by place - a dataclass, a `NamedTuple` - one of what makes the class. Every other language's are its scanner's (`ICodeGraphExtractor.TokensOf`, `CodeTokens`, `JsTokens`), given to the declaration whose
 own lines they begin on, and, in C and C++, to the one written where they stand (`ExtractNode.Written`), so two members of one line are told apart: a type several
 variables share is each one's - an import that only binds names, to where its own statement ends (`JsStatements`), one a module tries
 or makes under a condition and an export of another file's names among them, none of them -,
@@ -17440,7 +17469,7 @@ what stands between them - a union's braces, a width of no name - and whether a 
 of a C# struct, or a class an attribute lays out, its fields and the properties and parameters that are fields. So one put in,
 taken out, moved or given another type changes the type beside itself, while the value a field is given is told as what makes the type. A constant of an enumeration that says no value is counted from the last before it that says
 one (`ExtractNode.Counted`, C#'s `Counted`), so one put before it changes it; and what the value of that last
-one names leads to those counted from it (`ExtractNode.CountsOn`), which name nothing. A file all of whose tokens are alike on both sides has none of its declarations
+one names leads to those counted from it (`ExtractNode.CountsOn`), which name nothing. A Dart value is counted by its place alone, which its `index` is whatever it is given. A file all of whose tokens are alike on both sides has none of its declarations
 changed, whichever lines they stand on (`FileExtract.CodeWhole`). So a comment, white space, a line
 broken elsewhere, `#region`, `#pragma` and `#nullable`, a literal spelt otherwise, a member moved within its type where its order is none, or to
 another file or part of it, and a namespace written another way are no change; and of a language whose declarations are named
@@ -17581,7 +17610,8 @@ A type is one place as what makes it, names it, is built on it or runs its tests
 place, and none of the members it declares, each a change of its own where it is one. A type that holds a field lies in memory
 as what the field is of does, so from a type, a constant, a macro or a function the walk steps to each type whose field it lays out
 (`lies`, told by `ICodeGraphExtractor.LiesBy` from the field's header): a type held by value, or measured, and what a bound, a width or
-an alignment names; never one a C or C++ field only points or refers to, nor a class a C# struct holds. Another is what makes a value of it
+an alignment names; never one a C or C++ field only points or refers to, nor a class a C# struct holds.
+Whether anything may lie by a declaration is asked of that alone first (`ICodeGraphExtractor.LaysOut`): of a C# method or constructor nothing does, so no file that names one is read for this. Another is what makes a value of it
 (`making`), where only its primary constructor changed, or what a field or a property is made with did. A static field or property
 is what names it, by the references its compiler bound, and never whoever makes or first uses its type, whether its own
 code changed or what its initializer calls; and a static constructor is what runs it as its compiler binds it - each static
@@ -21972,7 +22002,7 @@ tool replaces, where a green result had quietly stopped meaning anything.
 - Every other command asked for `--json` that stops before it has anything of its own to say
   answers in its own document's shape, never the ledger's: the agent verbs with the agent
   document, empty; `list-orchestrator`, `list-worktree`, `legs`, `install-missing-tools`,
-  `check-ci-legs`, `check-anchor-citations`, `check-anchor-balance`, `check-anchor-arms`, `fix-line-endings`, `validate-workflow`, `export-workflow`, `up`, `down`, `read-run-state`, `stop-run`, `query-codebase-graph`, `read-orchestrator-report`, `read-orchestrator-state`, `analyze-orchestrator-report` and `queue` with their own document
+  `check-ci-legs`, `read-ci-failures`, `check-anchor-citations`, `check-anchor-balance`, `check-anchor-arms`, `fix-line-endings`, `validate-workflow`, `export-workflow`, `up`, `down`, `read-run-state`, `stop-run`, `query-codebase-graph`, `read-orchestrator-report`, `read-orchestrator-state`, `analyze-orchestrator-report` and `queue` with their own document
   holding nothing, after `exitCode` and `summary` (`ReportJson.Stopped`); the run verbs
   (`run-orchestrator`, `resume-orchestrator`, `answer-orchestrator`, `pause-orchestrator`,
   `stop-orchestrator`) with the flow document - the session they would have run, empty
@@ -29482,6 +29512,19 @@ configuration rather than being read as no match, or as no budget, either of whi
 leg pass unseen. A leg whose job has not ended, or ended neither green nor red (`CiLegOutcome.State`), is said as that and is no
 pass: with none red the command is incomplete, `21`, and a `ci-read` step's `passed` is false.
 
+`read-ci-failures` (`CiFailuresService`) says what a commit's red checks failed by, for whoever types it, over the owners a
+`ci-wait` step has: the checks are `CiChecksService`'s, read once as they stand (`CiChecksRequest.Once`), those of one workflow
+run where it is asked for one (`CiChecksRequest.Run`); each red job's log is kept, masked, and digested by `CiRedKept`, which the
+step keeps and digests its own by. The logs and the digests stand in `.harness-config/runs/ci`, each named by its job's number,
+which the forge gives no second job. A failure is one of a report by its test, how it ended, its message and its place, and holds
+each job it is in, so a test red on six runners is said once (`CiFailuresReport`); two messages of one test are two, told one after
+the other with what they share told once (`FailureWords`): a message that is a JSON document is said by the values in it that hold
+something, a record of several JSON lines by how many they are, and a clause told before is marked left out. The document of `--json` holds each message whole. A job read whole is never
+read of the forge again (`CiChecksRequest.Kept`), for a job that ended says the same for ever - unless its kept log or digest no
+longer reads as it was kept, or another build of the tool kept it, which may have read less in it. A job no test
+of which failed gives its digest's errors in their place, and one with neither what its failed step printed - from the title the runner
+folds that step under (`CiLine.StepBegins`) to the line the forge ends it with - in the room a phase's last lines have (`PhaseResult.TailRoom`). `--item` reads the kept digest alone.
+
 ## Exit codes
 
 `0` always means success. "The thing you asked about failed" never shares a code
@@ -29516,8 +29559,8 @@ there and a host that did not answer call for different things. `check-anchor-ba
 `check-anchor-citations` exit `1` on a finding, which is what they were asked to look for rather
 than a failure of the command. `check-ci-legs` exits `1` when a leg is red and `2` when no job
 is a leg - the matrix did not run, or `legJobPattern` matches none of its jobs - an empty answer
-indistinguishable from every leg passing, and never read as one; and `21` where none is red and a leg is still to end, or ended
-neither green nor red. `host-exec` returns the exit code of the command it ran on the host,
+indistinguishable from every leg passing, and never read as one; `read-ci-failures` exits `1` when a check is red and `2` when the
+forge lists none. Both exit `21` where nothing is red and a leg or a check is still to end, or ended neither green nor red. `host-exec` returns the exit code of the command it ran on the host,
 unchanged, or 15 when nothing ran there or that command never reported how it finished; or, nothing run, `16` where the
 host could not look at its copy of the tree and `13` where a link leads the copy past a place the host cannot look in.
 A session of a run (`run-orchestrator`, `resume-orchestrator`, `answer-orchestrator`) exits `1`

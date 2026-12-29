@@ -127,6 +127,9 @@ public sealed class CommandSession : IAsyncDisposable
         // output logs replaced as it stops or fails among them, and a wait told to nobody is one that looks like a hang.
         using var telling = Waits.TellingTo(told => _output.Info(_options.Command, told.Line()));
 
+        // A record of holds a power cut left as zeros is read as holding nothing as deep below, and is no less to be told.
+        using var cuts = Execution.PowerCuts.TellingTo(line => _output.Warn(_options.Command, line));
+
         // A wait for a program that holds a file the operation reads or writes, made with no stop of its own - a record of a
         // run's, a ledger's line - ends at the operation's own stop, wherever below it the wait is: no command waits past it,
         // save at a put its caller hands no stop, which stands whatever stop came - a record of what already happened, put

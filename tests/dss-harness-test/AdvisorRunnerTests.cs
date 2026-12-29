@@ -422,8 +422,8 @@ public sealed class AdvisorRunnerTests
     }
 
     /// <summary>
-    /// A copy whose first files were being written as git was killed says it stands on the commit, and holds a part of it: git holds
-    /// it locked, and it is made again before an advisor reads it. Red where the commit git records alone is asked.
+    /// A copy whose first files are being written stands on no commit, so one whose git was killed then, holding a part of it, is made again before an
+    /// advisor reads it; and one whose making a stop ends is taken back whole. Red where the copy is said to stand on the commit before its files are there.
     /// </summary>
     [Fact]
     public async Task ACopyGitWasKilledMaking_IsMadeAgain_BeforeAnAdvisorReadsIt()
@@ -443,12 +443,25 @@ public sealed class AdvisorRunnerTests
 
         await TestWaits.UntilAsync(() => File.Exists(writing), Token, making);
 
+        var part = await kit.Harness.WorktreeService.FindCopyAsync(kit.Main, copy, Token);
+        Assert.Equal((true, null, false), (part is not null, part?.Commit, File.Exists(Path.Combine(copy, "slow.txt"))));
+
+        // What a kill then would leave, set aside: the stop takes the copy back.
+        var aside = temp.Combine("aside");
+        foreach (var directory in Directory.EnumerateDirectories(copy, "*", SearchOption.AllDirectories).Prepend(copy))
+        {
+            Directory.CreateDirectory(Path.Combine(aside, Path.GetRelativePath(copy, directory)));
+        }
+
+        foreach (var file in Directory.EnumerateFiles(copy, "*", SearchOption.AllDirectories).Where(file => !file.EndsWith(".lock", StringComparison.Ordinal)))
+        {
+            File.Copy(file, Path.Combine(aside, Path.GetRelativePath(copy, file)));
+        }
+
         await stop.CancelAsync();
         _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(() => making);
-        var left = await kit.Harness.WorktreeService.FindCopyAsync(kit.Main, copy, Token);
-        Assert.Equal(head, left?.Commit);
-        Assert.NotNull(left!.LockReason);
-        Assert.False(File.Exists(Path.Combine(copy, "slow.txt")), "git was not killed as it wrote the files");
+        Assert.False(Directory.Exists(copy));
+        Directory.Move(aside, copy);
         await kit.Harness.RunGitAsync(kit.Main, ["config", "--unset", "filter.slow.smudge"], Token);
         string? read = null;
         agents.Answer = step =>
@@ -460,16 +473,16 @@ public sealed class AdvisorRunnerTests
         _ = await Runner(kit, agents).AdviseAsync(Call(kit, agent: null), Token);
 
         Assert.Equal("whole", read);
-        Assert.Null((await kit.Harness.WorktreeService.FindCopyAsync(kit.Main, copy, Token))!.LockReason);
-        Assert.Contains("advisor: WARN - the copy the advisor reads is made again: git holds it locked, as it does one whose files were not all written", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+        Assert.Equal(head, (await kit.Harness.WorktreeService.FindCopyAsync(kit.Main, copy, Token))!.Commit);
+        Assert.Contains("advisor: WARN - the copy the advisor reads is made again: it stands on no commit, as one whose files were not all written", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
     }
 
     /// <summary>
-    /// A git that hangs as it makes one run's copy holds up no other run's advisor: the second is advised while the first still waits, and the first, stopped, says it was. Red, never ending, where one
+    /// A git that hangs as it makes one run's copy holds up no advisor of another repository's run: the second is advised while the first still waits, and the first, stopped, says it was. Red, never ending, where one
     /// gate is held for every run of the process.
     /// </summary>
     [Fact]
-    public async Task AGitThatHangsMakingARunsCopy_HoldsUpNoOtherRunsAdvisor()
+    public async Task AGitThatHangsMakingARunsCopy_HoldsUpNoAdvisorOfAnotherRepositorys()
     {
         using var temp = new TempDirectory();
         using var other = new TempDirectory();

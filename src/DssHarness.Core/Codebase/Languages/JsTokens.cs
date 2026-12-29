@@ -48,7 +48,7 @@ internal static class JsTokens
 
             if (at > 0 && scan[at - 1].EndLine < scan[at].Line && (Restricted.Contains(Word(at - 1)) || Steps(at)))
             {
-                yield return new CodeToken("\n", scan[at].Line);
+                yield return new CodeToken("\n", scan[at].Line) { Place = scan[at].Start };
             }
 
             yield return CodeTokens.Token(scan, at);

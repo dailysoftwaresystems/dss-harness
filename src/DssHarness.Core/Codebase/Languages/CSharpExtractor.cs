@@ -299,6 +299,14 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     /// <summary>The types of each file read that an attribute lays out, told once a file.</summary>
     private static readonly ConditionalWeakTable<FileExtract, HashSet<QualifiedName>> LaidOut = [];
 
+    /// <summary>A type whose values are held where they are declared, and a constant, an enumeration's among them.</summary>
+    /// <param name="named">A declaration.</param>
+    public bool LaysOut(ExtractNode named)
+    {
+        ArgumentNullException.ThrowIfNull(named);
+        return named.SubKind is "enum" or "constant" || IsValue(named) || named.Modifiers.Contains(CodeModifiers.Constant, StringComparer.Ordinal);
+    }
+
     /// <summary>A field of a type that is laid out (<see cref="IsLaidOut"/>), or its property that may be one, of a type that is a value itself - what one of a class points to lies elsewhere -, and one a constant says a size of.</summary>
     /// <param name="field">A member of a type.</param>
     /// <param name="named">What the field names.</param>
@@ -307,7 +315,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         ArgumentNullException.ThrowIfNull(field);
         ArgumentNullException.ThrowIfNull(named);
         return field is { SubKind: "field" or "property" } && !field.Modifiers.Contains(CodeModifiers.Static, StringComparer.Ordinal) && !field.Modifiers.Contains(CodeModifiers.Constant, StringComparer.Ordinal)
-            && (named.SubKind == "enum" || IsValue(named) || named.Modifiers.Contains(CodeModifiers.Constant, StringComparer.Ordinal));
+            && LaysOut(named);
     }
 
     /// <summary>A struct, and a class an attribute lays out: where the fields of any other class lie no code asks.</summary>

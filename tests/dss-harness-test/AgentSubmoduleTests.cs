@@ -693,7 +693,7 @@ public sealed class AgentSubmoduleTests
 
     /// <summary>
     /// The copy of a commit the engine builds in - the one a red test is proved in, the one a mutation check with a base runs on -
-    /// is one of git's linked worktrees, and holds the submodules that commit records too: at its making, once it is moved to
+    /// is a repository of its own, as an agent's tree is, and holds the submodules that commit records too: at its making, once it is moved to
     /// another commit, and none is left of it in the main checkout once it is taken away.
     /// </summary>
     [Fact]
