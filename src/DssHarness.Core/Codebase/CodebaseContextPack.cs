@@ -362,7 +362,19 @@ public static partial class CodebaseContextPack
         ArgumentNullException.ThrowIfNull(request.Writes);
         ArgumentOutOfRangeException.ThrowIfNegative(request.Tokens);
 
-        return new Packing(queries, request).Make();
+        return new Packing(queries, request with { MayRead = OncePerFile(request.MayRead) }).Make();
+    }
+
+    /// <summary>
+    /// <paramref name="mayRead"/>, asked of each file once while one text is made, however many nodes and edges lead to it: an
+    /// answer follows the file's links on the disk, and a graph holds hundreds of edges for each of its files.
+    /// </summary>
+    /// <param name="mayRead">Whether a file may be read, by its path relative to the tree.</param>
+    internal static Func<string, bool> OncePerFile(Func<string, bool> mayRead)
+    {
+        var told = new Dictionary<string, bool>(StringComparer.Ordinal);
+
+        return path => told.TryGetValue(path, out var may) ? may : told[path] = mayRead(path);
     }
 
     /// <summary>The weight an edge of <paramref name="confidence"/> carries a score by: <c>exact</c> 1, <c>unique</c> 0.7, <c>candidates</c> and <c>doubted</c> 0.3.</summary>

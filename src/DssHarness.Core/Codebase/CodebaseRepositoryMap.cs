@@ -40,6 +40,7 @@ public static class CodebaseRepositoryMap
         var header = $"{(queries.Head is { } head ? $"at commit {head}, " : string.Empty)}"
             + $"{ReportText.Counted(queries.FileCount, "file")} and {ReportText.Counted(queries.DeclarationCount, "declaration")}: the graph tool answers for the tree as it is now";
 
+        readable = readable is null ? null : CodebaseContextPack.OncePerFile(readable);
         var overview = queries.Overview();
         var central = queries.Central(terms).Where(card => readable?.Invoke(card.Path) != false).ToList();
 
