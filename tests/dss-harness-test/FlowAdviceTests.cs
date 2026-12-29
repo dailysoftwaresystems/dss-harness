@@ -4008,6 +4008,10 @@ public sealed class FlowAdviceTests
                 prompt: work.md
                 outputs: work.json
             """);
+        // The step answers once the pause its spend brings waits for it, on a clock that holds the handoff's bound: one that passed that
+        // wait at once, and the drain's after it, would end the step unanswered wherever its answer came a moment later, and the resume would pay for it again.
+        var turn = TimeSpan.FromSeconds(180);
+        var clock = new TimerClock([turn]);
         var gateStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var gateFails = new StepStarts.Gate(_starts);
         var runner = new FakeRunner(_starts)
@@ -4021,10 +4025,11 @@ public sealed class FlowAdviceTests
             {
                 await Comes(gateStarted);
                 run.Events.Used(new FlowTurnSpend(new DssHarness.Core.Agents.AgentUsage(1_000, 0, 0, 0, 0, 0), 45.10));
+                await clock.WaitingAsync(turn);
                 return FlowStepResult.Ended(passed: true, HarnessExit.Success);
             });
         var records = new Records();
-        var coordinator = AdvisedByTheRunner(kit, agents, definition, runner, records, readsItsFiles: true);
+        var coordinator = AdvisedByTheRunner(kit, agents, definition, runner, records, readsItsFiles: true, clock: clock);
 
         // The budget's pause drains the build, which fails while it does: its failure is owed to the resume.
         var session = coordinator.RunAsync(Token);
@@ -4718,6 +4723,10 @@ public sealed class FlowAdviceTests
                 prompt: work.md
                 outputs: work.json
             """);
+        // The step answers once the pause its spend brings waits for it, on a clock that holds the handoff's bound: one that passed that
+        // wait at once, and the drain's after it, would end the step unanswered wherever its answer came a moment later, and the resume would pay for it again.
+        var turn = TimeSpan.FromSeconds(180);
+        var clock = new TimerClock([turn]);
         var gateStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var gateFails = new StepStarts.Gate(_starts);
         var runner = new FakeRunner(_starts)
@@ -4731,11 +4740,12 @@ public sealed class FlowAdviceTests
             {
                 await Comes(gateStarted);
                 run.Events.Used(new FlowTurnSpend(new DssHarness.Core.Agents.AgentUsage(1_000, 0, 0, 0, 0, 0), 45.10));
+                await clock.WaitingAsync(turn);
                 return FlowStepResult.Ended(passed: true, HarnessExit.Success);
             });
         var advisor = new Advisor(call => Task.FromResult(new FlowAdvice(call.Answers[0].Answer, $"advised for {call.Kind}", null)));
         var records = new Records();
-        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records, advisor: advisor);
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records, advisor: advisor);
 
         // The budget's pause drains the build, which fails while it does: its failure is owed to the resume.
         var session = coordinator.RunAsync(Token);
@@ -5265,7 +5275,7 @@ public sealed class FlowAdviceTests
     /// folder does not hold read as a step's plain prompt - so its advisor is launched; else the run reads none, and the
     /// asking is refused before any launch, the recommendation not obtained.
     /// </summary>
-    private static FlowCoordinator AdvisedByTheRunner(OrchestrationKit kit, AdvisorRunnerTests.Agents agents, WorkflowDefinition definition, IFlowStepRunner runner, IFlowRecords? records = null, bool readsItsFiles = false)
+    private static FlowCoordinator AdvisedByTheRunner(OrchestrationKit kit, AdvisorRunnerTests.Agents agents, WorkflowDefinition definition, IFlowStepRunner runner, IFlowRecords? records = null, bool readsItsFiles = false, TimeProvider? clock = null)
     {
         var folder = Path.Combine(kit.Main, ".harness-config", "workflows", "flow");
 
@@ -5273,7 +5283,7 @@ public sealed class FlowAdviceTests
             definition,
             runner,
             new RunnerFacts(),
-            new JumpingClock(),
+            clock ?? new JumpingClock(),
             inputs: new Dictionary<string, string>(StringComparer.Ordinal) { ["request"] = "build the login" },
             records: records,
             runName: kit.Layout.Name,
