@@ -137,6 +137,9 @@ public sealed record PhaseResult(
     /// </summary>
     public IReadOnlyList<string> LastLines { get; init; } = [];
 
+    /// <summary>Which line of the phase's output the last of <see cref="LastLines"/> is (<see cref="LastLinesRing.Ends"/>); 0 where it printed none.</summary>
+    public long LastLinesEnd { get; init; }
+
     /// <summary>
     /// What the phase's end could not reach or end, and why (<see cref="Processes.ProcessResult.Uncontained"/>) - a contained
     /// phase's container, a process of its tree a stop could not end - for what it started may still run, warned as the
@@ -166,6 +169,28 @@ public sealed record PhaseResult(
     /// </summary>
     /// <param name="phases">The phases, in the order they ran.</param>
     public static IReadOnlyList<string> TailOf(IEnumerable<PhaseResult> phases) => LastFailing(phases)?.Tail ?? [];
+
+    /// <summary>Which line of its phase's output the last line <see cref="TailOf"/> takes is; null where every one passed.</summary>
+    /// <param name="phases">The phases, in the order they ran.</param>
+    public static long? TailEndOf(IEnumerable<PhaseResult> phases) => LastFailing(phases)?.LastLinesEnd;
+
+    /// <summary>
+    /// Whether the phase was ended before it ended itself: stopped by a limit of the harness's (<see cref="StoppedWhy"/>), or
+    /// ended by a signal, as a shell's code of 128 and the signal's number says, or by a crash, as Windows' negative codes say.
+    /// Of tests their runner says more, by the codes it ends with (<see cref="Testing.LegRed.FailsWith"/>).
+    /// </summary>
+    public bool CutShort => StoppedWhy is not null || ExitCode is < 0 or (> 128 and <= 128 + 64);
+
+    /// <summary>
+    /// Whether a phase whose programs are not known from the outside, a build's or a step's, was cut short: as
+    /// <see cref="CutShort"/> says, or by the codes a program that gave up ends with whatever it is - 255, and on Windows the 3
+    /// its C runtime aborts with.
+    /// </summary>
+    private bool GaveUp => CutShort || ExitCode == 255 || (ExitCode == 3 && OperatingSystem.IsWindows());
+
+    /// <summary>Whether the phase of a build or of a step <see cref="TailOf"/> takes its lines from was cut short (<see cref="GaveUp"/>); false where every one passed.</summary>
+    /// <param name="phases">The phases, in the order they ran.</param>
+    public static bool TailCutShort(IEnumerable<PhaseResult> phases) => LastFailing(phases)?.GaveUp ?? false;
 
     /// <summary>
     /// The name of the phase <see cref="TailOf"/> takes its lines from - the last of <paramref name="phases"/> that did not
@@ -211,7 +236,7 @@ public sealed record PhaseResult(
 
         if (ExitCode != 0)
         {
-            return ReachedVerdict.Of(LegVerdict.Failed, $"{Phase} exited {ExitCode}");
+            return ReachedVerdict.Of(LegVerdict.Failed, $"{Phase} exited {ExitCode}{(Unstarted() is { } why ? $"; {why}" : string.Empty)}");
         }
 
         if (MissingOutputs.Count > 0)
@@ -227,5 +252,21 @@ public sealed record PhaseResult(
         return Witnessed == false
             ? ReachedVerdict.Of(LegVerdict.Unwitnessed, $"{Phase} exited 0 and its success pattern never matched its output")
             : ReachedVerdict.Of(LegVerdict.Passed, string.Empty);
+    }
+
+    /// <summary>The mechanism of the isolation the phase ran inside; null where it ran inside none.</summary>
+    public Processes.IIsolationMechanism? Inside { get; init; }
+
+    /// <summary>What the mechanism says kept a program of the phase's from starting; null where nothing did, or its log cannot be read back, which its failure says elsewhere.</summary>
+    private string? Unstarted()
+    {
+        try
+        {
+            return Inside?.Unstarted(ExitCode, Output.Lines());
+        }
+        catch (PhaseOutputUnreadException)
+        {
+            return null;
+        }
     }
 }

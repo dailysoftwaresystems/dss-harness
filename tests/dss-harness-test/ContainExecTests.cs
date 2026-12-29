@@ -2968,7 +2968,7 @@ public sealed class ContainExecTests
         using var error = new StringWriter();
 
         // No process carries this id, on any system: past Linux's and macOS's highest, and no multiple of four on Windows.
-        var code = ContainExec.Run(job: null, counted: null, group: true, scope: false, utf8: false, diagnostics: null, status: channel, starter: int.MaxValue, CliRunner.CliProgram, ["--version"], error);
+        var code = ContainExec.Run(job: null, counted: null, group: true, ignoring: false, scope: false, utf8: false, diagnostics: null, status: channel, starter: int.MaxValue, CliRunner.CliProgram, ["--version"], error);
 
         Assert.Equal((ContainExec.Failed, ContainExec.StarterEndedLine(channel, int.MaxValue) + Environment.NewLine), (code, error.ToString()));
     }
@@ -3075,6 +3075,7 @@ public sealed class ContainExecTests
             job: null,
             counted: null,
             group: false,
+            ignoring: false,
             scope: false,
             utf8: false,
             diagnostics: null,
@@ -3254,6 +3255,29 @@ public sealed class ContainExecTests
             raised.Message);
         Assert.Null(raised.InnerException);
         Assert.False(started, "a program whose step reached no channel was said to have started");
+    }
+
+    /// <summary>
+    /// A child that ignores an interruption goes on through one, and so does what it starts, on Linux and macOS, and it is in
+    /// this process's own group and session - at its terminal, where it may still ask; one started as any other ends of it.
+    /// Red where the step puts it in a group of its own, or leaves the signal as it was.
+    /// </summary>
+    /// <param name="ignores">Whether it is to ignore one.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AChildThatIgnoresAnInterruption_GoesOnThroughOne_AtTheTerminalOfItsStarter(bool ignores)
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "On Windows a child has a console of its own, which no interruption typed at another reaches.");
+
+        const string Script = "echo group=$(ps -o pgid= -p $$); kill -INT $$; echo itself=1; sh -c 'kill -INT $$; echo child=1'";
+        var result = await ContainingRunner().RunAsync(
+            new ProcessRequest { FileName = "/bin/sh", Arguments = ["-c", Script], IgnoresInterruption = ignores },
+            TestContext.Current.CancellationToken).WaitAsync(LongBound, TestContext.Current.CancellationToken);
+        var said = Ids(result.StandardOutput.Replace("= ", "=", StringComparison.Ordinal));
+
+        Assert.Equal(getpgid(0), said["group"]);
+        Assert.Equal(ignores ? (0, 1, 1) : (128 + Interrupt, 0, 0), (result.ExitCode, said.GetValueOrDefault("itself"), said.GetValueOrDefault("child")));
     }
 
     /// <summary>Runs one child behaviour, contained or apart, and reads the ids it printed.</summary>

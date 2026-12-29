@@ -82,7 +82,10 @@ internal sealed class PyrightServer : IAsyncDisposable
         }
     }
 
-    /// <summary>Where each of <paramref name="places"/> of the file <paramref name="file"/> is declared: each a file, full, with a line and a character from 0.</summary>
+    /// <summary>
+    /// Where each of <paramref name="places"/> of the file <paramref name="file"/> is declared: each a file, full, with a line and a character from 0. One with no place
+    /// to ask of is not opened: pyright would read it for nothing, and whether it was still told of it before it was let go was a matter of who came first.
+    /// </summary>
     /// <param name="file">The file, full.</param>
     /// <param name="text">Its text.</param>
     /// <param name="places">The line and the character of each name asked of, from 0.</param>
@@ -90,6 +93,11 @@ internal sealed class PyrightServer : IAsyncDisposable
     public async Task<IReadOnlyList<IReadOnlyList<(string File, int Line, int Character)>>> DeclaredAsync(string file, string text, IReadOnlyList<(int Line, int Character)> places, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(places);
+
+        if (places.Count == 0)
+        {
+            return [];
+        }
 
         var uri = new Uri(file).AbsoluteUri;
         _server.Tell("textDocument/didOpen", new JsonObject { ["textDocument"] = new JsonObject { ["uri"] = uri, ["languageId"] = "python", ["version"] = 1, ["text"] = text } });

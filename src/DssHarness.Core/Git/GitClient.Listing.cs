@@ -1,5 +1,8 @@
 using System.Globalization;
+using System.Text;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Processes;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Git;
@@ -61,16 +64,13 @@ public sealed partial class GitClient
         NestedRepository? nested = null,
         bool fetches = true)
     {
-        // -v is what shows the marks that hide an edit from status, and -z keeps every path intact; read as bytes, so a
-        // name that is not UTF-8 is told apart from another that decodes alike.
-        var result = await RunForBytesAsync(directory, Listing(["ls-files", "--stage", "-v", "-z"], paths), cancellationToken, nested: nested, fetches: fetches)
-            .ConfigureAwait(false);
-
-        Ensure(result, "read the index");
-
+        // The whole index of a tree a session holds is listed once for as long as its file is the same.
+        var listed = paths is null && nested is null
+            ? await SessionTrees.IndexAsync(directory, _fileSystem, AskAsync).ConfigureAwait(false)
+            : await AskAsync().ConfigureAwait(false);
         var entries = new List<GitIndexEntry>();
 
-        foreach (var record in Records(result.StandardOutput))
+        foreach (var record in Records(listed))
         {
             // The tag, mode, object and stage, separated by spaces, then a tab and the path; a conflicted path is listed
             // once for each of its stages.
@@ -86,6 +86,17 @@ public sealed partial class GitClient
         }
 
         return entries;
+
+        // -v is what shows the marks that hide an edit from status, and -z keeps every path intact; read as bytes, so a
+        // name that is not UTF-8 is told apart from another that decodes alike.
+        async Task<string> AskAsync()
+        {
+            var result = await RunForBytesAsync(directory, Listing(["ls-files", "--stage", "-v", "-z"], paths), cancellationToken, nested: nested, fetches: fetches)
+                .ConfigureAwait(false);
+
+            Ensure(result, "read the index");
+            return result.StandardOutput;
+        }
     }
 
     public async Task<(IReadOnlyList<GitWorkingFile> Files, string? Head)> ListWorkingFilesAtHeadAsync(string directory, CancellationToken cancellationToken = default)
@@ -98,7 +109,7 @@ public sealed partial class GitClient
         const string What = "read the working tree's status";
         Ensure(result, What);
 
-        return (WorkingOf(RecordsAtHead(result.StandardOutput, What, out var head)), head);
+        return (WorkingOf(directory, RecordsAtHead(result.StandardOutput, What, out var head)), head);
     }
 
     private async Task<IReadOnlyList<GitWorkingFile>> ListWorkingAsync(string directory, IReadOnlyList<string>? paths, CancellationToken cancellationToken)
@@ -110,11 +121,14 @@ public sealed partial class GitClient
 
         Ensure(result, "read the working tree's status");
 
-        return WorkingOf(Records(result.StandardOutput));
+        return WorkingOf(directory, Records(result.StandardOutput));
     }
 
-    /// <summary>The files <paramref name="records"/> name, each a change in the form <c>--porcelain=v2</c> prints it.</summary>
-    private static List<GitWorkingFile> WorkingOf(IReadOnlyList<string> records)
+    /// <summary>
+    /// The files <paramref name="records"/> name, each a change in the form <c>--porcelain=v2</c> prints it, less a whole write's
+    /// temporary that is gone since (<see cref="WithoutTemporariesGone"/>).
+    /// </summary>
+    private List<GitWorkingFile> WorkingOf(string directory, IReadOnlyList<string> records)
     {
         var working = new List<GitWorkingFile>();
 
@@ -150,7 +164,72 @@ public sealed partial class GitClient
             working.Add(new GitWorkingFile(GitName.FromBytes(parts[^1]), Gone: mode == "000000", Untracked: record[0] == '?', mode) { Differs = differs });
         }
 
-        return working;
+        return WithoutTemporariesGone(directory, working, file => file.Untracked ? file.Name : null);
+    }
+
+    public async Task<IReadOnlyList<GitName>> ListMarkedNamesChangedAsync(string directory, CancellationToken cancellationToken = default)
+    {
+        var marked = (await ReadIndexAsync(directory, paths: null, cancellationToken).ConfigureAwait(false))
+            .Where(entry => entry.Stage == 0 && (entry.IsAssumedUnchanged || entry.IsSkipWorktree))
+            .ToDictionary(entry => entry.Name);
+
+        if (marked.Count == 0)
+        {
+            return [];
+        }
+
+        // An index of this question's own, holding each marked entry with no mark and nothing else, so git compares those files as it does any other
+        // and looks at no other one. A name goes in by its bytes, UTF-8 or not.
+        var index = Path.Combine(_fileSystem.TemporaryDirectory, $"dssharness-index-{Guid.NewGuid():N}");
+        const string What = "compare the files marked assume-unchanged or skip-worktree";
+        var changed = new List<GitName>();
+        var gone = new List<GitName>();
+
+        try
+        {
+            var entries = ChildInput.WrittenBy(stream =>
+            {
+                foreach (var entry in marked.Values)
+                {
+                    stream.Write(Encoding.ASCII.GetBytes($"{entry.Mode} {entry.ObjectId} 0\t"));
+                    stream.Write(entry.Name.ToBytes());
+                    stream.WriteByte(0);
+                }
+            });
+
+            Ensure(await RunCoreAsync(directory, ["update-index", "--no-split-index", "-z", "--index-info"], echoOutput: false, index, entries, cancellationToken).ConfigureAwait(false), What);
+            var differing = await RunCoreAsync(
+                directory,
+                [NoOptionalLocks, "diff", "--raw", "-z", "--no-renames", GitOwnSettings.SubmoduleCommits, "--"],
+                echoOutput: false,
+                index,
+                standardInput: null,
+                cancellationToken,
+                Encoding.Latin1).ConfigureAwait(false);
+            Ensure(differing, What);
+
+            // Each change is its modes, objects and kind, then its name.
+            foreach (var pair in Records(differing.StandardOutput).Chunk(2))
+            {
+                if (pair is not [[':', ..] kind, var name])
+                {
+                    throw GitFailure.Of($"git listed a change in a form this build cannot read: '{GitName.FromBytes(pair[0]).Quoted}'");
+                }
+
+                (kind.EndsWith('D') ? gone : changed).Add(GitName.FromBytes(name));
+            }
+        }
+        finally
+        {
+            _ = Discard(() => _fileSystem.DeleteFile(index));
+            _ = Discard(() => _fileSystem.DeleteFile(index + ".lock"));
+        }
+
+        // A sparse checkout leaves a file out by that mark, so its absence is no change of it - but where something else stands in its place.
+        var absent = gone.Where(name => marked[name].IsSkipWorktree && !(name.IsUtf8 && _fileSystem.KindAtName(Path.Combine(directory, name.Text)) != PathKind.None)).ToHashSet();
+        var leftOut = absent.Count > 0 && await IsSparseAsync(directory, cancellationToken).ConfigureAwait(false);
+
+        return [.. changed, .. leftOut ? gone.Where(name => !absent.Contains(name)) : gone];
     }
 
     public async Task<IReadOnlyList<string?>> HashWorkingFilesAsync(string directory, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)

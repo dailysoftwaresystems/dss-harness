@@ -26,7 +26,7 @@ public sealed partial class LegStepRunnerTests
         var at = new FlowLegToolsGround(context, repository.Path, localCopy, ground, repository.Combine("step"), repository.Combine(CommittedHarness.DirectoryName), "'implement'", "reason", RedLogs: false) { Scratch = scratch };
 
         var programs = (await Tools(harness, new FakeLegs(), isolation).OfAsync(at, Token))!.Programs!;
-        using var held = await programs.Isolate(Token);
+        using var held = await programs.Isolate(null, Token);
 
         Assert.Equal((repository.Path, writes), (programs.Tree, programs.WritesTree));
 

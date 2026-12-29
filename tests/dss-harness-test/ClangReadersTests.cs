@@ -213,7 +213,7 @@ public sealed class ClangReadersTests
             .Select(unit => unit.Symbols[Assert.Single(unit.Links, link => link.Kind == ClangLinkKind.Call).Symbol].Id)
             .ToList();
 
-        Assert.Equal([$"c:util.cpp@F@same#I#@{tree.Combine("a", "util.cpp")}", $"c:util.cpp@F@same#I#@{tree.Combine("b", "util.cpp")}"], ids);
+        Assert.Equal(["c:util.cpp@F@same#I#@a/util.cpp", "c:util.cpp@F@same#I#@b/util.cpp"], ids);
     }
 
     /// <summary>

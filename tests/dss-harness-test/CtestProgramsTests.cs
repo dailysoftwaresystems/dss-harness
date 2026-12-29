@@ -971,7 +971,8 @@ public sealed class CtestProgramsTests : IDisposable
     /// <summary>
     /// A leg is left unbuilt only where its runner says that is right: one that starts programs is always asked, for only its
     /// own build tells what it starts and which files its entries name; one whose own tests the graph knows is not; and one no
-    /// strategy serves - cargo's, go's, a program that is the test command - is always asked, to run whole; nothing changed
+    /// strategy serves - cargo's, go's, a program that is the test command - is always asked, to run whole; one that is a program
+    /// of its own tests is asked of its build where CMake makes one, and only where what each file was is carried; nothing changed
     /// leaves each unbuilt.
     /// </summary>
     [Theory]
@@ -981,17 +982,24 @@ public sealed class CtestProgramsTests : IDisposable
     [InlineData("cargo", true, false)]
     [InlineData("cargo", false, false)]
     [InlineData("go", false, false)]
-    public void ALegIsLeftUnbuilt_OnlyWhereItsRunnerCannotRunWhatChanged(string runner, bool code, bool nothing)
+    [InlineData("build/unit", true, false, "--gtest_shuffle")]
+    [InlineData("build/unit", false, false, "--gtest_shuffle")]
+    [InlineData("build/unit", false, true, "--gtest_shuffle", "dotnet")]
+    public void ALegIsLeftUnbuilt_OnlyWhereItsRunnerCannotRunWhatChanged(string runner, bool code, bool nothing, string? own = null, string type = "cmake")
     {
-        var config = Config(runner);
+        var config = Config(runner, own, type);
         var files = new PhysicalFileSystem(FilePermissionsFactory.Create());
         var answer = AffectedTests.Of(code ? Changed(Calc, ("src/calc.c", Clamp)) : Changed(Calc, ("README.md", null)), programs: true);
-        var ask = new AffectedAsk("item", "calc", [], answer);
+        var ask = new AffectedAsk("item", "calc", [], answer) { Before = [new FileBefore("README.md", false, null)] };
 
         Assert.True(ask.SelectsNothing);
         Assert.Equal(nothing, AffectedRunners.SelectsNothing(ask, config, _temp.Path, files, config.Legs["leg"]));
         Assert.True(AffectedRunners.SelectsNothing(new AffectedAsk("item", "calc", [], AffectedAnswer.None), config, _temp.Path, files, config.Legs["leg"]));
-        Assert.Equal(runner == "ctest", AffectedRunners.StartPrograms(config, _temp.Path, files));
+        Assert.Equal(runner == "ctest" || (own is not null && !nothing), AffectedRunners.StartPrograms(config, _temp.Path, files));
+
+        // One that is a program its build makes is asked of that build, and of no other leg is one asked so.
+        Assert.Equal(own is not null && !nothing, AffectedRunners.AsksItsBuild(ask, config, _temp.Path, files, config.Legs["leg"]));
+        Assert.False(AffectedRunners.AsksItsBuild(ask with { Before = [] }, config, _temp.Path, files, config.Legs["leg"]));
     }
 
     // ---- The work ----
@@ -1221,12 +1229,23 @@ public sealed class CtestProgramsTests : IDisposable
             40,
             $"what runs what changed, by the input '{input}'");
 
+    /// <summary>What of a build is not read that may take in a changed source is said once, of no file, and chooses no entry more than the graph does.</summary>
+    [Fact]
+    public async Task WhatOfTheBuildIsNotRead_IsSaid_AndChoosesNothing()
+    {
+        var listing = await ListedAsync([("clamp", [Program("test_clamp")]), ("divide", [Program("test_divide")])], new CMakePrograms(CalcPrograms, null), changed: new BuildChanges(null) { NotRead = "it is not read" });
+        var reached = Reached(listing, Calc, ("src/calc.c", "c:clamp"));
+
+        Assert.Equal(["clamp"], reached.Units.Select(unit => unit.Unit.Name));
+        Assert.Equal([(AffectedDoubtKinds.Match, string.Empty, "it is not read", false)], reached.Said.Where(doubt => doubt.Path.Length == 0).Select(doubt => (doubt.Kind, doubt.Path, doubt.Why, doubt.Unbounded)));
+    }
+
     // ---- The parts ----
 
-    private static HarnessConfig Config(string runner) => new()
+    private static HarnessConfig Config(string runner, string? own = null, string type = "cmake") => new()
     {
         BuildConfigs = { ["debug"] = new BuildConfiguration() },
-        Projects = { new ProjectConfig { Name = "calc", Type = "cmake", Path = ".", Test = new TestConfig { All = new TestInvocation { Runner = runner } } } },
+        Projects = { new ProjectConfig { Name = "calc", Type = type, Path = ".", Test = new TestConfig { All = new TestInvocation { Runner = runner, Args = own is null ? [] : [own] } } } },
         Legs = { ["leg"] = new LegConfig { Os = PlatformNames.Linux, Processor = "x64", Config = "debug", Project = "calc" } },
     };
 
@@ -1254,7 +1273,7 @@ public sealed class CtestProgramsTests : IDisposable
     private Task<TestListing> ListedAsync((string Name, string[]? Command)[] entries, IReadOnlyList<CMakeProgram> made) => ListedAsync(entries, new CMakePrograms(made, null));
 
     /// <summary>What the strategy lists of ctest's leg whose description holds <paramref name="entries"/>, its build making <paramref name="programs"/>; its GoogleTest program lists itself.</summary>
-    private Task<TestListing> ListedAsync((string Name, string[]? Command)[] entries, CMakePrograms programs, string[]? options = null, List<string?>? asked = null, AffectedAnswer? reached = null, IReadOnlyList<CompiledSource>? compiled = null)
+    private Task<TestListing> ListedAsync((string Name, string[]? Command)[] entries, CMakePrograms programs, string[]? options = null, List<string?>? asked = null, AffectedAnswer? reached = null, IReadOnlyList<CompiledSource>? compiled = null, BuildChanges? changed = null)
     {
         var described = JsonSerializer.Serialize(new
         {
@@ -1287,6 +1306,7 @@ public sealed class CtestProgramsTests : IDisposable
                 BuildDirectory = _temp.Combine("build"),
                 Reached = reached,
                 Compiled = _ => Task.FromResult(compiled),
+                Changed = changed is null ? null : (_, _) => Task.FromResult(changed),
                 Programs = configuration =>
                 {
                     asked?.Add(configuration);

@@ -295,6 +295,33 @@ public sealed class CodebaseContextPackTests
     }
 
     /// <summary>
+    /// Whether a file may be read is asked once a file while a pack or a map is made, however many nodes and edges lead to it:
+    /// each ask follows the file's links on the disk. Red with a node's or an edge's own ask (CodebaseContextPack.OncePerFile).
+    /// </summary>
+    [Fact]
+    public async Task WhetherAFileMayBeRead_IsAskedOnceAFile_OfAPackAndOfAMap()
+    {
+        using var tree = await ShopAsync();
+        var queries = await QueriesAsync(tree);
+        var asked = new List<string>();
+
+        bool MayRead(string path)
+        {
+            asked.Add(path);
+            return true;
+        }
+
+        Assert.NotEmpty(CodebaseContextPack.Make(queries, new ContextPackRequest("Order", MayRead)).Nodes);
+        Assert.NotEmpty(asked);
+        Assert.Equal(asked.Distinct(StringComparer.Ordinal), asked);
+
+        asked.Clear();
+        Assert.NotEmpty(CodebaseRepositoryMap.Make(queries, "Order", 2_000, MayRead).Pages);
+        Assert.NotEmpty(asked);
+        Assert.Equal(asked.Distinct(StringComparer.Ordinal), asked);
+    }
+
+    /// <summary>
     /// A hundred thousand nodes the prompt's words match each seed the pack, every one weighed by its score's share of the
     /// best match's: none is left out of the seeds for a count, and page 1 holds the best of them. Red with the ten best
     /// alone (WordSeeds).

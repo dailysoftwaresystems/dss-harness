@@ -284,6 +284,8 @@ steps:
           Answer approve to have it built, or revise with what to change.
         options: [approve, revise]
         text: [revise]
+        approves: [approve]
+        submodules: 'check.submodules'
       - name: plan-update
         type: reason
         resume: plan

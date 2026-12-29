@@ -639,8 +639,11 @@ public sealed class PhaseRunner(
                 Utf8NoBom.GetBytes(exit + LogLineEnding),
                 errorsFile is null ? null : PhaseOutput.InLog(_fileSystem, errorsFile, 0, errorsEnd!.Value, Utf8NoBom.GetBytes(exit + LogLineEnding))))
         {
+            Inside = (request.Isolation ?? (request.LeftRunning ? null : PhaseIsolation.Current))?.Mechanism,
+
             // In the order the lines came, masked as each came, whichever stream carried each.
             LastLines = reading.LastLines,
+            LastLinesEnd = reading.LastLinesEnd,
             Uncontained = result.Uncontained,
             Unended = result.Unended,
             WorkingDirectory = request.WorkingDirectory,
@@ -1058,6 +1061,9 @@ public sealed class PhaseRunner(
 
         /// <summary>The last lines read, in the order they came.</summary>
         public IReadOnlyList<string> LastLines => _last.ToList();
+
+        /// <summary>Which line of all it read the last of them is.</summary>
+        public long LastLinesEnd => _last.Ends;
 
         /// <summary>Reads the next line the child printed, as the log keeps it.</summary>
         public void Read(string line)

@@ -33,6 +33,11 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- xUnit's own settings, read beside the suite: a red prints the texts and collections it is about whole (WholeRedsTests). -->
+    <None Update="xunit.runner.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- The fixture repositories of the codebase graph's serving test are sources the graph reads from the repository,
          never code this suite runs: they are kept out of the compile so their tests are not this suite's. -->
     <Compile Remove="fixtures/**" />

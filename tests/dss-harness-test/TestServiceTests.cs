@@ -451,7 +451,7 @@ public sealed partial class TestServiceTests
     /// <param name="unknown">What it says of why which are red is not known, or as far as it says the same of every run.</param>
     [Theory]
     [InlineData(null, null, "", LegRed.NoReport)]
-    [InlineData(null, "{resultsDir}/junit.xml", "", LegRed.NoReport)]
+    [InlineData(null, "{resultsDir}/junit.xml", "", "its runner wrote no report its results name ({resultsDir}/junit.xml) in '")]
     [InlineData("<testsuite><testcase classname=\"demo\" name=\"one\"><failure/></testcase><testcase na", "{resultsDir}/junit.xml", "demo.one", "its report 'junit.xml' could not be read whole: it is no XML: ")]
     [InlineData("<testsuite><testcase classname=\"demo\" name=\"one\"/></testsuite>", "{resultsDir}/junit.xml", "", "its run failed, yet no report of it names a red test, so which of its tests are red, if any, is not known")]
     public async Task ARedLegWhoseReportsNameNoTestOrBreakOff_SaysWhichAreRedIsNotKnown(string? written, string? results, string red, string unknown)
@@ -720,6 +720,9 @@ public sealed partial class TestServiceTests
         Assert.Equal(["demo.brokenNow"], result.Entry.Red!.Tests.Select(test => test.Name));
         Assert.Null(result.Entry.Red.Unknown);
         Assert.Equal(beyond.Length == 0 ? null : beyond, result.Entry.Red.Beyond?.Describe());
+
+        // Ended with a code pytest does not end with for a failed test, it was cut short: its last lines are shown.
+        Assert.Equal(exitCode != 1, result.Entry.CutShort);
     }
 
     /// <summary>

@@ -364,6 +364,35 @@ public sealed class OlderSideTests
     }
 
     /// <summary>
+    /// A test whose data is named by a constant of another file, on a type an alias of the whole project stands for, is chosen where the member nearest by goes and one of a type below answers in its place: no text of its file says
+    /// the member or its type, and it is bound now to what did not change, so its last binding's name alone leads the older side's bind to it, by the graph's lookups (<see cref="LinkKeeping.HoldsOf"/>). Red where those hold
+    /// no file under the names it is bound by: the test is missed.
+    /// </summary>
+    [Fact]
+    public async Task WhatAFileIsBoundToByNoWordOfIt_IsFoundByTheLookups()
+    {
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        static string Cases(string way, int one) => $"    public static {way}System.Collections.Generic.IEnumerable<object[]> Cases => [[{one}]];\n";
+        static string Near(string own) => $"public class Near : Far\n{{\n    public static int Other => 1;\n{own}}}\n";
+
+        tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        tree.Project("shop/Shop.csproj", CodebaseGraphTree.RepositoryBuild);
+        tree.Write("shop/Far.cs", $"public class Far\n{{\n{Cases(string.Empty, 1)}}}\n");
+        tree.Write("shop/Near.cs", Near(Cases("new ", 2)));
+        tree.Write("shop/Names.cs", "public static class Names\n{\n    public const string Rows = \"Cases\";\n}\n");
+        tree.Write("shop/Aliases.cs", "global using Source = Near;\n");
+        tree.Write("shop/DataTests.cs", "using Xunit;\n\npublic class DataTests\n{\n    [Theory, MemberData(Names.Rows, MemberType = typeof(Source))] public void Reads(int one) { }\n}\n");
+        tree.Write("shop/ApartTests.cs", "using Xunit;\n\npublic class ApartTests\n{\n    [Fact] public void Stands() { }\n}\n");
+        tree.Resolving(CodeGraphResolvers.OfThisBuild(tree.Msbuild, tree.Harness.FileSystem, tree.Store, TestHost.System).All.Single(resolver => resolver.Language == "csharp"));
+        await tree.CommitAsync();
+        await tree.SyncAsync();
+        tree.Write("shop/Near.cs", Near(string.Empty));
+        await tree.SyncAsync();
+
+        Assert.Equal(["DataTests.Reads"], (await AskAsync(tree, "shop/Near.cs")).Answer.Tests.Select(reached => reached.Test.Qualified));
+    }
+
+    /// <summary>
     /// A C# file taken out that no project of the tree holds now chooses by the change, and leaves no leg whole: a loose file no project ever compiled comes to nothing; one of a project whose folder moved to what is built on
     /// the project; one two projects took in from beside them to those two - by its path, or by a pattern none of whose files is left -, whose unchanged
     /// code calls another method without it, and to no other project's tests. So too where the graph is made only after the file is
@@ -579,7 +608,7 @@ public sealed class OlderSideTests
 
     /// <summary>
     /// A C# file a link outside every project leads to is built by the projects of its own path alone, where no project file says it takes it in there, nor may: no leg runs whole for it. Where one names it by the link its tests run, or the leg whole, and where one takes in code by a
-    /// value no text tells, or references a project through the link, a leg may build it so, and runs whole: also where that project takes the file in from beside its own folder. Red where any path a link leads by is one a project may
+    /// value no text tells, or references a project through the link, a file-based app as a project file, a leg may build it so, and runs whole: also where that project takes the file in from beside its own folder. Red where any path a link leads by is one a project may
     /// build, or only one below the folder of a project referenced so.
     /// </summary>
     [Theory]
@@ -588,6 +617,7 @@ public sealed class OlderSideTests
     [InlineData("a value", true)]
     [InlineData("a reference", true)]
     [InlineData("a reference", true, "src/Shared/Clock.cs")]
+    [InlineData("a file-based app", true)]
     public async Task ALinkThatStandsInNoProject_RunsALegWholeOnlyWhereAProjectMayBuildByIt(string by, bool whole, string clock = "src/App/Clock.cs")
     {
         using var tree = await CodebaseGraphTree.CreateAsync();
@@ -600,6 +630,11 @@ public sealed class OlderSideTests
         var other = Of() with { Included = by is "an item" or "a value" ? ["../current/App/Clock.cs"] : [], References = by == "a reference" ? ["../current/App/App.csproj"] : [] };
         tree.Project("Other/Other.csproj", other);
         tree.Write("Other/OtherTests.cs", "public class OtherTests { [Xunit.Fact] public void Others() { } }\n");
+
+        if (by == "a file-based app")
+        {
+            tree.Write("tool/app.cs", "#:project ../current/App/App.csproj\n\nSystem.Console.WriteLine(Clock.Now());\n");
+        }
 
         if (by == "a value")
         {

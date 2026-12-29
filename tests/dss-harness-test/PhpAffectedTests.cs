@@ -1047,13 +1047,13 @@ public sealed class PhpAffectedTests
     {
         var help = new PhpExtractor().Help;
 
-        Assert.Equal(11, new PhpExtractor().Version);
+        Assert.Equal(13, new PhpExtractor().Version);
         Assert.Contains("each path the code makes of them", help.Reads, StringComparison.Ordinal);
         Assert.Contains("what a runner lists each test by", help.Reads, StringComparison.Ordinal);
         Assert.Equal(
             [
                 "undeclared-types", "string-classes", "two-of-a-name", "variable-calls", "reflection", "computed-includes", "ambiguous-includes", "computed-paths", "folder-helpers",
-                "other-patterns", "unclosed", "closures", "test-classes", "pest-datasets", "pest-files", "framework-calls", "template-engines",
+                "other-patterns", "unclosed", "closures", "test-classes", "pest-datasets", "pest-files", "test-order", "framework-calls", "template-engines",
             ],
             help.DoesNotSee.Select(limit => limit.Name));
         Assert.Equal(

@@ -2,8 +2,10 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using DssHarness.Core.Ci;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Text;
@@ -16,7 +18,9 @@ namespace DssHarness.Core.Git;
 /// <c>git commit</c>; the unstaging of what it staged and did not commit; a push of one commit to one branch, never
 /// forced; and the pull request of a branch, found where it is open and opened where it is not. Each path is read
 /// literally, each command is ended where it has not finished in time - its step's limit where the step says one, else
-/// its own - and nothing here merges, rewrites history or runs a workflow.
+/// its own - and nothing here merges, rewrites history or runs a workflow. Nor does any git of it go into a submodule, where git
+/// would run what the submodule's own configuration names, which work over that submodule writes:
+/// one is staged, and taken out, by its entry in the index alone, and no commit is asked with nothing staged, which git looks there for before it says so.
 /// </summary>
 public interface IGitPublisher
 {
@@ -44,12 +48,13 @@ public interface IGitPublisher
     /// <param name="limit">How long the commit may take: the step's limit; null for its own.</param>
     /// <param name="isolation">The operating system's isolation the commit and its hooks run inside; null for none.</param>
     /// <param name="cancellationToken">Stops git.</param>
+    /// <param name="hooksOff">Whether git runs none of the repository's hooks, as every other command of the list: where none stands for it, and none made since may run.</param>
     /// <returns>The id of the commit made.</returns>
     /// <exception cref="HarnessException">
     /// git would not commit - a hook among the reasons - (<see cref="HarnessExit.CommandFailed"/>), or did not finish in
     /// time (<see cref="HarnessExit.Incomplete"/>), its index as it left it.
     /// </exception>
-    Task<string> CommitAsync(string tree, string messageFile, bool signOff, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken);
+    Task<string> CommitAsync(string tree, string messageFile, bool signOff, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken, bool hooksOff = false);
 
     /// <summary>
     /// Puts the index at <paramref name="tree"/> back at each of <paramref name="paths"/> as HEAD holds it - where the
@@ -62,6 +67,18 @@ public interface IGitPublisher
     /// <param name="cancellationToken">Stops git.</param>
     /// <exception cref="HarnessException">git would not unstage them (<see cref="HarnessExit.CommandFailed"/>), or did not finish in time (<see cref="HarnessExit.Incomplete"/>).</exception>
     Task UnstageAsync(string tree, IReadOnlyList<string> paths, TimeSpan? limit, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Puts HEAD at <paramref name="tree"/> on <paramref name="branch"/>, made at the commit HEAD names where <paramref name="made"/> says there is none yet: the
+    /// index and the work tree are left as they are, and so is every other branch, the one HEAD was on among them. Its caller asked that the branch names HEAD's commit.
+    /// </summary>
+    /// <param name="tree">The work tree's root.</param>
+    /// <param name="branch">The branch, by its short name.</param>
+    /// <param name="made">Whether the branch is made.</param>
+    /// <param name="limit">How long each command may take: the step's limit; null for each command's own.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    /// <exception cref="HarnessException">git would not (<see cref="HarnessExit.CommandFailed"/>), or did not finish in time (<see cref="HarnessExit.Incomplete"/>).</exception>
+    Task OnBranchAsync(string tree, string branch, bool made, TimeSpan? limit, CancellationToken cancellationToken);
 
     /// <summary>
     /// Pushes <paramref name="commit"/> to <paramref name="remote"/>'s <paramref name="branch"/>, as a fast-forward and
@@ -77,12 +94,33 @@ public interface IGitPublisher
     /// <param name="isolation">The operating system's isolation the push and its hooks run inside; null for none.</param>
     /// <param name="cancellationToken">Stops git.</param>
     /// <param name="started">Called once the push itself runs - from then on whether it reached the remote is the push's to say; null for none.</param>
+    /// <param name="hooksOff">Whether git runs none of the repository's hooks, as every other command of the list: where none stands for it, and none made since may run.</param>
     /// <returns>Whether the remote's branch moved; false where it named the commit already.</returns>
     /// <exception cref="HarnessException">
     /// The remote refused it, or git could not reach it (<see cref="HarnessExit.CommandFailed"/>), or it did not finish in
     /// time (<see cref="HarnessExit.Incomplete"/>).
     /// </exception>
-    Task<bool> PushAsync(string tree, string remote, string commit, string branch, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken, Action? started = null);
+    Task<bool> PushAsync(string tree, string remote, string commit, string branch, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken, Action? started = null, bool hooksOff = false);
+
+    /// <summary>Every branch <paramref name="remote"/> has, by its short name, with the commit it names, and which of them it says is its default, as the remote answers now.</summary>
+    /// <param name="tree">The work tree's root.</param>
+    /// <param name="remote">The remote, by name.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    /// <exception cref="HarnessException">git could not ask it (<see cref="HarnessExit.CommandFailed"/>), or did not finish in time (<see cref="HarnessExit.Incomplete"/>).</exception>
+    Task<GitRemoteHeads> HeadsAsync(string tree, string remote, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Asks <paramref name="remote"/> whether this user may push <paramref name="commit"/> to <paramref name="branch"/> there, pushing nothing and running
+    /// no hook: the connection, the sign-in and the right to write are what it answers, never a rule the remote has for a branch, which only a push meets.
+    /// </summary>
+    /// <param name="tree">The work tree's root.</param>
+    /// <param name="remote">The remote, by name.</param>
+    /// <param name="commit">The commit that would be pushed.</param>
+    /// <param name="branch">The branch it would be pushed to, by its short name.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    /// <returns>Why it would not be taken, as git says it; null where it would.</returns>
+    /// <exception cref="HarnessException">It did not finish in time (<see cref="HarnessExit.Incomplete"/>).</exception>
+    Task<string?> PushRefusedAsync(string tree, string remote, string commit, string branch, CancellationToken cancellationToken);
 
     /// <summary>
     /// The pull request open from <paramref name="target"/>'s head to its base, of the target's own repository; null where
@@ -97,6 +135,17 @@ public interface IGitPublisher
     /// <param name="cancellationToken">Stops the call.</param>
     /// <exception cref="HarnessException">The forge could not be read (<see cref="GhProcess.RunAsync"/>'s codes).</exception>
     Task<GitPullRequest?> FindPullRequestAsync(string directory, GitPullRequestTarget target, TimeSpan? limit, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// The pull request of <paramref name="repository"/>'s own that <paramref name="commit"/> is in, whatever became of it - the one whose branch ends at it before
+    /// any other; null where the forge finds none. One that only speaks of the commit, in its text or a comment, is none: the forge's search answers those too.
+    /// </summary>
+    /// <param name="directory">A directory of the tool's own the forge's tool is started in, as <see cref="FindPullRequestAsync"/>'s.</param>
+    /// <param name="repository">The repository on the forge, as <c>host/owner/name</c>.</param>
+    /// <param name="commit">The commit, by its whole id.</param>
+    /// <param name="cancellationToken">Stops the call.</param>
+    /// <exception cref="HarnessException">The forge could not be read (<see cref="GhProcess.RunAsync"/>'s codes).</exception>
+    Task<GitCommitsPullRequest?> PullRequestOfAsync(string directory, string repository, string commit, CancellationToken cancellationToken);
 
     /// <summary>Opens a pull request from <paramref name="target"/>'s head to its base.</summary>
     /// <param name="directory">
@@ -129,6 +178,18 @@ public sealed record GitPullRequestTarget(string Repository, string Base, string
 /// <param name="Url">Its address.</param>
 public sealed record GitPullRequest(long Number, string Url);
 
+/// <summary>What a remote has, as it answers.</summary>
+/// <param name="Branches">Each branch, by its short name, with the commit it names.</param>
+/// <param name="Default">The branch it says is its default, whether there is one of that name yet or not; null where it says none.</param>
+public sealed record GitRemoteHeads(IReadOnlyDictionary<string, string> Branches, string? Default);
+
+/// <summary>A pull request a commit is in, and what became of it.</summary>
+/// <param name="Url">Its address.</param>
+/// <param name="Branch">The branch it comes from.</param>
+/// <param name="Open">Whether it is open.</param>
+/// <param name="Merged">The commit it was merged as - a merge, a squash, or the last of a rebase; null where it was not merged.</param>
+public sealed record GitCommitsPullRequest(string Url, string Branch, bool Open, string? Merged);
+
 /// <summary>
 /// One command of the closed list a run's steps publish with: the program, the arguments it always begins with, and how
 /// long it may take where its step says no <c>timeoutMinutes</c>.
@@ -159,11 +220,23 @@ public static class PublisherCommands
     /// <summary>Stages paths as the work tree holds them.</summary>
     public static PublisherCommand Stage { get; } = new("git", ["--literal-pathspecs", "add", "--"], CommitLimit);
 
-    /// <summary>Stages the removal of paths the work tree no longer holds.</summary>
-    public static PublisherCommand StageRemoval { get; } = new("git", ["--literal-pathspecs", "rm", "--cached", "--ignore-unmatch", "-q", "--"], CommitLimit);
+    /// <summary>Stages the removal of paths the work tree no longer holds: the index's entries alone, for a <c>git rm --cached</c> of a submodule still there starts a status in it.</summary>
+    public static PublisherCommand StageRemoval { get; } = new("git", ["--literal-pathspecs", "update-index", "--force-remove", "--"], CommitLimit);
+
+    /// <summary>
+    /// Stages one submodule at the commit it has checked out, which the tool read there: the index's entry alone, for a
+    /// <c>git add</c> of one that has not moved starts a status in it.
+    /// </summary>
+    public static PublisherCommand StageSubmodule { get; } = new("git", ["--literal-pathspecs", "update-index", "--cacheinfo"], CommitLimit);
 
     /// <summary>Puts paths of the index back as HEAD holds them.</summary>
     public static PublisherCommand Unstage { get; } = new("git", ["--literal-pathspecs", "reset", "-q", "--"], CommitLimit);
+
+    /// <summary>Makes a branch at the commit HEAD names, tracking none.</summary>
+    public static PublisherCommand MakeBranch { get; } = new("git", ["branch", "--no-track", "--"], CommitLimit);
+
+    /// <summary>Puts HEAD on a branch, the index and the work tree as they are.</summary>
+    public static PublisherCommand TakeBranch { get; } = new("git", ["symbolic-ref", "HEAD"], CommitLimit);
 
     /// <summary>Commits the index, its message from a file and kept as written but for blanks.</summary>
     public static PublisherCommand Commit { get; } = new("git", ["commit", "--cleanup=whitespace", "-F"], CommitLimit);
@@ -171,40 +244,135 @@ public static class PublisherCommands
     /// <summary>Pushes one commit to one branch of a remote, never forced.</summary>
     public static PublisherCommand Push { get; } = new("git", ["push", "--porcelain"], PushLimit);
 
+    /// <summary>Lists a remote's branches, and which it says is its default.</summary>
+    public static PublisherCommand ListHeads { get; } = new("git", ["ls-remote", "--symref"], PushLimit);
+
+    /// <summary>Asks a remote whether it would take a push, which pushes nothing and runs no hook: a plan's check asks it, so it is none of <see cref="All"/>, which a run's steps publish with.</summary>
+    public static PublisherCommand AskPush { get; } = new("git", ["push", "--dry-run", "--no-verify"], PushLimit);
+
     /// <summary>
     /// Reads the pull requests open from a branch to another, each with whether it comes from another repository: the forge's
     /// tool matches a head by its branch's name alone, a fork's among them.
     /// </summary>
     public static PublisherCommand FindPullRequest { get; } = new(GhProcess.Executable, ["pr", "list", "--state", "open", "--json", "number,url,isCrossRepository"], GhProcess.Limit);
 
+    /// <summary>Finds the pull requests a commit is in, whatever became of each: the forge searches them by the commit's id. The command that follows a merged one asks it, so it is none of <see cref="All"/>.</summary>
+    public static PublisherCommand FindByCommit { get; } = new(GhProcess.Executable, ["pr", "list", "--state", "all", "--json", "url,state,headRefName,headRefOid,commits,mergeCommit,isCrossRepository"], GhProcess.Limit);
+
     /// <summary>Opens a pull request.</summary>
     public static PublisherCommand OpenPullRequest { get; } = new(GhProcess.Executable, ["pr", "create"], GhProcess.Limit);
 
     /// <summary>Every command of the list, in the order a run uses them.</summary>
-    public static IReadOnlyList<PublisherCommand> All { get; } = [Stage, StageRemoval, Unstage, Commit, Push, FindPullRequest, OpenPullRequest];
+    public static IReadOnlyList<PublisherCommand> All { get; } = [MakeBranch, TakeBranch, Stage, StageRemoval, StageSubmodule, Unstage, Commit, ListHeads, Push, FindPullRequest, OpenPullRequest];
 }
 
 /// <summary>What a run's steps publish with, over <see cref="IGitClient.RunWithinAsync"/> and the one bounded <see cref="GhProcess"/>.</summary>
 /// <param name="git">Runs git, and reads the commit made.</param>
 /// <param name="gh">Runs the forge's tool.</param>
-public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPublisher
+/// <param name="fileSystem">Tells what stands in a submodule's place; the machine's where none is given.</param>
+public sealed partial class GitPublisher(IGitClient git, GhProcess gh, IFileSystem? fileSystem = null) : IGitPublisher
 {
+    private readonly IFileSystem _fileSystem = fileSystem ?? new PhysicalFileSystem(FilePermissionsFactory.Create());
+
     /// <inheritdoc/>
     public async Task StageAsync(string tree, IReadOnlyList<string> present, IReadOnlyList<string> deleted, TimeSpan? limit, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(present);
         ArgumentNullException.ThrowIfNull(deleted);
 
-        await EachBatchAsync(tree, present, PublisherCommands.Stage, "stage", limit, cancellationToken).ConfigureAwait(false);
+        var submodules = present.Count == 0
+            ? new HashSet<string>(StringComparer.Ordinal)
+            : (await git.ListIndexAsync(tree, present, cancellationToken).ConfigureAwait(false)).Where(entry => entry.IsSubmodule && StandsAsDirectory(tree, entry.Path)).Select(entry => entry.Path).ToHashSet(StringComparer.Ordinal);
+
+        await EachBatchAsync(tree, [.. present.Where(path => !submodules.Contains(path))], PublisherCommands.Stage, "stage", limit, cancellationToken).ConfigureAwait(false);
         await EachBatchAsync(tree, deleted, PublisherCommands.StageRemoval, "stage the removal of", limit, cancellationToken).ConfigureAwait(false);
+
+        foreach (var submodule in present.Where(submodules.Contains))
+        {
+            await StageSubmoduleAsync(tree, submodule, limit, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Whether what stands at <paramref name="path"/> of <paramref name="tree"/>, which the index holds as a submodule, is a directory to git - one, or a junction, which git
+    /// goes into as into one. A file or a symbolic link put in its place is staged as what it is, by <c>git add</c>, which goes into neither.
+    /// </summary>
+    /// <exception cref="HarnessException">What stands there could not be looked at.</exception>
+    private bool StandsAsDirectory(string tree, string path)
+    {
+        var stands = Path.Combine(tree, path);
+
+        try
+        {
+            return _fileSystem.KindOf(stands) switch
+            {
+                PathKind.Directory => true,
+                PathKind.Link => _fileSystem.SymbolicLinkTarget(stands) is null,
+                _ => false,
+            };
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw KnownCauses.UnplacedInOtherWords(ex, why => $"What stands in the place of submodule '{ReportText.Printable(path)}' could not be looked at, so it was not staged: {why}");
+        }
+    }
+
+    /// <summary>
+    /// Stages the submodule <paramref name="path"/> at the commit it has checked out, asked of its own repository, which starts no
+    /// program there; one with nothing checked out is left as the index holds it, as <c>git add</c> leaves it.
+    /// </summary>
+    private async Task StageSubmoduleAsync(string tree, string path, TimeSpan? limit, CancellationToken cancellationToken)
+    {
+        var (location, head) = await git.GetLocationAtHeadAsync(Path.Combine(tree, path), cancellationToken).ConfigureAwait(false);
+
+        // Below its repository's root, that repository is the tree's own: none is checked out here.
+        if (location is not { Prefix: "" })
+        {
+            return;
+        }
+
+        if (head is null)
+        {
+            throw new HarnessException(HarnessExit.CommandFailed, $"git could not stage 1 path(s): submodule '{ReportText.Printable(path)}' has no commit checked out");
+        }
+
+        var result = await RunAsync(tree, PublisherCommands.StageSubmodule, [$"{GitEntry.SubmoduleMode},{head},{path}"], limit, "so whether git got to stage it is not known", cancellationToken).ConfigureAwait(false);
+
+        if (!result.Succeeded)
+        {
+            throw new HarnessException(HarnessExit.CommandFailed, $"git could not stage submodule '{ReportText.Printable(path)}': {result.FailureSentence}");
+        }
+    }
+
+    /// <summary>
+    /// Refuses a commit where the index at <paramref name="tree"/> holds what HEAD does and no merge is being ended: git would make
+    /// none, and to say so would start a status in every submodule.
+    /// </summary>
+    /// <exception cref="HarnessException">Nothing is staged, or git could not say (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    private async Task HoldsSomethingAsync(string tree, CancellationToken cancellationToken)
+    {
+        var staged = await git.RunAsync(tree, ["diff", "--cached", "--quiet"], cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        // 1 is git's answer that something is.
+        if (staged.ExitCode == 1 || (staged.Succeeded && (await git.ListMergeHeadsAsync(tree, cancellationToken).ConfigureAwait(false)).Count > 0))
+        {
+            return;
+        }
+
+        throw new HarnessException(HarnessExit.CommandFailed, staged.Succeeded ? "git did not commit: nothing is staged" : $"git could not say what is staged: {staged.FailureSentence}");
     }
 
     /// <inheritdoc/>
-    public async Task<string> CommitAsync(string tree, string messageFile, bool signOff, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken)
+    public async Task<string> CommitAsync(string tree, string messageFile, bool signOff, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken, bool hooksOff = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(messageFile);
 
-        var result = await RunAsync(tree, PublisherCommands.Commit, [messageFile, .. signOff ? ["-s"] : Array.Empty<string>()], limit, "so whether it committed is not known", cancellationToken, new Hooked(isolation, null))
+        await HoldsSomethingAsync(tree, cancellationToken).ConfigureAwait(false);
+
+        // git alone runs no filter either: what is committed was staged already, and a filter's program may read the agents' code.
+        IReadOnlyList<string> before = hooksOff ? await NoFiltersAsync(tree, cancellationToken).ConfigureAwait(false) : [];
+
+        var result = await RunAsync(tree, PublisherCommands.Commit, [messageFile, .. signOff ? ["-s"] : Array.Empty<string>()], limit, "so whether it committed is not known", cancellationToken, hooksOff ? null : new Hooked(isolation, null), before)
             .ConfigureAwait(false);
 
         if (!result.Succeeded)
@@ -236,7 +404,23 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
     }
 
     /// <inheritdoc/>
-    public async Task<bool> PushAsync(string tree, string remote, string commit, string branch, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken, Action? started = null)
+    public async Task OnBranchAsync(string tree, string branch, bool made, TimeSpan? limit, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(branch);
+
+        foreach (var (command, name) in made ? [(PublisherCommands.MakeBranch, branch), (PublisherCommands.TakeBranch, $"refs/heads/{branch}")] : new[] { (PublisherCommands.TakeBranch, $"refs/heads/{branch}") })
+        {
+            var result = await RunAsync(tree, command, [name], limit, $"so whether '{tree}' is on '{branch}' is not known", cancellationToken).ConfigureAwait(false);
+
+            if (!result.Succeeded)
+            {
+                throw new HarnessException(HarnessExit.CommandFailed, $"git could not put '{tree}' on the branch '{branch}': {result.FailureSentence}");
+            }
+        }
+    }
+
+    /// <inheritdoc/>
+    public async Task<bool> PushAsync(string tree, string remote, string commit, string branch, TimeSpan? limit, ProcessIsolation? isolation, CancellationToken cancellationToken, Action? started = null, bool hooksOff = false)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(remote);
         ArgumentException.ThrowIfNullOrWhiteSpace(commit);
@@ -246,6 +430,13 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
         // behind the user's message bus - so the credential is asked here, outside, and handed in as values.
         var credential = isolation is not null ? await CredentialAsync(tree, remote, cancellationToken).ConfigureAwait(false) : null;
         var destination = $"refs/heads/{branch}";
+
+        // No start of git's alone is told here: it is taken to run from before it does, so nothing it does goes unsaid.
+        if (hooksOff)
+        {
+            started?.Invoke();
+        }
+
         var result = await RunAsync(
                 tree,
                 PublisherCommands.Push,
@@ -253,7 +444,7 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
                 limit,
                 $"so whether {commit} reached {remote}'s '{branch}' is not known",
                 cancellationToken,
-                new Hooked(isolation, credential, started))
+                hooksOff ? null : new Hooked(isolation, credential, started))
             .ConfigureAwait(false);
 
         // One line of the porcelain for the branch: its flag, where from and to, and git's summary; '=' is a branch that
@@ -272,6 +463,36 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
         return line is null
             ? throw new HarnessException(HarnessExit.CommandFailed, $"git said it pushed {commit} to {remote}, and named no line of '{branch}' in what it pushed: {result.StandardOutput.Trim()}")
             : line[0] != "=";
+    }
+
+    /// <inheritdoc/>
+    public async Task<GitRemoteHeads> HeadsAsync(string tree, string remote, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(remote);
+
+        var result = await RunAsync(tree, PublisherCommands.ListHeads, [remote, "HEAD", "refs/heads/*"], limit: null, $"so which branches {remote} has is not known", cancellationToken).ConfigureAwait(false);
+        const string Heads = "refs/heads/";
+        const string Names = "ref: " + Heads;
+        var lines = result.OutputLines.Select(line => line.Split('\t')).Where(fields => fields.Length == 2).ToList();
+
+        return result.Succeeded
+            ? new(
+                // A branch that only names another is listed twice, once by that name and once by its commit.
+                lines.Where(fields => fields[1].StartsWith(Heads, StringComparison.Ordinal) && !fields[0].StartsWith("ref: ", StringComparison.Ordinal)).ToDictionary(fields => fields[1][Heads.Length..], fields => fields[0], StringComparer.Ordinal),
+                lines.FirstOrDefault(fields => fields[1] == "HEAD" && fields[0].StartsWith(Names, StringComparison.Ordinal)) is [var main, _] ? main[Names.Length..] : null)
+            : throw new HarnessException(HarnessExit.CommandFailed, $"git could not list the branches of {remote}: {result.FailureSentence}");
+    }
+
+    /// <inheritdoc/>
+    public async Task<string?> PushRefusedAsync(string tree, string remote, string commit, string branch, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(remote);
+        ArgumentException.ThrowIfNullOrWhiteSpace(commit);
+        ArgumentException.ThrowIfNullOrWhiteSpace(branch);
+
+        var result = await RunAsync(tree, PublisherCommands.AskPush, [remote, $"{commit}:refs/heads/{branch}"], limit: null, $"so whether {remote} would take a push is not known", cancellationToken).ConfigureAwait(false);
+
+        return result.Succeeded ? null : result.FailureSentence;
     }
 
     /// <inheritdoc/>
@@ -302,6 +523,40 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
             {
                 return own;
             }
+        }
+    }
+
+    /// <inheritdoc/>
+    public async Task<GitCommitsPullRequest?> PullRequestOfAsync(string directory, string repository, string commit, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(repository);
+        ArgumentException.ThrowIfNullOrWhiteSpace(commit);
+
+        var said = await gh.RunApartAsync(
+            directory,
+            [.. PublisherCommands.FindByCommit.Leading, "--repo", repository, "--search", commit],
+            $"so which pull request of {repository} holds {commit} was NOT read",
+            limit: null,
+            cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            return JsonDepth.ParseDocument(said).RootElement.EnumerateArray()
+                .Where(entry => !entry.GetProperty("isCrossRepository").GetBoolean())
+                .Select(entry => (Entry: entry, Ends: entry.GetProperty("headRefOid").GetString() == commit))
+                .Where(found => found.Ends || found.Entry.GetProperty("commits").EnumerateArray().Any(held => held.GetProperty("oid").GetString() == commit))
+                .OrderByDescending(found => found.Ends)
+                .Select(found => found.Entry)
+                .Select(entry => new GitCommitsPullRequest(
+                    entry.GetProperty("url").GetString() ?? throw new FormatException("a pull request without its address"),
+                    entry.GetProperty("headRefName").GetString() ?? throw new FormatException("a pull request without its branch"),
+                    entry.GetProperty("state").GetString() == "OPEN",
+                    entry.GetProperty("mergeCommit") is { ValueKind: JsonValueKind.Object } merged && entry.GetProperty("state").GetString() == "MERGED" ? merged.GetProperty("oid").GetString() : null))
+                .FirstOrDefault();
+        }
+        catch (Exception exception) when (exception is JsonException or InvalidOperationException or FormatException or KeyNotFoundException)
+        {
+            throw new HarnessException(HarnessExit.CommandFailed, $"{GhProcess.Executable} answered something that is no list of pull requests holding {commit}: {ReportText.Sentence(exception.Message)}");
         }
     }
 
@@ -393,13 +648,13 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
     /// A commit and a push run the repository's hooks (<paramref name="hooked"/>), inside its isolation where it has one;
     /// every other command of the list runs none of them.
     /// </remarks>
-    private async Task<GitCommandResult> RunAsync(string tree, PublisherCommand command, IReadOnlyList<string> rest, TimeSpan? limit, string late, CancellationToken cancellationToken, Hooked? hooked = null)
+    private async Task<GitCommandResult> RunAsync(string tree, PublisherCommand command, IReadOnlyList<string> rest, TimeSpan? limit, string late, CancellationToken cancellationToken, Hooked? hooked = null, IReadOnlyList<string>? before = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tree);
 
         var budget = limit ?? command.Limit;
         var result = hooked is null
-            ? await git.RunWithinAsync(tree, [.. command.Leading, .. rest], budget, cancellationToken).ConfigureAwait(false)
+            ? await git.RunWithinAsync(tree, [.. before ?? [], .. command.Leading, .. rest], budget, cancellationToken).ConfigureAwait(false)
             : await git.RunWithHooksAsync(
                 tree,
                 [.. GitCredentialValues.Arguments(hooked.Credential), .. command.Leading, .. rest],
@@ -414,6 +669,25 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
                 HarnessExit.Incomplete,
                 $"{command.Shown} did not finish within {ReportText.Limit(budget)}, {late}: asked again, it may finish.")
             : result;
+    }
+
+    /// <summary>git's own options that turn off every filter the configuration of <paramref name="tree"/> names (<see cref="GitOwnSettings.NoFilters"/>).</summary>
+    private async Task<IReadOnlyList<string>> NoFiltersAsync(string tree, CancellationToken cancellationToken)
+    {
+        var configured = await git.RunAsync(tree, GitOwnSettings.ConfiguredFilters, cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        // 1 is git's answer that there is none.
+        if (!configured.Succeeded && configured.ExitCode != 1)
+        {
+            throw new HarnessException(HarnessExit.CommandFailed, $"git could not say which filters '{tree}' has: {configured.FailureSentence}");
+        }
+
+        var drivers = configured.Succeeded ? GitOwnSettings.FilterDrivers(configured.StandardOutput) : [];
+
+        // An option's setting ends at its first '='.
+        return drivers.FirstOrDefault(driver => driver.Contains('=', StringComparison.Ordinal)) is { } unnameable
+            ? throw new HarnessException(HarnessExit.CommandFailed, $"git cannot be told to leave out the filter '{unnameable}', whose name holds '=': name it without one")
+            : [.. GitOwnSettings.NoFilters(drivers).SelectMany(setting => new[] { "-c", $"{setting.Name}={setting.Value}" })];
     }
 
     /// <summary>Runs <paramref name="command"/> over <paramref name="paths"/>, each read literally, in as many runs as one command line holds.</summary>

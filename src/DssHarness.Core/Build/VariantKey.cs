@@ -296,10 +296,18 @@ public sealed record VariantKey(string Processor, string Toolchain, string Confi
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(project);
 
-        return BuildAdapters.Find(project.Type)?.ConfigDirectoryOf(config, project, this) is { } directory
-            ? project.WithConfigDirectory(directory)
-            : project;
+        return ConfigDirectory(config, project) is { } directory ? project.WithConfigDirectory(directory) : project;
     }
+
+    /// <summary>
+    /// The directory <paramref name="project"/>'s build system names for this variant's configuration
+    /// (<see cref="IBuildAdapter.ConfigDirectoryOf"/>): what fills in <c>{configDir}</c>, in a build output, a test
+    /// invocation and a runner's line alike; <see langword="null"/> where it names none, or there is no project.
+    /// </summary>
+    /// <param name="config">The whole configuration.</param>
+    /// <param name="project">The project the leg builds, or null where it builds none.</param>
+    public string? ConfigDirectory(HarnessConfig config, ProjectConfig? project)
+        => project is null ? null : BuildAdapters.Find(project.Type)?.ConfigDirectoryOf(config, project, this);
 
     /// <summary>The project a leg builds, which is its own or the configured default.</summary>
     /// <param name="config">The whole configuration.</param>

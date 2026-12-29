@@ -94,8 +94,8 @@ internal sealed class ClockWatch : IDisposable
     /// <param name="failure">What the test raised.</param>
     public bool Explains(Exception failure) => failure is Xunit.Sdk.XunitException && !Held;
 
-    /// <summary>What the clock did, for a skip's reason.</summary>
-    public string Seen => $"this machine's clock stepped by {Stepped.TotalSeconds:0.0} seconds in all while it ran";
+    /// <summary>What the clock did, for a skip's reason: null while it held, for then it is no reason.</summary>
+    public string? Seen => Stepped is var stepped && stepped < Tolerance ? null : $"this machine's clock stepped by {stepped.TotalSeconds:0.0} seconds in all while it ran";
 
     public void Dispose()
     {

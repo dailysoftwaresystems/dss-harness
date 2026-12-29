@@ -31,6 +31,12 @@ public sealed class UntoldPathException(string path, string place, string why, E
     public string Why { get; } = why;
 
     /// <summary>
+    /// The links being followed as the walk ended, each by its path as the walk reached it: what stands at any of them says
+    /// where the path leads, so whoever may write one may lead it anywhere. Set by the walk; none where no walk raised this.
+    /// </summary>
+    public IReadOnlyList<string> Following { get; internal set; } = [];
+
+    /// <summary>
     /// What cannot be told, as a clause after where a path leads - "cannot be told past '&lt;place&gt;', which &lt;why&gt;":
     /// the one spelling of it, which this message and every refusal that names the place read.
     /// </summary>

@@ -1,6 +1,10 @@
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
 using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Agents.SideTasks;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
@@ -26,6 +30,30 @@ public sealed class MxcProcessContainerTests
     private const string OrPreferred = ", or set agentPolicy.isolation to \"preferred\" to build, test and run what the agents write with no isolation of the operating system's, said each time";
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
+
+    /// <summary>
+    /// Work that failed inside says the container is why wherever Windows ended a program for its library - the work's own, or
+    /// one it started, in any way a program writes that end - and quotes where it says so; any other failure is its own, and
+    /// under any other mechanism there is none to say.
+    /// </summary>
+    [Theory]
+    [InlineData(1, "error MSB3073: The command \"bash gen.sh\" exited with code -1073741502.", true)]
+    [InlineData(1, "sh build.sh: exit 3221225794", true)]
+    [InlineData(1, "it ended 0xc0000142", true)]
+    [InlineData(1, "error CS1002: ; expected", false)]
+    [InlineData(unchecked((int)0xC0000142), "", true)]
+    public void WorkAProgramOfWhichCouldNotStart_SaysTheContainerIsWhy(int exit, string line, bool told)
+    {
+        const string Why = "Windows' container is why: it loads each program at a new address, where a program of Git Bash's, bash and sh among them, does not start (0xC0000142). "
+            + "A step that starts none, by cmd, PowerShell, node or dotnet, runs in it; WSL 2, where bubblewrap isolates, runs them all";
+        var phase = new PhaseResult("leg", "build", exit, PhaseStop.None, 0, null, TimeSpan.Zero, TimeSpan.Zero, false, PhaseTimings.None, "build.log", PhaseOutput.Of($"before\n  {line}\nafter\n"));
+
+        Assert.Equal(
+            $"build exited {exit}" + (!told ? string.Empty : line.Length == 0 ? $"; its program could not start: {Why}" : $"; a program it started could not start, as it says in '{line}': {Why}"),
+            (phase with { Inside = new MxcProcessContainer("1.0.1", (@"C:\tools\dotnet.exe", [])) }).Verdict().Detail);
+        Assert.Equal($"build exited {exit}", (phase with { Inside = new PassThroughMechanism() }).Verdict().Detail);
+        Assert.Equal($"build exited {exit}", phase.Verdict().Detail);
+    }
 
     /// <summary>
     /// What the step hands on between the program and itself whole leaves the program its own exit code, with nothing said:
@@ -317,18 +345,22 @@ public sealed class MxcProcessContainerTests
     /// <summary>
     /// On Windows the probe proves MXC's container once for the process, under the tree's runs directory: the library says
     /// the machine has it, the interpreter inside reads no hidden canary by its name or another case of it, writes no place
-    /// written by nobody by either, writes no place outside every open one and writes the open place - each run alone -
-    /// then node, git and Git Bash's sh found here each start inside it and answer; every later asker gets the same
-    /// mechanism, and the probe's places are gone.
+    /// written by nobody by either, writes no place outside every open one and writes the open place - each run alone;
+    /// every later asker gets the same mechanism, and the probe's places are gone. No program is asked with it where the
+    /// session has a desktop, for no work has said yet what it starts: red where Git Bash's sh, which does not start inside,
+    /// left a Windows with no container for work that starts dotnet alone. With none, node, git and Git Bash's sh found here are asked too.
     /// </summary>
-    [Fact]
-    public async Task OnWindows_TheProbe_ProvesTheContainer_ThenEachToolFoundHere_OnceForTheProcess()
+    /// <param name="desktop">Whether the session has a desktop.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task OnWindows_TheProbe_ProvesTheContainer_AndAsksTheToolsFoundHere_WithNoDesktopAlone(bool desktop)
     {
         using var tools = new TempDirectory();
         using var tree = new TempDirectory();
         var (path, node, git, sh) = Tools(tools.Path);
         var runner = new WindowsRunner(_ => (0, "answered"));
-        var platform = Windows(runner, path);
+        var platform = Windows(runner, path, desktop);
 
         var proved = await platform.ProbeAsync(tree.Path, Token);
         var again = await platform.ProbeAsync(tree.Path, Token);
@@ -345,9 +377,9 @@ public sealed class MxcProcessContainerTests
                 ("cmd.exe", "/d /c type nul > w"),
                 ("cmd.exe", "/d /c type nul > w"),
                 ("cmd.exe", "/d /c type nul > w"),
-                (Path.GetFileName(node), "--version"),
-                (Path.GetFileName(git), "--version"),
-                (Path.GetFileName(sh), "-c echo answered"),
+                .. desktop
+                    ? Array.Empty<(string, string)>()
+                    : [(Path.GetFileName(node), "--version"), (Path.GetFileName(git), "--version"), (Path.GetFileName(sh), "-c echo answered")],
             ],
             runner.Asked.Select(asked => (Path.GetFileName(asked.FileName), string.Join(' ', asked.Arguments.Select(word => word.Length > 2 && word.Contains(Path.DirectorySeparatorChar) ? Path.GetFileName(word) : word)))));
         Assert.All(runner.Asked, asked => Assert.Equal((true, (IIsolationMechanism)container), (asked.Contained, asked.Isolation!.Mechanism)));
@@ -361,10 +393,10 @@ public sealed class MxcProcessContainerTests
             [Path.Combine("hidden", "canary"), Path.Combine("HIDDEN", "canary"), Path.Combine("open", "sealed", "w"), Path.Combine("open", "SEALED", "w"), "w", Path.Combine("open", "w")],
             runner.Asked.Take(6).Select(asked => Path.GetRelativePath(asked.WorkingDirectory!, asked.Arguments[^1])));
         Assert.All(runner.Asked.Skip(6), asked => Assert.Same(IsolationProfile.Nothing, asked.Isolation!.Profile));
-        Assert.Equal([node, git, sh], runner.Asked.Skip(6).Select(asked => asked.FileName));
+        Assert.Equal(desktop ? [] : [node, git, sh], runner.Asked.Skip(6).Select(asked => asked.FileName));
 
         // git starts untranslated, as every git of the tool's that runs no hook does; the others are left the locale they have.
-        Assert.Equal(new string?[] { null, DssHarness.Core.Git.GitOwnSettings.Locale, null }, runner.Asked.Skip(6).Select(asked => asked.Environment.GetValueOrDefault(DssHarness.Core.Git.GitOwnSettings.LocaleVariable)));
+        Assert.Equal(desktop ? [] : new string?[] { null, DssHarness.Core.Git.GitOwnSettings.Locale, null }, runner.Asked.Skip(6).Select(asked => asked.Environment.GetValueOrDefault(DssHarness.Core.Git.GitOwnSettings.LocaleVariable)));
         Assert.Empty(Directory.GetFileSystemEntries(Path.Combine(tree.Path, HarnessLayout.DirectoryName, HarnessLayout.RunsDirectoryName)));
     }
 
@@ -422,35 +454,112 @@ public sealed class MxcProcessContainerTests
     }
 
     /// <summary>
-    /// On Windows a tool found here that does not answer inside the container - Git Bash's sh ending with the status
-    /// Windows gives a program whose libraries would not start, as MXC 1.3.0's container ends it - is no mechanism, naming
-    /// the tool, where it is and how it ended; a tool not on the machine is not asked. In a session with no desktop it is the
-    /// session that is named, with what mends it. Red where a session over ssh was told to update Windows.
+    /// In a session with no desktop a tool found here that does not answer inside the container - Git Bash's sh ending with the
+    /// status Windows gives a program whose libraries would not start - is no mechanism for any work, naming the tool, where it
+    /// is and how it ended, and the session with what mends it; a tool not on the machine is not asked. Red where a session
+    /// over ssh was told to update Windows.
     /// </summary>
-    /// <param name="desktop">Whether the session has a desktop.</param>
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task OnWindows_AToolThatDoesNotAnswerInside_IsNoMechanism_NamingIt_AndOneNotHereIsNotAsked(bool desktop)
+    [Fact]
+    public async Task OnWindows_WithNoDesktop_AToolThatDoesNotAnswerInside_IsNoMechanism_NamingItAndTheSession()
     {
         using var tools = new TempDirectory();
         var (_, node, git, sh) = Tools(tools.Path);
-        var runner = new WindowsRunner(request => Path.GetFileName(request.FileName) == "sh.exe" ? (-1073741502, string.Empty) : (0, "answered"));
-        var withoutNode = string.Join(Path.PathSeparator, Path.GetDirectoryName(git)!);
-
+        var runner = new WindowsRunner(NoShell);
         using var tree = new TempDirectory();
 
-        var found = await Windows(runner, withoutNode, desktop).ProbeAsync(tree.Path, Token);
+        var found = await Windows(runner, Path.GetDirectoryName(git)!, desktop: false).ProbeAsync(tree.Path, Token);
 
         Assert.Equal(
             ((IIsolationMechanism?)null,
-                desktop ? $"MXC 1.0.1's process container does not run Git Bash's sh ('{sh}') on this Windows: inside it, Git Bash's sh ended 0xC0000142 saying nothing"
-                    : $"MXC 1.0.1's process container does not run Git Bash's sh ('{sh}') in this session, which has no desktop, as one over ssh or of a service: inside it, Git Bash's sh ended 0xC0000142 saying nothing, as Windows ends each program there that loads its user interface library",
-                (desktop ? "update Windows and this tool, for a later MXC or Windows may run it, or run" : "run this tool from a session signed in at this Windows' own desktop, or run") + " the agents from WSL 2, where bubblewrap isolates them" + OrPreferred),
+                $"MXC 1.0.1's process container does not run Git Bash's sh ('{sh}') in this session, which has no desktop, as one over ssh or of a service: inside it, Git Bash's sh ended 0xC0000142 saying nothing, as Windows ends each program there that loads its user interface library",
+                "run this tool from a session signed in at this Windows' own desktop, or run the agents from WSL 2, where bubblewrap isolates them" + OrPreferred),
             (found.Mechanism, found.Unavailable, found.Remedy));
         Assert.Equal([git, sh], runner.Asked.Skip(6).Select(asked => asked.FileName));
         Assert.DoesNotContain(runner.Asked, asked => asked.FileName == node);
     }
+
+    /// <summary>
+    /// The container is judged by what the work starts: work that starts dotnet, cmd or a program not here is told nothing
+    /// against it, and no program is started to find out; node and git are asked themselves and answer. Work that starts Git
+    /// Bash's sh - git for a hook, or a step by its name, its path or any other program beside its library - is refused naming
+    /// it, how it ended and what starts it, the shell asked once however often it is needed.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_WhatTheWorkStarts_IsAskedInside_AndNothingElse()
+    {
+        using var tools = new TempDirectory();
+        using var tree = new TempDirectory();
+        var (path, node, git, sh) = Tools(tools.Path);
+        var bash = Path.GetDirectoryName(sh)!;
+        File.WriteAllText(Path.Combine(bash, "msys-2.0.dll"), string.Empty);
+        File.WriteAllText(Path.Combine(bash, "grep.exe"), string.Empty);
+        var dotnet = Path.Combine(Path.GetDirectoryName(node)!, "dotnet.exe");
+        File.WriteAllText(dotnet, string.Empty);
+        var runner = new WindowsRunner(NoShell);
+        var platform = Windows(runner, string.Join(Path.PathSeparator, path, bash));
+        Task<IsolationAvailability?> CannotAsync(string program, string why = "the leg starts it") => platform.CannotRunAsync(tree.Path, new IsolatedStart(program, why), Token);
+
+        Assert.Null(await CannotAsync("dotnet"));
+        Assert.Null(await CannotAsync(dotnet));
+        Assert.Null(await CannotAsync("nothing-of-this-name"));
+        Assert.Equal(6, runner.Asked.Count);
+
+        Assert.Null(await CannotAsync("node"));
+        Assert.Null(await CannotAsync("git"));
+        Assert.Equal([node, git], runner.Asked.Skip(6).Select(asked => asked.FileName));
+
+        var hook = Assert.IsType<IsolationAvailability>(await CannotAsync(IsolatedStart.GitShell, "git runs the hook 'pre-commit' by it"));
+
+        Assert.Equal(
+            ((IIsolationMechanism?)null,
+                $"MXC 1.0.1's process container does not run Git Bash's sh ('{sh}'): Windows loads every program in it at a new address, where the library of Git Bash's programs does not start (0xC0000142), and git runs the hook 'pre-commit' by it",
+                "run the agents from WSL 2, where bubblewrap isolates them" + OrPreferred),
+            (hook.Mechanism, hook.Unavailable, hook.Remedy));
+
+        foreach (var program in new[] { "sh", sh, "grep", Path.Combine(bash, "grep.exe") })
+        {
+            var step = Assert.IsType<IsolationAvailability>(await CannotAsync(program));
+
+            Assert.Equal($"MXC 1.0.1's process container does not run Git Bash's sh ('{sh}'): Windows loads every program in it at a new address, where the library of Git Bash's programs does not start (0xC0000142), and the leg starts it", step.Unavailable);
+        }
+
+        Assert.Equal([node, git, sh], runner.Asked.Skip(6).Select(asked => asked.FileName));
+    }
+
+    /// <summary>
+    /// What the container is known not to serve is refused with nothing started: Flutter's start scripts, which wait without
+    /// end for a lock in the SDK's folder, by the script each takes it through - a dart that is a program of its own is not
+    /// one - and what the work says it needs, in its own words with its own remedy.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_WhatTheContainerIsKnownNotToServe_IsRefusedWithNothingAsked()
+    {
+        using var tools = new TempDirectory();
+        using var tree = new TempDirectory();
+        var bin = Directory.CreateDirectory(Path.Combine(tools.Path, "flutter", "bin")).FullName;
+        Directory.CreateDirectory(Path.Combine(bin, "internal"));
+        File.WriteAllText(Path.Combine(bin, "internal", "shared.bat"), string.Empty);
+        File.WriteAllText(Path.Combine(bin, "flutter.bat"), string.Empty);
+        var dart = Path.Combine(Directory.CreateDirectory(Path.Combine(tools.Path, "dart")).FullName, "dart.exe");
+        File.WriteAllText(dart, string.Empty);
+        var runner = new WindowsRunner(_ => (0, "answered"));
+        var platform = Windows(runner, string.Empty);
+
+        var flutter = await platform.CannotRunAsync(tree.Path, new IsolatedStart(Path.Combine(bin, "flutter.bat"), "the leg starts 'flutter'"), Token);
+        var pipe = await platform.CannotRunAsync(tree.Path, IsolatedStart.Unserved("serves no such work", "do it another way"), Token);
+
+        Assert.Equal(
+            ($"MXC 1.0.1's process container does not run '{Path.Combine(bin, "flutter.bat")}': Flutter's start script waits without end for a lock in its own folder, which nothing inside writes, and the leg starts 'flutter'",
+                "run the agents from WSL 2, where bubblewrap isolates them" + OrPreferred),
+            (flutter?.Unavailable, flutter?.Remedy));
+        Assert.Equal(("MXC 1.0.1's process container serves no such work", "do it another way" + OrPreferred), (pipe?.Unavailable, pipe?.Remedy));
+        Assert.Null(await platform.CannotRunAsync(tree.Path, new IsolatedStart(dart, "the leg starts 'dart'"), Token));
+        Assert.Equal(6, runner.Asked.Count);
+    }
+
+    /// <summary>A Windows as Git for Windows leaves it: Git Bash's sh ends inside with a library that would not start, and every other program answers.</summary>
+    private static (int Code, string Said) NoShell(ProcessRequest request)
+        => Path.GetFileName(request.FileName) == "sh.exe" ? (-1073741502, string.Empty) : (0, "answered");
 
     /// <summary>
     /// The step itself refuses a command line it cannot run, each refusal said whole on its error stream: no program after
@@ -519,6 +628,156 @@ public sealed class MxcProcessContainerTests
     }
 
     /// <summary>
+    /// A program inside MXC's container for real writes the entries of a directory held read alone that are themselves a file
+    /// or a directory, and what a link among them leads to stands as it was - a junction, a link to a directory and one to a file, whether the
+    /// place it leads to is hidden or not.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnWindows_AProgramInside_WritesTheFilesAndDirectoriesOfADirectoryHeldReadAlone_AndNothingThroughALinkInIt_ForReal(bool hidden)
+    {
+        var version = Supported();
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var (root, above, elsewhere) = (Path.Combine(real, "root"), Path.Combine(real, "root", "above"), Path.Combine(real, "elsewhere"));
+        var guarded = Directory.CreateDirectory(Path.Combine(above, "guarded")).FullName;
+        var directory = Directory.CreateDirectory(Path.Combine(above, "directory")).FullName;
+        var file = temp.WriteFile(Path.Combine("root", "above", "file"), "before");
+        var kept = temp.WriteFile(Path.Combine("elsewhere", "kept"), "kept");
+        TestLinks.Junction(Path.Combine(above, "junction"), elsewhere);
+        Symbolic(() => Directory.CreateSymbolicLink(Path.Combine(above, "linked"), elsewhere));
+        Symbolic(() => File.CreateSymbolicLink(Path.Combine(above, "link"), kept));
+        var asked = new[] { file, Path.Combine(directory, "made"), Path.Combine(above, "junction", "one"), Path.Combine(above, "linked", "two"), Path.Combine(above, "link"), Path.Combine(elsewhere, "three") };
+
+        foreach (var place in asked)
+        {
+            await WriteInsideAsync(version, root, guarded, hidden ? elsewhere : null, place);
+        }
+
+        Assert.Equal(("x", "x", "kept"), (File.ReadAllText(file).Trim(), File.ReadAllText(asked[1]).Trim(), File.ReadAllText(kept)));
+        Assert.Equal([kept], Directory.GetFileSystemEntries(elsewhere));
+    }
+
+    /// <summary>
+    /// A writable root a link stands at that leads elsewhere starts no program: what it names is said, and what it leads to stands as it was.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_ARootALinkStandsAt_StartsNoProgram_AndIsNamed_ForReal()
+    {
+        var version = Supported();
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var (root, elsewhere) = (Path.Combine(real, "root"), Directory.CreateDirectory(Path.Combine(real, "elsewhere")).FullName);
+        TestLinks.Junction(root, elsewhere);
+
+        var said = await WriteInsideAsync(version, root, guarded: null, hidden: null, Path.Combine(root, "made"));
+
+        Assert.Equal(ContainExec.Failed, said.ExitCode);
+        Assert.Contains($"did not start '{Interpreter}': '{root}', which it writes, is a link, and what a link leads to is not its to write; put a file or a directory in its place.", said.StandardError, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFileSystemEntries(elsewhere));
+    }
+
+    /// <summary>
+    /// What a container is granted is looked at again: an empty directory and an empty file told as granted, each a link
+    /// since, are named, as a root is; a file written, moved or removed since is not, for it is no link.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void OnWindows_AGrantedPlaceALinkStandsAtSince_IsNamed_AndAnyOtherChangeIsNot()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "MXC's process container is Windows' alone.");
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var root = Directory.CreateDirectory(Path.Combine(real, "root")).FullName;
+        var elsewhere = Directory.CreateDirectory(Path.Combine(real, "elsewhere")).FullName;
+        string[] entries = [Path.Combine(root, "directory"), Path.Combine(root, "file"), Path.Combine(root, "gone")];
+        Directory.CreateDirectory(entries[0]);
+        File.WriteAllText(entries[1], string.Empty);
+        File.WriteAllText(entries[2], string.Empty);
+        using var grants = new ContainerGrants([root]);
+
+        Assert.Equal(entries, grants.Entries(root).Order(StringComparer.Ordinal));
+
+        File.WriteAllText(entries[1], "written");
+        File.Delete(entries[2]);
+        File.WriteAllText(Path.Combine(root, "new"), string.Empty);
+        Assert.Null(grants.Led());
+
+        Directory.Delete(entries[0]);
+        TestLinks.Junction(entries[0], elsewhere);
+        Assert.Equal(Named(entries[0]), grants.Led());
+        Directory.Delete(entries[0]);
+
+        File.Delete(entries[1]);
+        Symbolic(() => File.CreateSymbolicLink(entries[1], Path.Combine(elsewhere, "nothing")));
+        Assert.Equal(Named(entries[1]), grants.Led());
+        Assert.Empty(new ContainerGrants([]).Entries(Path.Combine(real, "none")));
+
+        using var other = new ContainerGrants([entries[0]]);
+        Assert.Null(other.Led());
+        TestLinks.Junction(entries[0], elsewhere);
+        Assert.Equal(Named(entries[0]), other.Led());
+
+        static string Named(string place) => $"'{place}', which it writes, is a link, and what a link leads to is not its to write; put a file or a directory in its place";
+    }
+
+    /// <summary>
+    /// A directory held read alone of which it cannot be told whether a link there leads elsewhere - the place the link leads to is in a directory
+    /// this user may not pass through - gives none of its entries to write, and is why the program is not started.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void OnWindows_ADirectoryNoLookTellsOf_GivesNoEntry_AndIsNamed()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "MXC's process container is Windows' alone.");
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var closed = Path.Combine(real, "closed");
+        var link = Path.Combine(real, "link");
+        temp.WriteFile(Path.Combine("closed", "in", "file"), string.Empty);
+        TestLinks.Junction(link, Path.Combine(closed, "in"));
+
+        using var denied = PhysicalFileSystemTests.Denied(new DirectoryInfo(closed), FileSystemRights.FullControl);
+        Assert.SkipUnless(Record.Exception(() => LinkPaths.Resolve(link)) is UntoldPathException, "This user passes a directory past its access list.");
+        using var grants = new ContainerGrants([]);
+
+        Assert.Empty(grants.Entries(link));
+        Assert.StartsWith($"whether a link stands at '{link}', which it writes, cannot be told: ", grants.Led(), StringComparison.Ordinal);
+    }
+
+    /// <summary>Makes a symbolic link, the test skipped where Windows lets this user make none.</summary>
+    private static void Symbolic(Action made)
+    {
+        try
+        {
+            made();
+        }
+        catch (IOException ex) when (ex.HResult == unchecked((int)0x80070522))
+        {
+            Assert.Skip("Windows lets this user make no symbolic link: developer mode is off, and the user is no administrator.");
+        }
+    }
+
+    /// <summary>Has a program inside the container write <c>x</c> into <paramref name="place"/>, with <paramref name="root"/> written, <paramref name="guarded"/> written by nobody and <paramref name="hidden"/> hidden.</summary>
+    private static Task<ProcessResult> WriteInsideAsync(string version, string root, string? guarded, string? hidden, string place)
+        => RealIsolation.Runner().RunAsync(
+            new ProcessRequest
+            {
+                FileName = Interpreter,
+                Arguments = ["/d", "/c", "echo", "x>", place],
+                WorkingDirectory = Path.GetDirectoryName(root)!,
+                Timeout = TestBound.Hang.Span,
+                Contained = true,
+                Isolation = new ProcessIsolation(
+                    new MxcProcessContainer(version, (CliRunner.CliProgram, [])),
+                    new IsolationProfile(
+                        hidden is null ? [] : [new IsolatedPath(hidden, Directory: true)],
+                        [new IsolatedWrite(root, Directory: true, Writable: true), .. guarded is null ? Array.Empty<IsolatedWrite>() : [new IsolatedWrite(guarded, Directory: true, Writable: false)]])),
+            },
+            Token);
+
+    /// <summary>
     /// A program inside MXC's container for real that is asked for its output in UTF-8 writes it so, as one outside does:
     /// the console the container gives it, which is its own, is made UTF-8 by the step that starts it inside. Not in a session
     /// with no desktop, where Windows starts the step in no container (<see cref="WindowsContainerHost.HasDesktop"/>).
@@ -527,7 +786,7 @@ public sealed class MxcProcessContainerTests
     public async Task OnWindows_AProgramInside_AskedForIt_WritesItsOutputInUtf8_ForReal()
     {
         var version = Supported();
-        Assert.SkipUnless(WindowsContainerHost.ThisMachine.HasDesktop(), "This session has no desktop, so no program that loads Windows' user interface library starts inside the container.");
+        RealIsolation.NeedsADesktop();
         using var temp = new TempDirectory();
 
         var result = await RealIsolation.Runner().RunAsync(
@@ -545,52 +804,103 @@ public sealed class MxcProcessContainerTests
     }
 
     /// <summary>
-    /// The probe's decision on this machine for real, as node, git and Git Bash's sh really behave inside MXC's container
-    /// here: where each found answers inside it, the probe proves the container; where one does not, the probe says there is
-    /// none, naming the first that did not - so what the probe says is what the container does.
+    /// What is said of each program on this machine for real, as node, git and Git Bash's sh really behave inside MXC's
+    /// container here: work that starts one that answers inside it is told nothing against it, and work that starts one that
+    /// does not is told which, while the container stands for every other work. In a session with no desktop one that does not
+    /// leaves the machine with none.
     /// </summary>
     [Fact]
-    public async Task OnWindows_TheProbe_SaysWhatTheContainerRunsHere_ForReal()
+    public async Task OnWindows_WhatIsSaidOfEachProgram_IsWhatTheContainerDoesWithItHere_ForReal()
     {
         var version = Supported();
         using var temp = new TempDirectory();
         var container = new MxcProcessContainer(version, (CliRunner.CliProgram, []));
+        var platform = RealIsolation.Platform();
         var git = Where("git.exe");
-        var found = new (string Name, string? Program, string[] Arguments)[]
+        var found = new (string Name, string Start, string? Program, string[] Arguments)[]
         {
-            ("node", Where("node.exe"), ["--version"]),
-            ("git", git, ["--version"]),
-            ("Git Bash's sh", Where("sh.exe") ?? GitBashBeside(git), ["-c", "echo answered"]),
+            ("node", "node", Where("node.exe"), ["--version"]),
+            ("git", "git", git, ["--version"]),
+            ("Git Bash's sh", IsolatedStart.GitShell, Where("sh.exe") ?? GitBashBeside(git), ["-c", "echo answered"]),
         };
-        string? failing = null;
 
-        foreach (var (name, program, arguments) in found.Where(tool => tool.Program is not null))
+        foreach (var (name, start, program, arguments) in found.Where(tool => tool.Program is not null))
         {
             var ran = await RealIsolation.Runner().RunAsync(
                 new ProcessRequest { FileName = program!, Arguments = arguments, Timeout = TestBound.Hang.Span, Contained = true, Isolation = new ProcessIsolation(container, IsolationProfile.Nothing) },
                 Token);
+            var answered = ran.ExitCode == 0 && ran.StandardOutput.Trim().Length > 0;
+            var said = await platform.CannotRunAsync(temp.Path, new IsolatedStart(start, "the work starts it"), Token);
+            var probed = await platform.ProbeAsync(temp.Path, Token);
 
-            if (ran.ExitCode != 0 || ran.StandardOutput.Trim().Length == 0)
+            // Which of the two this machine is, for whoever asks what the container runs on it.
+            TestContext.Current.TestOutputHelper?.WriteLine(said?.Unavailable ?? probed.Unavailable ?? $"MXC {version}'s process container runs {name} ({program})");
+
+            if (!Environment.UserInteractive && !answered)
             {
-                failing = name;
-                break;
+                Assert.Null(probed.Mechanism);
+                return;
+            }
+
+            Assert.Equal((MxcProcessContainer.MechanismName, version), (Assert.IsType<MxcProcessContainer>(probed.Mechanism).Name, probed.Mechanism.Version));
+
+            if (answered)
+            {
+                Assert.Null(said);
+            }
+            else
+            {
+                Assert.StartsWith($"MXC {version}'s process container does not run {name} ('{program}')", said?.Unavailable, StringComparison.Ordinal);
+                Assert.EndsWith(", and the work starts it", said!.Unavailable, StringComparison.Ordinal);
             }
         }
+    }
 
-        var probed = await RealIsolation.Platform().ProbeAsync(temp.Path, Token);
+    /// <summary>
+    /// A leg of a .NET repository restores, builds and tests inside MXC's container for real, over the profile its work is
+    /// given: a solution of two projects, one of the other, built by the arguments a leg is started with, and each tested by
+    /// <c>dotnet test</c> as its project says - no package needed, so nothing is fetched. Red where dotnet is started as
+    /// outside: its telemetry ends it, and past that the build tool's second node is never reached, the build ending 1 with
+    /// no error said.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_ADotnetLeg_BuildsAndTestsInside_ForReal()
+    {
+        _ = Supported();
+        Assert.SkipUnless(Environment.UserInteractive, "In a session with no desktop Windows starts hardly a program inside MXC's process container.");
+        var dotnet = Where("dotnet.exe");
+        Assert.SkipWhen(dotnet is null, "This machine has no dotnet on its PATH.");
 
-        // Which of the two this machine is, for whoever asks what the container runs on it.
-        TestContext.Current.TestOutputHelper?.WriteLine(probed.Unavailable ?? $"MXC {version}'s process container runs {string.Join(", ", found.Where(tool => tool.Program is not null).Select(tool => $"{tool.Name} ({tool.Program})"))}");
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var launch = await RealIsolation.StepLaunchAsync(temp, home, RealIsolation.Platform());
 
-        if (failing is null)
+        foreach (var (file, text) in new[]
         {
-            Assert.Equal((MxcProcessContainer.MechanismName, version), (Assert.IsType<MxcProcessContainer>(probed.Mechanism).Name, probed.Mechanism.Version));
-        }
-        else
+            ("nuget.config", "<configuration><packageSources><clear /></packageSources></configuration>"),
+            ("Directory.Build.props", "<Project><PropertyGroup><TargetFramework>net$(BundledNETCoreAppTargetFrameworkVersion)</TargetFramework></PropertyGroup></Project>"),
+            ("App.slnx", "<Solution><Project Path=\"lib/Lib.csproj\" /><Project Path=\"tests/Tests.csproj\" /></Solution>"),
+            ("lib/Lib.csproj", "<Project Sdk=\"Microsoft.NET.Sdk\" />"),
+            ("lib/Limits.cs", "public static class Limits { public static int Kept(int value) => System.Math.Min(value, 10); }"),
+            ("tests/Tests.csproj", "<Project><Import Project=\"Sdk.props\" Sdk=\"Microsoft.NET.Sdk\" /><PropertyGroup><OutputType>Exe</OutputType><UseAppHost>false</UseAppHost></PropertyGroup><ItemGroup><ProjectReference Include=\"../lib/Lib.csproj\" /></ItemGroup>"
+                + "<Import Project=\"Sdk.targets\" Sdk=\"Microsoft.NET.Sdk\" /><Target Name=\"VSTest\"><Exec Command=\"dotnet &quot;$(TargetPath)&quot;\" /></Target></Project>"),
+            ("tests/Program.cs", "System.IO.File.WriteAllText(\"tested.txt\", $\"kept {Limits.Kept(12)}\");"),
+        })
         {
-            Assert.Null(probed.Mechanism);
-            Assert.StartsWith($"MXC {version}'s process container does not run {failing} (", probed.Unavailable, StringComparison.Ordinal);
+            var path = Path.Combine(launch.Worktree, file);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            await File.WriteAllTextAsync(path, text, Token);
         }
+
+        var built = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, dotnet!, "build", "App.slnx", "--configuration", "Debug");
+
+        Assert.True(built.ExitCode == 0, $"build exited {built.ExitCode}: {built.StandardOutput}{built.StandardError}");
+        Assert.True(File.Exists(Path.Combine(launch.Worktree, "lib", "bin", "Debug", Path.GetFileName(Assert.Single(Directory.GetDirectories(Path.Combine(launch.Worktree, "lib", "bin", "Debug")))), "Lib.dll")));
+
+        var tested = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, dotnet!, "test", "App.slnx", "--no-build", "--configuration", "Debug");
+
+        Assert.True(tested.ExitCode == 0, $"test exited {tested.ExitCode}: {tested.StandardOutput}{tested.StandardError}");
+        Assert.Equal("kept 10", await File.ReadAllTextAsync(Path.Combine(launch.Worktree, "tests", "tested.txt"), Token));
     }
 
     /// <summary>

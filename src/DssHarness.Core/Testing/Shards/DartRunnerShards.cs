@@ -167,7 +167,7 @@ public abstract class DartRunnerShards : ITestShardStrategy
         string? first = null;
         string? last = null;
 
-        if (ShardReports.SaysOfItsRun(tests.Files, path, stream =>
+        if (ShardReports.SaysOfItsRun(tests.Files, tests.Root, path, stream =>
         {
             using var reader = new StreamReader(stream, Encoding.UTF8);
 
@@ -306,13 +306,13 @@ public abstract class DartRunnerShards : ITestShardStrategy
         {
             var list = Path.Combine(tests.Results, ListName);
 
-            tests.Files.DeleteFile(list);
+            tests.Delete(list);
 
             var answer = await tests.Ask(
                 start.Giving(tests.Command, words.With([NoName, $"{Report}={Json}{list}"], targets, Report)),
                 cancellationToken).ConfigureAwait(false);
 
-            if (!tests.Files.IsFileOrUnlooked(list))
+            if (!tests.Wrote(list))
             {
                 throw Unlisted($"did not say which files it would test: {answer.Said}");
             }
@@ -320,7 +320,7 @@ public abstract class DartRunnerShards : ITestShardStrategy
             var files = new List<string>();
 
             // One that would not load is told as a test that failed, and fails again in the shard it is dealt to.
-            return ResultFiles.ReadTests(() => tests.Files.OpenRead(list), test => files.AddRange(SourceFiles.ListedAs(test))) is { } problem
+            return ResultFiles.ReadTests(() => tests.OpenRead(list), test => files.AddRange(SourceFiles.ListedAs(test))) is { } problem
                 ? throw Unlisted($"did not say which files it would test: {problem}")
                 : files;
         }

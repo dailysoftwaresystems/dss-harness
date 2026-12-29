@@ -36,7 +36,7 @@ public sealed partial class CliEndToEndTests
             "init", "verify-git", "create-worktree", "delete-worktree", "list-worktree",
             "create-orchestrator", "delete-orchestrator", "list-orchestrator",
             "create-agent", "seed-agent", "refresh-agent", "rebase-agent", "fold-agent", "delete-agent",
-            "check-root-litter", "check-anchor-citations", "fix-line-endings", "check-ci-legs",
+            "check-root-litter", "check-anchor-citations", "fix-line-endings", "check-ci-legs", "read-ci-failures", "follow-submodules",
             "legs", "install-missing-tools", "update-tool", "sync", "build", "test", "run", "host-exec", "help", "prove-affected-tests",
         ];
 
@@ -44,6 +44,32 @@ public sealed partial class CliEndToEndTests
         {
             Assert.Contains(command, result.StandardOutput, StringComparison.Ordinal);
         }
+    }
+
+    /// <summary>
+    /// A short command loads no part of the tool it does not use - the C# language and its compiler, the YAML and HTML readers, the
+    /// isolation's library - whose loading, and the making of what they hold, was most of what such a command cost.
+    /// </summary>
+    /// <param name="arguments">The command line.</param>
+    [Theory]
+    [InlineData("--version")]
+    [InlineData("help", "exit-codes")]
+    [InlineData("legs", "--help")]
+    [InlineData("read-run-state", "20260101-000000-00000000")]
+    public async Task AShortCommand_LoadsNoPartItDoesNotUse(params string[] arguments)
+    {
+        using var temp = new TempDirectory();
+        var loaded = temp.Combine("loaded.txt");
+
+        _ = await CliRunner.RunAsync(
+            arguments,
+            TestContext.Current.CancellationToken,
+            environment: new Dictionary<string, string?> { ["DOTNET_STARTUP_HOOKS"] = typeof(StartupHook).Assembly.Location, [StartupHook.Variable] = loaded });
+
+        var names = await File.ReadAllLinesAsync(loaded, TestContext.Current.CancellationToken);
+
+        Assert.Contains("DssHarness.Core", names);
+        Assert.Empty(names.Intersect(["DssHarness.CSharp", "Microsoft.CodeAnalysis", "Microsoft.CodeAnalysis.CSharp", "YamlDotNet", "AngleSharp", "Microsoft.Mxc.Sdk"]));
     }
 
     /// <summary>
@@ -792,7 +818,7 @@ public sealed partial class CliEndToEndTests
             },
         });
 
-        var inPlace = await CliRunner.RunAsync(["run", "format", "--legs", "native", "-C", temp.Path], token);
+        var inPlace = await CliRunner.RunAsync(["run", "format", "--legs", "native", "-C", temp.Path, "--verbose"], token);
 
         Assert.Equal(HarnessExit.Success, inPlace.ExitCode);
         Assert.Contains($"native: starting on local, in '{temp.Path}' itself", inPlace.StandardOutput, StringComparison.Ordinal);
@@ -837,13 +863,13 @@ public sealed partial class CliEndToEndTests
             PredefinedRunners = { ["probe"] = new RunnerConfig { Phases = [new RunnerPhase { Name = "look", Command = ["dotnet", "--version"] }] } },
         });
 
-        var inPlace = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "--in-place", "-C", temp.Path], token);
+        var inPlace = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "--in-place", "-C", temp.Path, "--verbose"], token);
 
         Assert.True(inPlace.ExitCode == HarnessExit.Success, $"exit {inPlace.ExitCode}: {inPlace.StandardError}");
         Assert.Contains($"native: starting on local, in '{temp.Path}' itself", inPlace.StandardOutput, StringComparison.Ordinal);
         Assert.Empty(Directory.GetDirectories(Path.Combine(temp.Path, HarnessLayout.LegsDirectoryName)));
 
-        var asKeyed = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "-C", temp.Path], token);
+        var asKeyed = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "-C", temp.Path, "--verbose"], token);
 
         Assert.True(asKeyed.ExitCode == HarnessExit.Success, $"exit {asKeyed.ExitCode}: {asKeyed.StandardError}");
         Assert.Contains("native: starting on local, in its copy '", asKeyed.StandardOutput, StringComparison.Ordinal);
@@ -959,7 +985,7 @@ public sealed partial class CliEndToEndTests
             },
         });
 
-        var inPlace = await CliRunner.RunAsync(["run", "format", "--legs", "emu", "-C", temp.Path], token);
+        var inPlace = await CliRunner.RunAsync(["run", "format", "--legs", "emu", "-C", temp.Path, "--verbose"], token);
 
         Assert.Equal(HarnessExit.Success, inPlace.ExitCode);
         Assert.Contains($"emu: starting on local, in '{temp.Path}' itself", inPlace.StandardOutput, StringComparison.Ordinal);
@@ -1096,7 +1122,7 @@ public sealed partial class CliEndToEndTests
 
         temp.WriteFile(Path.Combine(HarnessLayout.DirectoryName, HarnessLayout.SyncedCopyMarkerName), "{}");
 
-        var run = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "-C", temp.Path], token);
+        var run = await CliRunner.RunAsync(["run", "probe", "--legs", "native", "-C", temp.Path, "--verbose"], token);
 
         Assert.Equal(HarnessExit.Success, run.ExitCode);
         Assert.Contains($"native: starting on local, in '{temp.Path}' itself", run.StandardOutput, StringComparison.Ordinal);
@@ -1359,7 +1385,36 @@ public sealed partial class CliEndToEndTests
             TestContext.Current.CancellationToken);
 
         Assert.Equal(HarnessExit.Success, result.ExitCode);
-        Assert.Contains("1 leg(s) passed", result.StandardOutput, StringComparison.Ordinal);
+        Assert.Contains("run: OK - native passed", result.StandardOutput, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The records a run's text names open from where the command was typed: from the tree's top where it was typed there, and
+    /// whole where it was typed below the top, or elsewhere with -C.
+    /// </summary>
+    /// <param name="typedIn">Where it was typed, from the tree's top; null for another directory, the tree given with -C.</param>
+    [Theory]
+    [InlineData("")]
+    [InlineData("src")]
+    [InlineData(null)]
+    public async Task ARunsRecords_AreNamedSoTheyOpenFromWhereItWasTyped(string? typedIn)
+    {
+        using var temp = new TempDirectory();
+        await PrepareRunnerAsync(temp);
+        Directory.CreateDirectory(temp.Combine("src"));
+
+        // The place as the system names it, a link on the way to the temporary directory read through, as the command's own is.
+        var root = new PhysicalFileSystem(FilePermissionsFactory.Create()).ResolveLinks(temp.Path);
+        var from = typedIn is null ? null : Path.Combine(root, typedIn);
+        var result = await CliRunner.RunAsync(["run", "probe", "--legs", "native", .. typedIn is null ? ["-C", temp.Path] : Array.Empty<string>()], TestContext.Current.CancellationToken, workingDirectory: from);
+        var said = result.StandardOutput.TrimEnd();
+        var named = said[(said.LastIndexOf(", ", StringComparison.Ordinal) + 2)..];
+
+        Assert.Equal(HarnessExit.Success, result.ExitCode);
+        Assert.DoesNotContain('\n', said);
+        Assert.Equal(typedIn is "", named.StartsWith(".harness-config/runs/", StringComparison.Ordinal));
+        Assert.Equal(typedIn is not "", Path.IsPathFullyQualified(named));
+        Assert.True(Directory.Exists(Path.Combine(from ?? Environment.CurrentDirectory, named)), result.StandardOutput);
     }
 
     /// <summary>
@@ -1809,11 +1864,25 @@ public sealed partial class CliEndToEndTests
             },
             HostAgentProtocol.JsonOptions);
 
-        var serving = CliRunner.RunAsync(["host-agent"], token, standardInput: request + "\n", environment: environment);
+        var waits = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var serving = CliRunner.RunAsync(
+            ["host-agent"],
+            token,
+            standardInput: request + "\n",
+            environment: environment,
+            onErrorLine: line =>
+            {
+                if (line.Contains("sent-here: waits for one of this machine's", StringComparison.Ordinal))
+                {
+                    waits.TrySetResult();
+                }
+            });
 
-        // In line behind the slot, and given a few of its looks there - each past the second it may wait - before the slot
-        // is given back.
-        await TestWaits.UntilAsync(() => TestFiles.Written(record)?.Contains("\"sent-here\"", StringComparison.Ordinal) == true, token);
+        // Behind the slot by its own word - its place in the record is written before it first looks, and a slot given back
+        // between the two is no wait at all - and given a few of its looks there, each past the second it may wait, before
+        // the slot is given back.
+        var began = await Task.WhenAny(waits.Task, serving).WaitAsync(TestBound.Hang, token);
+        Assert.True(waits.Task.IsCompleted, began == serving ? $"the leg never waited: {(await serving).StandardError}" : string.Empty);
         await Task.Delay(TimeSpan.FromSeconds(3), token);
         held.Dispose();
 

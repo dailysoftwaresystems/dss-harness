@@ -762,7 +762,10 @@ public sealed class CodebaseAffectedDoubtTests
         var changed = tree.Affected(script);
         Assert.Empty(changed.Lacking);
         var unstated = Assert.Single(changed.Unstated);
-        Assert.Equal((lack, script, language), (unstated.Lack, Assert.Single(unstated.Files), Assert.Single(unstated.Languages)));
+        Assert.Equal((lack, script), (unstated.Lack, Assert.Single(unstated.Files)));
+
+        // A program is linked of C and of C++ alike, so a lack of either leaves a change of the other untold too.
+        Assert.Equal(language is "c" or "cpp" ? ["c", "cpp"] : [language], unstated.Languages.Order(StringComparer.Ordinal));
     }
 
     /// <summary>

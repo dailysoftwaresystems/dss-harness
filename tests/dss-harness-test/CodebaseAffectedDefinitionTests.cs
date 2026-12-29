@@ -177,6 +177,25 @@ public sealed class CodebaseAffectedDefinitionTests
             100,
             "what a change comes to through a name many files define");
 
+    /// <summary>However many files declare one type with a field that points to another, what a change of the other comes to is told in work linear in them: whether each part of the field lies by it is asked once.</summary>
+    [Theory]
+    [InlineData("struct node { struct list *next; };", 0)]
+    [InlineData("struct node { struct list next; };", 1)]
+    public void HoweverManyFilesDeclareOneType_TheWorkIsLinearInThem(string node, int each)
+        => LinearWork.Holds(
+            size =>
+            {
+                var tree = AffectedTree.Of(
+                [
+                    ("src/list.h", "struct list { int size; };\n"),
+                    .. Enumerable.Range(0, size).Select(at => ($"tests/t{at}.c", $"#include \"../src/list.h\"\n{node}\nint main(void) {{ struct node one; return sizeof(one); }}\n")),
+                ]);
+
+                return () => Assert.Equal(size * each, tree.Affected("src/list.h", "c:list").Files.Count(file => file.Path.StartsWith("tests/", StringComparison.Ordinal)));
+            },
+            100,
+            "what a type comes to through a field many files declare");
+
     /// <summary>The files the changes come to where a program begins, in order.</summary>
     private static IReadOnlyList<string> Files(CodebaseAffected affected) => [.. affected.Files.Where(file => file.Begins).Select(file => file.Path).Order(StringComparer.Ordinal)];
 }

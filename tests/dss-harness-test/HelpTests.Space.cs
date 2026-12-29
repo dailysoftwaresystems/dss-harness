@@ -309,7 +309,7 @@ public sealed partial class HelpTests
 
         Assert.Contains(
             "A run keeps, in its temp, a copy of each tree whose red tests it runs again without one work item's changes - rerun for "
-                + "the main tree, rerun-<agent> for an agent's ('help layout') - each a worktree of the commit the tree stands on, with "
+                + "the main tree, rerun-<agent> for an agent's ('help layout') - each a repository of its own at the commit the tree stands on, with "
                 + "the build directories of the legs run in it: the room a build of that tree takes, kept while its agent lives so each "
                 + "build there stays incremental. clean leaves them; the agent's deletion takes its copy away, and the run's deletion "
                 + "takes away every one left.",
@@ -317,8 +317,7 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             (".orchestrators/<o>/temp/rerun[-<agent>]/",
-                "ignored; the copy of the main tree, or of an agent's tree, that red tests are run again in without one work item's "
-                + "changes: a worktree of the commit the tree stands on, moved to it in place where that moves - made again only where "
+                "ignored; the copy of the main tree, or of an agent's tree, that red tests are run again in without one work item's changes: a repository of its own at the commit the tree stands on, borrowing this checkout's objects as an agent's tree does, moved to it in place where that moves - made again only where "
                 + "it cannot be, saying why - holding what git ignores only as its own runs leave it; kept between runs and moves so its "
                 + "builds stay incremental, and taken away with its agent and with the run"),
             HelpTopics.LayoutEntries);

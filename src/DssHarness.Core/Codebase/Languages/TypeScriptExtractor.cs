@@ -24,7 +24,7 @@ public sealed class TypeScriptExtractor : ICodeGraphExtractor
     /// JavaScript (<see cref="JsReading"/>, typescript on) and carries what it reads in its extracts holds in its own - Vue's
     /// (<see cref="VueExtractor.Version"/>), as <see cref="ReadingVersions"/> holds it - so a raise of it reaches theirs.
     /// </summary>
-    internal const int Current = 13;
+    internal const int Current = 14;
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SharesNamesWith { get; } = ["javascript", "vue", "html"];
@@ -42,6 +42,9 @@ public sealed class TypeScriptExtractor : ICodeGraphExtractor
     public IReadOnlyList<string>? BuiltBy { get; } = ["npm", "tsconfig"];
 
     /// <inheritdoc/>
+    public string? FrameworkOf(string package) => JsTests.OfPackage(package);
+
+    /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
         "TypeScript (.ts, .mts, .cts, .tsx), through the reader JavaScript is read by, with its types: every class, interface, enum, type alias, namespace, function, variable, constructor and its parameter properties, method, accessor and field with its signature, summary and body - a declaration file's (.d.ts) each a prototype; imports and exports, each tried as TypeScript tries it - a directory by what its package.json names, then by its index; a name that begins with a # by what a page's import map or a tsconfig's paths map it to, then by what the imports of the nearest package.json over the file give it, and by nothing where none of them gives it a file - a module one scope whose own names no importer sees; extends, implements and override; each member a member reads or writes without calling it, and each string literal the file holds - a template's constant parts each one of its own, a JSX attribute's text, a regular expression none - by its value as JavaScript reads its escapes, a String.raw template's as written, its line and the node it is written in; each call with what its receiver is where the file says, a JSX element's component among them, and a JSX attribute's className, class and id a use of each rule it names; " + JsHelp.Frameworks + "; a value typed any marked dynamic; " + JsHelp.Seen,
         [.. JsHelp.Unbound, .. Transformed]);
@@ -52,6 +55,10 @@ public sealed class TypeScriptExtractor : ICodeGraphExtractor
         ("augmentations", "a declaration a decorator or a code generator adds, and a module or a global another file augments (declare module, declare global): read where the augmenting file declares it, as its own"),
         ("type-transformers", "a value a compiler's plug-in makes of a type argument (ts-auto-mock's createMock<Order>()): the type is taken as erased, but one a decorator's class, member or parameter is written with, and one a Vue component's defineProps, defineEmits or defineModel is given"),
     ];
+
+    /// <summary>A name of a value, which a constant of an enumeration may be given and the next be counted from.</summary>
+    /// <param name="named">A declaration.</param>
+    public bool LaysOut(ExtractNode named) => JsReading.IsOfAValue(named);
 
     /// <inheritdoc/>
     public bool NamesByPath => true;
@@ -70,6 +77,6 @@ public sealed class TypeScriptExtractor : ICodeGraphExtractor
     public FileExtract Extract(CodeFileInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        return new JsReading(Language, input.Path, input.Text, typescript: true).Read();
+        return new JsReading(Language, input.Path, input.Text, typescript: true) { Compared = input.Compared }.Read();
     }
 }

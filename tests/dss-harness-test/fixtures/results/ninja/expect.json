@@ -6,6 +6,7 @@
   "root": "/home/runner/work/app/app",
   "tree": ["proj/src/main.c"],
   "errors": 1,
+  "saidTo": 7,
   "first": {
     "tool": "gcc",
     "code": null,

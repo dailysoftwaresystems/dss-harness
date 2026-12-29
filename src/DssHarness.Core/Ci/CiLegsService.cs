@@ -286,7 +286,11 @@ public sealed class CiLegsService(
                 + "re-derive the budget before it reds.");
         }
 
-        return new CiLegOutcome(leg, job.Name, success, errors, overran, unclassified, warnings, elapsed, budget, source);
+        return new CiLegOutcome(leg, job.Name, success, errors, overran, unclassified, warnings, elapsed, budget, source)
+        {
+            State = job.Conclusion is null ? CiCheckState.Pending : CiConclusions.Of(job.Conclusion),
+            Conclusion = job.Conclusion,
+        };
     }
 
     private static (double? Seconds, string? Source) Budget(
@@ -532,9 +536,21 @@ public static class CiLegsReports
             { Data = data };
         }
 
+        // A leg that has not ended, or ended with no verdict, is no green one: said beside the red ones, and never a pass.
+        var unknown = string.Join(" and ", new[]
+        {
+            report.Pending.Count > 0 ? $"{ReportText.Counted(report.Pending.Count, "leg")} still to end" : null,
+            report.Unsettled.Count > 0 ? $"{ReportText.Counted(report.Unsettled.Count, "leg")} that ended neither green nor red" : null,
+        }.OfType<string>());
+
+        if (report.Red.Count == 0 && unknown.Length > 0)
+        {
+            return CommandOutcome.Failed(HarnessExit.Incomplete, $"no leg is red, with {unknown}, so not every leg is known. This is not a pass.") with { Data = data };
+        }
+
         if (report.Red.Count == 0)
         {
-            return CommandOutcome.Ok($"every leg is green: {ReportText.Counted(report.Legs.Count, "leg")} over {ReportText.Counted(report.Runs.Count, "run")}") with
+            return CommandOutcome.Ok($"every leg is green: {ReportText.Counted(report.Legs.Count, "leg")} over {ReportText.Counted(report.Runs.Count, "run")}{(report.Skipped > 0 ? $", {report.Skipped} of them skipped, which ran nothing" : string.Empty)}") with
             { Data = data, Quiet = json };
         }
 
@@ -545,6 +561,7 @@ public static class CiLegsReports
             + (report.Unclassified.Count > 0
                 ? $", besides {report.Unclassified.Count} whose test step failed with no budget to measure it against"
                 : string.Empty)
+            + (unknown.Length > 0 ? $", with {unknown}" : string.Empty)
             + ". The two have opposite remedies: fix the first, "
             + "re-derive the second. Reproduce a red leg locally; the logs behind these verdicts expire.") with
         { Data = data };
@@ -569,7 +586,7 @@ public static class CiLegsReports
 
             foreach (var leg in run.Legs)
             {
-                lines.Add($"  {leg.Leg,-26} {(leg.Success ? "green" : "RED"),-6} {Budget(leg)}");
+                lines.Add($"  {leg.Leg,-26} {Word(leg),-6} {Budget(leg)}");
                 lines.AddRange(leg.Errors.Select(error => $"      {error}"));
                 lines.AddRange(leg.Warnings.Select(warning => $"      {warning}"));
             }
@@ -577,6 +594,16 @@ public static class CiLegsReports
 
         return lines;
     }
+
+    /// <summary>What a leg came to, in the word its line says: how it ended where it ended with no verdict.</summary>
+    private static string Word(CiLegOutcome leg)
+        => leg.State switch
+        {
+            CiCheckState.Green => "green",
+            CiCheckState.Red => "RED",
+            CiCheckState.Pending => "still to end",
+            _ => leg.Conclusion ?? "unsettled",
+        };
 
     private static string Budget(CiLegOutcome leg)
     {
@@ -617,7 +644,7 @@ public static class CiLegsReports
         return node;
     }
 
-    /// <summary>One leg as check-ci-legs --json gives it: its name and job, whether it succeeded, why not, and its budget.</summary>
+    /// <summary>One leg as check-ci-legs --json gives it: its name and job, whether it ended green, what it came to, why it is red, and its budget.</summary>
     /// <param name="leg">What was found for the leg.</param>
     public static JsonObject LegDocument(CiLegOutcome leg)
     {
@@ -627,7 +654,8 @@ public static class CiLegsReports
         {
             ["leg"] = leg.Leg,
             ["job"] = leg.Job,
-            ["success"] = leg.Success,
+            ["success"] = leg.State == CiCheckState.Green,
+            ["state"] = CiConclusions.Said(leg.State),
             ["errors"] = new JsonArray([.. leg.Errors.Select(error => (JsonNode?)JsonValue.Create(error))]),
             ["overran"] = leg.Overran,
             ["unclassified"] = leg.Unclassified,

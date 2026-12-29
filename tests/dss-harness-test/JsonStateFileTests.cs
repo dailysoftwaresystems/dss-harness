@@ -12,6 +12,8 @@ using DssHarness.Core.Json;
 using DssHarness.Core.Mutations;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 using DssHarness.Core.Runners;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Web.Search;
@@ -42,6 +44,135 @@ public sealed class JsonStateFileTests
         Assert.Equal(JsonSerializer.Serialize(record, JsonStateFile.LineOptions) + "\n", File.ReadAllText(line));
         Assert.Equivalent(record, JsonStateFile.Read<Named>(fileSystem, indented), strict: true);
         Assert.Equivalent(record, JsonStateFile.Read<Named>(fileSystem, line), strict: true);
+    }
+
+    /// <summary>
+    /// A record is on the disk before it is in its place, so a power cut right after leaves it whole: the run lock and the file
+    /// beside it that tells its holder's system, a record of lines, a held run's journal, a text. What a cut may leave without its
+    /// bytes is what is made again: a deflated extract, a call's progress. Red where a record's bytes are left to the system: every
+    /// run after the cut is refused by a lock file of zeros until a person removes it.
+    /// </summary>
+    [Fact]
+    public async Task ARecordIsOnTheDiskBeforeItIsInItsPlace_SoAPowerCutLeavesItWhole()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var files = new PowerCut(factory.FileSystem);
+        var layout = new Core.Repository.HarnessLayout(temp.Path, temp.Path);
+        var runLock = new RunLock(files, factory.Output, factory.Identity, factory.HostCopyRecord);
+        var request = new LockRequest { Host = "local", Tree = "/repo", Scope = LockScope.TreeExclusive, RunId = RunId.New(), Command = "sync" };
+
+        await using var held = HeldLock.Of(await runLock.TryAcquireAsync(layout, request, TestContext.Current.CancellationToken));
+        Assert.True(File.Exists(RecordedSystems.FileOf(layout.LockFile)));
+
+        JsonStateFile.WriteLines(files, temp.Combine("lines.jsonl"), lines => lines.Write(new Named(["a"], 1)), TestContext.Current.CancellationToken);
+        var journal = new Core.Hosts.HostRunJournal(files, () => temp.Combine("held"));
+        var nonce = Guid.NewGuid().ToString("N");
+        Directory.CreateDirectory(journal.DirectoryOf(nonce));
+        journal.RecordKeeper(nonce, new Core.Hosts.HostRunProcess(7, "stamp", null));
+        JsonStateFile.WriteDeflated(files, temp.Combine("extract.json.gz"), new Named(["a"], 1), TestContext.Current.CancellationToken);
+
+        files.WriteAllTextAtomic(temp.Combine("registry.md"), "| R-1 |\n", TestContext.Current.CancellationToken);
+        files.WriteAllTextUnflushed(temp.Combine("progress.json"), "{}", TestContext.Current.CancellationToken);
+
+        Assert.Equal(["extract.json.gz", "progress.json"], files.Cut());
+
+        Assert.Equal("sync", Assert.Single(runLock.Read(layout)).Holder.Command);
+        Assert.Equal(7, Assert.IsType<Core.Hosts.HostRunRecord<Core.Hosts.HostRunProcess>.Read>(journal.Keeper(nonce)).Value.ProcessId);
+        Assert.ThrowsAny<JsonException>(() => JsonStateFile.ReadDeflated<Named>(files, temp.Combine("extract.json.gz")));
+    }
+
+    /// <summary>
+    /// A record a power cut left as zeros, which a release before this one wrote, is refused as what it is, however long: that
+    /// nothing it held is left to read is what a person told to remove it asks first. One of no byte is said empty, by the
+    /// same cut; one that holds any other byte is refused in the words of what does not read. Red where the refusal names a character of JSON.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(1559)]
+    [InlineData(16 * 1024)]
+    [InlineData((16 * 1024) + 1)]
+    public void ARecordOfZeros_IsRefusedAsWhatAPowerCutLeft(int length)
+    {
+        using var temp = new TempDirectory();
+        var fileSystem = new HarnessFactory().FileSystem;
+        var path = temp.Combine("record.json");
+        File.WriteAllBytes(path, new byte[length]);
+
+        const string Zeros = "it holds nothing but zeros: a power cut came before what was written had reached the disk, and nothing it held is left to read";
+
+        Assert.Equal(Zeros, Assert.ThrowsAny<JsonException>(() => JsonStateFile.Read<Named>(fileSystem, path)).Message);
+        Assert.Equal(Zeros, Assert.ThrowsAny<JsonException>(() => JsonStateFile.ReadOfSchema<Named>(fileSystem, path, 1, _ => null)).Message);
+
+        File.WriteAllBytes(path, [.. new byte[length], (byte)'{']);
+        Assert.DoesNotContain("power", Assert.ThrowsAny<JsonException>(() => JsonStateFile.Read<Named>(fileSystem, path)).Message, StringComparison.Ordinal);
+
+        File.WriteAllBytes(path, []);
+        Assert.Equal(Zeros.Replace("holds nothing but zeros", "is empty", StringComparison.Ordinal), Assert.ThrowsAny<JsonException>(() => JsonStateFile.Read<Named>(fileSystem, path)).Message);
+    }
+
+    /// <summary>
+    /// A lock file a power cut left as zeros, with the file beside it that tells its holders' systems, holds nothing where this
+    /// machine started after it was written: whoever it named ended with the machine, so the next run takes the lock and
+    /// writes it anew, told once a command. One written since this machine started is refused as before - nothing ended its
+    /// holder - and so is one on a system whose own start does not tell it: a WSL distribution, a file system that is no disk
+    /// of this machine's. A record of other than zeros is refused however old. Red where zeros are refused whenever they were
+    /// written, as they stopped every sync until a person removed them, and where they are taken without asking when.
+    /// </summary>
+    [Fact]
+    public async Task ALockFileOfZeros_HoldsNothing_OnlyWhereThisMachineStartedSinceItWasWritten()
+    {
+        // On the disk the suite was built on: a temporary directory a system keeps in its memory is no disk a cut leaves zeros on.
+        using var temp = new TempDirectory(AppContext.BaseDirectory, "power-cut-");
+        var factory = new HarnessFactory();
+        var layout = new Core.Repository.HarnessLayout(temp.Path, temp.Path);
+        var runLock = new RunLock(factory.FileSystem, factory.Output, factory.Identity, factory.HostCopyRecord);
+        var request = new LockRequest { Host = "local", Tree = "/repo", Scope = LockScope.TreeExclusive, RunId = RunId.New(), Command = "sync" };
+        var told = new List<string>();
+        using var telling = PowerCuts.TellingTo(told.Add);
+        var before = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        Directory.CreateDirectory(Path.GetDirectoryName(RecordedSystems.FileOf(layout.LockFile))!);
+        Directory.CreateDirectory(Path.GetDirectoryName(layout.LockFile)!);
+
+        Left(new byte[1559], DateTime.UtcNow);
+        Assert.Contains("holds nothing but zeros", Assert.Throws<HarnessException>(() => runLock.Read(layout)).Message, StringComparison.Ordinal);
+
+        Left("[{"u8.ToArray(), before);
+        Assert.Throws<HarnessException>(() => runLock.Read(layout));
+        Assert.Empty(told);
+
+        Left([], DateTime.UtcNow);
+        Assert.Contains("it is empty: a power cut", Assert.Throws<HarnessException>(() => runLock.Read(layout)).Message, StringComparison.Ordinal);
+
+        Left(new byte[1559], before);
+
+        if (PowerCuts.Started(factory.FileSystem, layout.LockFile) is null)
+        {
+            Assert.True(OperatingSystem.IsLinux() && Core.Hosts.WslKernel.Says(PlatformId.Linux, factory.FileSystem));
+            Assert.Contains("holds nothing but zeros", Assert.Throws<HarnessException>(() => runLock.Read(layout)).Message, StringComparison.Ordinal);
+            return;
+        }
+
+        Assert.Empty(runLock.Read(layout));
+        await using var held = HeldLock.Of(await runLock.TryAcquireAsync(layout, request, TestContext.Current.CancellationToken));
+
+        Assert.Equal([PowerCuts.Said(layout.LockFile)], told);
+        Assert.Equal("sync", Assert.Single(runLock.Read(layout)).Holder.Command);
+
+        // The file beside it alone left so: the lock it stands beside reads, its holder told by its machine's name.
+        File.WriteAllBytes(RecordedSystems.FileOf(layout.LockFile), new byte[639]);
+        Assert.Throws<HarnessException>(() => runLock.Read(layout));
+        File.SetLastWriteTimeUtc(RecordedSystems.FileOf(layout.LockFile), before);
+        Assert.Null(Assert.Single(runLock.Read(layout)).Holder.System);
+
+        void Left(byte[] bytes, DateTime written)
+        {
+            foreach (var file in new[] { layout.LockFile, RecordedSystems.FileOf(layout.LockFile) })
+            {
+                File.WriteAllBytes(file, bytes);
+                File.SetLastWriteTimeUtc(file, written);
+            }
+        }
     }
 
     /// <summary>
@@ -250,7 +381,7 @@ public sealed class JsonStateFileTests
         using var temp = new TempDirectory();
         var fileSystem = new HarnessFactory().FileSystem;
 
-        Assert.Throws<JsonException>(() => JsonStateFile.Read<Named>(fileSystem, temp.WriteFile("empty.json", "")));
+        Assert.ThrowsAny<JsonException>(() => JsonStateFile.Read<Named>(fileSystem, temp.WriteFile("empty.json", "")));
         Assert.Throws<JsonException>(() => JsonStateFile.Read<Named>(fileSystem, temp.WriteFile("other.json", "{\"names\":[],\"count\":1,\"more\":2}\n")));
         Assert.Null(JsonStateFile.Read<Named>(fileSystem, temp.WriteFile("null.json", "null\n")));
     }

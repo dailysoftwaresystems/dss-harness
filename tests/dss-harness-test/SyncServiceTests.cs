@@ -7051,12 +7051,14 @@ public sealed class SyncServiceTests
     /// A leg named with --legs that no host could take fails the sync, as it fails 'legs', though another
     /// host was reached and done: the leg was asked for, and its copy was not made. Such a sync said how
     /// many hosts it had done, and exited 0. A leg merely declared on a machine that is off is normal, and
-    /// fails nothing.
+    /// fails nothing. Where the leg's host was left lost as it was asked, whether it takes the leg is not known, and the sync is
+    /// incomplete, as every command that places legs is.
     /// </summary>
     [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public async Task ALegNamedWithLegsThatNoHostCouldTake_FailsTheSync_ThoughAnotherHostWasReached(bool named)
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    [InlineData(false, false)]
+    public async Task ALegNamedWithLegsThatNoHostCouldTake_FailsTheSync_ThoughAnotherHostWasReached(bool named, bool lost)
     {
         var harness = new HarnessFactory();
         var here = TestHost.TemporaryRoot;
@@ -7079,7 +7081,12 @@ public sealed class SyncServiceTests
         var inspector = new RecordingInspector(host => host.Kind == HostKind.Local
             ? new HostReport { Host = host, Os = "linux", Processor = "x86_64" }
             : host == HostId.Ssh("pi")
-                ? new HostReport { Host = host, Reason = "the host could not be reached" }
+                ? new HostReport
+                {
+                    Host = host,
+                    Reason = "the host could not be reached",
+                    Outages = lost ? [new HostOutage(HostOutageStage.Ask, 1, null, "the connection ended", HostOutageCame.Lost)] : [],
+                }
                 : new HostReport { Host = host, Os = "macos", Processor = "arm64" });
 
         var service = SyncKit.Service(harness, loader: loader, inspector: inspector);
@@ -7092,7 +7099,7 @@ public sealed class SyncServiceTests
 
         if (named)
         {
-            Assert.Equal(LegsExit.Unavailable, outcome.ExitCode);
+            Assert.Equal(lost ? HarnessExit.Incomplete : LegsExit.Unavailable, outcome.ExitCode);
             Assert.Contains("1 leg(s) could not be placed on any host, so no copy was made for them: arm", outcome.Message, StringComparison.Ordinal);
         }
         else
@@ -7908,6 +7915,50 @@ public sealed class SyncServiceTests
         finally
         {
             SyncKit.DeleteIfPresent(copy);
+        }
+    }
+
+    /// <summary>
+    /// A copy's marker and the file beside it are on the disk before either is in its place: a marker a power cut left as
+    /// zeros refuses every sync of the copy until a person judges whose it is. The copy's own files are not, for a sync makes
+    /// them again. Red where either is left to the system.
+    /// </summary>
+    [Fact]
+    public async Task ACopysMarkerAndItsOrigin_AreOnTheDiskBeforeTheyAreInTheirPlace()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var copy = SyncKit.CopyPath(temp);
+        var marker = Path.Combine(copy, HarnessLayout.DirectoryName, HarnessLayout.SyncedCopyMarkerName);
+        var origin = BesideRecord.FileOf(marker, LocalSyncTransport.OriginKind);
+        var files = new LandedSizes(harness.FileSystem);
+        var transport = SyncKit.Transport(harness, files);
+
+        try
+        {
+            await transport.MarkFinishedAsync(copy, new CopyReading("20261219-101500-1a2b3c4d", null, 0), new CopiedFrom("/mnt/d/work/repo", "a-machine", null), TestContext.Current.CancellationToken);
+
+            Assert.Equal([new FileInfo(origin).Length, new FileInfo(marker).Length], files.Landed);
+
+            await transport.WriteFileAsync(copy, "a.txt", "a file of the tree"u8.ToArray(), executable: false, TestContext.Current.CancellationToken);
+            Assert.Equal(2, files.Landed.Count);
+        }
+        finally
+        {
+            SyncKit.DeleteIfPresent(copy);
+        }
+    }
+
+    /// <summary>The real file system, noting how many bytes each file put on the disk held as it was.</summary>
+    /// <param name="inner">The file system every member passes through to.</param>
+    private sealed class LandedSizes(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        public List<long> Landed { get; } = [];
+
+        public override void PutOnDisk(Stream written)
+        {
+            base.PutOnDisk(written);
+            Landed.Add(written.Length);
         }
     }
 
@@ -10015,6 +10066,8 @@ public sealed class SyncServiceTests
 
         public string? StampOf(int processId) => real.StampOf(processId);
 
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => real.SeesInside(system, processId, out ids);
+
         public bool IsSame(int processId, string stamp) => real.IsSame(processId, stamp);
     }
 
@@ -11294,6 +11347,8 @@ public sealed class SyncServiceTests
         public bool IsAlive(int processId, string? stamp) => real.IsAlive(processId, stamp);
 
         public string? StampOf(int processId) => real.StampOf(processId);
+
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => real.SeesInside(system, processId, out ids);
 
         public bool IsSame(int processId, string stamp) => real.IsSame(processId, stamp);
     }

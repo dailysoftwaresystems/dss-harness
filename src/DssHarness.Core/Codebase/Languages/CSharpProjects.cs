@@ -955,6 +955,7 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
         var lines = build.Arguments.Where(argument => !Writes.Any(write => argument.StartsWith(write, StringComparison.OrdinalIgnoreCase)))
             .Select(argument => argument.StartsWith(Documentation, StringComparison.OrdinalIgnoreCase) ? Documentation + Quoted(Path.Combine(running.Path, "generating.xml")) : argument)
             .SelectMany(argument => Given(argument, directory, given))
+            .SelectMany(argument => Analyzing(argument, directory, given))
             .SelectMany(argument => Whole(argument, directory, Configuration))
             .Select(Worded)
             .Append($"/out:{Quoted(Path.Combine(running.Path, CSharpCompilations.AssemblyOf(CSharpCompilations.Parse(build.Arguments, directory), read.Project) + ".dll"))}")
@@ -967,7 +968,7 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
 
         if (Generators is { } through)
         {
-            result = await through.RunAsync(read.Project, compiler, Responding("asked.rsp", await CopiedAsync(lines, directory, tree, place, through, cancellationToken).ConfigureAwait(false)), string.Join('\n', build.Arguments.Where(argument => argument.StartsWith(Analyzer, StringComparison.OrdinalIgnoreCase))), directory, cancellationToken).ConfigureAwait(false);
+            result = await through.RunAsync(read.Project, compiler, Responding("asked.rsp", await CopiedAsync(lines, directory, tree, given, place, through, cancellationToken).ConfigureAwait(false)), string.Join('\n', build.Arguments.Where(argument => argument.StartsWith(Analyzer, StringComparison.OrdinalIgnoreCase))), directory, cancellationToken).ConfigureAwait(false);
 
             // A failure that may be of the one process several projects' generators run in is a start's to say.
             if (result is not null && (unlike = Doubted(result)) is not null)
@@ -1067,7 +1068,7 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
     /// open while it runs, where a start of the compiler does for that project's run alone, and on Windows a build of the tree meanwhile could not write its own generator. The copies are kept by what they hold, each folder's
     /// apart, and removed once the program has ended (<see cref="CSharpGeneratorRuns.Copied"/>). As they stand where none is the tree's, or one cannot be read, which the compiler then says.
     /// </summary>
-    private async Task<IEnumerable<string>> CopiedAsync(IReadOnlyList<string> lines, string directory, string? tree, string place, CSharpGeneratorRuns through, CancellationToken cancellationToken)
+    private async Task<IEnumerable<string>> CopiedAsync(IReadOnlyList<string> lines, string directory, string? tree, IReadOnlyDictionary<string, string?>? given, string place, CSharpGeneratorRuns through, CancellationToken cancellationToken)
     {
         var copies = new Dictionary<string, string>(StringComparer.Ordinal);
         var held = new StringBuilder();
@@ -1077,7 +1078,10 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
             return lines;
         }
 
-        foreach (var file in lines.SelectMany(Named).Where(file => PathContainment.IsStrictlyInside(tree, file, StringComparison.OrdinalIgnoreCase)).Distinct(StringComparer.Ordinal))
+        // Another checkout's given in place of one of the tree's is that checkout's to write.
+        var lent = (given ?? new Dictionary<string, string?>()).Values.OfType<string>().ToHashSet(StringComparer.Ordinal);
+
+        foreach (var file in lines.SelectMany(Named).Where(file => lent.Contains(file) || PathContainment.IsStrictlyInside(tree, file, StringComparison.OrdinalIgnoreCase)).Distinct(StringComparer.Ordinal))
         {
             Work.Step();
 
@@ -2291,6 +2295,19 @@ public sealed class CSharpProjects(IProcessRunner runner, IFileSystem fileSystem
             : Referenced(reference, reference.Reference));
     }
 
+    /// <summary><paramref name="argument"/> of a command line, each analyzer <paramref name="given"/> names, by its full path, given by the file it says in its place; any other argument as it stands.</summary>
+    private static IEnumerable<string> Analyzing(string argument, string directory, IReadOnlyDictionary<string, string?>? given)
+    {
+        if (given is not { Count: > 0 } || !argument.StartsWith(Analyzer, StringComparison.OrdinalIgnoreCase))
+        {
+            return [argument];
+        }
+
+        var analyzers = CSharpCommandLineParser.Default.Parse([argument], directory, sdkDirectory: null).AnalyzerReferences.Select(analyzer => Path.GetFullPath(analyzer.FilePath, directory)).ToList();
+
+        return analyzers.Exists(given.ContainsKey) ? analyzers.Select(file => Analyzer + Quoted(given.GetValueOrDefault(file) ?? file)) : [argument];
+    }
+
     /// <summary>
     /// <paramref name="argument"/> of a command line, each source, additional file and analyzer configuration it names named whole from the project's folder
     /// <paramref name="directory"/>, as the tree is given; any other argument as it stands. The compiler makes a relative one whole from the folder the system says it runs in, which off Windows
@@ -2475,6 +2492,12 @@ public sealed record CSharpProjectRead(string Project, IReadOnlyList<CSharpBuild
 
     /// <summary>The file its restore writes, whose standing says when it was restored again; null where its build names none.</summary>
     public string? Assets { get; init; }
+
+    /// <summary>
+    /// Of a file-based app, the file of each other app it refers to, at any remove, and each file that one includes, by its full path, one with a wildcard as it is written: the SDK makes the project of each by the
+    /// directives of all of them. None of any other project; what the app includes itself is among its build's sources.
+    /// </summary>
+    public IReadOnlyList<string> Referred { get; init; } = [];
 
     /// <summary>A project the build tool says nothing of, with why.</summary>
     public static CSharpProjectRead Unread(string project, string why) => new(project, [], why);

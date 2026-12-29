@@ -55,7 +55,8 @@ internal sealed class SessionSteps(IFlowStepRunner runner, CancellationToken tes
     public async Task<FlowSessionEnd> EndedAsync(FlowCoordinator coordinator, int steps)
     {
         WorkIs(steps);
-        return await Ended(coordinator.RunAsync(Token));
+        var session = coordinator.Said(coordinator.RunAsync(Token));
+        return await Ended(session);
     }
 
     /// <summary>
@@ -68,7 +69,8 @@ internal sealed class SessionSteps(IFlowStepRunner runner, CancellationToken tes
     public async Task<FlowSessionEnd> EndedAsync(FlowCoordinator coordinator, params string[] steps)
     {
         WorkIs(steps.Length);
-        var end = await Ended(coordinator.RunAsync(Token));
+        var session = coordinator.Said(coordinator.RunAsync(Token));
+        var end = await Ended(session);
 
         string[] expected = [.. steps.Order(StringComparer.Ordinal)];
         string[] asked = [.. _asked.Skip(_from).Order(StringComparer.Ordinal)];

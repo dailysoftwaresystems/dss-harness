@@ -60,6 +60,9 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
     ];
 
     /// <inheritdoc/>
+    public bool FailsWith(int? code) => code is 1 or 2;
+
+    /// <inheritdoc/>
     public string Runner => "xUnit v3's own executable";
 
     /// <inheritdoc/>
@@ -304,7 +307,7 @@ public sealed class XunitShards : ITestShardStrategy, IOwnOptions, IReadsItsFilt
         IEnumerable<string> ids = units.SelectMany(unit => unit.Tests).Select(test => test.Given).Distinct(StringComparer.Ordinal).SelectMany(id => new[] { ById, id });
         IReadOnlyList<string> report = listing.About is [var option] ? [option, Path.Combine(run.Results, ReportName)] : [];
 
-        tests.Files.WriteAllTextAtomic(run.Given, string.Concat(own.Concat(ids).Concat(report).Select(line => line + "\n")), CancellationToken.None);
+        tests.Write(run.Given, string.Concat(own.Concat(ids).Concat(report).Select(line => line + "\n")), CancellationToken.None);
 
         return [run with { Command = run.Command with { Arguments = [.. before, File, run.Given] } }];
     }

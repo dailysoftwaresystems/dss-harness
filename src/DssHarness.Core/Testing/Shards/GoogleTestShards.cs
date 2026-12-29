@@ -236,17 +236,17 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
         {
             var file = Path.Combine(tests.Results, AskedName);
 
-            tests.Files.WriteAllTextAtomic(file, $"{Filter}=-*\n", cancellationToken);
+            tests.Write(file, $"{Filter}=-*\n", cancellationToken);
 
             return (await AskedAsync($"{FlagFile}={file}").ConfigureAwait(false)).ExitCode == 0
-                && tests.Files.IsFileOrUnlooked(list)
-                && Read(() => new StreamReader(tests.Files.OpenRead(list), Encoding.UTF8), out var problem).Count == 0
+                && tests.Wrote(list)
+                && Read(() => new StreamReader(tests.OpenRead(list), Encoding.UTF8), out var problem).Count == 0
                 && problem is null;
         }
 
         async Task<ShardAnswer> AskedAsync(params IReadOnlyList<string> added)
         {
-            tests.Files.DeleteFile(list);
+            tests.Delete(list);
 
             return await tests.Ask(With(tests.Command, [List, $"{Output}={Xml}{list}", .. added]), cancellationToken).ConfigureAwait(false);
         }
@@ -261,9 +261,9 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
             }
 
             string? problem;
-            var written = tests.Files.IsFileOrUnlooked(list);
+            var written = tests.Wrote(list);
             var found = written
-                ? Read(() => new StreamReader(tests.Files.OpenRead(list), Encoding.UTF8), out problem)
+                ? Read(() => new StreamReader(tests.OpenRead(list), Encoding.UTF8), out problem)
                 : Printed(answer.Output, out problem);
 
             if (problem is not null)
@@ -299,7 +299,7 @@ public sealed class GoogleTestShards : ITestShardStrategy, IOwnOptions, IReadsIt
 
         var run = next();
 
-        tests.Files.WriteAllTextAtomic(run.Given, $"{Filter}={string.Join(':', units.Select(unit => unit.Name))}\n", CancellationToken.None);
+        tests.Write(run.Given, $"{Filter}={string.Join(':', units.Select(unit => unit.Name))}\n", CancellationToken.None);
 
         return [Reported(tests, run, $"{FlagFile}={run.Given}")];
     }

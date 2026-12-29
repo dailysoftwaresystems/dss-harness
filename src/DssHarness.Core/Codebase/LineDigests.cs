@@ -10,8 +10,8 @@ namespace DssHarness.Core.Codebase;
 /// </summary>
 internal sealed class LineDigests : IDisposable
 {
-    /// <summary>How many characters of a line are read at a time.</summary>
-    private const int Piece = 4096;
+    /// <summary>How many characters of a line are read at a time: each piece past a line's first is a counted step (<see cref="Work.Step"/>), so a row of a long line counts at sizes that are whole pieces of it.</summary>
+    internal const int Piece = 4096;
 
     private readonly RunningHash _hash = FileContentHash.Running();
     private readonly Encoder _encoder = Encoding.UTF8.GetEncoder();
@@ -58,6 +58,12 @@ internal sealed class LineDigests : IDisposable
                 text.CopyTo(at, _piece.AsSpan(0, count));
                 Encode(_piece.AsSpan(0, count), flush: false);
                 at += count;
+
+                // Each piece after a line's first is a step: a long line read once for each thing that stands on it is seen as that.
+                if (at < to)
+                {
+                    Work.Step();
+                }
             }
         }
 

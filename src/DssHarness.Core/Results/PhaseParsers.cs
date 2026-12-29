@@ -23,13 +23,15 @@ public static class PhaseParsers
 
     /// <summary>
     /// Every form a CI job's log may hold - the test consoles, the build tools and the stack forms: a job holds whatever
-    /// steps its workflow wrote.
+    /// steps its workflow wrote. The shell each step runs in says there which signal ended its program
+    /// (<see cref="ShellSignalParser"/>); a leg's program is started with no shell between, so such a line in its log may be a
+    /// test's own, and a leg a signal ended shows its last lines (<see cref="Execution.PhaseResult.CutShort"/>).
     /// </summary>
     private static readonly string[] CiPlan =
     [
         "dotnet-test", "gtest", "ctest", "dart-test", "jest", "vitest",
         "cc", "msbuild", "ld", "cmake", "ninja", "tsc", "eslint", "dart",
-        .. StackPlan,
+        .. StackPlan, "shell-signal",
     ];
 
     /// <summary>
@@ -500,7 +502,7 @@ public static class PhaseParsers
             var failures = InLogOrder(_sinks.Select(sink => (IReadOnlyList<TestFailure>)sink.Failures), failure => failure.Log);
             var tests = InLogOrder(_sinks.Select(sink => (IReadOnlyList<PrintedTest>)sink.Tests), test => (test.From, test.Through));
 
-            return new PhaseFindings(diagnostics, failures) { Tests = tests };
+            return new PhaseFindings(diagnostics, failures) { Tests = tests, Again = [.. _sinks.SelectMany(sink => sink.Repeats)] };
         }
 
         /// <summary>
@@ -620,7 +622,15 @@ public sealed record PhaseFindings(IReadOnlyList<Diagnostic> Diagnostics, IReadO
     /// (<see cref="ResultSink.Printed"/>), in the order of the log: whose test a failure read from those lines is.
     /// </summary>
     public IReadOnlyList<PrintedTest> Tests { get; init; } = [];
+
+    /// <summary>What the log printed again whole, which is no finding of its own (<see cref="ResultSink.Again"/>).</summary>
+    public IReadOnlyList<PrintedAgain> Again { get; init; } = [];
 }
+
+/// <summary>A finding of a log printed there once more, whole (<see cref="ResultSink.Again"/>).</summary>
+/// <param name="Last">The last line it was printed on, as the log's file numbers it.</param>
+/// <param name="Test">The failure's test, by its id; null for a diagnostic.</param>
+public sealed record PrintedAgain(int Last, string? Test);
 
 /// <summary>A test's own output as its runner printed it in a log (<see cref="ResultSink.Printed"/>).</summary>
 /// <param name="Test">The test, as the runner names it.</param>

@@ -42,17 +42,56 @@ public static class TestResults
     /// <summary>
     /// Makes <paramref name="directory"/> the empty results directory a run of a test invocation starts with: whatever an
     /// earlier run of the same phase left there removed, and the directory made - before the runner starts, so nothing it
-    /// does not write this run is ever read as its.
+    /// does not write this run is ever read as its. A runner inside the isolation writes there and may leave a link, so it is removed and made
+    /// through none.
     /// </summary>
     /// <param name="fileSystem">The file system the run's records are on.</param>
+    /// <param name="root">A directory above it that no work of the leg's writes, made where it is not there: the leg's records.</param>
     /// <param name="directory">The run's results directory.</param>
-    public static void MakeEmpty(IFileSystem fileSystem, string directory)
+    /// <exception cref="LinkOnTheWayException">A link stands on the way to it from <paramref name="root"/>.</exception>
+    public static void MakeEmpty(IFileSystem fileSystem, string root, string directory)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
 
-        fileSystem.DeleteDirectory(directory);
-        fileSystem.CreateDirectory(directory);
+        UnfollowedFiles.MakeRoot(fileSystem, root);
+        UnfollowedFiles.DeleteDirectory(fileSystem, root, directory);
+        UnfollowedFiles.CreateDirectory(fileSystem, root, directory);
+    }
+
+    /// <summary>
+    /// Has the isolation the leg's work holds, where it holds one, let what is started until the answer is disposed write <paramref name="directory"/>,
+    /// the results directory of the phase under way (<see cref="PhaseIsolation.Writing"/>): the one place of the run's records any of the leg's work
+    /// writes, and no longer than its own phase - no other phase's, no other leg's, and none of the logs, which the tool writes itself.
+    /// </summary>
+    /// <param name="fileSystem">The file system the run's records are on.</param>
+    /// <param name="root">The directory above it that no work of the leg's writes.</param>
+    /// <param name="directory">The phase's results directory.</param>
+    public static IDisposable Written(IFileSystem fileSystem, string root, string directory)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentException.ThrowIfNullOrWhiteSpace(root);
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+
+        // There before anything is started with it to write: what is asked of the tests before the phase makes it empty is started so too.
+        if (PhaseIsolation.Current is not null)
+        {
+            UnfollowedFiles.MakeRoot(fileSystem, root);
+            UnfollowedFiles.CreateDirectory(fileSystem, root, directory);
+        }
+
+        return PhaseIsolation.Writing(Path.Combine(fileSystem.ResolveLinks(root), Path.GetRelativePath(root, directory)), Led);
+
+        // Asked outside the work's own view of the machine, as every root it writes is (IsolationProfile.LedAway).
+        string? Led()
+        {
+            using var whole = PhaseIsolation.Leave();
+
+            return UnfollowedFiles.LinkOnTheWay(fileSystem, root, directory, itself: true) is { } link
+                ? $"'{link}' is a link where the leg's tests write their results, and what a link there leads to is not theirs to write"
+                : null;
+        }
     }
 
     /// <summary>
@@ -67,6 +106,7 @@ public static class TestResults
     /// <param name="fileSystem">The file system the files are read on.</param>
     /// <param name="declared">The declared paths, as the invocation names them, relative to the results directory - <c>{resultsDir}</c> among the names they use.</param>
     /// <param name="paths">The leg's paths, the placeholders' own.</param>
+    /// <param name="root">The directory above it that no work of the leg's writes, which each file is read from down through no link: the leg's records.</param>
     /// <param name="resultsDirectory">The run's results directory, the root the paths are read under and no link is followed beneath.</param>
     /// <param name="parsers">The parsers chosen for the phase, which read what a case's own test printed.</param>
     /// <param name="into">Gathers what the files hold.</param>
@@ -82,6 +122,7 @@ public static class TestResults
         IFileSystem fileSystem,
         IReadOnlyList<string>? declared,
         LegPaths paths,
+        string root,
         string resultsDirectory,
         IReadOnlyList<IResultParser> parsers,
         ResultDigest.Gathering into,
@@ -92,6 +133,7 @@ public static class TestResults
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentNullException.ThrowIfNull(paths);
+        ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentException.ThrowIfNullOrWhiteSpace(resultsDirectory);
         ArgumentNullException.ThrowIfNull(parsers);
         ArgumentNullException.ThrowIfNull(into);
@@ -161,7 +203,7 @@ public static class TestResults
 
             try
             {
-                if (ResultFiles.Read(() => UnfollowedFiles.OpenRead(fileSystem, resultsDirectory, file), gathering, parsers) is { } problem)
+                if (ResultFiles.Read(() => UnfollowedFiles.OpenRead(fileSystem, root, file), gathering, parsers) is { } problem)
                 {
                     Say($"results: '{relative}': {problem}");
                 }

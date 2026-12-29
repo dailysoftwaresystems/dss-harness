@@ -62,6 +62,9 @@ internal static class LinkKeyHash
     /// <summary>The key of the edges a compiler says of the node <paramref name="from"/> that a pass over edges may read.</summary>
     public static uint SaidOf(string from) => Kept(Beside + 2, QualifiedName.HashOf(from));
 
+    /// <summary>The key of what a file's last binding says (<see cref="ExtractBoundTo"/>), of <paramref name="kind"/> and <paramref name="text"/>: the files that say it.</summary>
+    public static uint Bound(ExtractBoundToKind kind, string text = "") => Kept(Beside + 4 + (int)kind, QualifiedName.HashOf(text));
+
     /// <summary>The key of the part of reads of hash <paramref name="part"/>.</summary>
     public static uint Part(uint part) => Kept(Beside + 3, part);
 
@@ -409,7 +412,7 @@ internal sealed record LinkKeeping(IReadOnlyDictionary<string, HashSet<uint>> Ho
 
     /// <summary>
     /// The keys <paramref name="file"/> is held under: each of <paramref name="parts"/>, what the linker's lookups find of it; itself,
-    /// its path and its name; each key a lookup of <paramref name="join"/>, its tree's, finds it by; each edge its compiler says; and <see cref="LinkKeyHash.Always"/> where every link of a
+    /// its path and its name; each key a lookup of <paramref name="join"/>, its tree's, finds it by; each edge its compiler says; what it is bound to, that a choice of the files to bind again asks (<see cref="ExtractBoundTo"/>); and <see cref="LinkKeyHash.Always"/> where every link of a
     /// part reads it - a project, a file whose items name others.
     /// </summary>
     public static HashSet<uint> HoldsOf(CodeGraphFile file, IEnumerable<int> parts, LinkKeyHashes hashes, CodeFileJoin join)
@@ -421,8 +424,11 @@ internal sealed record LinkKeeping(IReadOnlyDictionary<string, HashSet<uint>> Ho
 
         if (file.Extract is not { } extract)
         {
+            held.Add(LinkKeyHash.Bound(ExtractBoundToKind.Untold));
             return held;
         }
+
+        held.UnionWith(ExtractBoundTo.Of(extract).Select(said => LinkKeyHash.Bound(said.Kind, said.Text)));
 
         if (extract.Items is not null || extract.Project is not null)
         {

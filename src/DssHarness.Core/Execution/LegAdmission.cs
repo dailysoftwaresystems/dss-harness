@@ -58,6 +58,14 @@ public sealed record AdmissionFact(
     IReadOnlyList<string>? Reclaimed = null)
 {
     /// <summary>
+    /// Whether it says anything a reader of a run of one leg needs: a wait of a minute or more, as one is told while it lasts
+    /// (<see cref="ToldWait.Long"/>), a memory that could not be read, room made of other
+    /// trees' builds, or that the leg was not let start - and not that a machine with room took it at once or within moments.
+    /// </summary>
+    [JsonIgnore]
+    public bool IsNews => !Admitted || WaitedSeconds >= ToldWait.Long.TotalSeconds || Unmeasured is not null || Reclaimed is { Count: > 0 };
+
+    /// <summary>
     /// The fact as an admitted leg's line says it, beside its detail: <c>admitted after 3m12s, memory 71.2% in use
     /// (commit 81 GiB of 113.7 GiB)</c>, or <c>admitted after 3m12s</c> for a unit of a class that takes a slot alone;
     /// <see langword="null"/> for a leg not let start, which says why as its detail.
@@ -345,6 +353,12 @@ public sealed record AdmissionRequest(
     public Action<AdmissionTold>? Told { get; init; }
 
     /// <summary>
+    /// Says what was done while it waits, or came of it - a cache dropped, room made, that it was let start - which is no word
+    /// of what it waits for; <see cref="Progress"/> says it where none is given.
+    /// </summary>
+    public Action<string>? Did { get; init; }
+
+    /// <summary>
     /// <paramref name="said"/> - a line of the unit's admission, or its refusal - as it is said: with why the unit is heavy
     /// after it, where something says (<see cref="Why"/>).
     /// </summary>
@@ -629,7 +643,7 @@ public sealed class LegAdmission(
             // Said before it waits: were it within a leg after all, it would wait for the leg that waits for it.
             if (request.Class == DispatchClassName.Heavy && HeavyLegTold.Unread(_environment(HeavyLegVariable)))
             {
-                Say($"runs within no leg: what {HeavyLegVariable} holds is nothing this tool wrote, so it waits as any other");
+                Did($"runs within no leg: what {HeavyLegVariable} holds is nothing this tool wrote, so it waits as any other");
             }
 
             while (true)
@@ -807,7 +821,7 @@ public sealed class LegAdmission(
 
                 if (dropped is { } pending)
                 {
-                    Say($"{pending.Drop.Said}, and {Waited(pending.At)} later the memory read {reading.Describe()}, from {pending.Before.Describe()}");
+                    Did($"{pending.Drop.Said}, and {Waited(pending.At)} later the memory read {reading.Describe()}, from {pending.Before.Describe()}");
                     dropped = null;
                 }
 
@@ -940,7 +954,7 @@ public sealed class LegAdmission(
                     // Said once, however often it is tried: the same failure each minute would say nothing new.
                     if (drop.Said != notDropped)
                     {
-                        Say(drop.Said);
+                        Did(drop.Said);
                         notDropped = drop.Said;
                     }
                 }
@@ -1120,7 +1134,7 @@ public sealed class LegAdmission(
                 // or the leg making room there already.
                 if (made.Bytes > 0 || made.Said != madeSaid)
                 {
-                    Say(made.Said);
+                    Did(made.Said);
                     madeSaid = made.Said;
                 }
 
@@ -1234,6 +1248,13 @@ public sealed class LegAdmission(
         void Say(string line)
         {
             request.Progress(request.Said(line));
+            saidAt = _clock.GetTimestamp();
+        }
+
+        // Says what was done meanwhile, said as recently as where the wait stands.
+        void Did(string line)
+        {
+            (request.Did ?? request.Progress)(request.Said(line));
             saidAt = _clock.GetTimestamp();
         }
 
@@ -1404,7 +1425,7 @@ public sealed class LegAdmission(
     {
         if (request.SaysAdmittedAtOnce || fact.WaitedSeconds >= 1)
         {
-            request.Progress(request.Said(fact.Describe()!));
+            (request.Did ?? request.Progress)(request.Said(fact.Describe()!));
         }
 
         if (request.Told is not { } told)

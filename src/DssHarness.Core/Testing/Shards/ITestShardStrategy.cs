@@ -132,6 +132,27 @@ public interface ITestShardStrategy
     Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken) => Task.FromResult<string?>(Untold ?? $"{Runner} defines nothing that tells a run that failed by its red tests alone from one that failed beside them too");
 
     /// <summary>
+    /// Whether how a run of its runner that failed ended, as <paramref name="ended"/> says, shows that more failed than the red
+    /// tests its reports name: an exit code it never ends with where a test failed, or a failure its report names outside its
+    /// tests. False where nothing shows it, which is no word that nothing more failed (<see cref="BeyondAsync"/>).
+    /// </summary>
+    /// <param name="ended">How the run ended, and what it was started as.</param>
+    bool ShowsMore(RedRunEnded ended)
+    {
+        ArgumentNullException.ThrowIfNull(ended);
+
+        return !FailsWith(ended.ExitCode);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="code"/> is one its runner ends with where a test failed, whatever else it may end with it for: a
+    /// run that ended with any other was ended by something else - a crash, a fatal error, a usage error. 1, unless a strategy
+    /// says otherwise.
+    /// </summary>
+    /// <param name="code">The code; <see langword="null"/> where it ended with none of its own.</param>
+    bool FailsWith(int? code) => code == 1;
+
+    /// <summary>
     /// How many tests a run of its runner that printed <paramref name="output"/> was to run, as its runner said as it
     /// collected them: how many its reports are to hold an outcome of, where which tests the run was dealt is not listed - a
     /// leg's whole command run as one process (<see cref="RedRunEnded.Reported"/>); <see langword="null"/> where it said none
@@ -217,7 +238,8 @@ public interface ITestShardStrategy
     /// </summary>
     /// <param name="listing">What the strategy listed of the leg's tests.</param>
     /// <param name="answer">What the changes reach.</param>
-    ProgramsReached Reached(TestListing listing, AffectedAnswer answer) => ProgramsReached.None;
+    /// <remarks>A program of the leg's own build that runs its tests itself is one of those too, where that build was asked (<see cref="CtestShards.OfItsBuildAsync"/>): each of its units runs it.</remarks>
+    ProgramsReached Reached(TestListing listing, AffectedAnswer answer) => CtestShards.ReachedByItsBuild(listing, answer);
 
     /// <summary>
     /// The units of <paramref name="listing"/> of the projects <paramref name="lack"/> has taken whole, whether or not the graph
@@ -394,6 +416,48 @@ public sealed record SplitTests
 
     /// <summary>The results directory <see cref="Command"/> names: a listing's own, where it may also keep what it writes.</summary>
     public required string Results { get; init; }
+
+    /// <summary>
+    /// The directory above <see cref="Results"/> that no work of the leg's writes: the leg's records. What its runner writes below it may be a link, so the
+    /// tool reads, writes and removes there from this directory down, through none.
+    /// </summary>
+    public string Root
+    {
+        get => field ?? Path.GetDirectoryName(Results)!;
+        init;
+    }
+
+    /// <summary>Writes <paramref name="text"/> to <paramref name="path"/>, below <see cref="Root"/>: refused where a link stands on the way, one at its own place replaced.</summary>
+    /// <param name="path">The file.</param>
+    /// <param name="text">What it is to hold.</param>
+    /// <param name="cancellationToken">Stops the write before it begins.</param>
+    public void Write(string path, string text, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+        cancellationToken.ThrowIfCancellationRequested();
+        UnfollowedFiles.Write(Files, Root, path, stream => stream.Write(System.Text.Encoding.UTF8.GetBytes(text)));
+    }
+
+    /// <summary>Removes the file at <paramref name="path"/>, below <see cref="Root"/>, through no link.</summary>
+    /// <param name="path">The file.</param>
+    public void Delete(string path) => UnfollowedFiles.Delete(Files, Root, path);
+
+    /// <summary>Whether the runner wrote a file at <paramref name="path"/>: a link there is none.</summary>
+    /// <param name="path">The file.</param>
+    public bool Wrote(string path) => Files.KindOf(path) == PathKind.File;
+
+    /// <summary>The file the runner wrote at <paramref name="path"/>, below <see cref="Root"/>, opened through no link.</summary>
+    /// <param name="path">The file.</param>
+    public Stream OpenRead(string path) => UnfollowedFiles.OpenRead(Files, Root, path);
+
+    /// <summary>The text of the file the runner wrote at <paramref name="path"/>, read through no link.</summary>
+    /// <param name="path">The file.</param>
+    public string ReadText(string path)
+    {
+        using var reader = new StreamReader(OpenRead(path), System.Text.Encoding.UTF8);
+
+        return reader.ReadToEnd();
+    }
 
     /// <summary>Where the runner starts, whole.</summary>
     public required string Start { get; init; }
@@ -597,6 +661,13 @@ public sealed record ShardRun(TestCommand Command, string Results)
 {
     /// <summary>The file beside its results directory that what it is given is written to, where its runner reads a file.</summary>
     public string Given => Results + ".given";
+
+    /// <summary>The directory above <see cref="Results"/> that no work of the leg's writes (<see cref="SplitTests.Root"/>): each report is read from there down, through no link.</summary>
+    public string Root
+    {
+        get => field ?? Results;
+        init;
+    }
 
     /// <summary>Which shard it is of, from one.</summary>
     public int Shard { get; init; } = 1;

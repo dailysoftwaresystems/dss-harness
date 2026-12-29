@@ -81,6 +81,24 @@ public static class LegPrograms
         return Required(config, leg, workload, host);
     }
 
+    /// <summary>
+    /// Every program <paramref name="leg"/> starts for <paramref name="workload"/> as its own work, under whatever PATH: its
+    /// build's, its tests' and its steps', and not its set-ups', which the tool starts outside the isolation of that work.
+    /// </summary>
+    /// <param name="config">The whole configuration.</param>
+    /// <param name="leg">The leg.</param>
+    /// <param name="workload">What the command has the leg do.</param>
+    /// <param name="host">What the host the leg runs on declares for itself.</param>
+    public static IReadOnlyList<string> Inside(HarnessConfig config, LegConfig leg, LegWorkload workload, HostSettings host)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(leg);
+        ArgumentNullException.ThrowIfNull(workload);
+        ArgumentNullException.ThrowIfNull(host);
+
+        return [.. Starts(config, leg, workload with { SetUp = false }, host.Env).Select(start => start.Program).Distinct(StringComparer.Ordinal)];
+    }
+
     /// <summary>The programs <paramref name="leg"/> starts for <paramref name="workload"/>, but those under a PATH of their own.</summary>
     private static IReadOnlyList<string> Required(HarnessConfig config, LegConfig leg, LegWorkload workload, HostSettings host)
         => [.. Starts(config, leg, workload, host.Env)

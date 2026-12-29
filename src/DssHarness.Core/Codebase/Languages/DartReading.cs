@@ -74,7 +74,8 @@ internal sealed class DartReading
         DynamicValue = "dynamic-value",
         Reflection = "reflection",
         PassedOver = "passed-over",
-        Unclosed = "unclosed";
+        Unclosed = "unclosed",
+        UnclosedOnItsLine = "unclosed-on-its-line";
 
     /// <summary>
     /// The file Flutter runs around each test file below its folder, the nearest where there are several, and the
@@ -91,6 +92,12 @@ internal sealed class DartReading
     private const string
         Main = "main",
         Override = "@override";
+
+    /// <summary>Whether it is read to be compared (<see cref="CodeFileInput.Compared"/>): each member of an enum then says where it is written, and how it is counted (<see cref="CodeCounted"/>).</summary>
+    public bool Compared { get; init; }
+
+    /// <summary>The constant Dart gives every enum, which holds each value of it.</summary>
+    internal const string Listed = "values";
 
     /// <summary>Dart's reserved words.</summary>
     private static readonly HashSet<string> Reserved = new(StringComparer.Ordinal)
@@ -230,6 +237,7 @@ internal sealed class DartReading
     public DartReading(string language, string path, CodeText text)
     {
         _text = DartLexer.Scan(text);
+        _extract.Steps = (registered, own) => ScanSteps.OfBraces(_text!, (start, end) => DartLexer.Scan(_scan!.Source, start, end, _text!.Lines, _text!.Closes), _scan!.StatementEnd, registered, own, keeping: "+ - * | & ^");
         _scan = _text.Scan;
         _prefix = $"{language}:";
         _path = path;
@@ -257,7 +265,7 @@ internal sealed class DartReading
 
         var top = new ScanFrame(_library, _library, null, null);
         _walks.Walk(0, _scan.Count, at => Declaration(at, _scan.Count, top));
-        UnclosedMarks.Add(_extract, _scan, Unclosed);
+        UnclosedMarks.Add(_extract, _scan, Unclosed, UnclosedOnItsLine);
         _extract.Generated = Generated();
         return _extract.Build() with { Surface = Surface() };
     }
@@ -1060,6 +1068,17 @@ internal sealed class DartReading
     {
         var stop = ScanCalls.TopLevel(_scan, at, inner, ";", DartTypes);
 
+        // What Dart itself gives the enum, which no code writes and code reads: each value, in the order they are written in, which no name says. What names one alone reads none of it.
+        var values = _extract.Add(new ExtractNode(Id(frame.Qualify(Listed)), CodeNodeKinds.Member, Listed, frame.Qualify(Listed), _scan[at - 1].Line, _scan[at - 1].Line, $"static const List<{frame.Owner}> {Listed}")
+        {
+            SubKind = "constant",
+            Scope = frame.Scope,
+            Parent = enumKey,
+            Modifiers = [CodeModifiers.Static],
+            Written = [],
+        });
+        _extract.Ordered(values, CodeOrder.Listed);
+
         foreach (var (pieceStart, pieceEnd) in ScanCalls.Split(_scan, at, stop, DartTypes))
         {
             var marks = new List<string>();
@@ -1080,8 +1099,16 @@ internal sealed class DartReading
                 ValueType = frame.Owner,
                 SeenIn = IsPrivate(_scan.Text(name)) ? _library : null,
                 At = PlaceOf(name),
+
+                // With the comma that ends it, which would else be the enum's own.
+                Written = Compared ? [(_scan[pieceStart].Start, _scan[_scan.Is(pieceEnd, ",") ? pieceEnd : _scan.LastOf(pieceEnd)].End)] : null,
+
+                // Its index is where it stands, whatever its constructor is given.
+                Counted = Compared ? new CodeCounted(_scan[at].Start, Always: true) : null,
             });
 
+            _extract.Ordered(values, CodeOrder.Listed, key);
+            _extract.Reference(values, CodeEdgeKinds.Uses, _scan.Text(name), _scan[name].Line, qualifier: new ExtractQualifier(CodeQualifierKinds.Own, key));
             Code(key, pieceStart, name);
             Code(key, _scan.Next(name), pieceEnd);
 
@@ -1744,6 +1771,7 @@ internal sealed class DartReading
                 continue;
             }
 
+            _extract.Here = run.Text.Scan[run.At].Start;
             run.At = CallAt(run, runs) + 1;
         }
     }
@@ -1925,6 +1953,7 @@ internal sealed class DartReading
         }
 
         _extract.Reference(key, CodeEdgeKinds.Calls, word, token.Line, call.Arity, on, at: PlaceOf(scan, at));
+
         return at;
     }
 
@@ -2318,6 +2347,7 @@ internal sealed class DartReading
             Parent = parent,
             Summary = scan == _scan ? ScanComments.Summary(scan, at) : null,
             Test = true,
+            Only = pieces.Exists(piece => IsNamed(scan, piece.Start) && scan.Is(piece.Start, "solo") && Value(scan, piece.Start) is var solo && scan.Is(solo, "true") && scan.Next(solo) >= piece.End),
             Listed = listed,
 
             // Where the framework's name is written: what the analyzer binds it to says whether it is one.
@@ -2328,6 +2358,8 @@ internal sealed class DartReading
             WithHolder = !IsMain(place.Function),
             TitledByCaller = titled,
         });
+
+        _extract.Registers(scan[at].Start, scan[call.Close].End, group);
 
         if (group)
         {

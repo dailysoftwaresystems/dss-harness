@@ -68,6 +68,9 @@ public sealed class CommandSession : IAsyncDisposable
     /// <summary>Set once the services are disposed, by whichever of this session and its handed end disposes them.</summary>
     private int _servicesDisposed;
 
+    /// <summary>What names the operation's run to a program that reads its output; <see langword="null"/> where it began none, or answers with a document.</summary>
+    private RunNaming? _naming;
+
     /// <summary>The operation's output logs, where its front end asked for them; <see langword="null"/> where it asked for none.</summary>
     private FlowOutputLogs? _logs;
 
@@ -127,6 +130,9 @@ public sealed class CommandSession : IAsyncDisposable
         // output logs replaced as it stops or fails among them, and a wait told to nobody is one that looks like a hang.
         using var telling = Waits.TellingTo(told => _output.Info(_options.Command, told.Line()));
 
+        // A record of holds a power cut left as zeros is read as holding nothing as deep below, and is no less to be told.
+        using var cuts = Execution.PowerCuts.TellingTo(line => _output.Warn(_options.Command, line));
+
         // A wait for a program that holds a file the operation reads or writes, made with no stop of its own - a record of a
         // run's, a ledger's line - ends at the operation's own stop, wherever below it the wait is: no command waits past it,
         // save at a put its caller hands no stop, which stands whatever stop came - a record of what already happened, put
@@ -149,6 +155,9 @@ public sealed class CommandSession : IAsyncDisposable
         {
             _output.Publish(new RunBegan(_options.Command, Run));
         }
+
+        using var naming = Run is null || _options.Document != DocumentKind.None ? null : new RunNaming(_output, _options.Command, Run, _services.GetService<TimeProvider>() ?? TimeProvider.System);
+        _naming = naming;
 
         CommandCompletion? completion = null;
 
@@ -621,6 +630,7 @@ public sealed class CommandSession : IAsyncDisposable
         if (_logs is not { HasAny: true } logs)
         {
             var told = report();
+            _naming?.Ends(told);
             _output.Publish(told);
             return told;
         }
@@ -642,9 +652,12 @@ public sealed class CommandSession : IAsyncDisposable
             Say($"the output logs '{logs.Target}' could not be written", ex);
 
             var unnamed = report();
+            _naming?.Ends(unnamed);
             _output.Publish(unnamed);
             return unnamed;
         }
+
+        _naming?.Ends(named[^1]);
 
         foreach (var told in named)
         {

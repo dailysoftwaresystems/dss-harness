@@ -660,8 +660,7 @@ public sealed record UsageReported(AgentUsage Turn, AgentUsage Cumulative, strin
 /// </summary>
 /// <param name="Tokens">What the conversation holds: all the answer's request sent and what it wrote.</param>
 /// <param name="Context">What the context of the model that wrote it holds.</param>
-/// <param name="Growth">The most one answer has added to this conversation so far; null while only one was measured.</param>
-public sealed record ContextFill(long Tokens, long Context, long? Growth = null) : AgentEvent;
+public sealed record ContextFill(long Tokens, long Context) : AgentEvent;
 
 /// <summary>A failure that will be retried, after a delay.</summary>
 /// <param name="Cause">What failed.</param>
@@ -825,7 +824,8 @@ public sealed record HandoffAsked(string Why, TimeSpan? Bound = null) : AgentEve
 /// stream says it whole, for an answer held to a schema is no message of the agent's on every client. Null where it did not
 /// answer, and in a stream written before this was kept.
 /// </param>
-public sealed record HandoffAnswered(bool Answered, string? WhyNot = null, string? Answer = null) : AgentEvent
+/// <param name="FromRefused">Whether it was taken from the notes of an answer the client refused by the step's schema (<see cref="AgentHandoff.FromRefused"/>).</param>
+public sealed record HandoffAnswered(bool Answered, string? WhyNot = null, string? Answer = null, bool FromRefused = false) : AgentEvent
 {
     /// <summary>What a run's <paramref name="handoff"/> tells as the event that ends its handoff turn, on every client.</summary>
     /// <param name="handoff">The run's handoff.</param>
@@ -833,7 +833,7 @@ public sealed record HandoffAnswered(bool Answered, string? WhyNot = null, strin
     {
         ArgumentNullException.ThrowIfNull(handoff);
 
-        return new(handoff.Answered, handoff.WhyNone, handoff.Answer);
+        return new(handoff.Answered, handoff.WhyNone, handoff.Answer, handoff.FromRefused);
     }
 }
 

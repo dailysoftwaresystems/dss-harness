@@ -139,6 +139,15 @@ public sealed partial class ItemChanges(
         return await use(await ToldOfAsync(layout, place, context, item, items, reach: false, sides: true, compare: false, contents, cancellationToken).ConfigureAwait(false)).ConfigureAwait(false);
     }
 
+    /// <summary>What says the character set of each file of the main checkout, by its path, where its bytes do not (<see cref="ICodebaseGraphService.CharsetsOf"/>).</summary>
+    /// <param name="place">The run's place.</param>
+    /// <param name="context">The repository's context.</param>
+    public Func<string, Func<CharacterSet?>?> CharsetsOf(FlowRunPlace place, HarnessContext context)
+    {
+        var request = FlowGraphSyncs.RequestOf(context, place, "the diff of a work item");
+        return graph.CharsetsOf(request);
+    }
+
     /// <summary>What the item <paramref name="instance"/> is a step of changed, its unfolded changes compared by the graph where <paramref name="compare"/> asks it, each side kept in <paramref name="contents"/>.</summary>
     private async Task<ItemOwnChanges> ToldOfAsync(
         OrchestratorLayout layout,
@@ -861,12 +870,13 @@ public sealed partial class ItemChanges(
         CancellationToken cancellationToken)
     {
         var sides = new List<CodeFileSides>(weighed.Count + registries.Count);
+        var inSubmodules = await contents.CommittedInSubmodulesAsync(weighed, cancellationToken).ConfigureAwait(false);
 
         foreach (var path in weighed)
         {
             sides.Add(new CodeFileSides(
                 path.Path,
-                await BeforeAsync(shared, contents, path.Before, cancellationToken).ConfigureAwait(false),
+                inSubmodules.GetValueOrDefault(path.Path) ?? await BeforeAsync(shared, contents, path.Before, cancellationToken).ConfigureAwait(false),
                 HeldAt(contents, worktree, path.Path, path.After, keep))
             {
                 Other = path.MainMoved ? HeldAt(contents, context.Layout.MainCheckoutRoot, path.Path, path.Main, keep: false) : null,
@@ -1181,7 +1191,7 @@ public sealed record ItemFileSides(string Path, ItemSide? Before, ItemSide? Afte
     /// Its entry's place among every entry of the run's ledger, in the order they were made: the fold's number, with 0, or
     /// that of the fold the move follows, with the move's own; for what is not folded, after them all
     /// (<see cref="int.MaxValue"/>): what puts the sides of several items' changes of one file in the order
-    /// they were made, so they are taken out newest first together (<see cref="RerunTree.ViewAsync(OrchestratorLayout, string, string, string?, string, IReadOnlyList{ItemOwnChanges}, Anchors.AnchorIdRules, CancellationToken)"/>).
+    /// they were made, so they are taken out newest first together (<see cref="RerunTree.ViewAsync(OrchestratorLayout, string, string, string?, string, IReadOnlyList{ItemOwnChanges}, Anchors.AnchorIdRules, CancellationToken, StepCopyRoom?)"/>).
     /// </summary>
     public (int Fold, int Move) Place { get; init; } = (int.MaxValue, 0);
 }

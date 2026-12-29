@@ -127,6 +127,13 @@ public sealed class HarnessException(int exitCode, string message, Exception? in
     public bool GitFailed { get; internal init; }
 
     /// <summary>
+    /// Whether git was not asked for the linked worktrees of a repository, whose records of them the work may write
+    /// (<see cref="Git.GitCommandResult.WorktreesUntold"/>): said by the list alone, for the isolation, which looks at the rest of
+    /// git's places all the same (<see cref="Agents.Isolation.AgentIsolation.GitPlacesAsync"/>).
+    /// </summary>
+    public bool WorktreesUntold { get; internal init; }
+
+    /// <summary>
     /// Whether this is the unmeasured end of work the machine did not answer, made by its one maker
     /// (<see cref="Unanswered.Ending"/>): said once however often it is read again, and read by whoever tries that work
     /// again (<c>FlowStepResult.NotAnswered</c>). Whether anything of the work had begun is not said by it: its runner knows.

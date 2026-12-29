@@ -368,7 +368,7 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
         Assert.Equal(
             [
                 ("A", "class", "sealed"), ("B", "class", "abstract base"), ("C", "class", "interface"), ("D", "class", "final"), ("E", "class", "mixin"),
-                ("M", "mixin", "base"), ("Color", "enum", ""), ("red", "constant", ""), ("green", "constant", ""), ("extension", "extension", ""),
+                ("M", "mixin", "base"), ("Color", "enum", ""), ("values", "constant", "static"), ("red", "constant", ""), ("green", "constant", ""), ("extension", "extension", ""),
                 ("twice", "getter", ""), ("Id", "extensionType", ""), ("value", "field", "final"), ("_", "constructor", ""), ("Pair", "typedef", ""),
                 ("Compare", "typedef", ""), ("limit", "constant", "const"), ("count", "variable", ""), ("total", "variable", ""), ("Box", "class", ""),
                 ("new", "constructor", ""), ("empty", "constructor", "redirecting"), ("of", "constructor", "factory redirecting"),
@@ -720,15 +720,22 @@ public sealed class DartExtractorTests : CodeGraphExtractorContractTests<DartExt
             reference => Assert.Equal(reference.Name, Text.Substring(reference.At!.Value, reference.Name.Length)));
     }
 
-    /// <summary>An import whose string its line leaves open names nothing, and is marked unread; the one after it is read.</summary>
+    /// <summary>
+    /// An import whose string its line leaves open names nothing, and is marked unread; the one after it is read. A string a line
+    /// break within its value carries past its line is marked as one that takes in what follows, never its first line alone.
+    /// </summary>
     [Fact]
     public void AnImportLeftOpen_NamesNothing_AndIsMarked()
     {
         var extract = Read("lib/run.dart", "import 'open.dart\nimport 'closed.dart';\n");
 
-        Assert.Equal([(1, "a string that never closes: what follows its quote is read as its text", DartReading.Unclosed)], extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Why, dynamic.Kind)));
+        Assert.Equal([(1, "a string that never closes on its line: the rest of the line is read as its text", DartReading.UnclosedOnItsLine)], extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Why, dynamic.Kind)));
         CodeGraphContract.Signed(new DartExtractor(), extract, "lib/run.dart");
         Assert.Equal([("closed.dart", 2)], extract.Imports.Select(import => (import.Target, import.Line)));
+
+        var carried = Read("lib/carried.dart", "var name = 'a ${\n1} b;\nvar limit = 1;\n");
+
+        Assert.Equal([(1, DartReading.Unclosed, true)], carried.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Kind, dynamic.ReachesOn)));
     }
 
     /// <summary>

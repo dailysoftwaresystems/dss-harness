@@ -72,6 +72,7 @@ public sealed class StoppedDocumentTests
         ["check-anchor-citations"] = ["exitCode", "summary", "subject", "roots", "filesScanned", "citationsFound", "registryRows", "passed", "unresolved"],
         ["fix-line-endings"] = ["exitCode", "summary", "scope", "check", "considered", "binary", "undeclared", "excluded", "changed"],
         ["check-ci-legs"] = ["exitCode", "summary", "branch", "runs"],
+        ["read-ci-failures"] = ["exitCode", "summary", "commit", "checks", "failures", "running", "jobs", "item"],
         ["validate-workflow"] = ["exitCode", "summary", "workflows", "passed", "cache", "shipped"],
         ["export-workflow"] = ["exitCode", "summary", "workflow", "shipped", "destination", "files", "vendored", "cache"],
         ["legs"] = ["exitCode", "summary", "legs", "hosts"],
@@ -471,7 +472,7 @@ public sealed class StoppedDocumentTests
         Assert.Contains(
             "Every other command asked for `--json` that stops before it has anything of its own to say answers in its own document's "
                 + "shape, never the ledger's: the agent verbs with the agent document, empty; `list-orchestrator`, `list-worktree`, `legs`, "
-                + "`install-missing-tools`, `check-ci-legs`, `check-anchor-citations`, `check-anchor-balance`, `check-anchor-arms`, `fix-line-endings`, `validate-workflow`, "
+                + "`install-missing-tools`, `check-ci-legs`, `read-ci-failures`, `check-anchor-citations`, `check-anchor-balance`, `check-anchor-arms`, `fix-line-endings`, `validate-workflow`, "
                 + "`export-workflow`, `up`, `down`, `read-run-state`, `stop-run`, `query-codebase-graph`, `read-orchestrator-report`, `read-orchestrator-state`, `analyze-orchestrator-report` and `queue` with their own document holding nothing, after `exitCode` and `summary` (`ReportJson.Stopped`); the run verbs "
                 + "(`run-orchestrator`, `resume-orchestrator`, `answer-orchestrator`, `pause-orchestrator`, "
                 + "`stop-orchestrator`) with the flow document - the session they would have run, empty "

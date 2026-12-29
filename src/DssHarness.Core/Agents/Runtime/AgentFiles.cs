@@ -133,6 +133,7 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
     /// <param name="found">Takes each hit, as it is found.</param>
     /// <param name="read">Takes each file read to its end, by its path relative to <paramref name="directory"/> with forward separators, after its hits; null where none is told.</param>
     /// <param name="cancellationToken">Stops the search.</param>
+    /// <param name="charsetOf">What says the character set of a file, by its path relative to the directory (<see cref="CharsetStream"/>); null where nothing does.</param>
     public Task<AgentSearch> SearchAsync(
         string directory,
         Func<string, bool> holds,
@@ -142,10 +143,11 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
         Func<string, bool> mayReadOpened,
         Func<AgentSearchHit, CancellationToken, ValueTask> found,
         Action<string>? read,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<string, Func<CharacterSet?>?>? charsetOf = null)
     {
         ArgumentNullException.ThrowIfNull(holds);
-        return SearchAsync(directory, _ => holds, take, context, mayRead, mayReadOpened, found, read, cancellationToken);
+        return SearchAsync(directory, _ => holds, take, context, mayRead, mayReadOpened, found, read, cancellationToken, charsetOf);
     }
 
     /// <summary>
@@ -162,6 +164,7 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
     /// <param name="found">Takes each hit, as it is found.</param>
     /// <param name="read">Takes each file read to its end, as the search by one rule of every line hands it on.</param>
     /// <param name="cancellationToken">Stops the search.</param>
+    /// <param name="charsetOf">What says the character set of a file, by its path relative to the directory (<see cref="CharsetStream"/>); null where nothing does.</param>
     public Task<AgentSearch> SearchAsync(
         string directory,
         Func<string, Func<string, bool>> holdsIn,
@@ -171,8 +174,9 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
         Func<string, bool> mayReadOpened,
         Func<AgentSearchHit, CancellationToken, ValueTask> found,
         Action<string>? read,
-        CancellationToken cancellationToken)
-        => SearchAsync(directory, ListAsync, holdsIn, take, context, mayRead, mayReadOpened, found, read, cancellationToken);
+        CancellationToken cancellationToken,
+        Func<string, Func<CharacterSet?>?>? charsetOf = null)
+        => SearchAsync(directory, ListAsync, holdsIn, take, context, mayRead, mayReadOpened, found, read, charsetOf, cancellationToken);
 
     /// <summary>
     /// The lines of the one file <paramref name="file"/> that <paramref name="holds"/> takes, as a search of its directory
@@ -187,6 +191,7 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
     /// <param name="mayReadOpened">Whether the agent may read the file open at a place, as the system names where it stands.</param>
     /// <param name="found">Takes each hit, as it is found.</param>
     /// <param name="cancellationToken">Stops the search.</param>
+    /// <param name="charsetOf">What says the character set of a file, by its path relative to the directory (<see cref="CharsetStream"/>); null where nothing does.</param>
     public Task<AgentSearch> SearchFileAsync(
         string file,
         Func<string, bool> holds,
@@ -195,7 +200,8 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
         Func<string, bool> mayRead,
         Func<string, bool> mayReadOpened,
         Func<AgentSearchHit, CancellationToken, ValueTask> found,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<string, Func<CharacterSet?>?>? charsetOf = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(file);
         ArgumentNullException.ThrowIfNull(holds);
@@ -210,6 +216,7 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
             mayReadOpened,
             found,
             read: null,
+            charsetOf,
             cancellationToken);
     }
 
@@ -224,6 +231,7 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
         Func<string, bool> mayReadOpened,
         Func<AgentSearchHit, CancellationToken, ValueTask> found,
         Action<string>? read,
+        Func<string, Func<CharacterSet?>?>? charsetOf,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(directory);
@@ -280,7 +288,7 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
 
                 await using (stream.ConfigureAwait(false))
                 {
-                    if (await count.ReadAsync(stream, file, path, holdsIn(path), context, found, cancellationToken).ConfigureAwait(false))
+                    if (await count.ReadAsync(stream, file, path, holdsIn(path), context, found, charsetOf?.Invoke(path), cancellationToken).ConfigureAwait(false))
                     {
                         read?.Invoke(path);
                     }
@@ -927,6 +935,7 @@ public sealed class AgentSearchCount
     /// <param name="holds">Whether a line is a hit, asked of each line.</param>
     /// <param name="context">How many lines before and after each hit are given, any number.</param>
     /// <param name="found">Takes each hit, as it is found.</param>
+    /// <param name="said">What says the character set of a file that is neither UTF-8 nor UTF-16 by its mark; null where nothing does.</param>
     /// <param name="cancellationToken">Stops the reading.</param>
     /// <returns>Whether the file was read to its end.</returns>
     public async Task<bool> ReadAsync(
@@ -936,6 +945,7 @@ public sealed class AgentSearchCount
         Func<string, bool> holds,
         int context,
         Func<AgentSearchHit, CancellationToken, ValueTask> found,
+        Func<CharacterSet?>? said,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(stream);
@@ -947,7 +957,9 @@ public sealed class AgentSearchCount
 
         try
         {
-            using var text = await StreamedText.OpenAsync(stream, file, null, cancellationToken).ConfigureAwait(false);
+            var read = CharsetStream.Opened(stream, file, said, out var unread);
+            await using var closing = read.ConfigureAwait(false);
+            using var text = await StreamedText.OpenAsync(read, file, null, cancellationToken, unread).ConfigureAwait(false);
 
             await foreach (var hit in AgentFiles.HitsAsync(text.LinesAsync(cancellationToken), path, holds, context, cancellationToken).ConfigureAwait(false))
             {

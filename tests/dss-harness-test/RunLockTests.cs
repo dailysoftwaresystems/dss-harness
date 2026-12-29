@@ -6,6 +6,7 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Sync;
@@ -637,6 +638,36 @@ public sealed class RunLockTests
         Assert.Contains($"from pid {int.MaxValue - 1} on another machine, run ", factory.StandardError.ToString(), StringComparison.Ordinal);
         Assert.Contains("--force-lock", factory.StandardError.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain("another-machine", factory.StandardError.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A run lock taken inside one isolation stands to a run inside another, which cannot ask whether its holder still runs, said so with the way out; and is taken back from
+    /// outside once that process has ended - as the run that starts the next isolation takes the lock itself first, so nothing a killed one left is in the next one's way.
+    /// </summary>
+    [Fact]
+    public async Task ALockTakenInsideAnIsolation_StandsToAnother_AndIsTakenBackFromOutsideOnceItsProcessEnded()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var layout = Layout(temp);
+        var token = TestContext.Current.CancellationToken;
+        RunLock Seen(string? own, params int[] here) => new(factory.FileSystem, factory.Output, new ProcessIdentity(new HostPlatform(), view: new ProcessIdentityTests.View(own, here)), factory.HostCopyRecord);
+
+        // Never let go, as a killed process lets go of nothing: this test's own process, by whose id a view says who runs.
+        var left = await Seen("7").AcquireAsync(layout, Request(LockScope.TreeExclusive, "build"), token);
+
+        var beside = await Assert.ThrowsAsync<HarnessException>(() => Seen("8").AcquireAsync(layout, Request(LockScope.TreeExclusive, "build"), token));
+        Assert.Contains($"pid {Environment.ProcessId} outside this isolation", beside.Message, StringComparison.Ordinal);
+        Assert.Contains("it runs outside the isolation this runs in", beside.Message, StringComparison.Ordinal);
+
+        var running = await Assert.ThrowsAsync<HarnessException>(() => Seen(null, Environment.ProcessId).AcquireAsync(layout, Request(LockScope.TreeExclusive, "build"), token));
+        Assert.Contains($"pid {Environment.ProcessId} inside an isolation", running.Message, StringComparison.Ordinal);
+
+        await using var taken = await Seen(null).AcquireAsync(layout, Request(LockScope.TreeExclusive, "build"), token);
+
+        Assert.Single(Seen(null).Read(layout));
+        Assert.Contains("which is no longer running", factory.StandardError.ToString() + factory.StandardOutput, StringComparison.Ordinal);
+        GC.KeepAlive(left);
     }
 
     /// <summary>
@@ -2124,36 +2155,90 @@ public sealed class RunLockTests
     /// <summary>
     /// No file of a tree's harness directory itself that the file system writes whole by its path is listed by git while it
     /// is written: its temporary lies in the sync pieces directory, whatever name git ignores or tracks. Red
-    /// where it is made beside the file.
+    /// where it is made beside the file. Nor is one of any other file of the tree, its temporary beside it, whether it is written by its
+    /// path or in its directory held open, as a fold writes each file it brings: init's block ignores the name itself. Red
+    /// without that rule.
     /// </summary>
     [Theory]
-    [InlineData(HarnessLayout.LockFileName)]
-    [InlineData(HarnessLayout.SyncedCopyMarkerName)]
-    [InlineData("config.json")]
-    public async Task AFileOfTheHarnessDirectoryBeingWritten_IsNoFileGitLists(string name)
+    [InlineData(HarnessLayout.DirectoryName + "/" + HarnessLayout.LockFileName, false)]
+    [InlineData(HarnessLayout.DirectoryName + "/" + HarnessLayout.SyncedCopyMarkerName, false)]
+    [InlineData(HarnessLayout.DirectoryName + "/config.json", false)]
+    [InlineData(".gitignore", false)]
+    [InlineData(".plans/_deferred-anchor-registry.md", false)]
+    [InlineData("src/new/its.txt", false)]
+    [InlineData("src/new/its.txt", true)]
+    [InlineData("src/brought.txt", true)]
+    public async Task AFileBeingWritten_IsNoFileGitLists(string name, bool asAFold)
     {
         using var temp = new TempDirectory();
         var token = TestContext.Current.CancellationToken;
         var factory = new HarnessFactory();
         await factory.InitializeHarnessAsync(temp.Path, token);
+        temp.WriteFile("src/new/its.txt", "its\n");
         await factory.CommitAllAsync(temp.Path, "files", token);
-        var file = temp.Combine(HarnessLayout.DirectoryName, name);
+        var file = temp.Combine(name.Split('/'));
         var held = File.Exists(file) ? await File.ReadAllBytesAsync(file, token) : "{}\n"u8.ToArray();
-        BesideRecord.MakeDirectoryOf(factory.FileSystem, file);
+
+        if (BesideRecord.InSyncPieces(file))
+        {
+            BesideRecord.MakeDirectoryOf(factory.FileSystem, file);
+        }
+
         IReadOnlyList<string>? listed = null;
 
-        factory.FileSystem.WriteAtomic(
-            file,
-            stream =>
-            {
-                stream.Write(held);
-                listed = [.. factory.GitClient.GetStatusAsync(temp.Path, token).GetAwaiter().GetResult().Select(entry => entry.Path.Text)];
-            },
-            token);
+        void Write(Stream stream)
+        {
+            stream.Write(held);
+            listed = [.. factory.GitClient.GetStatusAsync(temp.Path, token).GetAwaiter().GetResult().Select(entry => entry.Path.Text)];
+        }
+
+        if (asAFold)
+        {
+            UnfollowedFiles.Written(factory.FileSystem, temp.Path, file, Write, mode: null, over: HeldBaseline.AsFound);
+        }
+        else
+        {
+            factory.FileSystem.WriteAtomic(file, Write, token);
+        }
 
         Assert.Empty(listed!);
         Assert.Equal(held, await File.ReadAllBytesAsync(file, token));
-        Assert.DoesNotContain(Directory.EnumerateFiles(temp.Combine(HarnessLayout.DirectoryName), "*", SearchOption.AllDirectories), made => made.Contains(".tmp-", StringComparison.Ordinal));
+        Assert.DoesNotContain(Directory.EnumerateFiles(temp.Path, "*", SearchOption.AllDirectories), made => made.Contains(".tmp-", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A sync pieces directory that is a link takes no temporary: it may lead to another volume, which no rename crosses, so a file of the
+    /// harness directory is written from beside it, as where no such directory stands, and what the link leads to is left as it was. Red
+    /// where the temporary is made through the link.
+    /// </summary>
+    [Fact]
+    public void ALinkedSyncPiecesDirectory_TakesNoTemporary()
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var harness = temp.Combine(HarnessLayout.DirectoryName);
+        var file = Path.Combine(harness, "config.json");
+        _ = Directory.CreateDirectory(harness);
+        TestLinks.DirectoryLink(Path.Combine(harness, HarnessLayout.SyncPiecesDirectoryName), elsewhere.Path);
+        string[] beside = [];
+        string[] through = [];
+
+        files.WriteAtomic(
+            file,
+            stream =>
+            {
+                stream.Write("{}\n"u8);
+                beside = Directory.GetFiles(harness);
+                through = Directory.GetFileSystemEntries(elsewhere.Path);
+            },
+            TestContext.Current.CancellationToken);
+
+        Assert.StartsWith(file + ".tmp-", Assert.Single(beside), StringComparison.Ordinal);
+        Assert.Empty(through);
+        Assert.Equal([file], Directory.GetFiles(harness));
+        Assert.Equal("{}\n", File.ReadAllText(file));
+        Assert.Empty(Directory.GetFileSystemEntries(elsewhere.Path));
     }
 
     /// <summary>Calls <paramref name="look"/> while each whole write of <paramref name="file"/> is under way, its temporary made and not yet in place.</summary>

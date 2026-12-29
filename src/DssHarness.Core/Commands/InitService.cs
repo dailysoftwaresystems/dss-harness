@@ -160,6 +160,10 @@ public sealed class InitService(
                 HarnessLayout.ActionScratchIgnoreRule(HarnessLayout.ActionArtifactsDirectoryName),
                 [$"{HarnessLayout.RunnerActionsDirectoryRelative}/{folder}/{HarnessLayout.ActionArtifactsDirectoryName}/{any}"],
                 Ignores: true),
+
+            // The temporary each whole write of the tool makes beside the file it writes, wherever in the tree that is - a
+            // registry, this very file, what a fold brings -, there for a moment, or left by a process that was killed.
+            new(TemporaryBeside.IgnoreRule, [TemporaryBeside.For(any, []), TemporaryBeside.For($"{folder}/{any}", [])], Ignores: true),
         ];
 
         // A slot's contents ignored, and its placeholder kept. Asked about a file there and a file in a
@@ -418,6 +422,11 @@ public sealed class InitService(
             EnsureAnchorRegistry(root, registry, config.Anchors, actions);
         }
 
+        if (await IgnoredRegistriesAsync(root, registries, cancellationToken).ConfigureAwait(false) is { } unkept)
+        {
+            actions.Add($"note    {unkept}");
+        }
+
         if (await TooDeepAsync(new HarnessContext(layout, config), cancellationToken).ConfigureAwait(false) is { } tooDeep)
         {
             actions.Add($"note    {tooDeep}");
@@ -621,6 +630,37 @@ public sealed class InitService(
 
         _fileSystem.WriteAllTextAtomic(registry.FullPath, AnchorRegistrySkeleton.Render(registry.Kind, settings), CancellationToken.None);
         actions.Add($"created {shown}");
+    }
+
+    /// <summary>
+    /// What a repository whose anchor registries git ignores is told of them: that no commit holds what is recorded there, and
+    /// the settings that move them, with a place git keeps beside config.json where it would keep one there; null where git
+    /// ignores neither. A registry kept out of git is a choice a repository may make, so it is said and nothing is moved.
+    /// </summary>
+    private async Task<string?> IgnoredRegistriesAsync(string root, AnchorRegistries registries, CancellationToken cancellationToken)
+    {
+        var ignored = registries.All.Where(registry => registry.IsIgnored).ToList();
+
+        if (ignored.Count == 0)
+        {
+            return null;
+        }
+
+        var places = new List<string>();
+
+        foreach (var registry in ignored)
+        {
+            var kept = $"{HarnessLayout.DirectoryName}/{Path.GetFileName(registry.RelativePath)}";
+
+            if (!await _gitClient.IsIgnoredAsync(root, kept, cancellationToken).ConfigureAwait(false))
+            {
+                places.Add($"{(registry.Kind == AnchorRegistryKind.Pending ? "anchors.pendingAnchorsPath" : "anchors.doneAnchorsPath")} '{kept}'");
+            }
+        }
+
+        return $"git ignores {ReportText.Listed(ignored.Select(registry => $"'{registry.RelativePath}'"), "and")}, so the deferred work recorded there is in no commit "
+            + "and no clone: it stands on this machine alone, in the main checkout. "
+            + (places.Count > 0 ? $"To keep it in git, set in config.json {ReportText.Listed(places, "and")}, and move there what is recorded" : "To keep it in git, name in config.json's anchors a place git does not ignore");
     }
 
     /// <summary>

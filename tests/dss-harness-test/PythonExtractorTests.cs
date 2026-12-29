@@ -558,6 +558,23 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
         Assert.Equal("app", Node(Read("app.pyw", Window), "python:app").Qualified.Whole());
     }
 
+    /// <summary>A loop's targets bind each name written alone, before an element or a member one of them gives a value and after it, and not what that is of.</summary>
+    /// <param name="targets">The targets.</param>
+    [Theory]
+    [InlineData("kept[0], shop")]
+    [InlineData("shop, kept[0]")]
+    [InlineData("(kept[at], shop)")]
+    [InlineData("kept.at[0].at, shop")]
+    [InlineData("kept(at).at, shop")]
+    [InlineData("shop")]
+    public void ALoopsTargets_BindTheNamesWrittenAlone(string targets)
+    {
+        var extract = Read("test_a.py", $"import shop\nimport kept\n\n\ndef test_one():\n    for {targets} in [1]:\n        shop.price()\n        kept.price()\n");
+        var calls = extract.References.Where(reference => reference.Name == "price").Select(reference => reference.Qualifier!.Kind).ToList();
+
+        Assert.Equal([CodeQualifierKinds.Value, CodeQualifierKinds.Prefix], calls);
+    }
+
     /// <summary>
     /// Each call a body makes is read by its name and arity with what its receiver is: <c>self.x</c> the type's own, <c>super().__init__()</c>
     /// the base's, a module's name an import's prefix, any longer chain or other receiver a value, each member a chain passes on its way
@@ -1295,8 +1312,10 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
 
     /// <summary>
     /// A bracket or a string that never closes - text Python refuses, which a file being edited may hold - marks the line it opens on
-    /// dynamic, of the kind that tells its limit, since what follows it is read as held in it: a call left open, a string of one line
-    /// left open at its end and a triple-quoted one left open to the file's; a file whose brackets and strings all close is marked
+    /// dynamic, of the kind that tells its limit, since what follows it is read as held in it: a call left open, and a triple-quoted
+    /// string left open to the file's end. A string of one line left open at its end - a formatted one's too - spoils the rest of
+    /// that line alone, and is marked by a kind of its own whose limit says so; so a note on the file names that line, not every one from it on. One that goes
+    /// on past its line - by a backslash, or by a line break in a field - takes in what follows, and is marked as that. A file whose brackets and strings all close is marked
     /// nowhere.
     /// </summary>
     [Fact]
@@ -1315,6 +1334,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             """);
         var strings = Read("pkg/strings.py", """"
             NAME = 'cart
+            SHOWN = f"{NAME} is
             LIMIT = """open
 
 
@@ -1325,13 +1345,25 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
         Assert.Equal([(5, "a bracket that never closes: what follows it is read as held in it")], bracket.Dynamic.Select(mark => (mark.Line, mark.Why)));
         Assert.All(bracket.Dynamic.Concat(strings.Dynamic), mark => Assert.True(mark.Unread));
         Assert.Equal(
-            [(1, "a string that never closes: what follows its quote is read as its text"), (2, "a string that never closes: what follows its quote is read as its text")],
-            strings.Dynamic.Select(mark => (mark.Line, mark.Why)));
-        Assert.All(bracket.Dynamic.Concat(strings.Dynamic), mark => Assert.Equal(PythonReading.Unclosed, mark.Kind));
+            [
+                (1, "a string that never closes on its line: the rest of the line is read as its text", PythonReading.UnclosedOnItsLine, false),
+                (2, "a string that never closes on its line: the rest of the line is read as its text", PythonReading.UnclosedOnItsLine, false),
+                (3, "a string that never closes: what follows its quote is read as its text", PythonReading.Unclosed, true),
+            ],
+            strings.Dynamic.Select(mark => (mark.Line, mark.Why, mark.Kind, mark.ReachesOn)));
+        Assert.All(bracket.Dynamic, mark => Assert.Equal((PythonReading.Unclosed, true), (mark.Kind, mark.ReachesOn)));
         Assert.Empty(Read("pkg/whole.py", "def f(x):\n    return (x, [1, {2: 3}], f\"{x}\", '''a\nb''')\n").Dynamic);
 
+        // Joined to its next line, a string takes a declaration in: every line from it on is told, never its first alone.
+        var joined = Read("pkg/joined.py", "NAME = 'a \\\ndef held(): pass\n\n\ndef after():\n    pass\n");
+
+        Assert.Equal([(1, PythonReading.Unclosed, true)], joined.Dynamic.Select(mark => (mark.Line, mark.Kind, mark.ReachesOn)));
+        Assert.DoesNotContain(joined.Nodes, node => node.Name == "held");
+        Assert.Contains(joined.Nodes, node => node.Name == "after");
+        Assert.Equal([(1, PythonReading.Unclosed, true)], Read("pkg/field.py", "NAME = f'a {\n1} b\nLIMIT = 1\n").Dynamic.Select(mark => (mark.Line, mark.Kind, mark.ReachesOn)));
+
         // The kind is the sign of the one limit of the help that says it, so an answer that searched such a file says that limit.
-        Assert.StartsWith("a bracket or a string that never closes", Assert.Single(new PythonExtractor().Help.DoesNotSee, limit => limit.Signs.Contains(PythonReading.Unclosed)).Says, StringComparison.Ordinal);
+        Assert.StartsWith("a bracket that never closes, or a string of three quotes or one gone on past its line that never does", Assert.Single(new PythonExtractor().Help.DoesNotSee, limit => limit.Signs.Contains(PythonReading.Unclosed)).Says, StringComparison.Ordinal);
     }
 
     /// <summary>

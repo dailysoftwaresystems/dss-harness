@@ -689,10 +689,12 @@ public sealed class FlowRedHandingTests
             Assert.Equal(ends == "stopped" ? FlowRunStatus.Stopped : FlowRunStatus.Paused, (await session.EndsAsync(cancel)).Status);
         }
 
+        // The question is said to a person in plain words; the prompt's own names are filled for a model, as JSON.
+        const string Asked = "It printed a ends; b1. Go on?";
         const string Whole = """["a ends","b1"]""";
         const string Left = "'lines' left [\"a ends\"]";
 
-        Assert.Equal((2, $"It printed {Whole}. Go on? | {Whole} | {Left}", string.Empty), Told(Assert.Single(first.Asked)));
+        Assert.Equal((2, $"{Asked} | {Whole} | {Left}", string.Empty), Told(Assert.Single(first.Asked)));
 
         if (ends.Length == 0)
         {
@@ -706,7 +708,7 @@ public sealed class FlowRedHandingTests
             Assert.Equal(FlowRunStatus.Paused, (await session.EndsAsync(cancel)).Status);
         }
 
-        Assert.Equal((2, $"It printed {Whole}. Go on? | {Whole} | {Left}", string.Empty), Told(Assert.Single(second.Asked)));
+        Assert.Equal((2, $"{Asked} | {Whole} | {Left}", string.Empty), Told(Assert.Single(second.Asked)));
 
         // What the call carries, as a runner whose policy keeps it from a.log alone tells it.
         static (int Reds, string Prompt, string Why) Told(FlowAdvisorCall call)

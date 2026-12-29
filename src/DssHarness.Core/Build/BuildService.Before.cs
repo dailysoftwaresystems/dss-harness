@@ -64,12 +64,12 @@ public sealed partial class BuildService
 
         if (asked.Count == 0)
         {
-            return IsSaid(configured.Generator) ? await OfItsOwnStepsAsync(config, request, configured, root, paths, others, runs, cancellationToken).ConfigureAwait(false) : new(null);
+            return IsSaid(configured.Generator) ? await OfItsOwnStepsAsync(config, request, configured, root, paths, others, runs, cancellationToken).ConfigureAwait(false) : OfStepsNotRead(adapter, configured, (Path.TrimEndingDirectorySeparator(Path.GetFullPath(request.BuildDirectory)), root), paths, others, runs, () => LibrariesOf(config, request, configured));
         }
 
         if (!IsSaid(configured.Generator))
         {
-            return BuildChanges.Untold($"only what ninja and make build by says each command of a build, and generator '{configured.Generator}' writes none such");
+            return BuildChanges.Untold($"only what ninja and make build by says each command of a build, and generator '{configured.Generator}' writes none such: with generator Ninja the tests of what it changes alone run");
         }
 
         if (asked.FirstOrDefault(file => file.Why is not null) is { } unknown)
@@ -109,7 +109,120 @@ public sealed partial class BuildService
         }
     }
 
-    /// <summary>Whether what <paramref name="generator"/> writes to build by says each step's command (<see cref="NinjaManifest.Of"/>).</summary>
+    /// <inheritdoc/>
+    public async Task<string?> MayMakeOtherwiseAsync(HarnessConfig config, BuildRequest request, IReadOnlyList<FileBefore> before, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(before);
+
+        const string ItIsMade = "says how its build is made, and what that changes only a build tells";
+
+        if (before.FirstOrDefault(file => FileBefore.MaySay(file.Path)) is { } says)
+        {
+            return $"'{says.Path}' {ItIsMade}";
+        }
+
+        if (BuildRecord.In(_fileSystem, request.BuildDirectory) is null)
+        {
+            return "nothing was built there before, so nothing says what its commands take in";
+        }
+
+        if (await UnprovedAsync(config, request, cancellationToken).ConfigureAwait(false) is not null)
+        {
+            return "its last build is none that passed of the tree as it says now what there is to build, so nothing says what its commands take in";
+        }
+
+        var paths = PathCase.In(_fileSystem, request.TreeRoot);
+        var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(request.TreeRoot));
+        var read = (_toolchainReader.ConfiguredFrom(request.BuildDirectory) ?? []).Select(file => FromRoot(file, root, PathCase.ComparisonOf(paths))).ToHashSet(paths);
+
+        if (before.FirstOrDefault(file => read.Contains(file.Path)) is { } configures)
+        {
+            return $"'{configures.Path}' {ItIsMade}";
+        }
+
+        if (await SaidOfOthersAsync(config, request, configured: _buildDirectoryGuard.Read(request.BuildDirectory), paths, cancellationToken).ConfigureAwait(false) is { } since)
+        {
+            return $"'{FromRoot(since, root, PathCase.ComparisonOf(paths))}' is not as a command of its last build read it, so what that command takes in now is not told";
+        }
+
+        // Which programs a changed source is compiled into is asked once the leg is built: here each may be.
+        var isCompiled = before.Any(file => BuildAdapters.For(request.Project.Type).InputKinds.Names(file.Path));
+        var changes = await ChangedAsync(config, request, before, programs => isCompiled ? programs : [], cancellationToken).ConfigureAwait(false);
+
+        return changes switch
+        {
+            { Why: { } why } => why,
+            { Taken: [var taken, ..] } => $"a command of its build takes in '{taken}'",
+            { Programs: [var program, ..] } => $"a command of its build runs '{Path.GetFileName(program)}', a program of its own, and only a build tells whether a changed source is one of that program's",
+            { Hidden: [var hidden, ..] } => $"a command of its build may take in '{Path.GetFileName(hidden.File)}'",
+            _ => changes.NotRead,
+        };
+    }
+
+    /// <summary>
+    /// A file that a step of the last build that says what it read only as it ran took in, and that came to be otherwise since, or went: what it says of an older one is not what it would say now. Null where there
+    /// is none.
+    /// </summary>
+    private async Task<string?> SaidOfOthersAsync(HarnessConfig config, BuildRequest request, BuildDirectoryRecord? configured, StringComparer paths, CancellationToken cancellationToken)
+    {
+        if (configured is null || !IsSaid(configured.Generator))
+        {
+            return null;
+        }
+
+        var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(request.BuildDirectory));
+
+        try
+        {
+            var saying = new OwnSteps(_fileSystem, NinjaManifest.Of(_fileSystem, directory, _platform.Current), (directory, request.TreeRoot), _platform.Current, paths).Saying.ToList();
+
+            if (saying.Count == 0)
+            {
+                return null;
+            }
+
+            var whole = IncludeSearch.WholeFrom(directory);
+            var (steps, _) = await ReadBySteps(config, request, configured, cancellationToken).ConfigureAwait(false);
+            var said = steps.Where(step => step.Read is not null).ToLookup(step => SpeltPath.Whole(step.Output, step.Directory) ?? step.Output, step => step.Read!, paths);
+
+            // The last build passed: a file that has the date it had as that began was taken up, though a command that found nothing to change left its output's date as it was. Another project's, in the same directory, ran none of this one's commands.
+            var last = BuildRecord.In(_fileSystem, directory);
+            var dated = last?.Project == request.Project.Name ? last.Dated : new Dictionary<string, DateTime>();
+            var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(request.TreeRoot));
+
+            foreach (var edge in saying)
+            {
+                Work.Step();
+
+                var outputs = edge.Outputs.Select(whole).OfType<string>().Where(_fileSystem.IsFileOrUnlooked).ToList();
+
+                // One that never ran, or whose output is gone, the build runs for that alone.
+                if (outputs.Count == 0)
+                {
+                    continue;
+                }
+
+                var ran = outputs.Min(_fileSystem.LastWriteTimeUtc);
+
+                if (Work.Each(edge.Inputs.Concat(outputs.SelectMany(output => said[output]).SelectMany(read => read))).Select(whole).OfType<string>()
+                    .FirstOrDefault(file => !_fileSystem.IsFileOrUnlooked(file) || (_fileSystem.LastWriteTimeUtc(file) is var written && written > ran
+                        && !(dated.TryGetValue(FromRoot(file, root, PathCase.ComparisonOf(paths)), out var then) && then == written))) is { } since)
+                {
+                    return since;
+                }
+            }
+
+            return null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return directory;
+        }
+    }
+
+    /// <summary>Whether what <paramref name="generator"/> writes to build by says each step's command (<see cref="NinjaManifest"/>).</summary>
     private static bool IsSaid(string? generator) => Ninja.Generates(generator) || MakeCompiles.Generates(generator);
 
     /// <summary>Those of the programs <paramref name="own"/> take in that run what changed.</summary>
@@ -147,6 +260,93 @@ public sealed partial class BuildService
         {
             return BuildChanges.Untold($"what the build's own steps make could not be read: {ex.Message.TrimEnd('.')}");
         }
+    }
+
+    /// <summary>What has fewer tests run, where a build's steps are not read.</summary>
+    private const string Finer = "with generator Ninja the tests of it alone run";
+
+    /// <summary>
+    /// What is said of <paramref name="changed"/> where neither ninja nor make builds the leg, so what the build's steps make is not read: that it is not told, where a command of the project's own may take one
+    /// in, or run a program it reaches - as the projects of Visual Studio's say it. What any other generator writes is not read at all: there it is not told of each file that is no source a compiler reads.
+    /// </summary>
+    private BuildChanges OfStepsNotRead(
+        CMakeAdapter adapter,
+        BuildDirectoryRecord configured,
+        (string Build, string Tree) now,
+        StringComparer paths,
+        IReadOnlyList<string> changed,
+        Func<IReadOnlyList<string>, IReadOnlyList<string>> runs,
+        Func<CompilersLibraries> libraries)
+    {
+        var others = Work.Each(changed).Where(file => !adapter.InputKinds.Names(file)).ToList();
+
+        if (!VisualStudioSteps.Generates(configured.Generator))
+        {
+            return MayBeTaken("a command of the build");
+        }
+
+        try
+        {
+            var (edges, notRead) = VisualStudioSteps.EdgesIn(_fileSystem, now.Build);
+            var own = new OwnSteps(_fileSystem, NinjaManifest.Of(edges), now, _platform.Current, paths);
+            string? unsaid = null;
+
+            // What the build itself recorded says the rest, where all of it does.
+            if (notRead is null && !own.MaySayMore)
+            {
+                try
+                {
+                    return OfItsRecords(VisualStudioRecords.In(_fileSystem, now.Build, now.Tree), now, paths, libraries(), changed, runs);
+                }
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
+                {
+                    unsaid = $" - {ex.Message.TrimEnd('.')}";
+                }
+            }
+
+            // What a command makes is read where ninja or make builds the leg alone: here that one may take the file in is all there is to say.
+            if (Work.Each(changed).FirstOrDefault(own.IsNamed) is { } taken)
+            {
+                return BuildChanges.Untold($"a command of the build takes in '{taken}', and what it makes of it is not read where generator '{configured.Generator}' builds the leg{unsaid}: {Finer}");
+            }
+
+            var programs = own.Places.Where(place => SpeltPath.Holds(now.Build, place, PathCase.ComparisonOf(paths)) && Path.GetExtension(place).Equals(".exe", StringComparison.OrdinalIgnoreCase)).ToList();
+
+            if (programs.Count > 0 && runs(programs) is [var program, ..])
+            {
+                return BuildChanges.Untold($"a command of the build runs '{Path.GetFileName(program)}', which the change reaches, and what it makes is not read where generator '{configured.Generator}' builds the leg{unsaid}: {Finer}");
+            }
+
+            return own.MaySayMore ? MayBeTaken("a command of the build, one of which says only as it runs what it read,")
+                : notRead is not null ? MayBeTaken($"a command of the build's target '{notRead}', whose project is none of C or C++ that CMake names by it,")
+                : new(null);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return BuildChanges.Untold($"what the build's own commands take in could not be read: {ex.Message.TrimEnd('.')}");
+        }
+
+        // Each file may be taken in, and which is not told: every test runs for one that is no source, and of a source, which the graph follows, it is said alone.
+        BuildChanges MayBeTaken(string by)
+            => others.Count > 0 ? BuildChanges.Untold($"whether {by} takes in '{others[0]}' is not read where generator '{configured.Generator}' builds the leg: {Finer}")
+                : new(null) { NotRead = changed.Count == 0 ? null : $"whether {by} takes in a changed source, as one that makes code of a header does, is not read where generator '{configured.Generator}' builds the leg, so none is chosen for that: {Finer}" };
+    }
+
+    /// <summary>What a build by Visual Studio's own generator makes otherwise of <paramref name="changed"/>, by what it recorded: told as of one by ninja.</summary>
+    private BuildChanges OfItsRecords(
+        VisualStudioRecords records,
+        (string Build, string Tree) now,
+        StringComparer paths,
+        CompilersLibraries libraries,
+        IReadOnlyList<string> changed,
+        Func<IReadOnlyList<string>, IReadOnlyList<string>> runs)
+    {
+        var made = NinjaManifest.Of(records.Edges);
+        var own = new OwnSteps(_fileSystem, made, now, _platform.Current, paths);
+        var programs = Running(own, runs);
+
+        return programs.Count == 0 && !own.MayTake(changed) ? new(null)
+            : BuildDifference.OfItsOwnSteps(_fileSystem, now, paths, _platform.Current, made, CompiledSource.Of(records.Compiles, [], paths), [], libraries, changed, programs);
     }
 
     /// <summary>What each step of the leg's build read, and of those each that compiles a source.</summary>
@@ -338,7 +538,7 @@ public sealed partial class BuildService
                 }
             }
 
-            foreach (var (file, digest) in await HeldAsync(request, alike, cancellationToken).ConfigureAwait(false))
+            foreach (var (file, digest) in await BuildRecord.HeldAsync(_fileSystem, request.TreeRoot, alike, cancellationToken).ConfigureAwait(false))
             {
                 held[file] = digest;
             }

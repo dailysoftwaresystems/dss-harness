@@ -87,6 +87,42 @@ public sealed class CommandPipelineTests : IDisposable
         Assert.Equal(completion.Run, run);
     }
 
+    /// <summary>
+    /// A program that reads the output is told the run once: by the line the command ends on where that names it, before that
+    /// line where it does not, and in a line of its own once the command has gone on for a minute, for whoever would stop it.
+    /// </summary>
+    /// <param name="names">Whether the line the command ends on names the run.</param>
+    /// <param name="goesOn">Whether the command goes on for a minute.</param>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(true, true)]
+    [InlineData(false, true)]
+    public void AProgramThatReads_IsToldTheRunOnce_OrAsTheCommandGoesOn(bool names, bool goesOn)
+    {
+        var clock = new TimedClock();
+        var run = RunId.New();
+        using var written = new StringWriter();
+        var output = new ConsoleHarnessOutput(written, written, verbose: false, watched: false);
+        var end = new CommandReported("test", CommandOutcome.Ok(names ? $"passed, runs/{run.Value}" : "passed"));
+
+        output.Publish(new RunBegan("test", run));
+
+        using (var naming = new RunNaming(output, "test", run, clock))
+        {
+            clock.Advance(goesOn ? RunNaming.Long : TimeSpan.FromSeconds(59));
+            Assert.Equal(goesOn ? [$"test: run {run.Value}"] : Array.Empty<string>(), Lines(written));
+            naming.Ends(end);
+            output.Publish(end);
+        }
+
+        clock.Advance(TimeSpan.FromMinutes(5));
+
+        Assert.Equal(
+            [.. goesOn || !names ? new[] { $"test: run {run.Value}" } : [], $"test: OK - {end.Outcome.Message}"],
+            Lines(written));
+    }
+
     /// <summary>A command line that begins no run names none, and its body is handed none.</summary>
     [Fact]
     public async Task ACommandLineThatBeginsNoRun_NamesNone()

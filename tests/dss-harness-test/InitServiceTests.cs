@@ -181,7 +181,8 @@ public sealed class InitServiceTests
     /// the tool keeps in its directory), the runs, the pieces of a file a sync is bringing in,
     /// each root slot's contents ignored with its
     /// placeholder kept, the same for each credential slot -
-    /// made from the layout's lists of them, so a slot it gains is ignored the day it is added - and what an action's steps write. Its placeholders under the harness directory
+    /// made from the layout's lists of them, so a slot it gains is ignored the day it is added - what an action's steps write, and
+    /// every whole write's temporary. Its placeholders under the harness directory
     /// are the credential slots and the actions directory, in the order init creates them.
     /// </summary>
     [Fact]
@@ -206,6 +207,7 @@ public sealed class InitServiceTests
                 "/.harness-config/workflows/.env/*", "!/.harness-config/workflows/.env/.gitkeep",
                 "/.harness-config/runner/actions/**/build/",
                 "/.harness-config/runner/actions/**/artifacts/",
+                "?*.tmp-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f]",
             ],
             InitService.BuildIgnoreRules(new WorktreeSettings { Root = WorktreeSettings.SeededRoot }).Select(rule => rule.Rule));
 
@@ -219,6 +221,47 @@ public sealed class InitServiceTests
                 ".harness-config/workflows/.env",
             ],
             HarnessLayout.PlaceholderDirectories.Select(directory => $".harness-config/{directory.Replace('\\', '/')}"));
+    }
+
+    /// <summary>
+    /// The block's rule of a whole write's temporary and the name such a one is given are one: git ignores, under the block
+    /// alone, exactly the paths the name's owner tells as a temporary's, at the root and below it - a new one's, one named by
+    /// what its put is, and no name that is near one. Red where either is spelt otherwise than the other.
+    /// </summary>
+    [Fact]
+    public async Task TheRuleOfAWholeWritesTemporary_TakesTheNamesItsOwnerMakes_AndNoOther()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        await harness.InitializeGitRepositoryAsync(temp.Path, token);
+        Assert.True((await harness.InitService.InitializeAsync(temp.Path, token)).Succeeded);
+
+        string[] paths =
+        [
+            TemporaryBeside.For(".gitignore"),
+            TemporaryBeside.For(".plans/_deferred-anchor-registry.md"),
+            TemporaryBeside.For("a/b/c.txt", "a put"u8),
+            "a/b/c.txt.tmp-0a1b2c3d",
+            "a/b/c.txt.tmp-0a1b2c3",
+            "a/b/c.txt.tmp-0a1b2c3d4",
+            "a/b/c.txt.tmp-0a1b2c3g",
+            "a/b/c.txt.tmp-0a1b2c3d.txt",
+            "a/b/c.txt.tmp",
+            "c.txt.tmp_0a1b2c3d",
+            ".tmp-0a1b2c3d",
+        ];
+
+        foreach (var path in paths)
+        {
+            temp.WriteFile(path, "x");
+        }
+
+        await harness.GitClient.RunAsync(temp.Path, ["add", "--all"], cancellationToken: token);
+        var listed = (await harness.GitClient.GetStatusAsync(temp.Path, token)).Select(entry => entry.Path.Text).ToHashSet(StringComparer.Ordinal);
+
+        Assert.Equal(paths.Where(path => !TemporaryBeside.Is(path)), paths.Where(listed.Contains));
+        Assert.Equal(4, paths.Count(TemporaryBeside.Is));
     }
 
     /// <summary>
@@ -1908,6 +1951,41 @@ public sealed class InitServiceTests
         Assert.True(File.Exists(repository.Combine("local", "pending.md")));
         Assert.True(File.Exists(repository.Combine("local", "done.md")));
         Assert.False(Directory.Exists(Path.Combine(worktree, "local")));
+    }
+
+    /// <summary>
+    /// A repository whose rules ignore the place its registries are named at is told so, with a place git keeps - each only where
+    /// git would keep one there; one whose registries git keeps is told nothing of them.
+    /// </summary>
+    [Fact]
+    public async Task InitializeAsync_SaysWhereGitIgnoresTheRegistries_AndWhereItWouldKeepThem()
+    {
+        const string Unkept = "so the deferred work recorded there is in no commit and no clone: it stands on this machine alone, in the main checkout.";
+        const string Both = "note    git ignores '.plans/_deferred-anchor-registry.md' and '.plans/_deferred-anchor-registry-done.md', " + Unkept;
+
+        Assert.Empty(await NotesAsync("bin/\n"));
+        Assert.Equal(
+            [Both + " To keep it in git, set in config.json anchors.pendingAnchorsPath '.harness-config/_deferred-anchor-registry.md' and "
+                + "anchors.doneAnchorsPath '.harness-config/_deferred-anchor-registry-done.md', and move there what is recorded"],
+            await NotesAsync("/.plans/\n"));
+        Assert.Equal(
+            [Both + " To keep it in git, name in config.json's anchors a place git does not ignore"],
+            await NotesAsync("_deferred*\n"));
+
+        static async Task<IReadOnlyList<string>> NotesAsync(string rules)
+        {
+            using var repository = new TempDirectory();
+            var harness = new HarnessFactory();
+            await harness.InitializeGitRepositoryAsync(repository.Path, TestContext.Current.CancellationToken);
+            repository.WriteFile(".gitignore", rules);
+            await harness.CommitAllAsync(repository.Path, "rules", TestContext.Current.CancellationToken);
+
+            var outcome = await harness.InitService.InitializeAsync(repository.Path, TestContext.Current.CancellationToken);
+
+            Assert.True(outcome.Succeeded, outcome.Message);
+
+            return [.. outcome.Details!.Where(line => line.Contains("deferred work", StringComparison.Ordinal))];
+        }
     }
 }
 

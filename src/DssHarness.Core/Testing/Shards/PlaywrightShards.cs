@@ -144,7 +144,7 @@ public sealed class PlaywrightShards : ITestShardStrategy
             why.Add($"its command names the reporter '{other}', which may fail its run too");
         }
 
-        if (ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Report, stream => why.AddRange(Said(JsonDepth.ParseDocument(stream).RootElement))) is { } unread)
+        if (ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Tests.Root, ended.Report, stream => why.AddRange(Said(JsonDepth.ParseDocument(stream).RootElement))) is { } unread)
         {
             why.Add(unread);
         }
@@ -242,7 +242,7 @@ public sealed class PlaywrightShards : ITestShardStrategy
 
             foreach (var one in projects)
             {
-                tests.Files.WriteAllTextAtomic(list, one.Lines() + "\n", cancellationToken);
+                tests.Write(list, one.Lines() + "\n", cancellationToken);
                 needed.UnionWith((await FilesAsync([$"{TestList}={list}"]).ConfigureAwait(false)).Select(file => file.Project).Where(project => project != one.Project));
             }
         }
@@ -260,18 +260,18 @@ public sealed class PlaywrightShards : ITestShardStrategy
         {
             var list = Path.Combine(tests.Results, ListName);
 
-            tests.Files.DeleteFile(list);
+            tests.Delete(list);
 
             var asked = Reporting(start, tests.Command, words.With([.. added, "--list", $"{Reporter}={Json}"], null, Reporter, "--add-reporter"), list);
             var answer = await tests.Ask(asked, cancellationToken).ConfigureAwait(false);
 
-            if (answer.ExitCode != 0 || !tests.Files.IsFileOrUnlooked(list))
+            if (answer.ExitCode != 0 || !tests.Wrote(list))
             {
                 throw Unlisted($"could not list its tests as JSON: {answer.Said}");
             }
 
             var files = new OrderedDictionary<(string Project, string Below), ProjectFile>();
-            var (_, version, problem) = PlaywrightReport.Read(() => tests.Files.OpenRead(list), test =>
+            var (_, version, problem) = PlaywrightReport.Read(() => tests.OpenRead(list), test =>
             {
                 if (!files.TryGetValue((test.Project, test.Below), out var file))
                 {
@@ -311,7 +311,7 @@ public sealed class PlaywrightShards : ITestShardStrategy
         var report = Path.Combine(run.Results, ReportName);
 
         // Each test is read against every line, so one that several files share is given once.
-        tests.Files.WriteAllTextAtomic(run.Given, string.Concat(units.SelectMany(unit => unit.Given!.Split('\n')).Distinct(StringComparer.Ordinal).Select(line => line + "\n")), CancellationToken.None);
+        tests.Write(run.Given, string.Concat(units.SelectMany(unit => unit.Given!.Split('\n')).Distinct(StringComparer.Ordinal).Select(line => line + "\n")), CancellationToken.None);
 
         return
         [

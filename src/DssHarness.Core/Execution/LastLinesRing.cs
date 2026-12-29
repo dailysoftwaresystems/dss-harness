@@ -35,6 +35,15 @@ internal sealed class LastLinesRing(int room)
     /// <summary>The empty lines since the last that was not, which take their places only once one that is not follows them.</summary>
     private long _empty;
 
+    /// <summary>The lines taken, each as a reader sees it, empty ones among them.</summary>
+    private long _read;
+
+    /// <summary>
+    /// Which line of all it took the last one kept is, from 1; 0 where it keeps none. Never less than the number the log gives
+    /// that line, for a line divided is counted by its parts.
+    /// </summary>
+    public long Ends { get; private set; }
+
     /// <summary>Takes the next line.</summary>
     /// <param name="line">A line as the log keeps it.</param>
     public void Add(string line)
@@ -63,6 +72,8 @@ internal sealed class LastLinesRing(int room)
     /// <summary>Takes one line as a reader sees it, which holds no ending of any kind.</summary>
     private void Part(string line)
     {
+        _read++;
+
         if (line.Length == 0)
         {
             _empty++;
@@ -76,6 +87,7 @@ internal sealed class LastLinesRing(int room)
         }
 
         _empty = 0;
+        Ends = _read;
         Keep(line);
     }
 

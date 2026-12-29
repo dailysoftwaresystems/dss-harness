@@ -1,3 +1,4 @@
+using System.Globalization;
 using DssHarness.Core.Agents;
 using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Agents.Policy;
@@ -84,7 +85,7 @@ public sealed class ExecutionIsolationTests
                 new IsolatedPath(Path.Combine(worktree, ".git", GitMirrors.PlaceName), Directory: true),
 
                 // And the directory every mirror's place's lock is kept in, the isolation's own: no work holds a lock.
-                new IsolatedPath(GitWorkRecords.LocksIn(UserState.IsolationDirectory(home.Path, new HostPlatform().Current, _ => null)), Directory: true),
+                new IsolatedPath(GitWorkRecords.LocksIn(UserState.AccountIsolationDirectory(new HomedPlatform(home.Path))!), Directory: true),
             ],
             isolated.Profile!.Hidden);
         Assert.Equal(writes.OrderBy(write => write.Path, StringComparer.Ordinal), isolated.Profile.Writes.OrderBy(write => write.Path, StringComparer.Ordinal));
@@ -307,7 +308,7 @@ public sealed class ExecutionIsolationTests
     private static string Caches(IsolationProfile profile)
         => Assert.Single(profile.Environment
             .Where(variable => IsolationCaches.Declared.Any(cache => cache.Variable == variable.Key))
-            .Select(variable => Path.GetDirectoryName(variable.Value)!)
+            .Select(variable => Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(variable.Value))!)
             .Distinct(StringComparer.Ordinal));
 
     /// <summary>
@@ -399,6 +400,171 @@ public sealed class ExecutionIsolationTests
         Assert.Equal(HarnessLayout.SecretSlotDirectoriesUnder(main), ground.SlotDirectories);
         Assert.Equal(HarnessLayout.StatePathsUnder(main, OrchestrationKit.Settings.Root!), ground.StateDirectories);
         Assert.Equal([main], ExecutionGrounds.OfLegs(config, main, main).WritableRoots);
+    }
+
+    /// <summary>
+    /// Under a mechanism git neither commits nor pushes in, a commit and a push are judged by the hooks that stand for each,
+    /// there or configured, and by nothing else: with none git works alone, under required and with no remedy to say; a file
+    /// git runs no hook by, and a hook of the other's, are none, and neither is a signature, which the person's own
+    /// configuration makes. With one it is refused naming it: by the shell git starts it by where that does not run, and one
+    /// that starts another program by git's own lock file. No leg is refused for it.
+    /// </summary>
+    [Theory]
+    [InlineData("commit", "", null)]
+    [InlineData("commit", "pre-commit.sample", null)]
+    [InlineData("commit", "pre-push", null)]
+    [InlineData("commit", "signed", null)]
+    [InlineData("commit", "commit-msg", "the container runs no shell, and git runs the hook '{0}' by it")]
+    [InlineData("commit", "configured", "the container runs no shell, and git runs the hook its configuration names as hook.lint.command by it")]
+    [InlineData("commit", "node", "git makes no commit inside test's container, where it can make no lock file in a .git that holds a guarded place, and the commit runs the hook '{0}', which nothing may run outside")]
+    [InlineData("push", "", null)]
+    [InlineData("push", "commit-msg", null)]
+    [InlineData("push", "pre-push", "the container runs no shell, and git runs the hook '{0}' by it")]
+    public async Task WhereGitWorksInNoContainer_ACommitAndAPush_AreJudgedByTheirHooksAlone(string git, string stands, string? why)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.Harness.RunGitAsync(kit.Main, ["remote", "add", "origin", "https://example.com/team/r.git"], Token);
+        var hooks = Directory.CreateDirectory(Path.Combine(kit.Main, ".git", "hooks")).FullName;
+        var hook = Path.Combine(hooks, stands == "node" ? "pre-commit" : stands);
+
+        switch (stands)
+        {
+            case "":
+                break;
+            case "configured":
+                await kit.Harness.RunGitAsync(kit.Main, ["config", "hook.lint.command", "lint"], Token);
+                break;
+            case "signed":
+                await kit.Harness.RunGitAsync(kit.Main, ["config", "commit.gpgSign", "true"], Token);
+                break;
+            default:
+                await File.WriteAllTextAsync(hook, stands == "node" ? "#!/usr/bin/node\n" : "#!/bin/sh\n", Token);
+                break;
+        }
+
+        var platform = new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism() { AnchorCost = "git makes no lock file there" }))
+        {
+            Cannot = start => start.Program == IsolatedStart.GitShell ? IsolationAvailability.None($"the container runs no shell, and {start.Why}", "run it elsewhere") : null,
+        };
+        var isolation = IsolationOver.Environment(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+
+        using var held = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfHooks(config, kit.Main, kit.Main, sshAgent: false, pushesTo: git == "push" ? "origin" : null), kit.Main, Token);
+        using var leg = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
+
+        var remedy = stands == "node" ? $"run the agents from WSL 2, where bubblewrap isolates them, or {IsolationPlatform.PreferredRemedy}" : "run it elsewhere";
+
+        Assert.Equal(
+            why is null ? null : $"'publish' is refused: agentPolicy.isolation is \"required\" and {string.Format(CultureInfo.InvariantCulture, why, hook)}, so no hook of the repository's runs over the agents' work here; {remedy}",
+            held.Refusal("'publish'"));
+        Assert.Equal(
+            (why is null, (IIsolationMechanism?)null, why is null ? $"no hook of a {git}'s is there, so git alone made the {git}, with every hook off: nothing the agents wrote ran" : string.Format(CultureInfo.InvariantCulture, why, hook)),
+            (held.GitAlone, held.Mechanism, held.Record.None));
+        Assert.Null(held.Notice);
+        Assert.Null(leg.Refusal("'build'"));
+    }
+
+    /// <summary>
+    /// On Windows the tool caches are kept in the home itself, and of those an older version kept below AppData the ones whose
+    /// places are gone go as work starts, one that may still be used kept; a state directory named below AppData, where nothing inside writes, leaves no
+    /// mechanism, naming it, so no build waits there on a file it may not make.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_TheCaches_AreKeptWhereTheContainerWrites()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows' container alone writes nothing below AppData");
+
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var old = Path.Combine(home.Path, "AppData", "Local", UserState.IsolationDirectoryName);
+        var oldCaches = Path.Combine(old, IsolationCaches.Directory);
+        var gone = IsolationCaches.Prepared(kit.Harness.FileSystem, oldCaches, [temp.Combine("gone")], []);
+        var used = IsolationCaches.Prepared(kit.Harness.FileSystem, oldCaches, [kit.Main], []);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var ground = ExecutionGrounds.OfLegs(config, kit.Main, kit.Main);
+        string? named = null;
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), name => name == UserState.Variable ? named : null);
+
+        using (var held = await isolation.ForExecutionAsync(config, ground, kit.Main, Token))
+        {
+            Assert.Contains(held.Profile!.Writes, write => write.Writable && write.Path.StartsWith(Path.Combine(home.Path, ".dssharness-isolation", IsolationCaches.Directory), StringComparison.OrdinalIgnoreCase));
+        }
+
+        Assert.Equal((false, true), (Directory.Exists(gone), Directory.Exists(used)));
+
+        named = Path.Combine(home.Path, "AppData", "Local", "state");
+        using var none = await isolation.ForExecutionAsync(config, ground, kit.Main, Token);
+
+        Assert.Equal(
+            $"the isolation's caches would be kept in '{Path.Combine(named, UserState.IsolationDirectoryName)}', and Windows lets nothing inside its container write below AppData",
+            none.Record.None);
+    }
+
+    /// <summary>
+    /// git for Windows runs <c>pre-commit.exe</c> where no <c>pre-commit</c> stands, and so a push's: one is a hook there, and
+    /// refused as one. Elsewhere git looks for no such file.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_AHookThatIsAProgram_IsAHook()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "git looks for a hook's .exe on Windows alone");
+
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.Harness.RunGitAsync(kit.Main, ["remote", "add", "origin", "https://example.com/team/r.git"], Token);
+        var hooks = Directory.CreateDirectory(Path.Combine(kit.Main, ".git", "hooks")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(hooks, "pre-commit.exe"), "MZ", Token);
+        await File.WriteAllTextAsync(Path.Combine(hooks, "pre-push.exe"), "MZ", Token);
+        var platform = new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism() { AnchorCost = "git makes no lock file there" }));
+        var isolation = IsolationOver.Environment(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+
+        foreach (var (name, remote) in new[] { ("commit", (string?)null), ("push", "origin") })
+        {
+            using var held = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfHooks(config, kit.Main, kit.Main, sshAgent: false, remote), kit.Main, Token);
+
+            Assert.Equal(
+                $"git makes no {name} inside test's container, where it can make no lock file in a .git that holds a guarded place, and the {name} runs the hook '{Path.Combine(hooks, $"pre-{name}.exe")}', which nothing may run outside",
+                held.Record.None);
+        }
+    }
+
+    /// <summary>
+    /// A program an agent runs, and a leg, are refused for what they start themselves: the isolation is asked about the
+    /// program the call names and about what the leg's configuration starts, each in its own words, and what it does not run
+    /// refuses that one alone.
+    /// </summary>
+    [Fact]
+    public async Task AnExecution_IsRefusedForWhatItStartsItself_AndNoOtherIs()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var platform = new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism()))
+        {
+            Cannot = start => start.Program == "sh" ? IsolationAvailability.None($"the container runs no shell, and {start.Why}", "run it elsewhere") : null,
+        };
+        var isolation = IsolationOver.Environment(platform, kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+
+        async Task<string?> RefusedAsync(ExecutionGround ground)
+        {
+            using var held = await isolation.ForExecutionAsync(config, ground, kit.Main, Token);
+            return held.Refusal("it");
+        }
+
+        Assert.Null(await RefusedAsync(ExecutionGrounds.OfProgram(config, kit.Main, kit.Main, [kit.Main], "dotnet")));
+        Assert.Null(await RefusedAsync(ExecutionGrounds.OfLeg(config, kit.Main, kit.Main, kit.Main, [], [new IsolatedStart("dotnet", "the leg starts 'dotnet'")])));
+        Assert.Equal(
+            "it is refused: agentPolicy.isolation is \"required\" and the container runs no shell, and the call names 'sh', so nothing the agents wrote is built, tested or run here; run it elsewhere",
+            await RefusedAsync(ExecutionGrounds.OfProgram(config, kit.Main, kit.Main, [kit.Main], "sh")));
+        Assert.Equal(
+            "it is refused: agentPolicy.isolation is \"required\" and the container runs no shell, and the leg starts 'sh', so nothing the agents wrote is built, tested or run here; run it elsewhere",
+            await RefusedAsync(ExecutionGrounds.OfLeg(config, kit.Main, kit.Main, kit.Main, [], [new IsolatedStart("dotnet", "the leg starts 'dotnet'"), new IsolatedStart("sh", "the leg starts 'sh'")])));
     }
 
     /// <summary>

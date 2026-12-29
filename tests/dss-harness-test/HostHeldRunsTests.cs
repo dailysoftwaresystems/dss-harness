@@ -5864,6 +5864,13 @@ public sealed class HostHeldRunsTests
             }
         }
 
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids)
+        {
+            ids = [];
+
+            return false;
+        }
+
         public bool IsSame(int processId, string stamp) => IsAlive(processId, stamp);
 
         public static string Stamp(int processId) => "stamp-" + processId.ToString(CultureInfo.InvariantCulture);

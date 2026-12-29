@@ -70,16 +70,18 @@ public static class CliRunner
     /// a directory of its own replaces (<see cref="OwnUserState"/>), and npm's cache (<see cref="NpmCache"/>), which one
     /// that names its own replaces.
     /// </param>
+    /// <param name="onErrorLine">Told each line of the CLI's standard error as it comes, for a test that goes on from what the CLI said.</param>
     public static async Task<ProcessResult> RunAsync(
         string[] arguments,
         CancellationToken cancellationToken,
         string? workingDirectory = null,
         string? standardInput = null,
-        IReadOnlyDictionary<string, string?>? environment = null)
+        IReadOnlyDictionary<string, string?>? environment = null,
+        Action<string>? onErrorLine = null)
     {
         var runner = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create());
 
-        var result = await runner.RunAsync(Request(arguments, workingDirectory, standardInput, environment), cancellationToken);
+        var result = await runner.RunAsync(Request(arguments, workingDirectory, standardInput, environment) with { OnErrorLine = onErrorLine }, cancellationToken);
 
         // A hang reported as "exit code -1 was not 0" would send the reader after the
         // wrong failure.

@@ -186,12 +186,90 @@ public static class HostOutages
         {
             SshCause.KeyRefused => $"the key {through.Host} showed is not the one known for it, so ssh refused it",
             SshCause.LoginRefused => $"{through.Host} refused ssh's login",
+            SshCause.NotAgreed => $"ssh and {through.Host} agreed on no way to speak, so no session began",
             SshCause.ConfigurationUnread => $"ssh could not read its own configuration, so it never connected to {through.Host}",
             _ when ProgramEnded(result, through) => $"the host's agent on {through.Host} ended before it served the work",
             _ => $"the connection to {through.Host} ended before the host's agent said it serves the work",
         };
 
         return new HostCallEnd.Ended(Because(ended));
+    }
+
+    /// <summary>
+    /// How the host was lost under a question asked of it before any leg's work there - which shell answers, where a program
+    /// is, what its DssHarness says of it - or <see langword="null"/> where it answered, or met an end no waiting changes:
+    /// a key refused, a login refused, a configuration ssh could not read. Lost is what ssh itself says it lost, as its last
+    /// word (<see cref="SshEnd.SaysItLost"/>). Its code beside any other word, or none, is the end of the program there -
+    /// a DssHarness the runtime aborted, one a signal ended - which is told at once as what it is.
+    /// </summary>
+    /// <param name="result">What asking it produced.</param>
+    /// <param name="through">The connection it was asked over: an ssh connection's ends alone are ever read as a host lost.</param>
+    public static HostCallEnd.Lost? LostUnder(ProcessResult result, HostConnection through)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        ArgumentNullException.ThrowIfNull(through);
+
+        if (through.Host.Kind != HostKind.Ssh || result.TimedOut || result.ExitCode != HostProbes.SshFailed)
+        {
+            return null;
+        }
+
+        return SshEnd.Of(result, through)?.Cause switch
+        {
+            null when SshEnd.SaysItLost(result, through) => new HostCallEnd.Lost(
+                $"the connection to {through.Host} ended before it answered (exit {result.ExitCode}){HostProbes.Detail(HostProbes.AsConfigured(result.SaidOnError, through)).TrimEnd('.')}",
+                Unreached: false),
+            SshCause.NeverConnected => new HostCallEnd.Lost($"{through.Host} did not answer: {HostProbes.Unreached(result, through)!.TrimEnd('.')}", Unreached: true),
+            _ => null,
+        };
+    }
+
+    /// <summary>
+    /// What <paramref name="asked"/> answered, raised as the host lost (<see cref="LostUnder"/>, <see cref="UnreportedIn"/>)
+    /// where it was, for the stage that asks to ask again (<see cref="StageAsync{T}"/>).
+    /// </summary>
+    /// <param name="asked">The question, asked.</param>
+    /// <param name="through">The connection it was asked over.</param>
+    /// <param name="changing">
+    /// What it changes there, as 'as ... was being updated there' says it, where it does: said with the loss, which it may go on past,
+    /// and never done again (<see cref="HostCallEnd.Lost.Repeats"/>). <see langword="null"/> for a question, which changes nothing.
+    /// </param>
+    /// <exception cref="HarnessException">The host was lost under it.</exception>
+    public static async Task<ProcessResult> AnsweredAsync(Task<ProcessResult> asked, HostConnection through, string? changing = null)
+    {
+        ArgumentNullException.ThrowIfNull(asked);
+
+        var result = await asked.ConfigureAwait(false);
+
+        return LostUnder(result, through) switch
+        {
+            null => result,
+            { } lost when changing is null => throw LostAsking(lost),
+            { } lost => throw LostAsking(new HostCallEnd.Lost($"{changing}, which may go on, {lost.Cause}", lost.Unreached) { Repeats = false }),
+        };
+    }
+
+    /// <summary>The refusal a question asked of a host before any leg's work there ends with, where the host was lost under it.</summary>
+    /// <param name="lost">How it was lost.</param>
+    public static HarnessException LostAsking(HostCallEnd.Lost lost)
+    {
+        ArgumentNullException.ThrowIfNull(lost);
+
+        return Unreported(lost.Cause, string.Empty, lost);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="tries"/> left a host lost: a stage of them ended as its last try lost it - every try spent, or
+    /// one that is not made again (<see cref="HostCallEnd.Lost.Repeats"/>) - and not as a try after it answered, met an end no
+    /// waiting changes, or was stopped.
+    /// </summary>
+    /// <param name="tries">The tries, each stage's in order.</param>
+    public static bool LeftLost(IReadOnlyList<HostOutage> tries)
+    {
+        ArgumentNullException.ThrowIfNull(tries);
+
+        return tries.Where((tried, at) => tried.Came is HostOutageCame.Lost or HostOutageCame.LostAgain
+            && (at + 1 == tries.Count || tries[at + 1] is { Came: HostOutageCame.Spent } or { Try: 1 })).Any();
     }
 
     /// <summary>
@@ -250,7 +328,8 @@ public static class HostOutages
     /// Makes a stage of a leg's work on a host that its requests' many short answers make - a sync of a copy, the holder's
     /// sync, a log brought back - whole, and whole again on the schedule each time one of its requests lost the host
     /// (<see cref="UnreportedIn"/>): the first try at once, each later one after the schedule's next wait, until a try is not
-    /// lost or the schedule is spent. Each later try begins once the request lost before it has ended on the host - the
+    /// lost or the schedule is spent; one lost under what is not to be done twice (<see cref="HostCallEnd.Lost.Repeats"/>) ends the
+    /// stage as it was lost, with no try after it. Each later try begins once the request lost before it has ended on the host - the
     /// transport that asked it settles it before its next request - so nothing of the stage runs there beside it, and each is
     /// recorded as it is made (<see cref="HostStage.Outage"/>). A try that ends any other way ends the stage as it always did:
     /// its answer, or what it raised - a later one recorded <see cref="HostOutageCame.Final"/>, with what ended it, where its
@@ -286,7 +365,7 @@ public static class HostOutages
 
                     if (tried > 1)
                     {
-                        stage.Say($"{stage.Subject.Said} is made again from its start, once the request lost before has ended on the host");
+                        stage.Say($"{stage.Subject.Said} {stage.MadeAgain}");
                     }
 
                     T done;
@@ -298,6 +377,12 @@ public static class HostOutages
                     catch (Exception ex) when (UnreportedIn(ex)?.End is HostCallEnd.Lost lost)
                     {
                         tries.Lost(tried, waited, lost.Cause, came: null);
+
+                        if (!lost.Repeats)
+                        {
+                            throw;
+                        }
+
                         return new RetryTry<T>.Passing(lost.Cause, null);
                     }
                     catch (Exception ex) when (tried > 1 && !KnownCauses.Stop(ex))
@@ -644,6 +729,9 @@ public sealed record HostOutage(
 [JsonConverter(typeof(HostOutageWords.StageConverter))]
 public enum HostOutageStage
 {
+    /// <summary>What a host is asked before any leg's work there - its shell, its programs, its DssHarness: <c>ask</c>.</summary>
+    Ask,
+
     /// <summary>A copy of the leg's tree synced to the host: <c>sync</c>.</summary>
     Sync,
 
@@ -727,6 +815,7 @@ public static class HostOutageWords
 {
     private static readonly Dictionary<HostOutageStage, string> Stages = new()
     {
+        [HostOutageStage.Ask] = "ask",
         [HostOutageStage.Sync] = "sync",
         [HostOutageStage.HolderSync] = "holder-sync",
         [HostOutageStage.Run] = "run",
@@ -804,7 +893,11 @@ public static class HostOutageWords
 /// <param name="Subject">The stage as a line names it after <c>waits for</c>: <c>the sync of '/home/dev/repo' to ssh mac</c>.</param>
 /// <param name="Say">Says a line of its tries, as a warning of the command's that names the legs it is for.</param>
 /// <param name="Outage">Records each try made of a host lost, as it is made.</param>
-public sealed record HostStage(HostOutageStage Name, HostId Host, HostWork Subject, Action<string> Say, Action<HostOutage> Outage);
+public sealed record HostStage(HostOutageStage Name, HostId Host, HostWork Subject, Action<string> Say, Action<HostOutage> Outage)
+{
+    /// <summary>How a line says, after <see cref="Subject"/>, that a later try begins.</summary>
+    public string MadeAgain { get; init; } = "is made again from its start, once the request lost before has ended on the host";
+}
 
 /// <summary>
 /// A leg's work on a host, as each line of its tries names it after <c>waits for</c>, and as a try that reached the host
@@ -1088,7 +1181,14 @@ public abstract record HostCallEnd
     /// <summary>The connection, ssh or the machine was lost with no report: tried again on the schedule.</summary>
     /// <param name="Cause">How the host was lost, as a line says it.</param>
     /// <param name="Unreached">Whether ssh never reached the host, which a host that sleeps explains, so its wake window applies.</param>
-    public sealed record Lost(string Cause, bool Unreached) : Unreported(Cause);
+    public sealed record Lost(string Cause, bool Unreached) : Unreported(Cause)
+    {
+        /// <summary>
+        /// Whether what the host was lost under may be done again. Not so of a change made there whose end nothing here can
+        /// ask about, as an install of the tool, which may be going on there still.
+        /// </summary>
+        public bool Repeats { get; init; } = true;
+    }
 
     /// <summary>It ended with no report some other way, which no waiting changes: as it always was.</summary>
     /// <param name="Cause">

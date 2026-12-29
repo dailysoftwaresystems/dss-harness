@@ -211,6 +211,10 @@ internal static class UnixFiles
     /// <param name="handle">An open descriptor.</param>
     public static int? StatusOf(SafeFileHandle handle) => FStat(handle, out var status) == 0 ? status.Mode : null;
 
+    /// <summary>The user what <paramref name="path"/> leads to belongs to, by its number; null where the system does not say.</summary>
+    /// <param name="path">The path.</param>
+    public static long? OwnerOf(string path) => Stat(path, out var status) == 0 ? status.Owner : null;
+
     /// <summary>
     /// The device what <paramref name="handle"/> is open on is on, as the system numbers it (<c>st_dev</c>): two directories
     /// on one volume answer alike, and a directory a volume is mounted on answers as that volume, never as the directory
@@ -440,14 +444,14 @@ internal static class UnixFiles
         return (MacStanding(told), Identity(BitConverter.ToInt32(told, 0), BitConverter.ToInt64(told, 8)));
     }
 
-    /// <summary>How an entry stands, from macOS's struct stat of it (<see cref="MacStat(SafeFileHandle, byte[], string)"/>): each time its seconds then its nanoseconds, its creation its time of birth, as macOS keeps one.</summary>
+    /// <summary>How an entry stands, from macOS's struct stat of it (<see cref="MacStat(SafeFileHandle, byte[], string)"/>): each time its seconds then its nanoseconds, its creation its time of birth, as macOS keeps one; its links, st_nlink, 16 bits at 6, beside its mode.</summary>
     private static HeldStanding MacStanding(byte[] told)
         => Standing(
             BitConverter.ToUInt16(told, 4),
             BitConverter.ToInt64(told, 96),
             (BitConverter.ToInt64(told, 48), BitConverter.ToInt64(told, 56)),
             (BitConverter.ToInt64(told, 64), BitConverter.ToInt64(told, 72)),
-            (BitConverter.ToInt64(told, 80), BitConverter.ToInt64(told, 88)));
+            (BitConverter.ToInt64(told, 80), BitConverter.ToInt64(told, 88))) with { Marks = (BitConverter.ToUInt16(told, 4), BitConverter.ToUInt16(told, 6)) };
 
     /// <summary>
     /// How the entry <paramref name="name"/> of the directory <paramref name="parent"/> holds stands itself, by the bytes the

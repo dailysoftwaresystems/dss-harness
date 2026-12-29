@@ -191,7 +191,7 @@ public sealed class RunStates(IFileSystem fileSystem, LogOwnership ownership, IP
 
         Standing(runDirectory, owner);
 
-        var dispatcher = owner is null ? null : new RunDispatcher(identity.Name(owner), owner.ProcessId, identity.IsHere(owner), identity.Stands(owner));
+        var dispatcher = owner is null ? null : new RunDispatcher(identity.Name(owner), owner.ProcessId, identity.Find(owner).Known, identity.Stands(owner));
         var lines = RunLog.Read(fileSystem, runDirectory).Lines;
         var began = lines.Count > 0 ? lines[0] : null;
         var end = lines.Count > 0 && lines[^1].Kind == RunLogKind.End ? lines[^1] : null;
@@ -201,7 +201,7 @@ public sealed class RunStates(IFileSystem fileSystem, LogOwnership ownership, IP
             : RunStanding.Abandoned;
         var notHere = standing != RunStanding.Running ? "what wrote it has ended"
             : dispatcher!.Here ? null
-            : "its dispatcher is on another machine";
+            : $"its dispatcher is{identity.Elsewhere(owner!.Machine, owner.System)}";
         var ran = end is not null ? new PhaseSpan(end.Seconds, null)
             : began is null ? new PhaseSpan(null, NoRecord)
             : notHere is null ? new PhaseSpan(LedgerReport.Seconds(clock.GetElapsedTime(began.Stamp!.Value)), null)

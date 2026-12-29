@@ -982,6 +982,7 @@ public sealed partial class ArchitectureTests
         ["DssHarness.Core.Anchors.AnchorReports"] = "renders the report the anchor commands' use case answers",
         ["DssHarness.Core.Anchors.AnchorCitationReports"] = "renders the report the check-anchor-citations command's use case answers",
         ["DssHarness.Core.Ci.CiLegsReports"] = "renders the report the check-ci-legs command's use case answers",
+        ["DssHarness.Core.Ci.CiFailuresReports"] = "renders the report the read-ci-failures command's use case answers",
         ["DssHarness.Core.Orchestration.Flow.WorkflowExportReports"] = "renders the report the export-workflow command's use case answers",
         ["DssHarness.Core.Orchestration.Flow.WorkflowValidationReports"] = "renders the report the validate-workflow command's use case answers",
         ["DssHarness.Core.Orchestration.Flow.WorkflowCacheReports"] = "renders the report the workflow-cache command's use case answers",

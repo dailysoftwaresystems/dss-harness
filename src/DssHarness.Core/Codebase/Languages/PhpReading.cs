@@ -308,6 +308,7 @@ internal sealed class PhpReading
     public PhpReading(string language, string path, CodeText text)
     {
         _text = PhpLexer.Scan(text);
+        _extract.Steps = (registered, own) => ScanSteps.OfBraces(_text!, (start, end) => PhpLexer.Scan(_scan!.Source, start, end, _text!.Lines, _text!.Closes), _scan!.StatementEnd, registered, own, keys: true, keeping: "+");
         _scan = _text.Scan;
         _variables = new PhpVariables(_text, (from, to) => ValueOf(_scan, from, to, null, _owner), (from, to) => TypeIn(from, to, _owner) is { } type ? new ExtractQualifier(CodeQualifierKinds.Type, type) { OfValue = true } : null, CalledOn);
         _prefix = $"{language}:";
@@ -1020,9 +1021,53 @@ internal sealed class PhpReading
         var inside = frame.Inside(qualified, qualified, key, name);
 
         AttributeArguments(_text, start, head, key, inside.Prefix);
+
+        if (subKind == "enum")
+        {
+            OwnMethods(inside, start, isBacked: Enumerable.Range(nameAt, open - nameAt).Any(at => _scan.Is(at, ":")));
+        }
+
         Members(open, inner, inside, new Holder(subKind, name, testing, extends || implements, CarriedTags.None.With(said.Tags)));
         return close;
     }
+
+    /// <summary>
+    /// The methods PHP itself gives the enum of <paramref name="frame"/>, which no code writes and code calls: <c>cases()</c>, which answers its cases in the order they are written in, and of a
+    /// backed one <c>from()</c> and <c>tryFrom()</c>, which find one by its value. Each names every case (<see cref="Case"/>), so what calls one is reached by a change of any, and by one put in or
+    /// taken out; and what names a case alone is not.
+    /// </summary>
+    private void OwnMethods(ScanFrame frame, int start, bool isBacked)
+    {
+        foreach (var (name, takes, signature) in isBacked ? Backed : [Listed])
+        {
+            var qualified = frame.Qualify(name);
+            var key = _extract.Add(new ExtractNode(Id(qualified), CodeNodeKinds.Member, name, qualified, _scan[start].Line, _scan[start].Line, signature)
+            {
+                SubKind = "method",
+                Scope = frame.Scope,
+                Parent = frame.Parent,
+                Modifiers = ["public", CodeModifiers.Static],
+                Written = [],
+                MinArity = takes,
+                MaxArity = takes,
+            });
+
+            if (name == Listed.Name)
+            {
+                _extract.Ordered(key, CodeOrder.Listed);
+            }
+
+            (_listing.TryGetValue(frame.Parent!, out var held) ? held : _listing[frame.Parent!] = []).Add(key);
+        }
+    }
+
+    private static readonly (string Name, int Takes, string Signature) Listed = ("cases", 0, "public static function cases(): array");
+
+    private static readonly (string Name, int Takes, string Signature)[] Backed =
+        [Listed, ("from", 1, "public static function from(int|string $value): static"), ("tryFrom", 1, "public static function tryFrom(int|string $value): ?static")];
+
+    /// <summary>The methods PHP gives each enum (<see cref="OwnMethods"/>), by the enum's key.</summary>
+    private readonly Dictionary<QualifiedName, List<QualifiedName>> _listing = [];
 
     /// <summary>The class every test class of PHPUnit's is built on, as the model names it.</summary>
     private const string PhpUnitCase = "PHPUnit.Framework.TestCase";
@@ -1330,6 +1375,19 @@ internal sealed class PhpReading
             Modifiers = marks,
             ValueType = frame.Prefix?.Whole(),
         });
+
+        var listings = frame.Parent is { } holder ? _listing.GetValueOrDefault(holder) ?? [] : [];
+
+        // cases(), the first of them, answers them in the order they are written in, which no name says.
+        foreach (var listing in listings.Take(1))
+        {
+            _extract.Ordered(listing, CodeOrder.Listed, key);
+        }
+
+        foreach (var listing in listings)
+        {
+            _extract.Reference(listing, CodeEdgeKinds.Uses, name, _scan[start].Line, qualifier: new ExtractQualifier(CodeQualifierKinds.Type, frame.Prefix!));
+        }
 
         // A backed case's value, and what its attributes say.
         AttributeArguments(_text, start, at, key, frame.Prefix);
@@ -2028,6 +2086,7 @@ internal sealed class PhpReading
                 continue;
             }
 
+            _extract.Here = run.Text.Scan[run.At].Start;
             run.At = CallAt(run, owner, runs) + 1;
         }
     }
@@ -2459,6 +2518,7 @@ internal sealed class PhpReading
         }
 
         _made[(scan, at)] = NonClassName(From(), CodeEdgeKinds.Calls, word, line, call.Arity, _functions);
+
         return at;
     }
 
@@ -3041,13 +3101,15 @@ internal sealed class PhpReading
             WithHolder = inFunction && word != "dataset",
         };
 
+        _extract.Registers(scan[at].Start, scan[call.Close].End, word == "describe");
+
         if (word == "dataset")
         {
             return (described, from, last + 1, _extract.Add(node));
         }
 
         // What is chained on it says it has cases, which groups it is in, and what it depends on.
-        var cases = false;
+        var (cases, only) = (false, false);
         var tags = new List<string>();
         var datasets = new List<(string Name, int Line)>();
         var depends = new List<(string Name, int Line)>();
@@ -3067,6 +3129,10 @@ internal sealed class PhpReading
                     cases = true;
                     break;
 
+                case "only":
+                    only = true;
+                    break;
+
                 case "group":
                     tags.AddRange(texts().Select(text => text.Name));
                     break;
@@ -3079,6 +3145,7 @@ internal sealed class PhpReading
 
         var around = inFunction || inClosure ? TitledGroup.InCaller(null) : parent is null ? null : _groups.GetValueOrDefault(parent);
         var printed = word == "it" && said is not null ? $"it {said}" : said;
+        node = node with { Only = only };
         var key = _extract.Add(word == "describe" ? node : node with { Listed = TitledGroup.Test([CodeTestFrameworks.Pest], around, printed, cases, tags) });
 
         if (ReferenceEquals(scan, _scan))
@@ -3120,6 +3187,19 @@ internal sealed class PhpReading
         }
 
         return (described, from, last + 1, key);
+    }
+
+    /// <summary>Where the code of the closure or the arrow function written at <paramref name="at"/> ends, within <paramref name="to"/>.</summary>
+    private static int ClosureEnd(ScannedText scan, int at, int to)
+    {
+        var body = scan.Next(at);
+
+        while (body < to && !scan.Is(body, "{") && !scan.Is(body, "=>") && !scan.EndsStatement(body))
+        {
+            body = scan.Opens(body) ? scan.Past(body) : scan.Next(body);
+        }
+
+        return scan.Is(body, "{") ? scan.CloseOf(body) : Math.Min(scan.StatementEnd(body, to), to);
     }
 
     /// <summary>

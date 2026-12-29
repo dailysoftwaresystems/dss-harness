@@ -90,7 +90,7 @@ internal sealed class CSharpSdkResolver(IProcessRunner runner, IFileSystem fileS
     /// <inheritdoc/>
     /// <remarks>Asked of no compiler, as none can be chosen where the SDK is missing.</remarks>
     public Task<IReadOnlyList<ExtractLack>> LackingAsync(string root, IReadOnlyList<string> files, CancellationToken cancellationToken = default)
-        => Task.FromResult(CSharpResolver.Lacking(runner, files));
+        => CSharpResolver.LackingAsync(runner, fileSystem, root, files, cancellationToken);
 
     /// <inheritdoc/>
     /// <remarks>

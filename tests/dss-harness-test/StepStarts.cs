@@ -43,6 +43,9 @@ internal sealed class StepStarts
     /// <summary>Every start made, in order, as a failure says them.</summary>
     private readonly List<string> _made = [];
 
+    /// <summary>The clocks that tell these of each wait armed on them (<see cref="IHoldsTimers.TellsEachArmed"/>), each asked once.</summary>
+    private readonly HashSet<IHoldsTimers> _clocks = new(ReferenceEqualityComparer.Instance);
+
     /// <summary>The waits on a start not made yet, by the name each waits on.</summary>
     private readonly Dictionary<string, List<Pending>> _starts = new(StringComparer.Ordinal);
 
@@ -631,7 +634,7 @@ internal sealed class StepStarts
             {
                 if (waitsOn() is not { } wait
                     || wait.Calls != _held.GetValueOrDefault(engine)
-                    || wait.Due.Count > 0 && (wait.Clock is not IHoldsTimers clock || !wait.Due.All(due => clock.Holds(due.Bound, due.At))))
+                    || wait.Due.Count > 0 && !Hold(wait))
                 {
                     return;
                 }
@@ -669,6 +672,26 @@ internal sealed class StepStarts
         {
             wait.Failed($"{wait.Never}: the run went quiet without it, {held}{due}; {MadeSoFar()}");
         }
+    }
+
+    /// <summary>
+    /// Whether a clock the test alone moves holds every wait of the clock <paramref name="wait"/> says, each by a timer that
+    /// stands on it. The clock tells of each armed from before it is asked, so one said before it stood is read again as it
+    /// does; called under the guard.
+    /// </summary>
+    private bool Hold(FlowLoopWait wait)
+    {
+        if (wait.Clock is not IHoldsTimers clock)
+        {
+            return false;
+        }
+
+        if (_clocks.Add(clock))
+        {
+            clock.TellsEachArmed(Look);
+        }
+
+        return clock.Holds(wait.Due);
     }
 
     /// <summary>Every start made, in order, as a failure says them.</summary>
@@ -994,7 +1017,45 @@ internal static class FlowSessionEnds
     /// <summary>Waits for the end of <paramref name="session"/>, a session of <paramref name="engine"/> the row began.</summary>
     /// <param name="engine">The engine.</param>
     /// <param name="session">The session, as the row began it.</param>
-    public static RunWait<FlowSessionEnd> Ends(this FlowCoordinator engine, Task<FlowSessionEnd> session) => StepStarts.Of(engine).Ended(session, "the session never ended");
+    public static RunWait<FlowSessionEnd> Ends(this FlowCoordinator engine, Task<FlowSessionEnd> session) => StepStarts.Of(engine).Ended(engine.Said(session), "the session never ended");
+
+    /// <summary>
+    /// <paramref name="session"/>, which writes how it ended into the test's output where it did not end done, before whoever waits for it goes on: each step whose failure
+    /// ended the run, with its error, and each question it leaves open. The output is shown of a test that fails alone, so whatever a row
+    /// asserts of a run, a red one says which step failed and why.
+    /// </summary>
+    /// <param name="engine">The session's engine.</param>
+    /// <param name="session">The session.</param>
+    public static Task<FlowSessionEnd> Said(this FlowCoordinator engine, Task<FlowSessionEnd> session)
+    {
+        if (TestContext.Current.TestOutputHelper is { } output)
+        {
+            _ = session.ContinueWith(
+                ended =>
+                {
+                    if (ended.Result.Status != FlowRunStatus.Done)
+                    {
+                        output.WriteLine(TextOf(engine, ended.Result));
+                    }
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.ExecuteSynchronously | TaskContinuationOptions.OnlyOnRanToCompletion,
+                TaskScheduler.Default);
+        }
+
+        return session;
+    }
+
+    /// <summary>How a session of <paramref name="engine"/> ended, as <see cref="Said"/> writes it.</summary>
+    /// <param name="engine">The engine.</param>
+    /// <param name="end">The end.</param>
+    internal static string TextOf(FlowCoordinator engine, FlowSessionEnd end)
+    {
+        var failed = end.Failed.ToHashSet(StringComparer.Ordinal);
+        var steps = failed.Count == 0 ? [] : engine.Instances.Values.Where(step => failed.Contains(step.Spelling)).Select(step => $"\n  {step.Spelling} ({step.Exit}): {step.Error}");
+
+        return $"the session ended {end.Status}: {end.Summary}{string.Concat(steps)}{string.Concat(end.OpenQuestions.Select(asked => $"\n  {asked.Id} ({asked.Kind}) is open: {asked.Problem}"))}";
+    }
 
     /// <summary>Waits until the loop of <paramref name="engine"/> has weighed <paramref name="offer"/>, an answer or an amendment the row handed it, by no clock: the row
     /// fails as the session under way ends or goes quiet without it, and at once where none is - an offer made then is kept for the next
@@ -1014,8 +1075,21 @@ internal interface IHoldsStepStarts
 /// <summary>A clock of a test that holds the waits made on it until the test moves it: a wait of a run's it holds is held on the test's hand, as a call is on a <see cref="StepStarts.Gate"/>.</summary>
 internal interface IHoldsTimers
 {
-    /// <summary>Whether a wait of <paramref name="bound"/>, due at <paramref name="at"/>, passes only once the test moves the clock.</summary>
-    /// <param name="bound">How long the wait was made for.</param>
-    /// <param name="at">When it is due, by this clock.</param>
-    bool Holds(TimeSpan bound, DateTimeOffset at);
+    /// <summary>
+    /// Whether each of <paramref name="waits"/> passes only once the test moves the clock: whether a timer of its own stands on
+    /// the clock for each, armed for as long and due no sooner. One said and not armed yet is not held.
+    /// </summary>
+    /// <param name="waits">The waits, as the run says them.</param>
+    bool Holds(IReadOnlyList<FlowClockWait> waits);
+
+    /// <summary>Has <paramref name="told"/> done after each timer armed on the clock from now on, on the thread that armed it, under no guard of the clock's.</summary>
+    /// <param name="told">What is done.</param>
+    void TellsEachArmed(Action told);
+
+    /// <summary>
+    /// How long a timer armed for <paramref name="bound"/> stands: a delay and a bounded wait arm whole milliseconds, what is left
+    /// of one cut off, so a wait and its timer are of one length by this alone.
+    /// </summary>
+    /// <param name="bound">How long the wait was made for, or its timer.</param>
+    static TimeSpan ArmedFor(TimeSpan bound) => new(bound.Ticks - (bound.Ticks % TimeSpan.TicksPerMillisecond));
 }

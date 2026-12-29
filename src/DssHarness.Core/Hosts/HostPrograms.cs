@@ -617,20 +617,23 @@ public sealed class HostProgramResolver(LocalProgramResolver local, IHostCommand
     /// <summary>
     /// Runs one lookup on the host, waited for to its end (<see cref="ProgramWait"/>): a host that is merely far away, or
     /// slow to start a shell, is waited for, told every <see cref="Waits.SaidEvery"/>, and only the caller's token ends it.
+    /// An ssh host lost under it is raised (<see cref="HostOutages.AnsweredAsync"/>), and never read as a program not found.
     /// </summary>
     private Task<ProcessResult> RunAsync(
         HostConnection connection,
         string program,
         IReadOnlyList<string> arguments,
         CancellationToken cancellationToken)
-        => ProgramWait.ToItsEndAsync(
-            token => _hostCommands
-                .RunAsync(connection, new HostCommand { Program = program, Arguments = arguments }, token)
-                .SayingUnreached($"'{program}' on {connection.Host}", line => _output?.Warn(ToolPackage.Command, line)),
-            $"'{program}' on {connection.Host} to answer",
-            ProgramWait.Told(_output, ToolPackage.Command),
-            _clock,
-            cancellationToken);
+        => HostOutages.AnsweredAsync(
+            ProgramWait.ToItsEndAsync(
+                token => _hostCommands
+                    .RunAsync(connection, new HostCommand { Program = program, Arguments = arguments }, token)
+                    .SayingUnreached($"'{program}' on {connection.Host}", line => _output?.Warn(ToolPackage.Command, line)),
+                $"'{program}' on {connection.Host} to answer",
+                ProgramWait.Told(_output, ToolPackage.Command),
+                _clock,
+                cancellationToken),
+            connection);
 
     private static string? FirstPath(string output) => Paths(output).FirstOrDefault();
 }

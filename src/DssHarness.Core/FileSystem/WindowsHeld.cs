@@ -55,6 +55,9 @@ internal sealed class WindowsHeld : IHeldNative
 
     private const uint CaseInsensitive = 0x40;
 
+    /// <summary>OBJ_DONT_REPARSE: an open that meets a reparse point - a link, a junction, a mounted volume - anywhere on its name fails, and follows none.</summary>
+    private const uint DontReparse = 0x1000;
+
     private const uint DirectoryAttribute = 0x10;
     private const uint ReparsePointAttribute = 0x400;
     private const uint ReadOnlyAttribute = 0x1;
@@ -262,6 +265,21 @@ internal sealed class WindowsHeld : IHeldNative
         }
 
         return HeldOpen.Of(handle);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>By one open of all the names (<see cref="DontReparse"/>), asking what a step of a walk first asks (<see cref="Opened"/>); null where the system answers it with anything but the directory.</remarks>
+    public SafeFileHandle? OpenStraight(SafeFileHandle root, string below, string path)
+    {
+        var status = Create(root, below, ListDirectory | Traverse | ReadAttributes | Synchronize, ShareAll, OpenExisting, DirectoryFile | OpenReparsePoint | SynchronousIo | ForBackup, out var handle, DontReparse);
+
+        if (status == 0)
+        {
+            return handle;
+        }
+
+        handle.Dispose();
+        return null;
     }
 
     /// <inheritdoc/>
@@ -625,6 +643,12 @@ internal sealed class WindowsHeld : IHeldNative
     }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// Opened as itself, so no link is ever followed. A file whose contents another part of the system gives - one a
+    /// deduplicated volume or a cloud's files keep - is a reparse point too, and so opened gives none of them: it is opened
+    /// again for them by its file id (<see cref="ContentsOf"/>), which looks no name up: a link put at its name between the two
+    /// leads the second open nowhere.
+    /// </remarks>
     public SafeFileHandle OpenFile(SafeFileHandle parent, string name, string path)
     {
         var status = Create(parent, name, GenericRead | ReadAttributes | Synchronize, ShareAll, OpenExisting, NonDirectoryFile | OpenReparsePoint | SynchronousIo | SequentialOnly, out var handle);
@@ -644,8 +668,54 @@ internal sealed class WindowsHeld : IHeldNative
             throw new LinkOnTheWayException(path, path);
         }
 
-        return handle;
+        if ((attributes & ReparsePointAttribute) == 0)
+        {
+            return handle;
+        }
+
+        using (handle)
+        {
+            return ContentsOf(handle, path);
+        }
     }
+
+    /// <summary>
+    /// The file <paramref name="itself"/> holds as the reparse point it is, opened again so that whatever of Windows gives its
+    /// contents is asked for them: by its file id on its volume, checked as <see cref="OpenAbove(SafeFileHandle, byte[], WalkedPath)"/>
+    /// checks one, and never by a name.
+    /// </summary>
+    /// <param name="itself">The file, opened as itself.</param>
+    /// <param name="path">Where it is, which a failure names.</param>
+    /// <exception cref="FileNotFoundException">It was removed meanwhile.</exception>
+    /// <exception cref="IOException">Its volume gives no file's number, or nothing gives its contents.</exception>
+    private SafeFileHandle ContentsOf(SafeFileHandle itself, string path)
+    {
+        var place = WalkedPath.Whole(path);
+        var identity = IdentityOf(itself, place)
+            ?? throw new IOException($"The contents of '{path}' cannot be asked for without following its name: its volume gives no file's number.");
+
+        var status = Create(itself, IdOf(identity), GenericRead | ReadAttributes | Synchronize, ShareAll, OpenExisting, NonDirectoryFile | OpenByFileId | SynchronousIo | SequentialOnly, out var contents);
+
+        try
+        {
+            if (status != 0)
+            {
+                throw status == StatusDeletePending || IdNamesNothing(ErrorOf(status)) ? new FileNotFoundException($"Could not find '{path}'.", path) : Failed(ErrorOf(status), path);
+            }
+
+            return IdentityOf(contents, place) is { } given && given.AsSpan().SequenceEqual(identity)
+                ? contents
+                : throw new IOException($"'{path}' is no longer the file it was opened as, so none of it is read.");
+        }
+        catch
+        {
+            contents.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>The file id <paramref name="identity"/> holds (<see cref="IdentityOf"/>), as the name an open by it is handed.</summary>
+    private static string IdOf(byte[] identity) => new(MemoryMarshal.Cast<byte, char>(identity.AsSpan(8, 16)));
 
     /// <inheritdoc/>
     public SafeFileHandle CreateFile(SafeFileHandle parent, string name, string path, bool ownersAlone)
@@ -857,8 +927,7 @@ internal sealed class WindowsHeld : IHeldNative
     /// <param name="identity">What tells it (<see cref="IdentityOf"/>).</param>
     private static bool IdIsBeingDeleted(SafeFileHandle child, byte[] identity)
     {
-        var id = new string(MemoryMarshal.Cast<byte, char>(identity.AsSpan(8, 16)));
-        var status = Create(child, id, Synchronize, ShareAll, OpenExisting, OpenByFileId | OpenReparsePoint | SynchronousIo | ForBackup, out var handle);
+        var status = Create(child, IdOf(identity), Synchronize, ShareAll, OpenExisting, OpenByFileId | OpenReparsePoint | SynchronousIo | ForBackup, out var handle);
         handle.Dispose();
 
         return status == StatusDeletePending;
@@ -963,6 +1032,14 @@ internal sealed class WindowsHeld : IHeldNative
     /// Always: a link is made as a file's or a directory's, and a junction is a directory, by the attributes it keeps itself.
     /// </remarks>
     public bool LinksKeepAKind => true;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Always, as the directory keeps it of the entry: of a file that a program still has open for writing, or that was
+    /// changed by another hard link of it, that is how it stood before - until the file is opened by that name and closed,
+    /// which measured brought each such listing up to date.
+    /// </remarks>
+    public bool ListsStandings => true;
 
     /// <inheritdoc/>
     /// <remarks>
@@ -1305,7 +1382,7 @@ internal sealed class WindowsHeld : IHeldNative
             : Win32Files.Failed(error, path, CancellationToken.None);
 
     /// <summary>NtCreateFile of <paramref name="name"/> in the directory <paramref name="parent"/> holds; the NTSTATUS it answered.</summary>
-    private static int Create(SafeFileHandle parent, string name, uint access, uint share, uint disposition, uint options, out SafeFileHandle handle)
+    private static int Create(SafeFileHandle parent, string name, uint access, uint share, uint disposition, uint options, out SafeFileHandle handle, uint more = 0)
     {
         var added = false;
 
@@ -1320,7 +1397,7 @@ internal sealed class WindowsHeld : IHeldNative
                     Length = Marshal.SizeOf<ObjectAttributes>(),
                     RootDirectory = parent.DangerousGetHandle(),
                     ObjectName = unicode,
-                    Attributes = CaseInsensitive,
+                    Attributes = CaseInsensitive | more,
                 };
 
                 var answered = NtCreateFile(out var made, access, ref attributes, out _, IntPtr.Zero, NormalAttribute, share, disposition, options, IntPtr.Zero, 0);

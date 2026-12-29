@@ -331,6 +331,12 @@ public sealed record ResultDigest
     /// </summary>
     public bool BeyondItsLog { get; private init; }
 
+    /// <summary>
+    /// The last line of its log anything it holds was printed on, each printing of one thing said twice among them: what the log
+    /// says after it, the digest does not. Null where its log said nothing it holds.
+    /// </summary>
+    public int? SaidTo { get; private init; }
+
     /// <summary>Whether the digest holds something to start from: an error, or a failure.</summary>
     public bool HoldsAProblem => Errors > 0 || Failed + Errored + TimedOut + Crashed > 0;
 
@@ -856,6 +862,62 @@ public sealed record ResultDigest
     }
 
     /// <summary>
+    /// The items of <see cref="Rows"/> as a person's ledger says them, the first problem first: each by its id, with its place,
+    /// its code - what printed it only where it has none - and its message's first line; its kind only where it is no plain
+    /// error or failure, and a line no parser held. How often it was printed and what framework ran a test are
+    /// <c>--json</c>'s, for a reader who puts it right goes by neither. Linear in the items.
+    /// </summary>
+    public IEnumerable<(string Id, string Said)> ShortRows()
+        => (FirstItem() is { } first ? new[] { (Id: first, Said: Short(first)) } : [])
+            .Concat(Rows(_ => true).Select(row => (row.Id, Said: row.Kind == ItemIds.UnparsedKind ? $"{row.Kind}: {row.Said}" : Short(row.Id))));
+
+    /// <summary>The item <paramref name="id"/> names, as <see cref="ShortRows"/> says it.</summary>
+    private string Short(string id)
+    {
+        if (ItemIds.Read(id) is ('d', var at) && at < Diagnostics.Count)
+        {
+            var diagnostic = Diagnostics[at];
+
+            return (diagnostic.Severity == "error" ? string.Empty : $"{diagnostic.Severity} ")
+                + (PlaceIn(diagnostic) is { } place ? $"{place} " : string.Empty)
+                + $"{diagnostic.Code ?? diagnostic.Tool}: {FirstLine(diagnostic.Message)}";
+        }
+
+        var failure = Failures[ItemIds.Read(id)!.Value.At];
+
+        return (failure.Outcome == "failed" ? string.Empty : $"{failure.Outcome} ")
+            + failure.Id
+            + (PlaceSaid(failure) is { } stands ? $" ({stands})" : string.Empty)
+            + (SaidMessageOf(failure) is { } message ? $": {message}" : string.Empty);
+    }
+
+    /// <summary>The place a diagnostic names, as a compiler writes it, <c>file(line,column)</c>; null where it names no file.</summary>
+    private static string? PlaceIn(Diagnostic diagnostic)
+        => diagnostic.File is not { } file ? null
+            : diagnostic.Line is not { } line ? file
+            : $"{file}({line.ToString(CultureInfo.InvariantCulture)}{(diagnostic.Column is { } column ? $",{column.ToString(CultureInfo.InvariantCulture)}" : string.Empty)})";
+
+    /// <summary>
+    /// What the message of the item <paramref name="id"/> names says after the line its row holds, each line as a program's own
+    /// (<see cref="QuotedLine"/>), for the block below that row, no empty one: what an assertion expected and got, a compiler's own explanation.
+    /// Empty where the row says it all.
+    /// </summary>
+    /// <param name="id">The item's id (<see cref="ItemIds"/>).</param>
+    public IEnumerable<string> MoreSaid(string id)
+    {
+        ArgumentNullException.ThrowIfNull(id);
+
+        var message = ItemIds.Read(id) switch
+        {
+            ('d', var at) when at < Diagnostics.Count => Diagnostics[at].Message,
+            ('f', var at) when at < Failures.Count => FirstLine(Failures[at].Message) is null ? Failures[at].Exception?.Message : Failures[at].Message,
+            _ => null,
+        };
+
+        return message?.Split('\n').Select(line => line.TrimEnd()).Where(line => line.Length > 0).Skip(1).Select(QuotedLine.Of) ?? [];
+    }
+
+    /// <summary>
     /// The id of the item the first problem is (<see cref="FirstSaid"/>): the first error's among the diagnostics, else the
     /// first failure's; null where the digest holds neither.
     /// </summary>
@@ -930,10 +992,29 @@ public sealed record ResultDigest
         var stack = failure.Exception?.Stack ?? failure.Stack;
         var frame = stack.FirstOrDefault(frame => frame.InTree && frame.File is not null) ?? stack.FirstOrDefault(frame => frame.File is not null);
 
-        return frame is null ? null
-            : frame.Line is { } line ? $"{frame.File}:{line.ToString(CultureInfo.InvariantCulture)}"
-            : frame.File;
+        return Placed(frame?.File, frame?.Line);
     }
+
+    /// <summary>
+    /// The place a failure is said at to whoever reads what failed: the tree's first frame of its level 0, else what
+    /// <see cref="PlaceOf"/> finds, else the place it names itself; null where it names none.
+    /// </summary>
+    internal static string? PlaceSaid(TestFailure failure) => PlaceOf(failure) ?? Placed(failure.File, failure.Line);
+
+    /// <summary>The place a diagnostic names, as <c>file:line</c>; null where it names no file.</summary>
+    internal static string? PlaceSaid(Diagnostic diagnostic) => Placed(diagnostic.File, diagnostic.Line);
+
+    /// <summary>
+    /// A failure's message whole, each line of it: the framework's own, else - for a thrown error that says none apart - its
+    /// exception's type and message; null where it says none, as <see cref="SaidMessageOf"/> has it of its first line.
+    /// </summary>
+    internal static string? MessageWhole(TestFailure failure)
+        => SaidMessageOf(failure) is null ? null
+            : FirstLine(failure.Message) is not null ? failure.Message
+            : failure.Exception is { } thrown ? $"{thrown.Type}: {thrown.Message}" : null;
+
+    private static string? Placed(string? file, int? line)
+        => file is null ? null : line is { } at ? $"{file}:{at.ToString(CultureInfo.InvariantCulture)}" : file;
 
     /// <summary>
     /// <paramref name="said"/> with every member that says nothing left out, at every depth of its objects and of the
@@ -1012,7 +1093,8 @@ public sealed record ResultDigest
     /// The digest as one JSON document, whole - the ledger's <c>--json</c> and the GUI's: every diagnostic and failure
     /// it holds, fully, every frame of each stack and each cause chain to its end as level rows (<see cref="Thrown"/>), the
     /// counts over the whole output, the first problem, the counts by code and by file, every line no parser held, where it
-    /// holds an item its log does not, that it does (<c>beyondItsLog</c>, <see cref="BeyondItsLog"/>).
+    /// holds an item its log does not, that it does (<c>beyondItsLog</c>, <see cref="BeyondItsLog"/>), and the last line of its
+    /// log it says (<c>saidTo</c>, <see cref="SaidTo"/>).
     /// </summary>
     public JsonObject Document()
     {
@@ -1036,6 +1118,11 @@ public sealed record ResultDigest
         if (BeyondItsLog)
         {
             document["beyondItsLog"] = true;
+        }
+
+        if (SaidTo is { } said)
+        {
+            document["saidTo"] = said;
         }
 
         return document;
@@ -1266,6 +1353,7 @@ public sealed record ResultDigest
             Unparsed = unparsed,
             UnparsedCount = unparsed.Count,
             BeyondItsLog = Flag(read, "beyondItsLog"),
+            SaidTo = Number(read, "saidTo"),
         };
 
         // Held to what every digest holds to, as one this machine made is: a severity, an outcome or a place no digest has is
@@ -1374,9 +1462,7 @@ public sealed record ResultDigest
     /// <summary>A diagnostic said as one line: its tool, its code, its place and its message's first line.</summary>
     private static string Said(Diagnostic diagnostic)
         => $"{diagnostic.Tool}{(diagnostic.Code is { } code ? $" {code}" : string.Empty)}"
-            + (diagnostic.File is { } file
-                ? $" {file}{(diagnostic.Line is { } line ? $"({line.ToString(CultureInfo.InvariantCulture)}{(diagnostic.Column is { } column ? $",{column.ToString(CultureInfo.InvariantCulture)}" : string.Empty)})" : string.Empty)}"
-                : string.Empty)
+            + (PlaceIn(diagnostic) is { } place ? $" {place}" : string.Empty)
             + $": {FirstLine(diagnostic.Message)}"
             + (diagnostic.Count > 1 ? $" (printed {ReportText.Times(diagnostic.Count)})" : string.Empty);
 
@@ -1893,6 +1979,7 @@ public sealed record ResultDigest
         private readonly Gathering? _into;
         private readonly ILineMask? _mask;
         private bool _beyondItsLog;
+        private int? _saidTo;
 
         /// <summary>An empty gathering.</summary>
         public Gathering()
@@ -1933,6 +2020,7 @@ public sealed record ResultDigest
                 return;
             }
 
+            SaysTo(diagnostic.Log?.To);
             Count(_byCode, _codeAt, diagnostic.Code, diagnostic.Count);
             Count(_byFile, _fileAt, diagnostic.File, diagnostic.Count);
 
@@ -2004,6 +2092,7 @@ public sealed record ResultDigest
             }
 
             _beyondItsLog |= other._beyondItsLog || (!ranges && other.HoldsAny);
+            _saidTo = ranges ? other._saidTo : _saidTo;
 
             var firsts = new HashSet<(string Tool, string? Code, string Message, string? File, int? Line, int? Column)>();
 
@@ -2059,8 +2148,14 @@ public sealed record ResultDigest
                 return;
             }
 
-            Kept(failure, out _);
+            if (Kept(failure, out _))
+            {
+                SaysTo(failure.Log?.To);
+            }
         }
+
+        /// <summary>The log says something held here on the line <paramref name="line"/>, in its first printing or in another (<see cref="ResultDigest.SaidTo"/>); null for what is in no line of it.</summary>
+        private void SaysTo(int? line) => _saidTo = line is { } last && (_saidTo is not { } to || last > to) ? last : _saidTo;
 
         /// <summary>
         /// Gathers <paramref name="failure"/>, the next the runner met - a results file's case of the test its id names -
@@ -2335,6 +2430,8 @@ public sealed record ResultDigest
                 throw new InvalidOperationException("A masked view gathers a results file's findings; a log's are gathered beside them by the gathering itself.");
             }
 
+            // The tests of the failures held nowhere, which the digest says on no line.
+            var dropped = new HashSet<string>(StringComparer.Ordinal);
             var filed = _counted.Keys.Select(identity => Same(identity.Code, identity.File, identity.Line, identity.Column, identity.Message)).ToHashSet();
             var anyFiled = _byOutcome.Count > 0;
             var unnamed = new List<TestFailure>();
@@ -2427,10 +2524,27 @@ public sealed record ResultDigest
                 {
                     unnamed.Add(failure);
                 }
+                else
+                {
+                    dropped.Add(failure.Id);
+                    continue;
+                }
+
+                SaysTo(failure.Log?.To);
+            }
+
+            foreach (var again in log.Again)
+            {
+                if (again.Test is not { } test || !dropped.Contains(test))
+                {
+                    SaysTo(again.Last);
+                }
             }
 
             foreach (var diagnostic in log.Diagnostics)
             {
+                SaysTo(diagnostic.Log?.To);
+
                 if (!filed.Contains(Same(diagnostic.Code, diagnostic.File, diagnostic.Line, diagnostic.Column, diagnostic.Message)))
                 {
                     Add(diagnostic);
@@ -2571,6 +2685,7 @@ public sealed record ResultDigest
                 Unparsed = [.. _unparsed],
                 UnparsedCount = _unparsed.Count,
                 BeyondItsLog = _beyondItsLog,
+                SaidTo = _saidTo,
             };
 
         /// <summary>Adds <paramref name="printings"/> to what <paramref name="of"/> counts, in the order each was first met.</summary>

@@ -186,6 +186,17 @@ public static class CiConclusions
             _ => CiCheckState.Unsettled,
         };
 
+    /// <summary>What a check or a leg came to, as every document spells it.</summary>
+    /// <param name="state">What it came to.</param>
+    internal static string Said(CiCheckState state)
+        => state switch
+        {
+            CiCheckState.Green => "green",
+            CiCheckState.Red => "red",
+            CiCheckState.Unsettled => "unsettled",
+            _ => "pending",
+        };
+
     /// <summary>
     /// What a commit status in <paramref name="state"/> came to: <c>failure</c> and <c>error</c> are red, <c>success</c>
     /// green, <c>pending</c> not ended, and a state no forge writes unsettled.
@@ -204,7 +215,7 @@ public static class CiConclusions
 /// <summary>What check-ci-legs found for one leg.</summary>
 /// <param name="Leg">The leg's name, as <c>ci.legJobPattern</c>'s <c>leg</c> group captures it from the job's.</param>
 /// <param name="Job">The job's full name, so a reader can find it in the forge.</param>
-/// <param name="Success">Whether the job concluded anything other than failure.</param>
+/// <param name="Success">Whether the job is not red: it concluded anything other than failure, or has not ended (<see cref="State"/>).</param>
 /// <param name="Errors">
 /// What is wrong, worded for the remedy it calls for. An overrun is worded as an overrun and never as
 /// a test failure, because the two have opposite remedies: one is a budget to re-derive, the other is
@@ -232,7 +243,17 @@ public sealed record CiLegOutcome(
     IReadOnlyList<string> Warnings,
     double? TestSeconds,
     double? BudgetSeconds,
-    string? BudgetSource);
+    string? BudgetSource)
+{
+    /// <summary>
+    /// What the job came to, as <see cref="CiConclusions.Of"/> reads its conclusion; pending where it has none yet. Red
+    /// where it did not succeed, else green, where nothing more was said of it.
+    /// </summary>
+    public CiCheckState State { get; init; } = Success ? CiCheckState.Green : CiCheckState.Red;
+
+    /// <summary>How the job ended, as the forge says it; null where it has not.</summary>
+    public string? Conclusion { get; init; }
+}
 
 /// <summary>What one run said about the legs.</summary>
 /// <param name="Run">The run itself.</param>
@@ -266,6 +287,18 @@ public sealed record CiLegsReport(string Branch, IReadOnlyList<CiRunReport> Runs
 
     /// <summary>Red legs whose test step failed with nothing to measure it against, so called neither.</summary>
     public IReadOnlyList<CiLegOutcome> Unclassified => [.. Red.Where(leg => leg.Unclassified)];
+
+    /// <summary>Legs whose job has not ended: they say nothing of the tree yet.</summary>
+    public IReadOnlyList<CiLegOutcome> Pending => [.. Legs.Where(leg => leg.State == CiCheckState.Pending)];
+
+    /// <summary>Legs whose job ended neither green nor red - cancelled, timed out: only a second run of it says anything.</summary>
+    public IReadOnlyList<CiLegOutcome> Unsettled => [.. Legs.Where(leg => leg.State == CiCheckState.Unsettled)];
+
+    /// <summary>How many legs the run skipped: green as the forge has it, and nothing ran in them.</summary>
+    public int Skipped => Legs.Count(leg => leg.Conclusion == CiConclusions.Skipped);
+
+    /// <summary>Whether every leg read is green, at least one: the one pass there is.</summary>
+    public bool Passed => Legs.Count > 0 && Legs.All(leg => leg.State == CiCheckState.Green);
 
     /// <summary>Whether no run read here carried the matrix at all, so none says anything about the tree.</summary>
     public bool MatrixNeverRan => Runs.Count > 0 && Runs.All(run => !run.MatrixRan);

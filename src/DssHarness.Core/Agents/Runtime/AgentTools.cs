@@ -369,7 +369,7 @@ public static class AgentTools
             new(GitHistory, AgentCapability.Read, false, GitHistoryTool.Description, GitHistoryTool.Schema) { PastARoot = true },
             new(HarnessRead, AgentCapability.Read, false, HarnessReadVerbs.Description, HarnessReadVerbs.Schema) { PastARoot = true },
             new(CreateFile, AgentCapability.Write, true,
-                "Writes a new file holding content as it is given, in UTF-8 with no byte order mark, the directories on its way made. A file that is there already is written over only with overwrite: true.",
+                "Writes a new file holding content as it is given, in UTF-8 with no byte order mark - a C or C++ source in the character set its builds name, where they name one, which the answer says -, the directories on its way made. A file that is there already is written over only with overwrite: true.",
                 Schema(
                     ("path", Text("The file."), true),
                     ("content", Text("What it holds, whole."), true),

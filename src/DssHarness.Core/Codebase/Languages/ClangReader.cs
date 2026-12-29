@@ -60,7 +60,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         string[] words = [Path.Combine(programs, question.Cl ? "clang-cl" : "clang"), "-resource-dir", resources, "-fno-delayed-template-parsing", .. question.Options, "-Wno-everything", question.File];
         var index = library.CreateIndex(0, 0);
         var texts = new Dictionary<string, string>(question.Texts ?? new Dictionary<string, string>(), StringComparer.Ordinal);
-        var turned = new Dictionary<string, string>(StringComparer.Ordinal);
+        var turned = new Dictionary<string, (string Digest, bool IsUtf8)>(StringComparer.Ordinal);
         int ended;
         IntPtr unit;
 
@@ -83,7 +83,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         try
         {
             var laid = ClangTexts.ByPath(question.Laid ?? new Dictionary<string, string>());
-            var walk = new Walk(library, tree, index, unit) { AsksOutside = _asks, Laid = laid, Turned = turned, At = question.Directory, Options = question.Options };
+            var walk = new Walk(library, tree, index, unit) { AsksOutside = _asks, Laid = laid, Turned = turned, At = question.Directory, Options = question.Options, Included = question.Included().Select(PathContainment.Whole).ToHashSet(StringComparer.Ordinal) };
             _ = walk.Files();
             var (asked, outside) = walk.Asked();
             var sought = walk.Sought(question);
@@ -104,10 +104,10 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
     }
 
     /// <summary>
-    /// Puts each file <paramref name="unit"/> was read of that holds what is no UTF-8 in <paramref name="texts"/>, turned into it from <paramref name="charset"/>, and what it holds, digested, in
+    /// Puts each file <paramref name="unit"/> was read of that holds what is no UTF-8 in <paramref name="texts"/>, turned into it from <paramref name="charset"/>, and what it holds, digested, with whether that is UTF-8 all the same, in
     /// <paramref name="turned"/>, by the name clang has of it; whether there was one, the unit then let go.
     /// </summary>
-    private bool Turn(IntPtr unit, System.Text.Encoding charset, string directory, Dictionary<string, string> texts, Dictionary<string, string> turned)
+    private bool Turn(IntPtr unit, System.Text.Encoding charset, string directory, Dictionary<string, string> texts, Dictionary<string, (string Digest, bool IsUtf8)> turned)
     {
         var found = false;
         ClangLibrary.InclusionVisitor included = (file, _, _, _) =>
@@ -117,7 +117,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
             if (!texts.ContainsKey(name) && library.FileContents(unit, file, out var length) is var held && held != IntPtr.Zero
                 && Bytes(held, length) is var bytes && ClangCharsets.Turned(bytes, charset) is { } text)
             {
-                (texts[name], turned[name], found) = (text, FileContentHash.Of(bytes), true);
+                (texts[name], turned[name], found) = (text, (FileContentHash.Of(bytes), System.Text.Unicode.Utf8.IsValid(bytes)), true);
             }
         };
         library.Inclusions(unit, included, IntPtr.Zero);
@@ -143,7 +143,11 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
     {
         string? first = null;
         var own = false;
+        var takes = false;
+        var isOfOne = false;
         var more = 0;
+        var taking = new Dictionary<IntPtr, IReadOnlyList<(int First, int Last, bool Takes)>>();
+        var macros = new Lazy<IReadOnlySet<string>>(() => MacrosTakingModules(unit, directory, laid));
 
         for (uint at = 0, count = library.Diagnostics(unit); at < count; at++)
         {
@@ -161,13 +165,60 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
                 {
                     more++;
                 }
+
+                foreach (var statement in OfModules(unit, diagnostic, directory, laid, macros, taking))
+                {
+                    takes |= statement.Takes;
+                    isOfOne |= !statement.Takes;
+                }
             }
 
             library.DisposeDiagnostic(diagnostic);
         }
 
-        return first is null ? null : (more == 0 ? first : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{first} (and {more} more)"), own);
+        return first is null ? null
+            : ((more == 0 ? first : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{first} (and {more} more)")) + (takes ? "; it takes in a C++20 module, which this tool does not read yet" : isOfOne ? "; it is of a C++20 module, which this clang does not read as it is compiled" : string.Empty), own && !takes && !isOfOne);
     }
+
+    /// <summary>
+    /// The statements of the tree's about a module that <paramref name="diagnostic"/> stands on (<see cref="CFamilyReading.StatementsOfModules"/>), whatever clang's words for it. One that takes in a module needs what a build's compiler made
+    /// of it, that compiler's alone to read; and one that says what module the file is of errs where clang knows no modules, as Apple's does not. Each is what the machine lacks and no fault of the source.
+    /// </summary>
+    private IEnumerable<(int First, int Last, bool Takes)> OfModules(IntPtr unit, IntPtr diagnostic, string directory, IReadOnlyDictionary<string, string> laid, Lazy<IReadOnlySet<string>> macros, Dictionary<IntPtr, IReadOnlyList<(int First, int Last, bool Takes)>> taking)
+    {
+        library.Expansion(library.DiagnosticPlace(diagnostic), out var file, out var line, out _, out _);
+
+        if (file == IntPtr.Zero || !IsBelow(diagnostic, directory, laid))
+        {
+            return [];
+        }
+
+        if (!taking.TryGetValue(file, out var lines))
+        {
+            taking[file] = lines = TextOf(unit, file) is { } text ? CFamilyReading.StatementsOfModules(text, macros.Value) : [];
+        }
+
+        return lines.Where(statement => statement.First <= line && line <= statement.Last);
+    }
+
+    /// <summary>The macros of the tree's files <paramref name="unit"/> was read of that write such a statement.</summary>
+    private HashSet<string> MacrosTakingModules(IntPtr unit, string directory, IReadOnlyDictionary<string, string> laid)
+    {
+        var macros = new HashSet<string>(StringComparer.Ordinal);
+        ClangLibrary.InclusionVisitor included = (file, _, _, _) =>
+        {
+            if (tree.Of(Named(library, file, directory), laid).Path is not null && TextOf(unit, file) is { } text)
+            {
+                macros.UnionWith(CFamilyReading.MacrosTakingModules(text));
+            }
+        };
+        library.Inclusions(unit, included, IntPtr.Zero);
+        GC.KeepAlive(included);
+        return macros;
+    }
+
+    private CodeText? TextOf(IntPtr unit, IntPtr file)
+        => library.FileContents(unit, file, out var length) is var held && held != IntPtr.Zero ? CodeText.Of(System.Text.Encoding.UTF8.GetString(Bytes(held, length))) : null;
 
     /// <summary>
     /// Whether <paramref name="diagnostic"/> is of what the tree writes: it stands in a file of the tree, or a note under it does,
@@ -416,7 +467,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
             {
                 if (_trees[at].Length > 0 && _library.FileContents(_unit, handle, out var length) is var held && held != IntPtr.Zero)
                 {
-                    contents[at] = Turned.GetValueOrDefault(Named(_library, handle, At)) ?? FileContentHash.Of(Bytes(held, length));
+                    contents[at] = Turned.GetValueOrDefault(Named(_library, handle, At)).Digest ?? FileContentHash.Of(Bytes(held, length));
                 }
             }
 
@@ -433,8 +484,11 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
         /// <summary>The options the build compiles the unit with.</summary>
         internal required IReadOnlyList<string> Options { get; init; }
 
-        /// <summary>What each file that was turned into UTF-8 for clang holds as it stands, digested, by the name clang has of it.</summary>
-        internal required IReadOnlyDictionary<string, string> Turned { get; init; }
+        /// <summary>Each directory the unit's options have clang look for headers in, whole.</summary>
+        internal required IReadOnlySet<string> Included { get; init; }
+
+        /// <summary>What each file that was turned into UTF-8 for clang holds as it stands, digested, by the name clang has of it, and whether that is UTF-8 all the same.</summary>
+        internal required IReadOnlyDictionary<string, (string Digest, bool IsUtf8)> Turned { get; init; }
 
         /// <summary>The graph's file of each path one that is gone is laid at.</summary>
         internal required IReadOnlyDictionary<string, string> Laid { get; init; }
@@ -540,6 +594,7 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
 
             Macros();
             _unbound.UnionWith(_untold.Where(use => _specialized.Contains(use.Template)).Select(use => new ClangUnbound(use.File, use.Line, use.Column, ClangUnboundKind.Specialized, string.Empty)));
+            _unbound.UnionWith(_handles.Where(file => _trees[file.Value].Length > 0 && Turned.GetValueOrDefault(Named(_library, file.Key, At)).IsUtf8).Select(file => new ClangUnbound(file.Value, 1, 1, ClangUnboundKind.Charset, string.Empty)));
 
             return Settled(instances, uses);
         }
@@ -2710,11 +2765,51 @@ internal sealed class ClangReader(ClangLibrary library, string resources, string
             _ => ClangSymbolKind.Type,
         };
 
-        /// <summary>The path of the file <paramref name="cursor"/> stands in; empty where it stands in none.</summary>
+        /// <summary>What tells the file <paramref name="cursor"/> stands in from another of its name (<see cref="Apart"/>); empty where it stands in none.</summary>
         private string PathOf(ClangLibrary.Cursor cursor)
         {
             _library.Expansion(_library.Location(cursor), out var handle, out _, out _, out _);
-            return handle == IntPtr.Zero ? string.Empty : _files[FileOf(handle)];
+            return handle == IntPtr.Zero ? string.Empty : Apart(FileOf(handle));
+        }
+
+        private readonly Dictionary<int, string> _apart = [];
+        private readonly Dictionary<string, int> _apartBy = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// What tells the file <paramref name="at"/> of the unit from every other, and says nothing of where the tree or a library stands: one of the graph's by its path from the root, a header by its path
+        /// below the nearest directory clang is told to look in, any other below the root by its path from that. One of none of these, the system's own, by its path; and of two of one name in the unit,
+        /// the later with its number. Of two units each may read another of one name so, and then they share an id: it is only of what one names outside the graph, and what is joined of several units - a body, what
+        /// is left open - goes by names a linker sees, which hold no file.
+        /// </summary>
+        private string Apart(int at)
+        {
+            if (!_apart.TryGetValue(at, out var placed))
+            {
+                var file = _files[at];
+                placed = _trees[at].Length > 0 ? _trees[at]
+                    : Nearest(PathContainment.Whole(file)) is { } directory ? PathContainment.Forward(Path.GetRelativePath(directory, file))
+                    : _tree.Of(file, Laid).Path ?? PathContainment.Forward(file);
+                var nth = _apartBy[placed] = _apartBy.GetValueOrDefault(placed) + 1;
+                _apart[at] = placed = nth == 1 ? placed : string.Create(System.Globalization.CultureInfo.InvariantCulture, $"{placed}#{nth}");
+            }
+
+            return placed;
+        }
+
+        /// <summary>The nearest folder of <paramref name="file"/>, a whole path, that clang is told to look for headers in; null where none is. Its folders are walked, however many directories clang is told of.</summary>
+        private string? Nearest(string file)
+        {
+            for (var folder = Path.GetDirectoryName(file); folder is not null; folder = Path.GetDirectoryName(folder))
+            {
+                Work.Step();
+
+                if (Included.Contains(Path.TrimEndingDirectorySeparator(folder)))
+                {
+                    return folder;
+                }
+            }
+
+            return null;
         }
 
         /// <summary>Where <paramref name="cursor"/> is written, whatever file that is.</summary>

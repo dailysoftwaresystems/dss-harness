@@ -513,7 +513,7 @@ public sealed class ItemChangesTests : AsTheEngineRuns
 
     /// <summary>
     /// A fold's write writes down each path it left otherwise in the main tree, with what it left there - one it removed,
-    /// one it wrote, and one it merged by what both trees then hold - and last that it records what both hold as shared.
+    /// one it wrote, and one it merged by what both trees then hold, said before the merge as what it is to leave - and last that it records what both hold as shared.
     /// Where it cannot say so it records none of it, so nothing is shared that it did not say.
     /// </summary>
     [Fact]
@@ -537,6 +537,7 @@ public sealed class ItemChangesTests : AsTheEngineRuns
                 new FlowFoldWrite("b.txt", null),
                 new FlowFoldWrite("a.txt", Digest("a.txt")),
                 new FlowFoldWrite("added.txt", Digest("added.txt")),
+                new FlowFoldWrite("src/Planner.cs", Digest(Planner), Coming: true),
                 new FlowFoldWrite("src/Planner.cs", Digest(Planner)),
                 new FlowFoldWrite(null, null, Shared: true),
             ],
@@ -655,7 +656,7 @@ public sealed class ItemChangesTests : AsTheEngineRuns
                 break;
 
             case "folded again" or "maybe folded again" or "maybe folded again, then settled":
-                var theirs = await items.AgentAsync(ItemSteps.Two, "a2");
+                var theirs = await items.AgentAsync(ItemSteps.Two, "a2", mends: $"{ItemSteps.One}.fold");
                 Assert.Equal("two\n", OrchestrationKit.Read(theirs, "a.txt"));
                 Edit(theirs, "a.txt", ("two", "three"));
 
@@ -690,7 +691,7 @@ public sealed class ItemChangesTests : AsTheEngineRuns
                 break;
 
             case "folded elsewhere by another agent":
-                var elsewhere = await items.AgentAsync(ItemSteps.Two, "a2");
+                var elsewhere = await items.AgentAsync(ItemSteps.Two, "a2", mends: $"{ItemSteps.One}.fold");
                 Edit(elsewhere, "b.txt", ("two", "three"));
                 await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
                 break;
@@ -2954,6 +2955,8 @@ public sealed class ItemChangesTests : AsTheEngineRuns
 
         public Task<CodebaseGraphChecked> CheckAsync(CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
             => graph.CheckAsync(request, paths, cancellationToken);
+
+        public Func<string, Func<CharacterSet?>?> CharsetsOf(CodebaseGraphSync request) => graph.CharsetsOf(request);
 
         public Task DropViewAsync(OrchestratorLayout run, string agent, CancellationToken cancellationToken = default)
             => graph.DropViewAsync(run, agent, cancellationToken);

@@ -226,6 +226,13 @@ internal sealed class DartBinder(CodeGraphTreeRoot root, IReadOnlySet<string> li
                 return;
             }
 
+            // The analyzer names the enum itself for its values, which no code writes.
+            if (declared.Node.SubKind == "enum" && reference is { Name: DartReading.Listed, Kind: CodeEdgeKinds.Uses or CodeEdgeKinds.Calls } && !CodeGraphOutside.Is(declared.Id))
+            {
+                Add(reference, CodeEdgeKinds.Uses, $"{declared.Id}.{DartReading.Listed}");
+                return;
+            }
+
             if (declared.Node.Kind == CodeNodeKinds.Type)
             {
                 // A value of an enumeration runs a constructor its type writes none of; super() the one its base writes none of.

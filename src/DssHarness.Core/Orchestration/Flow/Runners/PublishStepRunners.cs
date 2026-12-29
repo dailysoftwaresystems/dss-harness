@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
@@ -68,7 +69,9 @@ public sealed class PushStepRunner(
 
         // What the run committed last - a commit step's, held to the folds it took, or one of config.json alone - else what it started on: never what
         // HEAD names now, which anything that wrote the main checkout's git directory since could have moved.
-        if ((FoldLedger.NewestCommit(store.ReadFolds(OrchestratorLayout.Of(context.Layout, place.Run))) ?? place.StartCommit) is not { } commit)
+        var folds = store.ReadFolds(OrchestratorLayout.Of(context.Layout, place.Run));
+
+        if ((FoldLedger.NewestCommit(folds) ?? place.StartCommit) is not { } commit)
         {
             return Refused($"'{run.Spelling}' pushes the commit the run made on '{branch}', and it has made none there and started on none. Nothing was pushed.");
         }
@@ -83,28 +86,121 @@ public sealed class PushStepRunner(
             return Refused($"'{run.Spelling}' pushes to {unknown}: name one of them, or add it. Nothing was pushed.");
         }
 
+        // Each submodule's commits first, the innermost before the one around it: the main repository is never pushed with a
+        // commit that names one its remote does not have.
+        var submodules = new JsonArray();
+
+        foreach (var made in folds?.NewestInSubmodules ?? [])
+        {
+            var (failed, gone) = await SubmoduleAsync(run, context, tree, place.Run, made, folds!, cancellationToken).ConfigureAwait(false);
+
+            if (failed is not null)
+            {
+                return failed;
+            }
+
+            submodules.Add(gone);
+        }
+
+        // Only the main repository's own push is the step's write: a submodule's asked again is no second one, as it answers
+        // what stands there already.
+        var (ended, pushed, record) = await PushedAsync(run, context, tree, remote, commit, branch, string.Empty, run.Write.Begins, cancellationToken).ConfigureAwait(false);
+
+        if (ended is not null)
+        {
+            return ended;
+        }
+
+        var output = new JsonObject { ["pushed"] = pushed, ["remote"] = remote, ["branch"] = branch, ["sha"] = commit };
+
+        if (submodules.Count > 0)
+        {
+            output["submodules"] = submodules;
+        }
+
+        output["isolation"] = record;
+
+        return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: output);
+    }
+
+    /// <summary>Pushes what the run committed in one submodule to a branch of its own on that submodule's remote; or how the step ends, nothing of the main repository pushed.</summary>
+    private async Task<(FlowStepResult? Ended, JsonObject? Pushed)> SubmoduleAsync(FlowStepRun run, HarnessContext context, string main, string of, FlowCommitEntry made, FlowFoldLedgerFile folds, CancellationToken cancellationToken)
+    {
+        var path = made.Repository!;
+        var directory = Path.Combine(main, path);
+        var untouched = $" Nothing of the main repository was pushed, which records what the run committed in submodule '{path}'.";
+
+        if (await SubmoduleBranches.NotApprovedAsync(run, git, main, path, platform, sshHosts: null, cancellationToken).ConfigureAwait(false) is { } unapproved)
+        {
+            return (Refused($"{unapproved}.{untouched}"), null);
+        }
+
+        var checkout = await SubmoduleBranches.CheckoutAsync(git, directory, platform, cancellationToken).ConfigureAwait(false);
+
+        if (checkout.Remote is not { } remote)
+        {
+            return (Refused($"'{run.Spelling}' pushes what the run committed in submodule '{path}' first, and {(checkout.HasRemote ? "none of its remotes is origin, or the only one" : "it has no remote")}: add it, then resume.{untouched}"), null);
+        }
+
+        try
+        {
+            var commits = folds.NewestCommits(repository: path).Select(commit => commit.Sha!).ToHashSet(StringComparer.Ordinal);
+
+            if (await SubmoduleBranches.OnRemoteAsync(publisher, directory, remote, of, commits, cancellationToken).ConfigureAwait(false) is not (var branch, var target, var at))
+            {
+                return (Refused($"'{run.Spelling}' pushes nothing of submodule '{path}': {SubmoduleBranches.NoDefault(remote)}, then resume.{untouched}"), null);
+            }
+
+            if (await SubmoduleBranches.MergedAsync(git, directory, remote, made.Sha!, target, at, cancellationToken).ConfigureAwait(false))
+            {
+                return (null, new JsonObject { ["path"] = path, ["pushed"] = false, ["remote"] = remote, ["branch"] = target, ["sha"] = made.Sha });
+            }
+
+            var (ended, pushed, _) = await PushedAsync(run, context, directory, remote, made.Sha!, branch, untouched, started: null, cancellationToken).ConfigureAwait(false);
+
+            return (ended, ended is null ? new JsonObject { ["path"] = path, ["pushed"] = pushed, ["remote"] = remote, ["branch"] = branch, ["sha"] = made.Sha } : null);
+        }
+        catch (HarnessException refusal) when (KnownCauses.Answerable(refusal))
+        {
+            return (FlowStepResult.Refused(refusal, $"'{run.Spelling}' in submodule '{path}': {ReportText.Sentence(refusal.Message)}{untouched}"), null);
+        }
+    }
+
+    /// <summary>One push, with the repository's hooks inside the isolation: how the step ends where it did not go through, else whether the remote's branch moved, and the isolation it ran under.</summary>
+    private async Task<(FlowStepResult? Ended, bool Pushed, JsonNode? Isolation)> PushedAsync(
+        FlowStepRun run,
+        HarnessContext context,
+        string tree,
+        string remote,
+        string commit,
+        string branch,
+        string untouched,
+        Action? started,
+        CancellationToken cancellationToken)
+    {
         // The push runs the repository's hooks, the agents' work among what they read: inside the isolation, decided before
         // anything is pushed - the user's SSH agent reached where the push goes over ssh.
         var overSsh = await GitSsh.PushesOverSshAsync(git, tree, remote, platform, cancellationToken).ConfigureAwait(false);
-        using var hooks = await isolation.ForExecutionAsync(context.Config, ExecutionGrounds.OfHooks(context.Config, context.Layout.MainCheckoutRoot, tree, overSsh), context.Layout.MainCheckoutRoot, cancellationToken)
+        using var hooks = await isolation.ForExecutionAsync(context.Config, ExecutionGrounds.OfHooks(context.Config, context.Layout.MainCheckoutRoot, tree, overSsh, pushesTo: remote), context.Layout.MainCheckoutRoot, cancellationToken)
             .ConfigureAwait(false);
 
         if (hooks.Refusal($"'{run.Spelling}'") is { } refused)
         {
-            return FlowStepResult.Ended(passed: false, HarnessExit.ToolMissing, $"{refused}. Nothing was pushed.");
+            return (FlowStepResult.Ended(passed: false, HarnessExit.ToolMissing, $"{refused}. Nothing was pushed."), false, null);
         }
 
         bool pushed;
+        var begun = false;
 
         try
         {
-            pushed = await publisher.PushAsync(tree, remote, commit, branch, WorkflowStepTypes.CommandLimitOf(run.Step), hooks.ForProcess, cancellationToken, run.Write.Begins).ConfigureAwait(false);
+            pushed = await publisher.PushAsync(tree, remote, commit, branch, WorkflowStepTypes.CommandLimitOf(run.Step), hooks.ForProcess, cancellationToken, Begins, hooks.GitAlone).ConfigureAwait(false);
         }
-        catch (HarnessException refusal) when (KnownCauses.Answerable(refusal) && hooks.BesideTheHooksWords.Length > 0 && (run.Write.Begun || refusal is { GitFailed: false, NotAnswered: false }))
+        catch (HarnessException refusal) when (KnownCauses.Answerable(refusal) && hooks.BesideTheHooksWords.Length > 0 && (begun || refusal is { GitFailed: false, NotAnswered: false }))
         {
             // git's words for a hook that failed do not say what the tool knew kept it from running - no hook, where git did
             // not answer before the push ran.
-            return FlowStepResult.Refused(refusal, ReportText.Sentence(refusal.Message) + hooks.BesideTheHooksWords, new JsonObject { ["isolation"] = hooks.Record.ToOutput() });
+            return (FlowStepResult.Refused(refusal, ReportText.Sentence(refusal.Message) + hooks.BesideTheHooksWords + untouched, new JsonObject { ["isolation"] = hooks.Record.ToOutput() }), false, null);
         }
 
         // What the hooks left in the tree's git directory that no git may go on over ends the step.
@@ -112,13 +208,16 @@ public sealed class PushStepRunner(
         {
             var done = pushed ? $"pushed {commit} to" : $"found {commit} already on";
 
-            return FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, $"'{run.Spelling}' {done} {remote}'s '{branch}', and {made}.", new JsonObject { ["isolation"] = hooks.Record.ToOutput() });
+            return (FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, $"'{run.Spelling}' {done} {remote}'s '{branch}', and {made}.{untouched}", new JsonObject { ["isolation"] = hooks.Record.ToOutput() }), false, null);
         }
 
-        return FlowStepResult.Ended(
-            passed: true,
-            HarnessExit.Success,
-            output: new JsonObject { ["pushed"] = pushed, ["remote"] = remote, ["branch"] = branch, ["sha"] = commit, ["isolation"] = hooks.Record.ToOutput() });
+        return (null, pushed, hooks.Record.ToOutput());
+
+        void Begins()
+        {
+            begun = true;
+            started?.Invoke();
+        }
     }
 
     private static FlowStepResult Refused(string why) => FlowStepResult.Ended(passed: false, HarnessExit.Refused, why);
@@ -145,6 +244,7 @@ public sealed class PushStepRunner(
 /// </summary>
 /// <param name="contextLoader">Finds the repository and its configuration.</param>
 /// <param name="platform">This machine.</param>
+/// <param name="store">Reads the run's ledger of its commits.</param>
 /// <param name="git">Reads the main checkout: its branch, its remotes and the address of the one used.</param>
 /// <param name="publisher">Finds and opens the pull request.</param>
 /// <param name="fileSystem">Writes the body the forge's tool reads.</param>
@@ -152,6 +252,7 @@ public sealed class PushStepRunner(
 public sealed class PullRequestStepRunner(
     IHarnessContextLoader contextLoader,
     IHostPlatform platform,
+    OrchestrationStore store,
     IGitClient git,
     IGitPublisher publisher,
     IFileSystem fileSystem,
@@ -215,16 +316,7 @@ public sealed class PullRequestStepRunner(
             return Refused($"'{run.Spelling}' opens its pull request on a forge, and {checkout.NotOnForge}: push to a remote on a forge, or leave the step out of a run whose remote has no pull requests (the shipped flow runs it only where orient.onForge). Nothing was opened.");
         }
 
-        var address = forge;
-
-        // Over ssh, the host ssh's configuration dials - ssh asked where git's push starts it, the checkout; where it names
-        // none, the host as the address names it, as the forge's tool takes it then.
-        if (address is { OverSsh: true } && await sshHosts.HostNameAsync(address.Host, tree, cancellationToken).ConfigureAwait(false) is { } dialed)
-        {
-            address = address with { Host = dialed };
-        }
-
-        var where = new GitPullRequestTarget(address.Repository, target, head);
+        var where = new GitPullRequestTarget(await RepositoryAsync(forge, tree, cancellationToken).ConfigureAwait(false), target, head);
         var limit = WorkflowStepTypes.CommandLimitOf(run.Step);
 
         // The forge's tool starts in the step's own directory, the tool's state, which no work writes: never the main checkout.
@@ -232,21 +324,132 @@ public sealed class PullRequestStepRunner(
         var own = Path.GetDirectoryName(file)!;
         fileSystem.CreateDirectory(own);
 
-        if (await publisher.FindPullRequestAsync(own, where, limit, cancellationToken).ConfigureAwait(false) is { } open)
+        // Each submodule's first, the innermost before the one around it, so the main one names every one of them by its address;
+        // one found open is taken as it is, so a call asked again opens no second.
+        var (refused, parts) = await SubmodulesAsync(run, layout, tree, title, own, cancellationToken).ConfigureAwait(false);
+
+        if (refused is not null)
         {
-            return Answered(open, created: false);
+            return refused;
         }
 
-        fileSystem.WriteAllTextAtomic(file, body, cancellationToken);
+        if (await publisher.FindPullRequestAsync(own, where, limit, cancellationToken).ConfigureAwait(false) is { } open)
+        {
+            return Answered(open, created: false, parts);
+        }
 
-        return Answered(await publisher.OpenPullRequestAsync(own, where, title, file, run.Step.Draft == true, limit, cancellationToken, run.Write.Begins).ConfigureAwait(false), created: true);
+        fileSystem.WriteAllTextAtomic(file, parts.Count == 0 ? body : $"{body.TrimEnd()}\n\n{Told(parts)}", cancellationToken);
+
+        return Answered(await publisher.OpenPullRequestAsync(own, where, title, file, run.Step.Draft == true, limit, cancellationToken, run.Write.Begins).ConfigureAwait(false), created: true, parts);
     }
+
+    /// <summary>What the run published of one submodule: its branch there, and its pull request where its remote is on a forge.</summary>
+    private sealed record Part(string Path, string Branch, string? Repository, GitPullRequest? Request, bool Created);
+
+    /// <summary>The repository on the forge, as its tool takes it: over ssh, on the host ssh's configuration dials - ssh asked where git's push starts it, the checkout; where it names none, the host as the address names it.</summary>
+    private async Task<string> RepositoryAsync(GitForgeAddress address, string checkout, CancellationToken cancellationToken)
+        => (address.OverSsh && await sshHosts.HostNameAsync(address.Host, checkout, cancellationToken).ConfigureAwait(false) is { } dialed ? address with { Host = dialed } : address).Repository;
+
+    /// <summary>
+    /// The pull request of each submodule the run committed in, found open or opened, against the branch its remote names its default; one whose remote is on no
+    /// forge has its branch alone. Or how the step ends, the main repository's not opened.
+    /// </summary>
+    private async Task<(FlowStepResult? Refused, IReadOnlyList<Part> Parts)> SubmodulesAsync(
+        FlowStepRun run,
+        OrchestratorLayout layout,
+        string main,
+        string title,
+        string own,
+        CancellationToken cancellationToken)
+    {
+        var folds = store.ReadFolds(layout);
+        var parts = new List<Part>();
+
+        foreach (var made in folds?.NewestInSubmodules ?? [])
+        {
+            var path = made.Repository!;
+            var directory = Path.Combine(main, path);
+            var checkout = await SubmoduleBranches.CheckoutAsync(git, directory, platform, cancellationToken).ConfigureAwait(false);
+            var unopened = "The main repository's was not opened.";
+
+            if (await SubmoduleBranches.NotApprovedAsync(run, git, main, path, platform, sshHosts, cancellationToken).ConfigureAwait(false) is { } unapproved)
+            {
+                return (Refused($"{unapproved}. {unopened}"), []);
+            }
+
+            if (checkout.Remote is not { } remote)
+            {
+                return (Refused($"'{run.Spelling}' opens a pull request of what the run committed in submodule '{path}', and it has no remote that is origin, or the only one. {unopened}"), []);
+            }
+
+            var commits = folds!.NewestCommits(repository: path).Select(commit => commit.Sha!).ToHashSet(StringComparer.Ordinal);
+
+            if (await SubmoduleBranches.OnRemoteAsync(publisher, directory, remote, layout.Name, commits, cancellationToken).ConfigureAwait(false) is not (var branch, var target, var at))
+            {
+                return (Refused($"'{run.Spelling}' opens no pull request of submodule '{path}': {SubmoduleBranches.NoDefault(remote)}, then resume. {unopened}"), []);
+            }
+
+            // Merged already: nothing of it waits for a person.
+            if (await SubmoduleBranches.MergedAsync(git, directory, remote, made.Sha!, target, at, cancellationToken).ConfigureAwait(false))
+            {
+                continue;
+            }
+
+            if (checkout.Forge is not { } forge)
+            {
+                parts.Add(new(path, branch, null, null, Created: false));
+                continue;
+            }
+
+            var where = new GitPullRequestTarget(await RepositoryAsync(forge, directory, cancellationToken).ConfigureAwait(false), target, branch);
+            var limit = WorkflowStepTypes.CommandLimitOf(run.Step);
+            var request = await publisher.FindPullRequestAsync(own, where, limit, cancellationToken).ConfigureAwait(false);
+            var created = request is null;
+
+            if (request is null)
+            {
+                var file = Path.Combine(own, $"submodule-{parts.Count + 1}-{Path.GetFileName(layout.InstancePullRequestBodyFile(fileSystem, run.Instance))}");
+                fileSystem.WriteAllTextAtomic(
+                    file,
+                    "This is a part of a change in a repository that holds this one as a submodule.\n\n"
+                        + "Merge it before the rest of that change, which records the commit this branch ends at.\n",
+                    cancellationToken);
+                request = await publisher.OpenPullRequestAsync(own, where, title, file, run.Step.Draft == true, limit, cancellationToken).ConfigureAwait(false);
+            }
+
+            parts.Add(new(path, branch, where.Repository, request, created));
+        }
+
+        return (null, parts);
+    }
+
+    /// <summary>What the main repository's pull request says of its submodules': which to merge first, and what to run where one was merged as another commit.</summary>
+    private static string Told(IReadOnlyList<Part> parts)
+        => "## Submodules\n\nThis change has a part in "
+            + $"{(parts.Count == 1 ? "a submodule. Merge it" : $"{parts.Count} submodules. Merge them")} before this pull request{(parts.Count == 1 ? string.Empty : ", in this order")}:\n\n"
+            + string.Concat(parts.Select((part, at) => $"{at + 1}. `{part.Path}`: {(part.Request is { } request ? request.Url : $"the branch `{part.Branch}` on its remote, which has no pull requests")}\n"))
+            + "\nThis branch records the commit each of those branches ends at. A merge commit keeps it; a squash or a rebase puts another in its place, so after one run "
+            + $"`{ToolPackage.Command} {SubmoduleBranches.FollowCommand}` in a checkout of this branch before you merge this pull request: it records the commit that was merged, and pushes this branch.\n";
 
     private static FlowStepResult Refused(string why) => FlowStepResult.Ended(passed: false, HarnessExit.Refused, why);
 
-    private static FlowStepResult Answered(GitPullRequest request, bool created)
-        => FlowStepResult.Ended(
-            passed: true,
-            HarnessExit.Success,
-            output: new JsonObject { ["number"] = request.Number, ["url"] = request.Url, ["created"] = created });
+    private static FlowStepResult Answered(GitPullRequest request, bool created, IReadOnlyList<Part> parts)
+    {
+        var output = new JsonObject { ["number"] = request.Number, ["url"] = request.Url, ["created"] = created };
+
+        if (parts.Count > 0)
+        {
+            output["submodules"] = new JsonArray([.. parts.Select(part => (JsonNode)new JsonObject
+            {
+                ["path"] = part.Path,
+                ["branch"] = part.Branch,
+                ["repository"] = part.Repository,
+                ["number"] = part.Request?.Number,
+                ["url"] = part.Request?.Url,
+                ["created"] = part.Created,
+            })]);
+        }
+
+        return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: output);
+    }
 }

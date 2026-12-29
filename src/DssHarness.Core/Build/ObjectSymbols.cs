@@ -11,7 +11,8 @@ namespace DssHarness.Core.Build;
 /// </summary>
 /// <param name="Defines">Each name it gives.</param>
 /// <param name="Needs">Each it takes.</param>
-internal sealed record ObjectSymbols(IReadOnlySet<string> Defines, IReadOnlySet<string> Needs)
+/// <param name="Weak">Each of <paramref name="Needs"/> that COFF's stands in for weakly, by another of its own: a library's object is taken in for it, and one that gives it outright may be taken too.</param>
+internal sealed record ObjectSymbols(IReadOnlySet<string> Defines, IReadOnlySet<string> Needs, IReadOnlySet<string> Weak)
 {
     private static readonly Guid Large = new("D1BAA1C7-BAEE-4ba9-AF20-FAF66AA4DCB8");
 
@@ -61,13 +62,18 @@ internal sealed record ObjectSymbols(IReadOnlySet<string> Defines, IReadOnlySet<
     }
 
     /// <summary>What <paramref name="held"/>, an object's bytes, says.</summary>
-    internal static ObjectSymbols? Of(ReadOnlySpan<byte> held)
+    /// <param name="held">Its bytes.</param>
+    /// <param name="needsAlone">
+    /// Whether only what it needs is asked, as of an object in a library the build does not make: one of ARM64EC or ARM64X is read so alone. It gives <c>foo</c> as a weak name for <c>#foo</c>, which
+    /// reads as a need, so of the project's own what it gives would not be known, and it says nothing.
+    /// </param>
+    internal static ObjectSymbols? Of(ReadOnlySpan<byte> held, bool needsAlone = false)
     {
         try
         {
             return held.StartsWith("\u007fELF"u8) ? OfElf(held)
                 : held.Length > 32 && BinaryPrimitives.ReadUInt32LittleEndian(held) == 0xfeedfacf ? OfMachO(held)
-                : OfCoff(held);
+                : OfCoff(held, needsAlone);
         }
         catch (Exception ex) when (ex is ArgumentOutOfRangeException or IndexOutOfRangeException or OverflowException)
         {
@@ -110,7 +116,7 @@ internal sealed record ObjectSymbols(IReadOnlySet<string> Defines, IReadOnlySet<
                     continue;
                 }
 
-                if (Of(member) is not { } symbols)
+                if (Of(member, needsAlone: true) is not { } symbols)
                 {
                     return null;
                 }
@@ -205,12 +211,14 @@ internal sealed record ObjectSymbols(IReadOnlySet<string> Defines, IReadOnlySet<
         return found.Made();
     }
 
-    private static ObjectSymbols? OfCoff(ReadOnlySpan<byte> held)
+    private static ObjectSymbols? OfCoff(ReadOnlySpan<byte> held, bool needsAlone)
     {
         var isLarge = held.Length > 56 && BinaryPrimitives.ReadUInt32LittleEndian(held) == 0xffff0000 && new Guid(held.Slice(12, 16)) == Large;
 
-        // x64, x86, ARM64 and ARM, as a header begins with.
-        if (!isLarge && BinaryPrimitives.ReadUInt16LittleEndian(held) is not (0x8664 or 0x14c or 0xaa64 or 0x1c4))
+        // x64, x86, ARM64 and ARM, as a header begins with, a large object's after its form; and ARM64EC and ARM64X, whose objects stand beside ARM64's in the libraries of Windows' own SDK.
+        var machine = BinaryPrimitives.ReadUInt16LittleEndian(held[(isLarge ? 6 : 0)..]);
+
+        if (machine is not (0x8664 or 0x14c or 0xaa64 or 0x1c4) && !(needsAlone && machine is (0xa641 or 0xa64e)))
         {
             return null;
         }
@@ -233,6 +241,11 @@ internal sealed record ObjectSymbols(IReadOnlySet<string> Defines, IReadOnlySet<
             {
                 var name = BinaryPrimitives.ReadUInt32LittleEndian(symbols) == 0 ? NameAt(names, BinaryPrimitives.ReadUInt32LittleEndian(symbols[4..])) : NameAt(symbols[..8], 0);
                 found.Add(name, isDefined: section != 0 || (storage == 2 && BinaryPrimitives.ReadUInt32LittleEndian(symbols[8..]) != 0));
+
+                if (storage == 105 && section == 0)
+                {
+                    _ = found.Weak.Add(name);
+                }
             }
 
             var past = 1 + symbols[size - 1];
@@ -271,11 +284,13 @@ internal sealed record ObjectSymbols(IReadOnlySet<string> Defines, IReadOnlySet<
     {
         internal HashSet<string> Defines { get; } = new(StringComparer.Ordinal);
 
+        internal HashSet<string> Weak { get; } = new(StringComparer.Ordinal);
+
         private readonly HashSet<string> _needs = new(StringComparer.Ordinal);
 
         internal void Add(string name, bool isDefined) => _ = (isDefined ? Defines : _needs).Add(name);
 
         /// <summary>What was found; null where the object holds what gcc writes of one that is compiled as it is linked, which says nothing of what it gives.</summary>
-        internal ObjectSymbols? Made() => Defines.Contains("__gnu_lto_slim") || Defines.Contains("___gnu_lto_slim") ? null : new(Defines, _needs);
+        internal ObjectSymbols? Made() => Defines.Contains("__gnu_lto_slim") || Defines.Contains("___gnu_lto_slim") ? null : new(Defines, _needs, Weak);
     }
 }

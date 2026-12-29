@@ -262,6 +262,33 @@ public sealed class CleanServiceTests
     }
 
     /// <summary>
+    /// A clean whose host was left lost under what it was asked before any leg's work is incomplete, with the host's own words and
+    /// every try on the leg's line; one whose host answered after a try that lost it, and cannot take the leg, ends as it did.
+    /// </summary>
+    [Theory]
+    [InlineData(HostOutageCame.LostAgain, HarnessExit.Incomplete)]
+    [InlineData(HostOutageCame.StartedAgain, LegsExit.Unavailable)]
+    [InlineData(HostOutageCame.Final, LegsExit.Unavailable)]
+    public async Task ACleanWhoseHostWasLostAsItWasAsked_IsIncomplete_WhereItStayedLost(HostOutageCame came, int exitCode)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        const string Why = "the host was lost twice - the connection ended";
+        HostOutage[] tries =
+        [
+            new(HostOutageStage.Ask, 1, null, "the connection ended", HostOutageCame.Lost),
+            new(HostOutageStage.Ask, 2, 5, came == HostOutageCame.StartedAgain ? null : "the connection ended", came),
+        ];
+
+        var (outcome, leg) = await CleanAsync(temp, harness, OneHostLeg(), new RecordingInspector(host => new HostReport { Host = host, Reason = Why, Outages = tries }));
+
+        Assert.Equal(exitCode, outcome.ExitCode);
+        Assert.Equal("skipped-unavailable", leg.GetProperty("verdict").GetString());
+        Assert.StartsWith($"ssh {HostName}: {Why}", leg.GetProperty("detail").GetString(), StringComparison.Ordinal);
+        Assert.Equal(tries, LedgerDocument.Read(Assert.Single(outcome.Data))!.Legs!.Single().Entry(said => said).Outages);
+    }
+
+    /// <summary>
     /// What an interrupted removal left aside is removed by the next clean of the leg, and counted with what
     /// it removes: nothing builds in a directory already moved out of a build's way.
     /// </summary>

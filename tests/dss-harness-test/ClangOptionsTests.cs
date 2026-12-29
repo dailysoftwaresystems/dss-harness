@@ -23,6 +23,14 @@ public sealed class ClangOptionsTests
     }
 
     /// <summary>cl's own options are read alike, begun by either sign.</summary>
+    [Theory]
+    [InlineData(false, "-I/m/src -I /m/inc -isystem /m/lib -iquote/m/q -idirafter /m/after -F/m/f --sysroot=/m/root -Xclang -include -Xclang /m/first.h", "-I/w/src -I /w/inc -isystem /w/lib -iquote/w/q -idirafter /w/after -F/w/f --sysroot=/w/root -Xclang -include -Xclang /w/first.h")]
+    [InlineData(false, "-DAT=/m/src -D -I/m/src -U /m/src -std=/m/src -x /m/src", "-DAT=/m/src -D -I/m/src -U /m/src -std=/m/src -x /m/src")]
+    [InlineData(true, "/I/m/src /external:I/m/lib /I /m/inc /imsvc /m/ms /FI/m/first.h /clang:-isystem/m/lib", "/I/w/src /external:I/w/lib /I /w/inc /imsvc /w/ms /FI/w/first.h /clang:-isystem/w/lib")]
+    [InlineData(true, "/DAT=/m/src /D /I/m/src /std:/m/src", "/DAT=/m/src /D /I/m/src /std:/m/src")]
+    public void APathAnOptionTakes_IsPlacedElsewhere_AndNothingThatOnlyLooksLikeOne(bool cl, string given, string placed)
+        => Assert.Equal(placed, string.Join(' ', ClangOptions.Placed(given.Split(' '), cl, path => path.StartsWith("/m/", StringComparison.Ordinal) ? $"/w/{path[3..]}" : path)));
+
     [Fact]
     public void AClCompile_KeepsWhatTheCodeMeans_AndNothingItWrites()
     {

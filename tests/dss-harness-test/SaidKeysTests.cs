@@ -12,6 +12,35 @@ public sealed class SaidKeysTests
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
+    /// <summary>
+    /// What a test's services say is read whole while they say more, as a row that waits for a line reads it: every read ends
+    /// at a line's end and none fails. Red where the writer is a text builder no lock holds: the read fails as it grows.
+    /// </summary>
+    [Fact]
+    public void WhatIsSaid_IsReadWhole_WhileMoreIsSaid()
+    {
+        const int Lines = 20_000;
+        using var said = SaidKeys.Writer("a test's output");
+        var writing = TestThread.Start(() =>
+        {
+            for (var line = 0; line < Lines; line++)
+            {
+                said.WriteLine("a line of a run, long enough that the builder grows");
+            }
+        });
+
+        string read;
+
+        do
+        {
+            read = said.ToString();
+            Assert.True(read.Length == 0 || read.EndsWith(said.NewLine, StringComparison.Ordinal), "a read ended within a line");
+        }
+        while (!writing.Join(TimeSpan.Zero));
+
+        Assert.Equal(Lines, said.ToString().Split(said.NewLine, StringSplitOptions.RemoveEmptyEntries).Length);
+    }
+
     /// <summary>A key is said where a text names one, whole or by its first digits - never where it is a path's, the directory its step is kept in, nor where it is the end of a longer name.</summary>
     [Theory]
     [InlineData($"step '{Key}' failed", 6)]

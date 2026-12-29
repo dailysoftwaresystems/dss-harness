@@ -4,6 +4,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Tests;
@@ -581,6 +582,86 @@ public sealed class MachineDispatchQueueTests
     }
 
     /// <summary>
+    /// A power cut that left every record of the admission as zeros at once - the slots, the queue beside them, the starts, the
+    /// rooms claimed and made, the durations and the peaks, a process's line with its own queue - holds up no leg once the
+    /// machine has started: the next command's leg is granted a slot, stands to start, starts and makes room, and what it
+    /// leaves reads, with nothing removed by hand. Red where any one of them is refused: the machine takes no leg.
+    /// </summary>
+    [Fact]
+    public void EveryRecordLeftAsZerosAtOnce_HoldsUpNoLeg_OnceTheMachineHasStarted()
+    {
+        using var machine = new Machine(slots: 1, onDisk: true);
+
+        machine.Measure("/src/a", "linux", TimeSpan.FromMinutes(5));
+        var cut = machine.Ask("cut", "/src/a");
+        Assert.True(machine.Queue.Look(cut).Holding);
+        machine.Queue.Start(cut);
+        machine.Queue.KeepPeak(cut, 1024, whole: true, expected: null);
+        Assert.False(machine.Queue.Look(machine.Ask("waiting", "/src/b")).Holding);
+        Assert.True(machine.Queue.MakeRoomOn("run-cut", "leg 'cut'", "/data").Held);
+
+        string process = MachineDispatchQueue.ProcessPathFor(machine.Record);
+        string[] kept =
+        [
+            machine.Record, MachineDispatchQueue.QueuePathFor(machine.Record), MachineDispatchQueue.StartsPathFor(machine.Record),
+            MachineDispatchQueue.RoomPathFor(machine.Record), MachineDispatchQueue.MakingPathFor(machine.Record),
+            process, MachineDispatchQueue.QueuePathFor(process),
+            .. Directory.GetFiles(MachineDispatchQueue.DurationsPathFor(machine.Record)), .. Directory.GetFiles(MachineDispatchQueue.PeaksPathFor(machine.Record)),
+        ];
+        Assert.Equal(9, kept.Length);
+
+        foreach (var file in kept)
+        {
+            File.WriteAllBytes(file, new byte[561]);
+            File.SetLastWriteTimeUtc(file, new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc));
+        }
+
+        var next = new MachineDispatchQueue(machine.Harness.FileSystem, machine.Harness.Output, machine.Harness.Identity, machine.Record, () => 1, clock: machine.Clock);
+
+        if (PowerCuts.Started(machine.Harness.FileSystem, machine.Record) is null)
+        {
+            // This system's own start does not tell that every process that writes here ended: refused, for a person to judge.
+            Assert.True(OperatingSystem.IsLinux() && Core.Hosts.WslKernel.Says(PlatformId.Linux, machine.Harness.FileSystem));
+            Assert.Contains("holds nothing but zeros", Assert.Throws<HarnessException>(() => next.Queue(null)).Message, StringComparison.Ordinal);
+            return;
+        }
+
+        var told = new List<string>();
+
+        using (PowerCuts.TellingTo(told.Add))
+        {
+            Assert.All(next.Queue(null), line => Assert.Empty(line.Holders.Concat(line.Waiting)));
+            var place = next.Ask("run-linux", "build", "linux", "local", "/src/a", null, 1, repository: "/src/a");
+
+            Assert.True(next.Look(place).Holding);
+            Assert.Empty(next.StandToStart(place, []));
+            next.Start(place);
+            Assert.Empty(next.LetStart(place));
+            Assert.Contains("\"startedUtc\"", File.ReadAllText(MachineDispatchQueue.StartsPathFor(machine.Record)), StringComparison.Ordinal);
+            next.KeepPeak(place, 2048, whole: true, expected: null);
+            Assert.NotNull(next.HoldTrees("run-linux", "build", "/src/a"));
+            Assert.True(next.MakeRoomOn("run-linux", "leg 'linux'", "/data").Held);
+            place.Ran(TimeSpan.FromMinutes(1));
+        }
+
+        Assert.Equal(told.Distinct(), told);
+        Assert.Contains(PowerCuts.Said(machine.Record), told);
+        Assert.Contains(PowerCuts.Said(MachineDispatchQueue.QueuePathFor(machine.Record)), told);
+        Assert.Contains(PowerCuts.Said(MachineDispatchQueue.StartsPathFor(machine.Record)), told);
+
+        // Told no more, for what it wrote reads.
+        told.Clear();
+
+        using (PowerCuts.TellingTo(told.Add))
+        {
+            Assert.True(next.Look(next.Ask("run-after", "build", "linux", "local", "/src/a", null, 1, repository: "/src/a")).Holding);
+        }
+
+        Assert.DoesNotContain(PowerCuts.Said(machine.Record), told);
+        Assert.DoesNotContain(PowerCuts.Said(MachineDispatchQueue.QueuePathFor(machine.Record)), told);
+    }
+
+    /// <summary>
     /// Units whose rows are gone - the record of them removed by hand - are counted holding, for what they were granted is not
     /// known: no unit is granted a slot beside them past the machine's count, and a unit that waited puts its row back as it
     /// looks, and is granted a slot once they have gone. Red where they are counted waiting, or left out.
@@ -796,10 +877,13 @@ public sealed class MachineDispatchQueueTests
     /// </summary>
     private sealed class Machine : IDisposable
     {
-        private readonly TempDirectory _temp = new();
+        private readonly TempDirectory _temp;
 
-        public Machine(int? slots)
+        /// <param name="slots">The machine's own count of slots; null where it declares none.</param>
+        /// <param name="onDisk">Whether its records lie on the disk the suite was built on, never in a temporary directory a system may keep in its memory.</param>
+        public Machine(int? slots, bool onDisk = false)
         {
+            _temp = onDisk ? new TempDirectory(AppContext.BaseDirectory, "power-cut-") : new TempDirectory();
             Record = _temp.Combine("admission.json");
             Queue = new MachineDispatchQueue(Harness.FileSystem, Harness.Output, Harness.Identity, Record, () => slots, clock: Clock);
         }
@@ -890,6 +974,8 @@ public sealed class MachineDispatchQueueTests
             public bool IsAlive(int id, string? stamp) => id == real.CurrentId ? real.IsAlive(id, stamp) : !processes._ended.Contains(id);
 
             public string? StampOf(int id) => id == real.CurrentId ? real.StampOf(id) : null;
+
+            public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => real.SeesInside(system, processId, out ids);
 
             public bool IsSame(int id, string stamp) => id == real.CurrentId && real.IsSame(id, stamp);
         }

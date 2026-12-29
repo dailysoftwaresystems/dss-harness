@@ -145,7 +145,7 @@ public sealed class AgentCompactionTests : IDisposable
                 "- Left: the printer\nand its row",
                 "- Next: print one line",
                 string.Empty,
-                "The files your work has changed so far, as its tree says:",
+                "The files your work has changed so far, as its tree says; view one again here before you edit it:",
                 "src/a.cs",
                 "src/b.cs",
                 string.Empty,
@@ -159,8 +159,9 @@ public sealed class AgentCompactionTests : IDisposable
 
     /// <summary>
     /// What the agent left as its conversation came near its context stands first after the task, once: neither the question,
-    /// which told it to stop, nor the message that answered it is among the iterations. One an earlier run of the attempt left
-    /// is not the newest's. Red where the question stands in the record, or an earlier handoff does.
+    /// which told it to stop, nor the message that answered it is among the iterations. Where the agent wrote on after it, it
+    /// stands still, said to be older than what follows, and what it covers is named by an id alone. Red where the question
+    /// stands in the record, or a message the handoff covers does.
     /// </summary>
     [Fact]
     public void TheRecord_GivesTheHandoffFirst_AndNeverItsQuestion()
@@ -178,13 +179,122 @@ public sealed class AgentCompactionTests : IDisposable
 
         var record = AgentCompaction.Reduce(handed, new AgentCompactionBounds(), Reads, Kept, last: 1).Record;
 
-        Assert.Contains(Lines("do the work", string.Empty, "What you left for yourself as the conversation before this one ended:", "Done: the parser.", string.Empty, "Reduced,"), record, StringComparison.Ordinal);
+        Assert.Contains(Lines("do the work", string.Empty, "What you left for yourself as the conversation before this one ended:", "Done: the parser.", string.Empty, "All of the work so far is kept word for word,"), record, StringComparison.Ordinal);
         Assert.Equal(2, record.Split("Done: the parser.").Length);
         Assert.Contains("the fourth message", record, StringComparison.Ordinal);
         Assert.DoesNotContain("start nothing new", record, StringComparison.Ordinal);
 
-        AgentEvent[] later = [.. handed, new RunStarted(1), new TurnStarted(1), new AssistantMessage("the fifth message", [])];
-        Assert.DoesNotContain("What you left", AgentCompaction.Reduce(later, new AgentCompactionBounds(), Reads, Kept, last: 1).Record, StringComparison.Ordinal);
+        // It was written with the last iterations in view: none stands word for word.
+        Assert.DoesNotContain("word for word:", record, StringComparison.Ordinal);
+
+        AgentEvent[] later = [.. handed, new RunStarted(1), new TurnStarted(1), new AssistantMessage("the sixth message", [])];
+        record = AgentCompaction.Reduce(later, new AgentCompactionBounds(), Reads, Kept, last: 1).Record;
+        Assert.Contains(Lines("do the work", string.Empty, "What you left for yourself at iteration 5, before what follows below:", "Done: the parser.", string.Empty, "The work before that is left out here, up to iteration 5:"), record, StringComparison.Ordinal);
+        Assert.DoesNotContain("the fourth message", record, StringComparison.Ordinal);
+        Assert.Contains("the sixth message", record, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Fourteen conversations of one attempt, each like the one before and each handed off: the message the next begins with
+    /// holds the handoff and a line for each call of the one before it alone, so it is as long after the thirteenth as after the second. What the ones
+    /// before wrote and called, and what each left, is read back from the one id it names, each naming the one before it.
+    /// What the engine said that binds the work is told in every one; what it said of an answer of its time is not. Red
+    /// where a record tells the calls or the handoffs of the conversations before, or keeps none of them.
+    /// </summary>
+    [Fact]
+    public async Task ManyConversationsHandedOff_BeginTheNextWithTheLastOnesWorkAlone_AndNothingIsLost()
+    {
+        const int Conversations = 14;
+        Directory.CreateDirectory(_temp.Combine("step"));
+        List<AgentEvent> attempt = [];
+        List<AgentCompacted> begun = [];
+
+        for (var at = 1; at < Conversations; at++)
+        {
+            attempt.AddRange(
+            [
+                new RunStarted(1),
+                new MessageSent(begun.Count == 0 ? "do the work" : begun[^1].Record, AgentMessageKind.FirstPrompt),
+                .. Enumerable.Range(1, 5).SelectMany(turn => new AgentEvent[]
+                {
+                    new TurnStarted(turn),
+                    new AssistantMessage($"part {at:D2}-{turn} is read", [new AgentToolCall($"c-{at:D2}-{turn}", "view_file")]),
+                    new ToolCallFinished($"c-{at:D2}-{turn}", true, TimeSpan.Zero, $$"""{"path":"part-{{at:D2}}-{{turn}}.txt"}""", new string('r', 500)),
+                }),
+                .. at == 2 ? [new MessageSent("the person's own word", AgentMessageKind.Note), new MessageSent("mend that answer", AgentMessageKind.Repair)] : Array.Empty<AgentEvent>(),
+                new MessageSent(AgentHandoffSignal.FullPrompt, AgentMessageKind.HandoffQuestion),
+                new TurnStarted(6),
+                new AssistantMessage($"left by {at:D2}", []),
+                new HandoffAnswered(true, null, $"left by {at:D2}"),
+                new RunFinished(AgentRunStatus.ContextHandedOff),
+            ]);
+            begun.Add(AgentCompaction.Reduce(attempt, new AgentCompactionBounds(), Reads, Kept));
+        }
+
+        // From the third on, for the second is told nothing of a conversation before the one it goes on from.
+        var sizes = begun.Skip(2).Select(one => one.Record.Length).ToList();
+        Assert.True(sizes.Max() - sizes.Min() <= 20, string.Join(", ", begun.Select(one => one.Record.Length)));
+
+        var last = begun[^1].Record;
+        Assert.Contains("left by 13", last, StringComparison.Ordinal);
+        Assert.DoesNotContain("left by 12", last, StringComparison.Ordinal);
+        Assert.Contains("part-13-1.txt", last, StringComparison.Ordinal);
+        Assert.DoesNotContain("part-12-", last, StringComparison.Ordinal);
+        Assert.Equal(2, last.Split("the person's own word").Length);
+        Assert.DoesNotContain("mend that answer", last, StringComparison.Ordinal);
+        Assert.Equal((0, 13 * 5), (begun[^1].KeptWordForWord, begun[^1].Reduced));
+        Assert.DoesNotContain(new string('r', 50), last, StringComparison.Ordinal);
+
+        // Back through every one, by the ids alone, the last with what its calls answered.
+        var from = last;
+
+        for (var at = Conversations - 1; at >= 1; at--)
+        {
+            var named = System.Text.RegularExpressions.Regex.Match(from, $"with id '({StoredStream.MessagePrefix}[0-9a-f]+)'").Groups[1].Value;
+            from = (await Kept.ReadAsync(named, 1, Token))!.Text;
+            Assert.Contains($"left by {at:D2}", from, StringComparison.Ordinal);
+            Assert.All(Enumerable.Range(1, 5), turn => Assert.Contains($"part-{at:D2}-{turn}.txt", from, StringComparison.Ordinal));
+            Assert.Contains(new string('r', 500), from, StringComparison.Ordinal);
+        }
+
+        Assert.Contains("This is where the work began.", from, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Nothing an agent wrote is lost to a cut: the input of a call past the bound stands by its head in the reduced part with
+    /// the id that gives it whole, and the conversation a later handoff covers is kept with its thinking and each call's input
+    /// and result, word for word. Red where either is cut with nothing said, or kept as the reduced part tells it.
+    /// </summary>
+    [Fact]
+    public async Task ALongInput_IsReadBackWhole_FromTheRecordAndFromTheConversationAHandoffCovers()
+    {
+        Directory.CreateDirectory(_temp.Combine("step"));
+        var input = $$"""{"path":"a.txt","content":"{{new string('w', 3000)}} the end of it"}""";
+        AgentEvent[] first =
+        [
+            new RunStarted(1),
+            new MessageSent("do the work", AgentMessageKind.FirstPrompt),
+            new TurnStarted(1),
+            new AssistantMessage("it is written", [new AgentToolCall("c-1", "create_file")]) { Thinking = "why it is written so" },
+            new ToolCallFinished("c-1", true, TimeSpan.Zero, input, "what it answered"),
+            new TurnStarted(2),
+            new AssistantMessage("and read", []),
+            new MessageSent(AgentHandoffSignal.FullPrompt, AgentMessageKind.HandoffQuestion),
+            new TurnStarted(3),
+            new AssistantMessage("left", []),
+            new HandoffAnswered(true, null, "left"),
+        ];
+
+        var record = AgentCompaction.Reduce(first, new AgentCompactionBounds(), Reads, Kept, last: 1).Record;
+        Assert.DoesNotContain("the end of it", record, StringComparison.Ordinal);
+        Assert.Contains($"[the input of {input.Length.ToString("N0", System.Globalization.CultureInfo.InvariantCulture)} characters, given whole by read_result with id '{StoredStream.MessageId(input)}'] (ok)", record, StringComparison.Ordinal);
+        Assert.Contains(input, (await Kept.ReadAsync(StoredStream.MessageId(input), 1, Token))!.Text, StringComparison.Ordinal);
+
+        AgentEvent[] later = [.. first, new RunStarted(1), new TurnStarted(1), new AssistantMessage("on", [])];
+        record = AgentCompaction.Reduce(later, new AgentCompactionBounds(), Reads, Kept, last: 1).Record;
+        var id = System.Text.RegularExpressions.Regex.Match(record, $"with id '({StoredStream.MessagePrefix}[0-9a-f]+)'").Groups[1].Value;
+        var covered = (await Kept.ReadAsync(id, 1, Token))!.Text;
+        Assert.All(new[] { "why it is written so", "it is written", input, "what it answered", "and read" }, said => Assert.Contains(said, covered, StringComparison.Ordinal));
     }
 
     /// <summary>A list of changed files past the reduced part's bound is given by reference, whole by its id.</summary>

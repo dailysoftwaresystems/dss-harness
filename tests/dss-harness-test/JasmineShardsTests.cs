@@ -229,7 +229,7 @@ public sealed class JasmineShardsTests : IDisposable, IListsItsFixture<JasmineSh
     {
         var report = _temp.WriteFile("report.xml", $"<testsuites><testsuite><properties>{properties}</properties><testcase name=\"cart removes\"><failure message=\"no\"/></testcase></testsuite></testsuites>");
         var asked = new Answers((_, _) => new ShardAnswer(0, "jasmine v7.0.0\njasmine-core v7.0.2\n", string.Empty));
-        var said = await _strategy.BeyondAsync(Shards.Ended(exitCode, tests: Tests("npx|jasmine|--no-color", asked)) with { Reported = reported, Report = report }, TestContext.Current.CancellationToken);
+        var said = await _strategy.BeyondAsync(Shards.Ended(exitCode, tests: Tests("npx|jasmine|--no-color", asked)).Reporting(_temp.Path, report, reported), TestContext.Current.CancellationToken);
 
         // What a broken document's reader says of it is its own.
         Assert.Equal(beyond, beyond.EndsWith(": ", StringComparison.Ordinal) ? said![..beyond.Length] : said ?? string.Empty);
@@ -252,7 +252,7 @@ public sealed class JasmineShardsTests : IDisposable, IListsItsFixture<JasmineSh
         var report = _temp.WriteFile("report.xml", "<testsuites><testsuite><testcase name=\"cart removes\"><failure message=\"no\"/></testcase></testsuite></testsuites>");
         var tests = Tests("jasmine", new Answers((_, _) => new ShardAnswer(exitCode, answer, string.Empty)));
 
-        Assert.StartsWith(beyond, await _strategy.BeyondAsync(Shards.Ended(3, tests: tests) with { Reported = true, Report = report }, TestContext.Current.CancellationToken), StringComparison.Ordinal);
+        Assert.StartsWith(beyond, await _strategy.BeyondAsync(Shards.Ended(3, tests: tests).Reporting(_temp.Path, report), TestContext.Current.CancellationToken), StringComparison.Ordinal);
     }
 
     /// <summary>A report its specs took away leaves it untold: it is no failure of the harness's, which would lose the red specs read elsewhere.</summary>
@@ -260,7 +260,7 @@ public sealed class JasmineShardsTests : IDisposable, IListsItsFixture<JasmineSh
     public async Task ARunWhoseReportIsNotThere_IsLeftUntold()
         => Assert.Equal(
             "jasmine ends 3 where a spec failed, and its report is not there, so what that says of its run is not read",
-            await _strategy.BeyondAsync(Shards.Ended(3) with { Reported = true, Report = _temp.Combine("gone", "report.xml") }, TestContext.Current.CancellationToken));
+            await _strategy.BeyondAsync(Shards.Ended(3).Reporting(_temp.Path, _temp.Combine("gone", "report.xml")), TestContext.Current.CancellationToken));
 
     /// <summary>How help says jasmine tells it, whole.</summary>
     [Fact]

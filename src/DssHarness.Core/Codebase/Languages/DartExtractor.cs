@@ -17,7 +17,7 @@ public sealed class DartExtractor : ICodeGraphExtractor
     public string Language => Name;
 
     /// <inheritdoc/>
-    public int Version => 9;
+    public int Version => 11;
 
     /// <inheritdoc/>
     public IReadOnlyList<string> RootTypes { get; } = [DartReading.ObjectType];
@@ -51,12 +51,14 @@ public sealed class DartExtractor : ICodeGraphExtractor
             ("other-patterns", "a pattern given to any call but package:glob's Glob - a regular expression, a name the code asks of each file a Directory lists - the root a Glob is listed from, and what one made recursive matches below; and the folders and files of another package's file system (package:file's directory, childFile and the rest): each name is looked for by itself"),
             ("package-files", "a file a string names by its package - package:shop/data/a.json, which Isolate.resolvePackageUri finds, and packages/shop/assets/a.png, as Flutter names an asset of another package"),
             ("test-names", "in which groups a function that declares tests is called, where it is not main: such a test is listed by the groups written around it there and one code makes, its caller's, so it may be any test of those names of a file whose code calls that function, which it is run with - and one a local function or a closure kept in a variable or handed back declares by the groups one code makes, as it runs where that is called; and a title the code makes, as a type given for one is"),
+            ("test-order", "a variable a test file declares that a setUp, a tearDown or a test gives a value: what reads it after, by the order the tests run in, is not followed, so a change of the one chooses no other test by it; what a group's own body gives one as the file is loaded is, and with it what that value is made of. Whatever names the variable there may give it one, but what surely only reads it, so more tests may be chosen than meet another; not followed is a variable that is main's or an outer group's own, one changed through what a call answers or an object that keeps it, nor one a function of another file changes, nor the rarer shapes docs/architecture.md lists"),
             ("test-helpers", "a test a helper makes with no test, testWidgets, group, blocTest or testGoldens call where it is used: the call of the helper is the code of what it is written in, which changes every test of the file where that is main, and where it is a group only the tests written in it; and a test, testWidgets or group call given a closure first, as none of a framework's is, or written in another's description, which declares none, and one the analyzer binds to a function of the project's own that makes no test; one bound to a function that makes a framework's test or group is that test, by its own title where the function hands its first argument on as it is and writes it once, else by none, so its group or its file runs"),
             ("framework-calls", "what the language or a library calls with no name of it written: a member that overrides one outside the repository - a widget's build, a state's dispose, toString, ==, an iterator - is taken to be run by whatever makes its type; toJson as jsonEncode finds it by its name, call as a value is called, and an extension's operator on a dynamic value are linked to nothing"),
             new CodeGraphLimit("generated-files", "a file a generator writes that is not there: what it declares is bound to nothing, the file that names it marked with what writes it (dart run build_runner build, flutter gen-l10n), which the graph never runs. One that is there and that git ignores, or that is kept out, is read by the analyzer and what its code names is followed, but it is no file of the graph: no change of it is seen until it changes what is bound, and a call through a value or on a dynamic one in it is not said") { Signs = [CodeGraphResolverMarks.PartlyBound] },
             ("builder-code", "code a builder writes that is not there, and what it alone uses, but for what an annotation says it finds - one named as an annotation of dart:core's, package:meta's or package:test's that only describes being taken for it, but where its import's prefix, or an import that shows it, is another library's"),
             new CodeGraphLimit("passed-over", "an augmentation (augment ...), and a declaration written in no way this reads: passed over with its body, its line marked dynamic") { Signs = [DartReading.PassedOver], StandsAlone = true },
-            new CodeGraphLimit("unclosed", "a bracket or a string that never closes, which Dart refuses and a file being edited may hold: what follows it is read as held in the bracket, or as the string's text, and no declaration it takes in as one of its own; marked dynamic") { Signs = [DartReading.Unclosed] },
+            new CodeGraphLimit("unclosed", "a bracket that never closes, or a string of three quotes or one gone on past its line that never does, which Dart refuses and a file being edited may hold: what follows it is read as held in the bracket, or as the string's text, and no declaration it takes in as one of its own; marked dynamic") { Signs = [DartReading.Unclosed] },
+            new CodeGraphLimit("unclosed-strings", "a string of one line that never closes on it, which Dart refuses and a file being edited may hold: the rest of its line is read as its text, and what follows the line for what it is; marked dynamic") { Signs = [DartReading.UnclosedOnItsLine], StandsAlone = true },
         ]);
 
     /// <inheritdoc/>
@@ -73,6 +75,6 @@ public sealed class DartExtractor : ICodeGraphExtractor
     public FileExtract Extract(CodeFileInput input)
     {
         ArgumentNullException.ThrowIfNull(input);
-        return new DartReading(Language, input.Path, input.Text).Read();
+        return new DartReading(Language, input.Path, input.Text) { Compared = input.Compared }.Read();
     }
 }

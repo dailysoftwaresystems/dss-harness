@@ -434,8 +434,8 @@ public sealed partial class CodebaseGraphToolTests
 
             // The line itself, as the answer writes it: a limit some file shows by its name and how many show it, how many others there are, and
             // where each is said in full - never its words, the same in every answer.
-            Assert.Equal(["cannot be followed in these files ('help codebase-graph-languages' says each kind): python computed-attributes (1 file(s)), none of its 28 other kinds"], Tail(computed));
-            Assert.Equal(["cannot be followed in these files ('help codebase-graph-languages' says each kind): python untyped-values (1 file(s)), none of its 28 other kinds"], Tail(duck));
+            Assert.Equal(["cannot be followed in these files ('help codebase-graph-languages' says each kind): python computed-attributes (1 file(s)), none of its 30 other kinds"], Tail(computed));
+            Assert.Equal(["cannot be followed in these files ('help codebase-graph-languages' says each kind): python untyped-values (1 file(s)), none of its 30 other kinds"], Tail(duck));
 
             // A language the tree holds files of - C#'s - and the answer shows no place in: nothing of it is said.
             Assert.All(new[] { computed, duck }, answer => Assert.DoesNotContain(Tail(answer), line => line.Contains("csharp ", StringComparison.Ordinal)));
@@ -450,7 +450,7 @@ public sealed partial class CodebaseGraphToolTests
             Assert.Equal([MypyBinder.Untyped, PythonReading.FunctionValue], Assert.Single(limits, limit => limit.Says.StartsWith("a member reached through a value whose type", StringComparison.Ordinal)).Signs);
 
             // Every limit whose sign the code can give: the two above, and the others the reader marks or the linker finds.
-            Assert.Equal(15, limits.Count(limit => limit.Signs.Count > 0));
+            Assert.Equal(16, limits.Count(limit => limit.Signs.Count > 0));
 
             // A file whose bracket never closes; one whose call reaches through an import that names no file of the tree - each holding
             // the literal the answer shows it by - and a page another template engine writes, which holds no place of the data. Each file
@@ -469,7 +469,7 @@ public sealed partial class CodebaseGraphToolTests
 
             Assert.Equal(
                 [
-                    "cannot be followed in these files ('help codebase-graph-languages' says each kind): python unseen-roots (1 file(s)), unclosed (1 file(s)), none of its 27 other kinds",
+                    "cannot be followed in these files ('help codebase-graph-languages' says each kind): python unseen-roots (1 file(s)), unclosed (1 file(s)), none of its 29 other kinds",
                 ],
                 shown);
             Assert.DoesNotContain(shown, line => line.Contains("html ", StringComparison.Ordinal));

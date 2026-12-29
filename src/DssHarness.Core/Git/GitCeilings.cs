@@ -28,6 +28,9 @@ internal static class GitCeilings
     /// <summary>Each directory beneath a root that is told no ceiling (<see cref="PassOver"/>).</summary>
     private static readonly ConcurrentDictionary<string, bool> PassedOver = new(PathCase.Comparer);
 
+    /// <summary>Each directory a git was asked in that stands in a tree that lost its git (<see cref="LostAt"/>).</summary>
+    private static readonly ConcurrentDictionary<string, bool> Lost = new(PathCase.Comparer);
+
     /// <summary>Holds <paramref name="root"/>, a worktrees root as a layout resolves it, as a ceiling, and gives it back.</summary>
     /// <param name="root">The root, whole.</param>
     public static string Holding(string root)
@@ -48,9 +51,20 @@ internal static class GitCeilings
     /// <param name="directory">The directory.</param>
     public static void PassOver(string directory) => PassedOver.TryAdd(Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)), true);
 
-    /// <summary>Whether <paramref name="directory"/> is beneath a root this process holds.</summary>
+    /// <summary>Notes that <paramref name="directory"/>, as a caller spelt it, stands in a tree the tool made that holds no repository git can read, where no git was started.</summary>
+    /// <param name="directory">The directory a git was asked in.</param>
+    public static void LostAt(string directory) => Lost.TryAdd(Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory)), true);
+
+    /// <summary>Whether <paramref name="directory"/> is where a worktree should be: beneath a root this process holds, or in a tree the tool made that lost its git (<see cref="LostAt"/>).</summary>
     /// <param name="directory">The directory.</param>
-    public static bool Holds(string directory) => Over(() => directory) is not null;
+    public static bool Holds(string directory) => Lost.ContainsKey(Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory))) || Over(() => directory) is not null;
+
+    /// <summary>
+    /// The ceiling of a git that works in the tree the tool made at <paramref name="tree"/>: the directory that holds it, whether a worktrees root or not, so where the tree lost its git
+    /// after it was looked at, git says there is none and never answers for, nor writes a ref into, a repository above. Null where git cannot be told of it (<see cref="Sayable"/>).
+    /// </summary>
+    /// <param name="tree">The tree's root, every link followed.</param>
+    public static string? AboveATree(string tree) => Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(tree)) is { } above && Sayable(above) ? above : null;
 
     /// <summary>The root a process started in the directory <paramref name="startsIn"/> answers is beneath, how many names beneath it that is, and whether git can be told it; null where it is beneath none.</summary>
     /// <param name="startsIn">Where it starts, asked only where a root is held; null where that is no directory any more.</param>

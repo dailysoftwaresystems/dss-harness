@@ -5,6 +5,7 @@ using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Waiting;
 
 namespace DssHarness.Core.Worktrees;
 
@@ -35,7 +36,8 @@ internal sealed record AgentRepositorySource(string Head, string CommonDirectory
 internal sealed record AgentRepositoryFound(WorktreeAddress Address, string Path);
 
 /// <summary>
-/// The one owner of an agent's repository: the tree an orchestrator's agent works in is a git repository of its own, at
+/// The one owner of an agent's repository, and of the copy of a commit the engine keeps in a run's directory
+/// (<see cref="IWorktreeService.CreateCopyAsync"/>), which is made alike: the tree an orchestrator's agent works in is a git repository of its own, at
 /// <c>&lt;worktrees.root&gt;/&lt;orchestrator&gt;/&lt;agent&gt;</c>, with its own refs and its own object directory, borrowing the main
 /// checkout's objects read-only through its <c>objects/info/alternates</c> and holding no ref but its detached HEAD.
 /// </summary>
@@ -97,6 +99,67 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
                 path,
                 () => AgentRepositoryMark.ObjectsOfAsync(_gitClient, _fileSystem, mainCheckoutRoot, cancellationToken),
                 cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The copy of a commit the engine keeps at <paramref name="path"/> - a repository of its own, made as an agent's is
+    /// (<see cref="MakeAsync"/>), its mark naming <paramref name="address"/> (<see cref="WorktreeAddress.OfCopy"/>) - with the commit its
+    /// HEAD names; the commit null where it names none, as in one whose making was cut before git had written its files, or git reads no repository there. Null
+    /// where none is there: nothing, a linked worktree of git's, as an earlier version made its copies, or a repository of anyone else's.
+    /// </summary>
+    /// <param name="mainCheckoutRoot">The main checkout, as git spells its root.</param>
+    /// <param name="address">The copy's address.</param>
+    /// <param name="path">The directory.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    /// <exception cref="HarnessException">The main checkout could not be asked where it keeps its objects (<see cref="GitFailure.Exit"/>).</exception>
+    public async Task<GitWorktree?> CopyAtAsync(string mainCheckoutRoot, WorktreeAddress address, string path, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+
+        if (AgentRepositoryMark.OfMet(_fileSystem, path) is not { } mark || !Names(mark, mainCheckoutRoot, address))
+        {
+            return null;
+        }
+
+        var objects = await AgentRepositoryMark.ObjectsOfAsync(_gitClient, _fileSystem, mainCheckoutRoot, cancellationToken).ConfigureAwait(false);
+
+        if (!mark.IsMadeFrom(_fileSystem, path, mainCheckoutRoot, objects))
+        {
+            return null;
+        }
+
+        // Its own word alone: of a copy git takes for no repository any more, git may answer for the one above it, the main checkout.
+        string? stands = null;
+
+        try
+        {
+            stands = await _gitClient.GetLocationAtHeadAsync(path, cancellationToken).ConfigureAwait(false) is ({ Prefix.Length: 0 } location, { } head)
+                && PathContainment.AreSame(location.GitDirectory, _fileSystem.ResolveLinks(Path.Combine(path, ".git")), PathCase.Compared) ? head : null;
+        }
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex) && ex.Untold is null)
+        {
+            // One git cannot be asked of stands on no commit: whoever needs it makes it again, whose making says what git says.
+        }
+
+        return new GitWorktree(path, stands, null, IsMain: false, IsBare: false);
+    }
+
+    /// <summary>
+    /// The copies in <paramref name="directory"/> or in a directory of it, where a run keeps them (<see cref="CopyAtAsync"/>), told by the mark each carries and the
+    /// place it stands at, through no link.
+    /// </summary>
+    /// <param name="mainCheckoutRoot">The main checkout, as git spells its root.</param>
+    /// <param name="directory">The directory.</param>
+    /// <param name="addressOf">The address a copy at a place has.</param>
+    public IReadOnlyList<string> CopiesIn(string mainCheckoutRoot, string directory, Func<string, WorktreeAddress> addressOf)
+    {
+        ArgumentNullException.ThrowIfNull(addressOf);
+
+        return [.. Below(directory).SelectMany(child => Below(child).Prepend(child))
+            .Where(child => AgentRepositoryMark.OfMet(_fileSystem, child) is { } mark && Names(mark, mainCheckoutRoot, addressOf(child)))];
+
+        IEnumerable<string> Below(string place)
+            => _fileSystem.KindAtName(place) != PathKind.Directory ? [] : [.. _fileSystem.EnumerateDirectories(place).Select(Path.TrimEndingDirectorySeparator)];
     }
 
     /// <summary>
@@ -282,8 +345,8 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             if (await _gitClient.ResolveCommitAsync(mainCheckoutRoot, commit ?? "HEAD", cancellationToken).ConfigureAwait(false) is not { } alone)
             {
                 return Refused(
-                    commit is not null ? $"'{ReportText.Printable(mainCheckoutRoot)}' holds no commit {ReportText.Commit(commit)}, which the repository '{address.Name}' works in is made at. Nothing was created."
-                    : $"'{ReportText.Printable(mainCheckoutRoot)}' has no commit yet, and the repository '{address.Name}' works in is made at the "
+                    commit is not null ? $"'{ReportText.Printable(mainCheckoutRoot)}' holds no commit {ReportText.Commit(commit)}, which {Made(address)} is made at. Nothing was created."
+                    : $"'{ReportText.Printable(mainCheckoutRoot)}' has no commit yet, and {Made(address)} is made at the "
                     + "main checkout's HEAD; commit something there first. Nothing was created.");
             }
 
@@ -316,29 +379,18 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         // Where the main checkout keeps its objects is what an engine's session asks once of it (AgentRepositoryMark.ObjectsOfAsync).
         SessionTrees.OfSession()?.KeepObjects(mainCheckoutRoot, Path.Join(common, "objects"), source.Stamp);
 
-        var settings = await _gitClient
-            .RunAsync(mainCheckoutRoot, ["config", "--null", "--get-regexp", @"^(extensions\.partialclone|core\.(worktree|sparsecheckout|sparsecheckoutcone)|lfs\.storage)$"], cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
+        var (read, unread) = await ConfiguredAsync(mainCheckoutRoot, cancellationToken).ConfigureAwait(false);
 
-        // git answers 1 where no key matches.
-        if (!settings.Succeeded && (settings.ExitCode != 1 || settings.TimedOut))
+        if (read is not { } configured)
         {
-            return Failed(address, path, $"the main checkout's configuration could not be read: {settings.FailureSentence} Nothing was created.");
+            return Failed(address, path, $"{unread} Nothing was created.");
         }
 
-        var configured = settings.Succeeded ? Values(settings.StandardOutput) : new Dictionary<string, string>(StringComparer.Ordinal);
-
-        // The main checkout's large-file store, as git-lfs reads it there: its value as git printed it, never trimmed, from
-        // the common directory where relative to git-lfs - rooted with no drive too on Windows, \x or /x, which git-lfs
-        // joins below it (fs/fs.go, New) - made whole by the one reading of a place git prints: one no reader can tell is
-        // refused, never trimmed into another store.
         string storage;
 
         try
         {
-            storage = configured.TryGetValue(LargeFileStoreSetting, out var named)
-                ? GitClient.Placed(named, $"for {LargeFileStoreSetting} of '{ReportText.Printable(mainCheckoutRoot)}'", GitPlaceRemedy.Setting(LargeFileStoreSetting), from: common, rootedBelowFrom: true)
-                : Path.Join(common, "lfs");
+            storage = StorageOf(mainCheckoutRoot, common, configured);
         }
         catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
@@ -362,7 +414,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         if (link is not null)
         {
             return Refused(
-                $"'{ReportText.Printable(link)}', on the way to '{ReportText.Printable(path)}', where the repository '{address.Name}' works in is made, "
+                $"'{ReportText.Printable(link)}', on the way to '{ReportText.Printable(path)}', where {Made(address)} is made, "
                 + "is a link, which the making would follow wherever it leads - into the main checkout's git directory, or out of it: "
                 + "remove it, or make it a directory. Nothing was created.");
         }
@@ -441,41 +493,12 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             _fileSystem.CreateDirectory(path);
         }
 
-        // No template: a template's hooks and files are no part of an agent's repository. The files ref format, which every
-        // git reads, whatever the user's configuration asks of a new repository. It runs in the repository it makes, not in
-        // the main checkout: a main checkout the tool has pinned - every launch of the same process pins it - would name its
-        // own git directory to git, and git would make the repository there, silently, instead of at this path.
-        var made = await _gitClient
-            .MakeRepositoryAsync(path, ["-c", "init.defaultRefFormat=files", "init", "--quiet", "--template=", $"--object-format={format}"], cancellationToken)
-            .ConfigureAwait(false);
-
-        if (!made.Succeeded)
+        if (await LaidAsync(mainCheckoutRoot, address, path, common, storage, format, shallow, configured, cancellationToken).ConfigureAwait(false) is { } unlaid)
         {
-            return ($"git could not make it: {made.FailureMessage}", null, null);
+            return (unlaid, null, null);
         }
 
-        var gitDirectory = Path.Combine(path, ".git");
         var objects = Path.Join(common, "objects");
-
-        // Absolute, the main checkout's object directory made whole: a relative one would follow the tree if it moved.
-        _fileSystem.WriteAllTextAtomic(Path.Combine(gitDirectory, "objects", "info", "alternates"), objects + "\n", cancellationToken);
-        _fileSystem.WriteAllTextAtomic(Path.Combine(gitDirectory, "config"), Configuration(_fileSystem.ReadAllText(Path.Combine(gitDirectory, "config")), mainCheckoutRoot, address, path, common, storage, configured), cancellationToken);
-
-        // A history cut short in the main checkout is cut short in the same places here, or every walk past the cut would
-        // look for parents neither store holds.
-        if (shallow)
-        {
-            _fileSystem.CopyFile(Path.Combine(common, "shallow"), Path.Combine(gitDirectory, "shallow"));
-        }
-
-        // The main checkout's sparse patterns, which this repository's own configuration turns on as there (Configuration).
-        var sparse = Path.Combine(common, "info", "sparse-checkout");
-
-        if (_fileSystem.IsFileOrUnlooked(sparse))
-        {
-            _fileSystem.CreateDirectory(Path.Combine(gitDirectory, "info"));
-            _fileSystem.CopyFile(sparse, Path.Combine(gitDirectory, "info", "sparse-checkout"));
-        }
 
         // What its own files hold before git is asked anything it answers from them: what the check below finds holds for as
         // long as they hold it.
@@ -530,6 +553,240 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
 
         return (null, stamp is not null && stamp.Borrows(objects) && location is { Prefix.Length: 0 } ? new AgentRepositoryProof(new AgentRepositoryMark(mainCheckoutRoot, address.Name), location, stamp) : null, submodules);
     }
+
+    /// <summary>
+    /// Lays out the git directory of the repository at <paramref name="path"/>, whose HEAD names no commit yet: git's own making of it, the main
+    /// checkout's objects borrowed, the configuration, and where the history is cut and what a sparse checkout holds as in the main checkout.
+    /// Why git could not; null where it is laid.
+    /// </summary>
+    private async Task<string?> LaidAsync(
+        string mainCheckoutRoot,
+        WorktreeAddress address,
+        string path,
+        string common,
+        string storage,
+        string format,
+        bool shallow,
+        IReadOnlyDictionary<string, string> configured,
+        CancellationToken cancellationToken)
+    {
+        var gitDirectory = Path.Combine(path, ".git");
+
+        if (await MadeByGitAsync(address, path, format, cancellationToken).ConfigureAwait(false) is { } unmade)
+        {
+            return unmade;
+        }
+
+        var objects = Path.Join(common, "objects");
+
+        // Absolute, the main checkout's object directory made whole: a relative one would follow the tree if it moved.
+        _fileSystem.WriteAllTextAtomic(Path.Combine(gitDirectory, "objects", "info", "alternates"), objects + "\n", cancellationToken);
+        _fileSystem.WriteAllTextAtomic(Path.Combine(gitDirectory, "config"), Configuration(_fileSystem.ReadAllText(Path.Combine(gitDirectory, "config")), mainCheckoutRoot, address, path, common, storage, configured), cancellationToken);
+
+        // A history cut short in the main checkout is cut short in the same places here, or every walk past the cut would
+        // look for parents neither store holds.
+        if (shallow)
+        {
+            _fileSystem.CopyFile(Path.Combine(common, "shallow"), Path.Combine(gitDirectory, "shallow"));
+        }
+
+        // The main checkout's sparse patterns, which this repository's own configuration turns on as there (Configuration).
+        var sparse = Path.Combine(common, "info", "sparse-checkout");
+
+        if (_fileSystem.IsFileOrUnlooked(sparse))
+        {
+            _fileSystem.CreateDirectory(Path.Combine(gitDirectory, "info"));
+            _fileSystem.CopyFile(sparse, Path.Combine(gitDirectory, "info", "sparse-checkout"));
+        }
+
+        _gitClient.Laid(path, common);
+
+        return null;
+    }
+
+    /// <summary>
+    /// Has git make the repository at <paramref name="path"/>, by <c>git init</c>: in place, or - of a copy, whose place a leg may have run over in this process, where git
+    /// over the leg's tree is let make no repository again - in a new directory beside it, what git made there moved in beside what stands,
+    /// a scanner's or an indexer's hold of what was just made waited for (<see cref="FileHolds.Move"/>). Why git could not; null where it did.
+    /// </summary>
+    private async Task<string?> MadeByGitAsync(WorktreeAddress address, string path, string format, CancellationToken cancellationToken)
+    {
+        var at = address.IsCopy ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)) + ".laid" : path;
+        var parent = Path.GetDirectoryName(at)!;
+
+        if (address.IsCopy)
+        {
+            FileHolds.DeleteDirectory(_fileSystem, parent, at, Waits.Told, TimeProvider.System, cancellationToken);
+            UnfollowedFiles.CreateDirectory(_fileSystem, parent, at);
+        }
+
+        try
+        {
+            // No template: a template's hooks and files are no part of the repository. The files ref format, which every
+            // git reads, whatever the user's configuration asks of a new repository. It runs in the repository it makes, not in
+            // the main checkout: a main checkout the tool has pinned - every launch of the same process pins it - would name its
+            // own git directory to git, and git would make the repository there, silently, instead of at this path.
+            var made = await _gitClient
+                .MakeRepositoryAsync(at, ["-c", "init.defaultRefFormat=files", "init", "--quiet", "--template=", $"--object-format={format}"], cancellationToken)
+                .ConfigureAwait(false);
+
+            if (!made.Succeeded)
+            {
+                return $"git could not make it: {made.FailureMessage}";
+            }
+
+            if (address.IsCopy)
+            {
+                foreach (var name in _fileSystem.EnumerateNames(Path.Combine(at, ".git")).ToList())
+                {
+                    FileHolds.Move(_fileSystem, parent, Path.Combine(at, ".git", name), Path.Combine(path, ".git", name), Waits.Told, TimeProvider.System, cancellationToken);
+                }
+            }
+
+            return null;
+        }
+        finally
+        {
+            if (address.IsCopy)
+            {
+                FileHolds.DeleteDirectory(_fileSystem, parent, at, Waits.Told, TimeProvider.System, cancellationToken);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Puts the git directory of the copy at <paramref name="path"/> back as its making lays it, whatever ran in the copy left there - a tag, a
+    /// branch, a setting, a hook, an exclusion, a record of a worktree - with where the main checkout's history is cut as it is now. Its index goes too, for the
+    /// caller to make anew (<see cref="IndexOf"/>). Kept is what its submodules' repositories are in, which
+    /// are placed after (<see cref="AgentSubmodules.PlaceMovedAsync"/>). HEAD names no commit once it is done, nor where it stopped part way, so a copy cut short here is made again.
+    /// Why it could not be; null where it was.
+    /// </summary>
+    /// <param name="mainCheckoutRoot">The main checkout, whose objects it borrows.</param>
+    /// <param name="address">The copy's address.</param>
+    /// <param name="path">The copy's root.</param>
+    /// <param name="commit">The commit it is to stand on, one the main checkout holds.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    /// <exception cref="IOException">A file of it could not be removed or written.</exception>
+    /// <exception cref="HarnessException">Where the main checkout keeps its objects or its large files is no place a reader can tell.</exception>
+    public async Task<string?> PutBackAsync(string mainCheckoutRoot, WorktreeAddress address, string path, string commit, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+
+        if (await SourceAsync(mainCheckoutRoot, commit, cancellationToken).ConfigureAwait(false) is not { } source)
+        {
+            return "where the main checkout keeps its objects, and in what format, could not be read";
+        }
+
+        var common = GitClient.Placed(source.CommonDirectory, $"for the common directory of '{ReportText.Printable(mainCheckoutRoot)}'", GitPlaceRemedy.Moving("that git directory"));
+        var (read, unread) = await ConfiguredAsync(mainCheckoutRoot, cancellationToken).ConfigureAwait(false);
+
+        if (read is not { } configured)
+        {
+            return unread;
+        }
+
+        var storage = StorageOf(mainCheckoutRoot, common, configured);
+        Empty(_fileSystem, path, Path.Combine(path, ".git"));
+
+        return await LaidAsync(mainCheckoutRoot, address, path, common, storage, source.ObjectFormat, source.Shallow, configured, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// The git that makes the index of a copy whose git directory was emptied anew: every file <paramref name="commit"/> holds, each read and told from it by what it
+    /// holds. An index a leg wrote says of a file it changed that git need not look at it - by a mark, or by how the file stood - so none of it is ever taken over. No file is
+    /// written, so one that is as the commit has it stays as old as it is and builds in the copy stay incremental; HEAD names no commit still.
+    /// </summary>
+    /// <param name="commit">The commit the copy's files were checked out of.</param>
+    internal static string[] IndexOf(string commit) => ["reset", commit, "--", "."];
+
+    /// <summary>
+    /// Empties the git directory at <paramref name="gitDirectory"/>, below <paramref name="root"/>, of all but what holds the repositories of its
+    /// submodules and the tool's own mirror of it (<see cref="GitMirrors.PlaceName"/>), which this process may hold: HEAD first, so what is left of one cut short stands on no commit; every entry through no link.
+    /// </summary>
+    internal static void Empty(IFileSystem fileSystem, string root, string gitDirectory)
+    {
+        UnfollowedFiles.Delete(fileSystem, root, Path.Combine(gitDirectory, "HEAD"));
+
+        foreach (var name in fileSystem.EnumerateNames(gitDirectory).ToList())
+        {
+            var entry = Path.Combine(gitDirectory, name);
+            var kind = fileSystem.KindOf(entry);
+
+            // The mirror the tool's own git runs over is synced from what is laid here before each git, as from any change of the tree's.
+            if (kind == PathKind.Directory && name is "modules" or GitMirrors.PlaceName)
+            {
+                continue;
+            }
+
+            if (kind == PathKind.File)
+            {
+                UnfollowedFiles.Delete(fileSystem, root, entry);
+            }
+            else
+            {
+                UnfollowedFiles.DeleteDirectory(fileSystem, root, entry);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Has the history of the repository at <paramref name="path"/> cut where the main checkout's is now, beside where it is cut already: a fetch there since it was made
+    /// may have cut it at a commit the tree is moved to, past which a walk would look for parents neither store holds. Nothing where the main checkout's history is whole.
+    /// </summary>
+    /// <param name="mainCheckoutRoot">The main checkout, whose objects it borrows.</param>
+    /// <param name="path">The repository's root.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    public async Task CutAsThereAsync(string mainCheckoutRoot, string path, CancellationToken cancellationToken)
+    {
+        if (_fileSystem.KindOf(Path.Combine(path, ".git")) != PathKind.Directory
+            || await SourceAsync(mainCheckoutRoot, null, cancellationToken).ConfigureAwait(false) is not { Shallow: true } source)
+        {
+            return;
+        }
+
+        var common = GitClient.Placed(source.CommonDirectory, $"for the common directory of '{ReportText.Printable(mainCheckoutRoot)}'", GitPlaceRemedy.Moving("that git directory"));
+        var own = Path.Combine(path, ".git", "shallow");
+        string[] cut = _fileSystem.KindOf(own) == PathKind.File ? await LinesAsync(UnfollowedFiles.OpenRead(_fileSystem, path, own)).ConfigureAwait(false) : [];
+        string[] all = [.. cut.Union(Lines(_fileSystem.ReadAllText(Path.Combine(common, "shallow"))), StringComparer.Ordinal)];
+
+        if (all.Length > cut.Length)
+        {
+            UnfollowedFiles.Write(_fileSystem, path, own, stream => stream.Write(Encoding.ASCII.GetBytes(string.Concat(all.Select(line => line + "\n")))));
+        }
+
+        static string[] Lines(string text) => text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
+        async Task<string[]> LinesAsync(Stream opened)
+        {
+            using var reader = new StreamReader(opened);
+            return Lines(await reader.ReadToEndAsync(cancellationToken).ConfigureAwait(false));
+        }
+    }
+
+    /// <summary>
+    /// The main checkout's settings that would be wrong in a repository made from it if they came through its included configuration, by name; or why they could not be read.
+    /// </summary>
+    private async Task<(IReadOnlyDictionary<string, string>? Configured, string? Unread)> ConfiguredAsync(string mainCheckoutRoot, CancellationToken cancellationToken)
+    {
+        var settings = await _gitClient
+            .RunAsync(mainCheckoutRoot, ["config", "--null", "--get-regexp", @"^(extensions\.partialclone|core\.(worktree|sparsecheckout|sparsecheckoutcone)|lfs\.storage)$"], cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+
+        // git answers 1 where no key matches.
+        return !settings.Succeeded && (settings.ExitCode != 1 || settings.TimedOut) ? (null, $"the main checkout's configuration could not be read: {settings.FailureSentence}")
+            : (settings.Succeeded ? Values(settings.StandardOutput) : new Dictionary<string, string>(StringComparer.Ordinal), null);
+    }
+
+    /// <summary>
+    /// The main checkout's large-file store, as git-lfs reads it there: its value as git printed it, never trimmed, from
+    /// the common directory where relative to git-lfs - rooted with no drive too on Windows, \x or /x, which git-lfs
+    /// joins below it (fs/fs.go, New) - made whole by the one reading of a place git prints: one no reader can tell is
+    /// refused, never trimmed into another store.
+    /// </summary>
+    private static string StorageOf(string mainCheckoutRoot, string common, IReadOnlyDictionary<string, string> configured)
+        => configured.TryGetValue(LargeFileStoreSetting, out var named)
+            ? GitClient.Placed(named, $"for {LargeFileStoreSetting} of '{ReportText.Printable(mainCheckoutRoot)}'", GitPlaceRemedy.Setting(LargeFileStoreSetting), from: common, rootedBelowFrom: true)
+            : Path.Join(common, "lfs");
 
     /// <summary>
     /// The repository's configuration file: the main checkout's included first, then what <c>git init</c> probed of this file
@@ -596,17 +853,9 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     {
         var left = new List<string>();
 
-        // Inside the main checkout by handles held from its root, as it was made: a link on the way is never followed.
         try
         {
-            if (Inside(mainCheckoutRoot, path))
-            {
-                UnfollowedFiles.DeleteDirectory(_fileSystem, Path.GetFullPath(mainCheckoutRoot), Path.GetFullPath(path));
-            }
-            else
-            {
-                _fileSystem.DeleteDirectory(path);
-            }
+            DeleteDirectory(mainCheckoutRoot, path);
         }
         catch (LinkOnTheWayException ex)
         {
@@ -627,6 +876,23 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             : $"What was made of it was taken back, but {ReportText.Clauses(left, "and")}.";
     }
 
+    /// <summary>Deletes the directory a repository was made in, inside the main checkout by handles held from its root, as it was made: a link on the way is never followed.</summary>
+    /// <param name="mainCheckoutRoot">The main checkout.</param>
+    /// <param name="path">The directory; nothing where none is there.</param>
+    public void DeleteDirectory(string mainCheckoutRoot, string path)
+    {
+        if (Inside(mainCheckoutRoot, path))
+        {
+            UnfollowedFiles.DeleteDirectory(_fileSystem, Path.GetFullPath(mainCheckoutRoot), Path.GetFullPath(path));
+        }
+        else
+        {
+            _fileSystem.DeleteDirectory(path);
+        }
+
+        _gitClient.TakenAway(path);
+    }
+
     /// <summary>What <c>git config --null --get-regexp</c> answered, by key: the last of a key's values, which is the one git reads.</summary>
     private static Dictionary<string, string> Values(string output)
         => output
@@ -634,6 +900,9 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             .Select(entry => entry.Split('\n', 2))
             .GroupBy(pair => pair[0], StringComparer.Ordinal)
             .ToDictionary(group => group.Key, group => group.Last() is [_, var value] ? value : string.Empty, StringComparer.Ordinal);
+
+    /// <summary>What is made, as a sentence names it: the repository an agent works in, or a copy the engine keeps (<see cref="WorktreeAddress.IsCopy"/>).</summary>
+    private static string Made(WorktreeAddress address) => address.IsCopy ? "the copy" : $"the repository '{address.Name}' works in";
 
     private static AgentRepositoryMade Refused(string message) => new(null, CommandOutcome.Refused(message));
 
@@ -650,5 +919,5 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     /// where none is given, a file failure of the harness's own in its code (<see cref="KnownCauses.UnplacedCode"/>).
     /// </summary>
     private static AgentRepositoryMade Failed(WorktreeAddress address, string path, string message, int exitCode = GitFailure.Exit, bool git = true)
-        => new(null, CommandOutcome.Failed(exitCode, $"The repository '{address.Name}' works in could not be made at '{ReportText.Printable(path)}': {message}") with { GitFailed = git });
+        => new(null, CommandOutcome.Failed(exitCode, $"{(address.IsCopy ? "The copy" : $"The repository '{address.Name}' works in")} could not be made at '{ReportText.Printable(path)}': {message}") with { GitFailed = git });
 }

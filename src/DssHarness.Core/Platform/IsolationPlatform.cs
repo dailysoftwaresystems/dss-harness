@@ -31,6 +31,29 @@ public sealed record IsolationAvailability(IIsolationMechanism? Mechanism, strin
 }
 
 /// <summary>
+/// Something the work at hand starts, which the machine's isolation may not serve though it proved itself
+/// (<see cref="IIsolationPlatform.CannotRunAsync"/>): a program, or work that needs what no program inside is given.
+/// </summary>
+/// <param name="Program">The program, by its name or its path, as it is started; null where it is something else the work needs, which the mechanism is known not to serve (<see cref="Unserved"/>).</param>
+/// <param name="Why">What starts it, as the end of a sentence that began with what does not run: <c>git runs the hook 'pre-commit' by it</c>; of what is no program, what the mechanism does not do, after its name.</param>
+public sealed record IsolatedStart(string? Program, string Why)
+{
+    /// <summary>
+    /// The shell git starts a hook, a transport and a credential's helper by, wherever this machine's git keeps its own: on
+    /// Windows Git Bash's sh, on the PATH or beside git.
+    /// </summary>
+    public const string GitShell = "sh of git's own";
+
+    /// <summary>What would let the work run, where that is its own to say; null for the machine's.</summary>
+    public string? Remedy { get; init; }
+
+    /// <summary>What the work needs that Windows' process container is known not to serve, with nothing asked of it.</summary>
+    /// <param name="what">What the container does not do, as a sentence after its name: <c>lets no program inside it ...</c>.</param>
+    /// <param name="remedy">What would let the work run.</param>
+    public static IsolatedStart Unserved(string what, string remedy) => new(null, what) { Remedy = remedy };
+}
+
+/// <summary>
 /// The platform's seam for the operating system's isolation of the agents' work and of a Claude Code launch's own
 /// process: the mechanism this machine has,
 /// found and proved by a probe once per process - through the real mechanism, on the tree's own file system: a canary in a
@@ -45,6 +68,16 @@ public interface IIsolationPlatform
     /// <param name="tree">The tree the process works over: the probe's places stand on its file system, and a program found on the PATH inside it is never the mechanism.</param>
     /// <param name="cancellationToken">Stops the probe.</param>
     Task<IsolationAvailability> ProbeAsync(string tree, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Why the mechanism the probe proved does not serve <paramref name="start"/>, as no mechanism is said; null where it
+    /// does, where nothing is known against it, and where there is no mechanism. Asked of what the work at hand starts and
+    /// of nothing else, so work that starts none of it is not refused for it; a program is asked once per process.
+    /// </summary>
+    /// <param name="tree">The tree the process works over: a program found on the PATH inside it is not one of this machine's.</param>
+    /// <param name="start">What the work starts.</param>
+    /// <param name="cancellationToken">Stops the question.</param>
+    Task<IsolationAvailability?> CannotRunAsync(string tree, IsolatedStart start, CancellationToken cancellationToken);
 }
 
 /// <summary>
@@ -54,9 +87,10 @@ public interface IIsolationPlatform
 /// could write the program or a directory above it, for the tool runs it outside before anything is isolated - with
 /// Landlock's scope of abstract sockets and signals where the kernel has it. On macOS the system's own sandbox, <c>/usr/bin/sandbox-exec</c>, where this process is not already inside a sandbox, which macOS
 /// would not start another inside. On Windows MXC's process container, where MXC's library says the machine has one that
-/// denies a place outright, proved by the same canary trial and then by each of node, git and Git Bash's sh found here
-/// started inside it and answering - the programs a build's, a test's and a hook's work and Claude Code itself are made
-/// of, which a container that cannot run them would leave nothing to run.
+/// denies a place outright, proved by the same canary trial. It does not run every program: Git Bash's do not start in it,
+/// and no program in it opens a named pipe kept to its user. So each of node, git and Git Bash's sh is asked to answer
+/// inside it only for work that starts it (<see cref="CannotRunAsync"/>) - a hook, a step that names one - and never for
+/// work that does not; all three with the trial in a session with no desktop, where hardly a program starts in it.
 /// </summary>
 /// <param name="platform">This machine.</param>
 /// <param name="runner">Starts the version's question and the probe, the probe as a contained child is started.</param>
@@ -141,6 +175,7 @@ public sealed partial class IsolationPlatform(
 
     private readonly Func<string?> _path = path ?? (() => Environment.GetEnvironmentVariable("PATH"));
     private readonly Lock _gate = new();
+    private readonly Dictionary<string, Task<string?>> _answered = new(StringComparer.OrdinalIgnoreCase);
     private Task<IsolationAvailability>? _probed;
 
     /// <summary>What every remedy of a machine with no mechanism ends with: the configuration's own way past it.</summary>
@@ -166,17 +201,122 @@ public sealed partial class IsolationPlatform(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(tree);
 
-        lock (_gate)
-        {
-            // Once per process: a probe that was stopped is no answer, and the next asker probes again.
-            if (_probed is null || _probed.IsCanceled || _probed.IsFaulted)
+        return OnceAsync(
+            () =>
             {
-                _probed = ProbedAsync(tree, cancellationToken);
-            }
+                lock (_gate)
+                {
+                    return _probed is null || _probed.IsCanceled || _probed.IsFaulted ? (_probed = ProbedAsync(tree, cancellationToken), true) : (_probed, false);
+                }
+            },
+            cancellationToken);
+    }
 
-            return _probed;
+    /// <summary>
+    /// What <paramref name="asked"/> gives, asked once for the process and shared by all that ask at once: one stopped by the
+    /// asker that began it is no answer, and another asker, not stopped itself, asks again.
+    /// </summary>
+    /// <param name="asked">The question under way, or one begun now, and whether this asker began it.</param>
+    /// <param name="cancellationToken">Stops this asker.</param>
+    private static async Task<T> OnceAsync<T>(Func<(Task<T> Question, bool Begun)> asked, CancellationToken cancellationToken)
+    {
+        while (true)
+        {
+            var (question, begun) = asked();
+
+            try
+            {
+                return await question.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException stopped) when (KnownCauses.Stop(stopped) && !begun && !cancellationToken.IsCancellationRequested)
+            {
+            }
         }
     }
+
+    /// <inheritdoc/>
+    public async Task<IsolationAvailability?> CannotRunAsync(string tree, IsolatedStart start, CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(tree);
+        ArgumentNullException.ThrowIfNull(start);
+
+        // Bubblewrap and macOS's sandbox run what the machine runs.
+        if (platform.Current != PlatformId.Windows || (await ProbeAsync(tree, cancellationToken).ConfigureAwait(false)).Mechanism is not MxcProcessContainer container)
+        {
+            return null;
+        }
+
+        if (start.Program is null)
+        {
+            return IsolationAvailability.None(
+                $"MXC {container.Version}'s process container {start.Why}",
+                (start.Remedy ?? "run the agents from WSL 2, where bubblewrap isolates them") + OrPreferred);
+        }
+
+        if (FileOf(tree, start.Program) is not { } file)
+        {
+            return null;
+        }
+
+        if (FlutterScript(file))
+        {
+            return IsolationAvailability.None(
+                $"MXC {container.Version}'s process container does not run '{file}': Flutter's start script waits without end for a lock in its own folder, which nothing inside writes, and {start.Why}",
+                (start.Remedy ?? "run the agents from WSL 2, where bubblewrap isolates them") + OrPreferred);
+        }
+
+        return ToolOf(tree, file, shell: start.Program == IsolatedStart.GitShell) is { } tool && await UnansweredAsync(container, tool, cancellationToken).ConfigureAwait(false) is { } how
+            ? NotRun(container, tool, how, start.Why)
+            : null;
+    }
+
+    /// <summary>
+    /// The file that would start as <paramref name="program"/>: itself where it is a path, the one the PATH finds outside
+    /// <paramref name="tree"/>, and Git Bash's own sh for git's shell; null where there is none, which its start then says.
+    /// </summary>
+    private string? FileOf(string tree, string program)
+        => program == IsolatedStart.GitShell ? OnPath(tree, "sh.exe") ?? BesideGit(OnPath(tree, "git.exe"))
+            : !ProcessRunner.IsPath(program) ? OnPath(tree, program)
+            : Path.IsPathFullyQualified(program) && File.Exists(program) ? program
+            : null;
+
+    /// <summary>
+    /// How the program <paramref name="file"/> is asked whether it answers inside: node and git as themselves, and a program
+    /// of Git Bash's by Git Bash's sh, for each starts through the one library that stands beside it - sh and bash as
+    /// themselves, the ones in <c>bin\</c> too, which start those of <c>usr\bin\</c>. Null for any other, whose own end says how it does.
+    /// </summary>
+    private WindowsTool? ToolOf(string tree, string file, bool shell)
+    {
+        var directory = Path.GetDirectoryName(file)!;
+        var isShell = shell || Path.GetFileName(file).ToLowerInvariant() is "sh.exe" or "bash.exe";
+        var ofGitBash = shell
+            || File.Exists(Path.Combine(directory, GitBashLibrary))
+            || (isShell && File.Exists(Path.Combine(directory, "..", "usr", "bin", GitBashLibrary)));
+
+        return !ofGitBash ? WindowsTools(tree).FirstOrDefault(tool => tool.Program.Equals(file, StringComparison.OrdinalIgnoreCase))
+            : isShell ? ShellOf(file)
+            : Path.Combine(directory, "sh.exe") is var beside && File.Exists(beside) ? ShellOf(beside)
+            : null;
+    }
+
+    /// <summary>Whether <paramref name="file"/> is one of the start scripts a Flutter SDK holds, <c>flutter</c> and <c>dart</c>, by the script each calls to take its lock.</summary>
+    private static bool FlutterScript(string file)
+        => Path.GetExtension(file).Equals(".bat", StringComparison.OrdinalIgnoreCase)
+            && File.Exists(Path.Combine(Path.GetDirectoryName(file)!, "internal", "shared.bat"));
+
+    /// <summary>How <paramref name="tool"/> failed to answer inside the container, asked once for the process; null where it answered.</summary>
+    private Task<string?> UnansweredAsync(MxcProcessContainer container, WindowsTool tool, CancellationToken cancellationToken)
+        => OnceAsync(
+            () =>
+            {
+                lock (_gate)
+                {
+                    return !_answered.TryGetValue(tool.Program, out var asked) || asked.IsCanceled || asked.IsFaulted
+                        ? (_answered[tool.Program] = AnsweredInsideAsync(container, tool.Program, tool.Arguments, tool.Environment, cancellationToken), true)
+                        : (asked, false);
+                }
+            },
+            cancellationToken);
 
     /// <summary>The probe itself, on this platform.</summary>
     private async Task<IsolationAvailability> ProbedAsync(string tree, CancellationToken cancellationToken)
@@ -253,8 +393,9 @@ public sealed partial class IsolationPlatform(
     }
 
     /// <summary>
-    /// Windows' container: MXC's library says the machine has it, the canary trial holds inside it, and each of node, git
-    /// and Git Bash's sh found here starts inside it and answers.
+    /// Windows' container: MXC's library says the machine has it, and the canary trial holds inside it. In a session with no
+    /// desktop, where Windows starts hardly a program in it, each of node, git and Git Bash's sh found here is asked too: one
+    /// that does not start there tells of nearly every other.
     /// </summary>
     private async Task<IsolationAvailability> WindowsAsync(string tree, CancellationToken cancellationToken)
     {
@@ -273,43 +414,65 @@ public sealed partial class IsolationPlatform(
             how => IsolationAvailability.None($"MXC {mechanism.Version}'s process container did not prove itself: its probe {how}", WindowsRemedy),
             cancellationToken).ConfigureAwait(false);
 
-        if (proved.Mechanism is null)
+        if (proved.Mechanism is null || _windows.HasDesktop())
         {
             return proved;
         }
 
-        foreach (var (name, program, arguments, environment) in WindowsTools(tree))
+        foreach (var tool in WindowsTools(tree))
         {
-            if (await AnsweredInsideAsync(mechanism, program, arguments, environment, cancellationToken).ConfigureAwait(false) is { } how)
+            if (await UnansweredAsync(mechanism, tool, cancellationToken).ConfigureAwait(false) is { } how)
             {
-                // Of the session, not of MXC: no later version mends it.
-                if (how.Contains(WindowsContainerHost.LibraryNotStarted, StringComparison.Ordinal) && !_windows.HasDesktop())
-                {
-                    return IsolationAvailability.None(
-                        $"MXC {mechanism.Version}'s process container does not run {name} ('{program}') in this session, which has no desktop, as one over ssh or of a service: inside it, {name} {how}, as Windows ends each program there that loads its user interface library",
-                        $"run this tool from a session signed in at this Windows' own desktop, or run the agents from WSL 2, where bubblewrap isolates them{OrPreferred}");
-                }
-
-                return IsolationAvailability.None(
-                    $"MXC {mechanism.Version}'s process container does not run {name} ('{program}') on this Windows: inside it, {name} {how}",
-                    $"update Windows and this tool, for a later MXC or Windows may run it, or run the agents from WSL 2, where bubblewrap isolates them{OrPreferred}");
+                return NotRun(mechanism, tool, how, why: null);
             }
         }
 
         return proved;
     }
 
+    /// <summary>No mechanism for work that starts <paramref name="tool"/>, which ended as <paramref name="how"/> says inside the container.</summary>
+    private IsolationAvailability NotRun(MxcProcessContainer container, WindowsTool tool, string how, string? why)
+    {
+        var (name, program) = (tool.Name, tool.Program);
+        var starts = why is null ? string.Empty : $", and {why}";
+
+        // Of the session, not of MXC: no later version mends it.
+        return how.Contains(WindowsContainerHost.LibraryNotStarted, StringComparison.Ordinal) && !_windows.HasDesktop()
+            ? IsolationAvailability.None(
+                $"MXC {container.Version}'s process container does not run {name} ('{program}') in this session, which has no desktop, as one over ssh or of a service: inside it, {name} {how}, as Windows ends each program there that loads its user interface library{starts}",
+                $"run this tool from a session signed in at this Windows' own desktop, or run the agents from WSL 2, where bubblewrap isolates them{OrPreferred}")
+            : name == GitBashShell && how.Contains(WindowsContainerHost.LibraryNotStarted, StringComparison.Ordinal)
+            ? IsolationAvailability.None(
+                $"MXC {container.Version}'s process container does not run {name} ('{program}'): Windows loads every program in it at a new address, where the library of Git Bash's programs does not start ({WindowsContainerHost.LibraryNotStarted}){starts}",
+                $"run the agents from WSL 2, where bubblewrap isolates them{OrPreferred}")
+            : IsolationAvailability.None(
+                $"MXC {container.Version}'s process container does not run {name} ('{program}') on this Windows: inside it, {name} {how}{starts}",
+                $"update Windows and this tool, for a later MXC or Windows may run it, or run the agents from WSL 2, where bubblewrap isolates them{OrPreferred}");
+    }
+
+    /// <summary>What Git Bash's sh is called where it is said.</summary>
+    private const string GitBashShell = "Git Bash's sh";
+
+    /// <summary>The library every program of Git Bash's starts through, which stands beside each.</summary>
+    private const string GitBashLibrary = "msys-2.0.dll";
+
+    /// <summary>A program asked to answer inside the container: what it is called, its file, and the words and environment it is asked with.</summary>
+    private sealed record WindowsTool(string Name, string Program, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string?>? Environment);
+
+    /// <summary>Git Bash's sh at <paramref name="sh"/>, as it is asked.</summary>
+    private static WindowsTool ShellOf(string sh) => new(GitBashShell, sh, ["-c", "echo answered"], null);
+
     /// <summary>
-    /// The programs the agents' work and Claude Code are made of on Windows, each found here and asked to answer: node, git and Git
+    /// The programs of this Windows it is known how to ask, each found here: node, git and Git
     /// Bash's sh - one on the PATH outside the tree, else the one beside the git found - each with the words it answers to,
     /// and git in the locale every git of the tool's starts under (<see cref="Git.GitOwnSettings.Untranslated"/>). One not
     /// on this machine is not asked: no agent here runs it.
     /// </summary>
-    private IEnumerable<(string Name, string Program, IReadOnlyList<string> Arguments, IReadOnlyDictionary<string, string?>? Environment)> WindowsTools(string tree)
+    private IEnumerable<WindowsTool> WindowsTools(string tree)
     {
         if (OnPath(tree, "node.exe") is { } node)
         {
-            yield return ("node", node, ["--version"], null);
+            yield return new("node", node, ["--version"], null);
         }
 
         var git = OnPath(tree, "git.exe");
@@ -320,12 +483,12 @@ public sealed partial class IsolationPlatform(
             var environment = new Dictionary<string, string?>(StringComparer.Ordinal);
             Git.GitOwnSettings.Untranslated(environment, version, hooksRun: false);
 
-            yield return ("git", git, version, environment);
+            yield return new("git", git, version, environment);
         }
 
         if ((OnPath(tree, "sh.exe") ?? BesideGit(git)) is { } sh)
         {
-            yield return ("Git Bash's sh", sh, ["-c", "echo answered"], null);
+            yield return ShellOf(sh);
         }
     }
 

@@ -542,13 +542,64 @@ internal static class SaidKeys
         public ConcurrentQueue<FlowCoordinator> Engines { get; } = new();
     }
 
+    /// <summary>
+    /// The writer of a test's output. Written and read under one lock: a row that waits for a line reads what is said while the
+    /// work it waits on says more, and a text builder read as it grows fails that read.
+    /// </summary>
     private sealed class HeldWriter(string where) : StringWriter
     {
+        private readonly Lock _gate = new();
+
+        public override void Write(char value)
+        {
+            lock (_gate)
+            {
+                base.Write(value);
+            }
+        }
+
+        public override void Write(char[] buffer, int index, int count)
+        {
+            lock (_gate)
+            {
+                base.Write(buffer, index, count);
+            }
+        }
+
+        public override void Write(ReadOnlySpan<char> buffer)
+        {
+            lock (_gate)
+            {
+                base.Write(buffer);
+            }
+        }
+
         public override void Write(string? value)
         {
             // A line is written through here too, and held once.
             Hold(where, value);
-            base.Write(value);
+
+            lock (_gate)
+            {
+                base.Write(value);
+            }
+        }
+
+        /// <summary>Its end with it: whoever reads finds whole lines.</summary>
+        public override void WriteLine(string? value)
+        {
+            lock (_gate)
+            {
+                base.WriteLine(value);
+            }
+        }
+
+        public override string ToString()
+        {
+            lock (_gate)
+            {
+                return base.ToString();
+            }
         }
     }
 
@@ -629,5 +680,9 @@ internal sealed class HeldFlowService(FlowService service) : IFlowService
 internal sealed class SaysNoKeyAttribute : BeforeAfterTestAttribute
 {
     /// <inheritdoc/>
-    public override void After(MethodInfo methodUnderTest, IXunitTest test) => SaidKeys.Ended(test.UniqueID);
+    public override void After(MethodInfo methodUnderTest, IXunitTest test)
+    {
+        TestStands.Ended(test.UniqueID);
+        SaidKeys.Ended(test.UniqueID);
+    }
 }

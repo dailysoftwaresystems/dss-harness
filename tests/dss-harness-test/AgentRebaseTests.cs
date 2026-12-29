@@ -103,6 +103,33 @@ public sealed class AgentRebaseTests
     }
 
     /// <summary>
+    /// A path the agent changed and git was told not to look at in its tree, that the main tree committed a change to since its base, refuses the move as any other the agent changed: it is named, and
+    /// nothing is written over it.
+    /// </summary>
+    /// <param name="mark">The mark.</param>
+    [Theory]
+    [InlineData("--assume-unchanged")]
+    [InlineData("--skip-worktree")]
+    public async Task Rebasing_NeverWritesOverAMarkedChangeOfTheAgents(string mark)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        var from = kit.Record("ag").Base!;
+        await kit.GitAsync(worktree, "update-index", mark, "--", "b.txt");
+        OrchestrationKit.Write(worktree, "b.txt", "two\nagent edit\n");
+        OrchestrationKit.Write(kit.Main, "b.txt", "two\ncommitted\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "between waves", Token);
+
+        var refused = await RebaseAsync(kit, apply: true);
+
+        Assert.Equal("two\nagent edit\n", OrchestrationKit.Read(worktree, "b.txt"));
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Contains(refused.Details!, line => line.StartsWith("  'b.txt': the agent changed it", StringComparison.Ordinal));
+        Assert.Equal(from, kit.Record("ag").Base);
+    }
+
+    /// <summary>
     /// A dry run of a rebase exits exactly as its --apply, typed with the same arguments, does: 13 where a path both changed
     /// refuses the move, and 0 where the same command, the path declared settled, goes through.
     /// </summary>

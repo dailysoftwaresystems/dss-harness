@@ -1271,8 +1271,8 @@ public sealed class PythonAffectedTests
         Assert.Equal(
             [
                 "computed-attributes", "dynamic-imports", "found-declarations", "named-by-strings", "unseen-roots", "monkey-patching",
-                "plain-decorators", "bound-tests", "exec-eval", "untyped-values", "unchecked-projects", "unplaced-names", "computed-all", "unclosed", "refused-escapes", "unreadable-heads",
-                "module-getattr", "unnamed-fixtures", "protocols", "lambdas", "test-helpers", "test-cases", "lowercase-annotations", "outside-attributes",
+                "plain-decorators", "bound-tests", "exec-eval", "untyped-values", "unchecked-projects", "unplaced-names", "computed-all", "unclosed", "unclosed-strings", "refused-escapes", "unreadable-heads",
+                "module-getattr", "unnamed-fixtures", "protocols", "lambdas", "test-helpers", "test-order", "test-cases", "lowercase-annotations", "outside-attributes",
                 "computed-paths", "other-patterns", "package-files", "plugin-files", "manifests",
             ],
             limits.Select(limit => limit.Name));
@@ -1281,7 +1281,7 @@ public sealed class PythonAffectedTests
                 ("computed-attributes", PythonReading.ComputedAttribute), ("dynamic-imports", PythonReading.DynamicImport), ("found-declarations", PythonReading.FoundDeclarations),
                 ("unseen-roots", CodeGraphLimit.OutsideImport), ("bound-tests", PythonReading.BoundTest), ("exec-eval", PythonReading.ComputedCode),
                 ("untyped-values", MypyBinder.Untyped), ("untyped-values", PythonReading.FunctionValue), ("unchecked-projects", CodeGraphResolverMarks.Unbound), ("unplaced-names", CodeGraphResolverMarks.Unplaced), ("computed-all", PythonReading.ComputedExports),
-                ("unclosed", PythonReading.Unclosed), ("refused-escapes", PythonReading.RefusedEscape), ("unreadable-heads", PythonReading.UnreadHead),
+                ("unclosed", PythonReading.Unclosed), ("unclosed-strings", PythonReading.UnclosedOnItsLine), ("refused-escapes", PythonReading.RefusedEscape), ("unreadable-heads", PythonReading.UnreadHead),
                 ("unnamed-fixtures", PythonFixtures.Unbound), ("protocols", CodeGraphLimit.MetByShape),
             ],
             limits.SelectMany(limit => limit.Signs.Select(sign => (limit.Name, sign))));

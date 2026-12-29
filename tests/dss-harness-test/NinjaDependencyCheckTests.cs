@@ -363,6 +363,48 @@ public sealed class NinjaDependencyCheckTests
         Assert.Empty(report.Excused);
     }
 
+    /// <summary>
+    /// gcc writes no dependency file for an assembler's <c>.s</c>, which it does not preprocess, so its object records nothing: it is excused where nothing in it can take another file in, by whatever way the assembler was measured to take one. One that
+    /// is preprocessed, by its name or its command, one whose command hands the assembler more, one another assembler is given, and one that is not there are not.
+    /// </summary>
+    [Theory]
+    [InlineData("w.s", "/* no words */\n\t.long 1 # chirp\n", "", true)]
+    [InlineData("w.s", "\t.INCLUDE \"words.inc\"\n", "", false)]
+    [InlineData("w.s", "\t.incbin \"words.bin\"\n", "", false)]
+    [InlineData("w.s", "\t.incl/**/ude \"words.inc\"\n", "", false)]
+    [InlineData("w.s", ".macro m a b\n.\\a\\b \"words.inc\"\n.endm\nm inc lude\n", "", false)]
+    [InlineData("w.s", ".irp a,lude\n.inc\\a \"words.inc\"\n.endr\n", "", false)]
+    [InlineData("w.s", ".irpc a,e\n.includ\\a \"words.inc\"\n.endr\n", "", false)]
+    [InlineData("w.S", "\t.long 1\n", "", false)]
+    [InlineData("w.s", "\t.long 1\n", "-x assembler-with-cpp", false)]
+    [InlineData("w.s", "\t.long 1\n", "@flags.rsp", false)]
+    [InlineData("w.s", "\t.long 1\n", "-Wa,--noexecstack,-g -Xassembler -g", true)]
+    [InlineData("w.s", "\t.long 1\n", "-Wa,tables.s", false)]
+    [InlineData("w.s", "\t.long 1\n", "\"-Wa,-g,@opts\"", false)]
+    [InlineData("w.s", "\t.long 1\n", "-Xassembler tables.s", false)]
+    [InlineData("w.s", "\t.long 1\n", null, false)]
+    [InlineData("w.s", null, "", false)]
+    public async Task AnAssemblersSource_IsExcused_OnlyWhereItSurelyTakesInNoOtherFile(string name, string? text, string? flags, bool excused)
+    {
+        using var temp = new TempDirectory();
+        var source = text is null ? temp.Combine("my src", name) : temp.WriteFile(Path.Combine("my src", name), text);
+
+        // As CMake 4.3.2 writes the rule; without gcc's own way of asking for dependencies it is another assembler's.
+        var asked = flags is null ? "--depend=$DEP_FILE" : $"{flags} -MD -MT $out -MF $DEP_FILE";
+        var build = Manifest(
+            temp,
+            "gcc",
+            [
+                "rule ASM_COMPILER__probe_unscanned_", "  depfile = $DEP_FILE", "  deps = gcc", $"  command = /usr/bin/cc $FLAGS {asked} -o $out -c $in",
+                $"build {Escape(ObjectPath(name))}: ASM_COMPILER__probe_unscanned_ {Escape(source)}", $"  DEP_FILE = {ObjectPath(name)}.d",
+            ]);
+
+        var report = await Check(build, name);
+
+        Assert.Equal(excused ? [Object(name)] : [], report.Excused.Keys);
+        Assert.Equal(excused ? [] : [Object(name)], report.WithoutHeaders);
+    }
+
     /// <summary>A build line's own <c>deps</c> outranks its rule's, as ninja reads it.</summary>
     [Fact]
     public async Task ABuildLinesOwnDeps_OutranksItsRules()

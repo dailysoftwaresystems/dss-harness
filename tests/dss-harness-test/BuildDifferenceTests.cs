@@ -129,11 +129,12 @@ public sealed class BuildDifferenceTests
         Assert.Equal(isSaid, changes.Unread.Contains(Path.Combine(now, "app")));
     }
 
-    /// <summary>What a program's start asks for, its <c>main</c>, is taken in of a library that holds it, though no object refers to it; and so is what that alone refers to.</summary>
+    /// <summary>What a program's start asks for, its <c>main</c>, is taken in of a library that holds it, weakly too, though no object refers to it; and so is what that alone refers to.</summary>
     [Theory]
     [InlineData("main", "run_tests", true)]
+    [InlineData("main", "run_tests", true, true)]
     [InlineData("other", "run_tests", false)]
-    public void ALibrarysMain_IsOfEachProgramThatLinksIt(string gives, string needs, bool counts)
+    public void ALibrarysMain_IsOfEachProgramThatLinksIt(string gives, string needs, bool counts, bool isWeak = false)
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -150,7 +151,7 @@ public sealed class BuildDifferenceTests
                 + "build cart: C_EXECUTABLE_LINKER__cart_Debug cart.o | libtestmain.a\nbuild plugin.so: C_MODULE_LIBRARY_LINKER__plugin_Debug main.o\n");
         }
 
-        File.WriteAllBytes(Path.Combine(now, "main.o"), ObjectSymbolsTests.Coff(gives, needs));
+        File.WriteAllBytes(Path.Combine(now, "main.o"), ObjectSymbolsTests.Coff(gives, needs, isWeak: isWeak));
         File.WriteAllBytes(Path.Combine(now, "cart.o"), ObjectSymbolsTests.Coff("run_tests", "printf"));
 
         var changes = BuildDifference.Of(
@@ -172,7 +173,7 @@ public sealed class BuildDifferenceTests
 
     /// <summary>
     /// A changed file that a step of the project's own takes in, by its inputs or by what it said it read as it ran, makes what that makes otherwise, and what is made of it; one whose step names no file it
-    /// makes is said, where a build of all runs that step; and Qt's own step counts for a form and never for a header a compile reads, with each file it writes and does not name.
+    /// makes is said, where a build of all runs that step; what a link takes of the tree, or a command after it copies, a file, all of a directory or by a script of CMake's, makes the program otherwise; and Qt's own step counts for a form and never for a header a compile reads, with each file it writes and does not name.
     /// </summary>
     [Theory]
     [InlineData("a.def", "gen.h main.o app", "a.def", "")]
@@ -184,6 +185,12 @@ public sealed class BuildDifferenceTests
     [InlineData("named.def", "named.txt", "named.def", "")]
     [InlineData("proto/common.proto", "", "proto/common.proto", "proto/common.proto: from.h, proto")]
     [InlineData("other/common.proto", "", "", "")]
+    [InlineData("data/limit.txt", "app", "data/limit.txt", "")]
+    [InlineData("assets/deep/one.png", "app", "assets/deep/one.png", "")]
+    [InlineData("app.ld", "app", "app.ld", "")]
+    [InlineData("data/long.txt", "app", "data/long.txt", "")]
+    [InlineData("data/other.txt", "", "", "")]
+    [InlineData("rooted/list.txt", "listed.txt", "rooted/list.txt", "")]
     public void AStepOfTheProjectsOwn_ThatTakesInAChangedFile_MakesWhatItMakesOtherwise(string changed, string made, string taken, string hidden)
     {
         using var temp = new TempDirectory();
@@ -192,13 +199,18 @@ public sealed class BuildDifferenceTests
 
         temp.WriteFile(
             "tree/build/build.ninja",
-            "rule CUSTOM_COMMAND\n  command = run $in $GIVEN\nrule C_COMPILER__app_Debug\n  command = cc -c $in -o $out\nrule C_EXECUTABLE_LINKER__app_Debug\n  command = cc $in -o $out\n"
+            "rule CUSTOM_COMMAND\n  command = run $in $GIVEN\nrule C_COMPILER__app_Debug\n  command = cc -c $in -o $out\nrule C_EXECUTABLE_LINKER__app_Debug\n  command = cc $in -o $out && $POST_BUILD\n"
             + "build gen.h: CUSTOM_COMMAND ../a.def\n  deps = gcc\nbuild hides: CUSTOM_COMMAND ../c.def\nbuild check: CUSTOM_COMMAND ../d.def ../form.h\n"
             + "build app_autogen/timestamp: CUSTOM_COMMAND ../form.h ../dialog.ui\n"
-            + "build main.o: C_COMPILER__app_Debug ../main.c\nbuild form.o: C_COMPILER__app_Debug ../form.c\nbuild app: C_EXECUTABLE_LINKER__app_Debug main.o form.o\nbuild all: phony app hides from.h named.txt\n"
-            + "build from.h: CUSTOM_COMMAND ../proto/a.proto\n  GIVEN = -I../proto a.proto\nbuild named.txt: CUSTOM_COMMAND ../a.proto\n  GIVEN = --from=../named.def\n");
+            + "build main.o: C_COMPILER__app_Debug ../main.c\nbuild form.o: C_COMPILER__app_Debug ../form.c\nbuild app: C_EXECUTABLE_LINKER__app_Debug main.o form.o | ../app.ld\n"
+            + "  POST_BUILD = cmake -E copy ../data/limit.txt limit.txt && cmake -E copy_directory_if_different ../assets assets && sh CMakeFiles/app.dir/post-build-1.sh\nbuild all: phony app hides from.h named.txt listed.txt\n"
+            + "build from.h: CUSTOM_COMMAND ../proto/a.proto\n  GIVEN = -I../proto a.proto\nbuild named.txt: CUSTOM_COMMAND ../a.proto\n  GIVEN = --from=../named.def\n"
+            + "build listed.txt: CUSTOM_COMMAND ../a.proto\n  GIVEN = && cd .. && list rooted/list.txt\n");
 
-        foreach (var file in new[] { "gen.h", "from.h", "named.txt", "app_autogen/timestamp", "app_autogen/include/ui_dialog.h", "main.o", "form.o", "app" })
+        // What CMake writes in place of commands too long for a line.
+        temp.WriteFile("tree/build/CMakeFiles/app.dir/post-build-1.sh", "set -e\n\ncd .\ncmake -E copy ../data/long.txt long.txt\n");
+
+        foreach (var file in new[] { "gen.h", "from.h", "named.txt", "listed.txt", "app_autogen/timestamp", "app_autogen/include/ui_dialog.h", "main.o", "form.o", "app" })
         {
             temp.WriteFile($"tree/build/{file}", "made");
         }
@@ -230,6 +242,31 @@ public sealed class BuildDifferenceTests
             changes.Made.Keys.Select(file => Path.GetRelativePath(build, file).Replace('\\', '/')).Where(file => file != "all").Order(StringComparer.Ordinal));
         Assert.Equal(taken, string.Join(' ', changes.Taken));
         Assert.Equal(hidden, string.Join(' ', changes.Hidden.Select(one => $"{one.File}: {one.Step}{(one.Directory is null ? string.Empty : $", {one.Directory}")}")));
+    }
+
+    /// <summary>A command that names the tree's root may read any file of it, but one that only runs there none for that; a relative name is one from where its command runs.</summary>
+    [Theory]
+    [InlineData("run --from=..", "notes.txt", ".")]
+    [InlineData("cd .. && run", "notes.txt", null)]
+    [InlineData("cd ../src && run", "src/notes.txt", "src")]
+    [InlineData("cd ../src && run .", "src/notes.txt", "src")]
+    [InlineData("cd ../src && run", "notes.txt", null)]
+    [InlineData("cmake -D TEST_WORKING_DIR=.. -P /cmake/GoogleTestAddTests.cmake", "notes.txt", null)]
+    [InlineData("cmake -D TEST_WORKING_DIR=.. -P /cmake/CatchAddTests.cmake", "notes.txt", null)]
+    [InlineData("cmake -D TEST_WORKING_DIR=.. -P /cmake/doctestAddTests.cmake", "notes.txt", null)]
+    [InlineData("cmake -D TEST_WORKING_DIR=.. -P /cmake/other.cmake", "notes.txt", ".")]
+    public void ADirectoryACommandNamesOrRunsIn_HoldsAChangedFile(string command, string changed, string? holding)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var (build, tree) = (temp.Combine("tree", "build"), temp.Combine("tree"));
+
+        temp.WriteFile("tree/build/build.ninja", $"rule CUSTOM_COMMAND\n  command = {command}\nbuild gen.h: CUSTOM_COMMAND\n");
+
+        var own = new OwnSteps(harness.FileSystem, NinjaManifest.Read(harness.FileSystem, build, harness.Platform.Current), (build, tree), harness.Platform.Current, PathCase.In(harness.FileSystem, build));
+
+        Assert.Equal(holding, own.Holding(changed)?.Directory);
+        Assert.Empty(own.Taking(changed));
     }
 
     /// <summary>A changed file is the one a step takes in by another way to it, through a link of the tree, as the tree's own files are told.</summary>

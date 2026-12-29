@@ -933,6 +933,50 @@ public sealed class AnchorRegistryServiceTests
     }
 
     /// <summary>
+    /// Each write of a registry is told before it is made, with what the file then holds: rows that move both ways write the
+    /// done registry twice, and tell it twice. A telling that fails writes nothing of what it told and fails the batch, both
+    /// registries as they were. Red where a write is told once it is made, or told as another than is written.
+    /// </summary>
+    [Fact]
+    public async Task ApplyAsync_TellsEachWriteOfARegistry_BeforeItIsMade()
+    {
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        await harness.AnchorRegistryService.WriteAsync(temp.Path, Anchor(One), dryRun: false, cancellationToken);
+        await harness.AnchorRegistryService.WriteAsync(temp.Path, Anchor(Two) with { Status = "closed" }, dryRun: false, cancellationToken);
+        var (pending, done) = (Held(PendingPath(temp)), Held(DonePath(temp)));
+        var both = new AnchorBatchRequest([Declared(One, "closed", "work"), Declared(Two, "open", "work")]);
+
+        var failed = await harness.AnchorRegistryService.ApplyAsync(temp.Path, both with { Writing = (_, _) => throw new IOException("no room to tell it") }, AnchorBatchMode.Apply, cancellationToken);
+
+        Assert.Equal("writing the rows failed: no room to tell it", failed.Failure);
+        Assert.Equal((pending, done), (Held(PendingPath(temp)), Held(DonePath(temp))));
+
+        var told = new List<(string Path, string Digest)>();
+        var stood = new List<(string Pending, string Done)>();
+        var batch = await harness.AnchorRegistryService.ApplyAsync(
+            temp.Path,
+            both with
+            {
+                Writing = (path, digest) =>
+                {
+                    told.Add((path, digest));
+                    stood.Add((Held(PendingPath(temp)), Held(DonePath(temp))));
+                },
+            },
+            AnchorBatchMode.Apply,
+            cancellationToken);
+        stood.Add((Held(PendingPath(temp)), Held(DonePath(temp))));
+
+        Assert.True(batch.Succeeded, batch.Failure ?? string.Join("; ", batch.Problems));
+        Assert.Equal([".plans/_deferred-anchor-registry-done.md", ".plans/_deferred-anchor-registry.md", ".plans/_deferred-anchor-registry-done.md"], told.Select(write => write.Path));
+        Assert.Equal([(pending, done), (pending, told[0].Digest), (told[1].Digest, told[0].Digest), (told[1].Digest, told[2].Digest)], stood);
+
+        static string Held(string file) => FileContentHash.Of(File.ReadAllBytes(file));
+    }
+
+    /// <summary>
     /// Every row is checked before any is written, and every one refused is named: one bad row writes none of them, and a
     /// plan writes nothing at all.
     /// </summary>

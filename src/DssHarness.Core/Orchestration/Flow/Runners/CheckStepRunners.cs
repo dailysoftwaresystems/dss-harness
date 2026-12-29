@@ -634,7 +634,8 @@ public sealed class ClassClosureStepRunner(
                 entries.SelectMany(entry => entry.PinTests).Distinct(StringComparer.Ordinal).Where(name => !Resolved(name)).ToHashSet(StringComparer.Ordinal),
                 told,
                 written,
-                cancellationToken).ConfigureAwait(false);
+                cancellationToken,
+                path => queries?.Files.GetValueOrDefault(path)?.Charset).ConfigureAwait(false);
             proof = proof with
             {
                 TestsUnread =
@@ -669,6 +670,7 @@ public sealed class ClassClosureStepRunner(
     /// <param name="told">Where each site's answer is put, by its path and symbol.</param>
     /// <param name="written">Where each name a holder writes is put.</param>
     /// <param name="cancellationToken">Stops the reads.</param>
+    /// <param name="charsetOf">The character set the graph read a file in, by its path (<see cref="CodeGraphFileEntry.Charset"/>); null of one read in none.</param>
     internal static async Task<IReadOnlyList<(string Path, string Why)>> TextsAsync(
         Agents.Runtime.AgentValueReach reach,
         string worktree,
@@ -677,7 +679,8 @@ public sealed class ClassClosureStepRunner(
         HashSet<string> sought,
         IDictionary<(string Path, string Symbol), ClassClosureDeclares> told,
         ISet<string> written,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        Func<string, string?>? charsetOf = null)
     {
         ArgumentNullException.ThrowIfNull(reach);
         ArgumentNullException.ThrowIfNull(holders);
@@ -702,7 +705,7 @@ public sealed class ClassClosureStepRunner(
                 continue;
             }
 
-            var (answers, writes, why) = await SiteTextAsync(reach, path, Path.Combine(worktree, path), asked, names, sought, cancellationToken).ConfigureAwait(false);
+            var (answers, writes, why) = await SiteTextAsync(reach, path, Path.Combine(worktree, path), CharacterSet.Asked(charsetOf?.Invoke(path)), asked, names, sought, cancellationToken).ConfigureAwait(false);
 
             foreach (var (symbol, answer) in answers)
             {
@@ -880,7 +883,7 @@ public sealed class ClassClosureStepRunner(
     /// <summary>
     /// What the text of the file at <paramref name="file"/> answers: of each of <paramref name="asked"/>, whether it holds what
     /// is searched for, untold where it does; and which of <paramref name="names"/> it writes. Decoded once, by the one rule of
-    /// how the graph reads a file's bytes (<see cref="CodeFileText.DecodeAsync(IFileSystem, string, long, CancellationToken)"/>), streamed and never held whole, then searched
+    /// how the graph reads a file's bytes (<see cref="CodeFileText.DecodeAsync(IFileSystem, string, long, CancellationToken, Func{CharacterSet?}?)"/>), streamed and never held whole, then searched
     /// by position - every question together, in one pass for each way what they seek is held
     /// (<see cref="GraphSitesSearch.HeldIn(CodeText, IReadOnlyList{GraphSitesSearch})"/>), never a pass a question, and one for every test's name together -
     /// each pass reading again from
@@ -898,6 +901,7 @@ public sealed class ClassClosureStepRunner(
     /// <param name="reach">Looks at the file, and opens it to read, as an agent's own read of it is decided (<see cref="Agents.Runtime.AgentValueReach.Standing"/>, <see cref="Agents.Runtime.AgentValueReach.OpenRead"/>): every look and read of it.</param>
     /// <param name="path">The file, relative to the tree's root: each name is searched as the file reads names (<see cref="GraphSitesSearch.OfFile(SearchedFile)"/>), its first line read for what runs it once, however many are asked.</param>
     /// <param name="file">The file, absolute.</param>
+    /// <param name="said">What says the character set the graph read it in; null where that is none.</param>
     /// <param name="asked">Each deleted site's question of it.</param>
     /// <param name="names">The search of each test's name a check seeks, where the file is asked whether it writes any; null where it is not.</param>
     /// <param name="sought">The names it is asked whether it writes: those not yet found.</param>
@@ -906,6 +910,7 @@ public sealed class ClassClosureStepRunner(
         Agents.Runtime.AgentValueReach reach,
         string path,
         string file,
+        Func<CharacterSet?>? said,
         IReadOnlyList<SiteSearch> asked,
         WrittenNames? names,
         IReadOnlySet<string> sought,
@@ -935,7 +940,7 @@ public sealed class ClassClosureStepRunner(
 
         try
         {
-            using var decoded = await CodeFileText.DecodeAsync(() => reach.OpenRead(file), file, length, cancellationToken).ConfigureAwait(false);
+            using var decoded = await CodeFileText.DecodeAsync(() => reach.OpenRead(file), file, length, cancellationToken, said).ConfigureAwait(false);
 
             if (!decoded.IsRead)
             {
@@ -1110,11 +1115,11 @@ public sealed class CiReadStepRunner(IHarnessContextLoader contextLoader, IHostP
             tree,
             new CiLegsRequest(run.Step.Branch, run.Step.Limit ?? CiLegsRequest.DefaultLimit, []) { ReadTimeLimit = WorkflowStepTypes.CommandLimitOf(run.Step) },
             cancellationToken).ConfigureAwait(false);
-        var passed = !report.MatrixNeverRan && report.Red.Count == 0;
+        var passed = report.Passed;
 
         return CheckResults.Checked(
             passed,
-            report.MatrixNeverRan ? CiExit.MatrixDidNotRun : CiExit.LegRed,
+            report.MatrixNeverRan ? CiExit.MatrixDidNotRun : report.Red.Count > 0 ? CiExit.LegRed : HarnessExit.Incomplete,
             CiLegsReports.Render(report, json: false).Message,
             new JsonObject
             {
@@ -1225,20 +1230,16 @@ public sealed class CiWaitStepRunner(
 
         foreach (var check in reading.Red)
         {
-            string? kept = null;
-            string? masked = null;
+            // Its log kept and the check digested, by the owner a person's reading of CI has them by; beside the digest only the raw
+            // lines it does not say, every line once - or the whole log alone, each line numbered as its pages number it, where
+            // that costs less.
+            var (kept, masked, digest) = CiRedKept.Of(fileSystem, logs, check, mask.Redact, context.Config.Results.Matchers, cancellationToken);
             long? lines = null;
             IReadOnlyList<string> failing = [];
+            digests.Add(digest);
 
-            // Named for its job and the job's id: two red jobs of one name - in two workflows, or named apart only by
-            // case or by a character no path carries - would otherwise keep one file, each the other's log.
-            if (check.Log is { } log && check.Check.JobId is { } jobId)
+            if (kept is not null)
             {
-                masked = mask.Redact(log);
-                kept = Path.Combine(logs, $"{PhaseLogs.NameFor(check.Job ?? check.Check.Name)}.{jobId.ToString(CultureInfo.InvariantCulture)}{PhaseLogs.Extension}");
-                fileSystem.CreateDirectory(logs);
-                fileSystem.WriteAllTextAtomic(kept, masked, cancellationToken);
-
                 // The log is given by reference, kept whole: its pages laid in one pass over the kept file, and the page
                 // where the job failed given first, each line by its number, so every other line is read from the log by
                 // its own - never its last lines alone, which a job's clean-up after its failing step fills.
@@ -1251,15 +1252,8 @@ public sealed class CiWaitStepRunner(
                     numbered: true,
                     cancellationToken).ConfigureAwait(false);
                 lines = pages.Lines;
-                failing = [.. (await FailingPageAsync(pages, masked.Contains(ErrorMark, StringComparison.Ordinal), cancellationToken).ConfigureAwait(false)).Entries.Select(entry => entry.Text)];
+                failing = [.. (await FailingPageAsync(pages, masked!.Contains(ErrorMark, StringComparison.Ordinal), cancellationToken).ConfigureAwait(false)).Entries.Select(entry => entry.Text)];
             }
-
-            // The check digested: its annotations with a place first, then its kept log read by every form a CI log holds,
-            // each path placed against the job's own workspace on its runner - so a red job's entry starts from what
-            // failed, not from a page; and beside it only the raw lines it does not say, every line once - or the whole log
-            // alone, each line numbered as its pages number it, where that costs less.
-            var digest = CiDigest.Of(masked, check.Annotations, check.Check.Repository, mask.Redact, context.Config.Results.Matchers);
-            digests.Add(digest);
 
             var handed = Handed(kept is null ? null : WholeLog.OfText(masked!, TextPages.Numbered));
 
@@ -1355,23 +1349,13 @@ public sealed class CiWaitStepRunner(
             ["checks"] = new JsonArray([.. reading.Checks.Select(check => (JsonNode)new JsonObject
             {
                 ["name"] = check.Name,
-                ["state"] = State(check.State),
+                ["state"] = CiConclusions.Said(check.State),
                 ["conclusion"] = check.Conclusion,
                 ["url"] = check.Url,
             })]),
             ["red"] = red,
             ["pending"] = new JsonArray([.. reading.Pending.Select(check => (JsonNode?)check.Name)]),
             ["unsettled"] = new JsonArray([.. reading.Unsettled.Select(check => (JsonNode?)check.Name)]),
-        };
-
-    /// <summary>A check's state as the output spells it.</summary>
-    private static string State(CiCheckState state)
-        => state switch
-        {
-            CiCheckState.Green => "green",
-            CiCheckState.Red => "red",
-            CiCheckState.Unsettled => "unsettled",
-            _ => "pending",
         };
 
     /// <summary>Checks named in a line: their count, then each name.</summary>

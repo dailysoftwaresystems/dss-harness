@@ -81,8 +81,8 @@ public sealed class GitQuestionsJoinedTests
             ["A  a staged.txt", " M b edited.txt", "UU c conflict.txt", " D d deleted.txt", "MM e twice.txt", "R  to the end.txt", " M é.txt", "?? made/", "?? untracked.txt"],
             whole.Select(entry => entry.Line));
 
-        // Beside each status, whether the repository ignores case, asked where a file is untracked.
-        string[] once = ["git status", "git config"];
+        // Beside each status, whether the repository ignores case, asked where a file is untracked and the disk finds its name in another case.
+        string[] once = Core.FileSystem.PathCase.In(harness.FileSystem, temp.Path).Equals("a", "A") ? ["git status", "git config"] : ["git status"];
         var (normal, normalGits) = await AskedAsync(counted, () => git.GetStatusAtHeadAsync(temp.Path, [], Token));
         var (all, allGits) = await AskedAsync(counted, () => git.ReadStatusAtHeadAsync(temp.Path, Token));
         var (less, lessGits) = await AskedAsync(counted, () => git.GetStatusAtHeadAsync(temp.Path, [temp.Combine("made")], Token));

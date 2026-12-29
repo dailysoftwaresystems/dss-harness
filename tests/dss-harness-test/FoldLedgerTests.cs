@@ -1029,13 +1029,14 @@ public sealed class FoldLedgerTests : AsTheEngineRuns
     }
 
     /// <summary>
-    /// A line a fold's write writes down is one path with what it left there, none of one it removed, or that what both
-    /// trees hold is recorded as shared: one that is neither is never written, and a log that holds one is refused by its line.
+    /// A line a fold's write writes down is one path with what it left there, none of one it removed, or with what a write
+    /// about to come is to leave there, or that what both trees hold is recorded as shared: one that is neither is never written, and a log that holds one is refused by its line.
     /// </summary>
     /// <param name="path">The path it names.</param>
     /// <param name="digest">What it left there.</param>
     /// <param name="shared">Whether it says what both trees hold is recorded as shared.</param>
     /// <param name="problem">What is wrong with it; null where nothing is.</param>
+    /// <param name="coming">Whether it says a write is to come there.</param>
     [Theory]
     [InlineData("a.txt", Digest, null, null)]
     [InlineData("a.txt", null, null, null)]
@@ -1046,11 +1047,15 @@ public sealed class FoldLedgerTests : AsTheEngineRuns
     [InlineData(null, Digest, true, "it names a path, or says that what both trees hold is recorded as shared, and never both")]
     [InlineData("/a.txt", null, null, "a path it wrote, '/a.txt', is not a path relative to the tree, spelt with forward slashes")]
     [InlineData("a.txt", "x", null, "'a.txt' has 'x', which is not a SHA-256 digest")]
-    public void WhatAFoldsWriteWritesDown_IsStrict(string? path, string? digest, bool? shared, string? problem)
+    [InlineData("a.txt", Digest, null, null, true)]
+    [InlineData("a.txt", Digest, null, "it says nothing is to be written, which it says by leaving it out", false)]
+    [InlineData("a.txt", null, null, "it says a write is to come, and not at which path or what it is to leave there alone", true)]
+    [InlineData(null, null, true, "it says a write is to come, and not at which path or what it is to leave there alone", true)]
+    public void WhatAFoldsWriteWritesDown_IsStrict(string? path, string? digest, bool? shared, string? problem, bool? coming = null)
     {
         using var temp = new TempDirectory();
         var (harness, layout, _) = Ledger(temp);
-        var write = new FlowFoldWrite(path, digest, shared);
+        var write = new FlowFoldWrite(path, digest, shared, coming);
         Directory.CreateDirectory(Path.GetDirectoryName(layout.FoldWritesFile("f1"))!);
         File.WriteAllText(layout.FoldWritesFile("f1"), $"{FlowFoldWrite.LineOf(new FlowFoldWrite("first.txt", null))}\n{JsonSerializer.Serialize(write, JsonStateFile.LineOptions)}\n");
 

@@ -99,7 +99,7 @@ public sealed partial class FlowCoordinator
     /// nothing said, where no test asks.
     /// </summary>
     /// <param name="call">What it waits on: a call of the run's runners, or several.</param>
-    /// <param name="due">The wait of the clock that bounds it.</param>
+    /// <param name="due">The wait of the clock that bounds it, armed already: a test told of it may move its clock past it at once.</param>
     /// <param name="ends">What ends the wait besides.</param>
     private Parked? Parks(Task call, FlowClockWait due, CancellationToken ends = default)
     {

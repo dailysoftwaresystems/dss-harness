@@ -42,6 +42,9 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
     private static readonly IReadOnlyList<string> Reported = [LegPathNames.ResultsDirectory];
 
     /// <inheritdoc/>
+    public bool FailsWith(int? code) => code is > 0 and <= 125;
+
+    /// <inheritdoc/>
     public string Runner => "the invocation's shard form";
 
     /// <inheritdoc/>
@@ -186,7 +189,7 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
         var run = next();
 
         // A file holds them all, however many they are.
-        tests.Files.WriteAllTextAtomic(run.Given, string.Concat(units.Select(unit => unit.Name + "\n")), CancellationToken.None);
+        tests.Write(run.Given, string.Concat(units.Select(unit => unit.Name + "\n")), CancellationToken.None);
 
         return [Formed(form, run, form.Run ?? [], _ => true)];
     }

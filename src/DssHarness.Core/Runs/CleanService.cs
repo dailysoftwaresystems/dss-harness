@@ -167,6 +167,8 @@ public sealed class CleanService(
             ledger.Record(entry);
         }
 
+        LegRunPlan.KeepAsked(ledger, placed);
+
         LegExecution execution;
 
         // Through the executor every leg-running command uses, so each leg ends with a line of its own: a host

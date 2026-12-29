@@ -6,6 +6,7 @@
   "root": "/home/runner/work/app/app",
   "tree": ["link.c"],
   "errors": 2,
+  "saidTo": 3,
   "first": {
     "tool": "ld",
     "code": null,

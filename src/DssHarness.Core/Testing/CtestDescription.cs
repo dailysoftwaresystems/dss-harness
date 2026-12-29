@@ -89,6 +89,14 @@ internal sealed class CtestDescription(IProcessRunner processes, IFileSystem fil
     private readonly IHarnessOutput? _output = output;
     private readonly TimeProvider? _clock = clock;
 
+    /// <summary>Makes the results directory <paramref name="results"/>, below <paramref name="root"/>, empty, and has what is asked write there while it is (<see cref="TestResults.Written"/>).</summary>
+    private IDisposable Emptied(string root, string results)
+    {
+        TestResults.MakeEmpty(_fileSystem, root, results);
+
+        return TestResults.Written(_fileSystem, root, results);
+    }
+
     /// <inheritdoc/>
     public async Task<CtestAsked?> AskAsync(CtestQuestion question, CancellationToken cancellationToken = default)
     {
@@ -113,10 +121,7 @@ internal sealed class CtestDescription(IProcessRunner processes, IFileSystem fil
 
             // Asked as the leg's tests start, its results directory among what they are given - made empty, as every
             // run of the invocation's is, for what ctest writes there belongs to this asking alone.
-            if (question.Paths?.ResultsDirectory is { } results)
-            {
-                TestResults.MakeEmpty(_fileSystem, results);
-            }
+            using var writes = question.Paths?.ResultsDirectory is { } results && Path.GetDirectoryName(results) is { } root ? Emptied(root, results) : null;
 
             var answer = await ProgramWait
                 .ToItsEndAsync(

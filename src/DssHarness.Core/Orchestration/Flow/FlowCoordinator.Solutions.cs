@@ -119,7 +119,7 @@ public sealed partial class FlowCoordinator
     {
         IEnumerable<string?> texts =
         [
-            step.When, step.ForEach, step.Repeat?.Until, step.Repeat?.Blocking, step.Repeat?.Leftover, step.Filter?.Expression, step.FilterWhen, step.Questions,
+            step.When, step.ForEach, step.Repeat?.Until, step.Repeat?.Blocking, step.Repeat?.Leftover, step.Filter?.Expression, step.FilterWhen, step.Questions, step.Submodules,
             .. step.With.Values,
             .. step.PreAnswer.SelectMany(before => new[] { before.When, before.Quote?.Text }),
             .. StartReadsOf(step).Select(read => read.Expression),

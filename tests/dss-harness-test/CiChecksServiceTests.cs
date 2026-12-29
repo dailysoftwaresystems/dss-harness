@@ -400,7 +400,37 @@ public sealed class CiChecksServiceTests : IDisposable
             ],
             reading.Red.Select(red => (red.Check.Name, red.Annotations.Count, red.Check.Repository, red.Log, red.Unread)));
         Assert.Same(linux, reading.Red[0].Annotations);
-        Assert.Equal([(700L, 1), (710L, 2), (900L, 1)], source.AnnotationsRead);
+        Assert.Equal([(700L, 1), (710L, 2), (900L, 1)], source.AnnotationsRead.OrderBy(read => read.CheckRun));
+    }
+
+    /// <summary>
+    /// The red checks are read of the forge beside each other, for each read is a wait for it: the first job's log, which comes
+    /// only once the second's is asked for, is read all the same, and the answer stands in the checks' order.
+    /// </summary>
+    [Fact]
+    public async Task TheRedChecks_AreReadBesideEachOther_AndSaidInTheirOrder()
+    {
+        var second = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var source = new StubCiJobSource([])
+        {
+            Readings = [([Check("a", conclusion: "failure", runId: 7, jobId: 70), Check("b", conclusion: "failure", runId: 7, jobId: 71)], [])],
+            Logs = new Dictionary<long, string> { [70] = "of a\n", [71] = "of b\n" },
+            LogReading = async job =>
+            {
+                if (job == 71)
+                {
+                    second.SetResult();
+                }
+
+                // Read one after the other, this read never ends: ended here, so the row fails and does not hang.
+                await second.Task.WaitAsync(TestBound.Hang.Span, Token);
+            },
+        };
+        var (service, _) = await ServiceAsync(source);
+
+        var reading = await service.WaitAsync(_repository.Path, new CiChecksRequest(Commit, Waiting), Token);
+
+        Assert.Equal([("a", "of a\n"), ("b", "of b\n")], reading.Red.Select(red => (red.Check.Name, red.Log)));
     }
 
     /// <summary>

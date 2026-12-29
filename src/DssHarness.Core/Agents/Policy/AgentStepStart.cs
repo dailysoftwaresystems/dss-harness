@@ -65,6 +65,9 @@ public sealed class AgentStepStart
     /// <summary>The worktree the record is of, absolute.</summary>
     public string Worktree { get; }
 
+    /// <summary>The submodules whose files the agent's work changes, from the worktree's root: each question about the worktree's files is asked of them too (<see cref="TreeGit"/>).</summary>
+    internal IReadOnlyList<string> Mended { get; private init; } = [];
+
     /// <summary>What git tracks in the worktree's scratch (<see cref="AgentScratch"/>), as each start of the step finds it, by its key (<see cref="PathCase.Refusing"/>): the repository's, and no scratch of the agent's.</summary>
     public IReadOnlySet<string> ScratchTracked { get; private init; } = new HashSet<string>(StringComparer.Ordinal);
 
@@ -130,13 +133,15 @@ public sealed class AgentStepStart
         var none = fileSystem.KindOf(AgentScratch.Of(tree)) == PathKind.None;
         var file = Path.Combine(stepDirectory, OrchestratorLayout.StepUntrackedFileName);
 
+        IReadOnlyList<string> mended = [.. ground.MendedSubmodules.Select(submodule => PathContainment.Forward(Path.GetRelativePath(tree, submodule)))];
+
         if (Read(fileSystem, file) is { } kept)
         {
-            return new AgentStepStart(tree, kept) { ScratchTracked = Keyed(await AgentScratch.IgnoredAsync(fileSystem, git, tree, cancellationToken).ConfigureAwait(false)) };
+            return new AgentStepStart(tree, kept) { Mended = mended, ScratchTracked = Keyed(await AgentScratch.IgnoredAsync(fileSystem, git, tree, cancellationToken).ConfigureAwait(false)) };
         }
 
         var tracked = none ? [] : await AgentScratch.IgnoredAsync(fileSystem, git, tree, cancellationToken).ConfigureAwait(false);
-        var working = await git.ListWorkingFilesAsync(tree, cancellationToken).ConfigureAwait(false);
+        var working = await new TreeGit(git, mended).ListWorkingFilesAsync(tree, cancellationToken).ConfigureAwait(false);
         var untracked = working
             .Where(listed => listed.Untracked)
             .Select(listed => listed.Name.Text)
@@ -156,6 +161,7 @@ public sealed class AgentStepStart
 
         return new AgentStepStart(tree, untracked)
         {
+            Mended = mended,
             ScratchTracked = Keyed(none ? working.Where(listed => !listed.Untracked).Select(listed => listed.Name.Text).Where(AgentScratch.Holds) : tracked),
         };
 

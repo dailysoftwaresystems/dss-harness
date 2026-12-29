@@ -272,7 +272,7 @@ public sealed class MochaShardsTests : IDisposable, IListsItsFixture<MochaShards
             return new ShardAnswer(0, $"{version}\n", string.Empty);
         }));
         var report = _temp.WriteFile("red.json", ShardFixtures.Text("mocha", "whole.json").Replace("\"failures\": 2,", $"\"failures\": {counted},", StringComparison.Ordinal));
-        var ended = Shards.Ended(exitCode, "printed", tests, errors) with { Reported = true, Report = report };
+        var ended = Shards.Ended(exitCode, "printed", tests, errors).Reporting(_temp.Path, report);
 
         Assert.Equal(beyond, await new MochaShards().BeyondAsync(ended, TestContext.Current.CancellationToken));
         Assert.Equal(version is null ? [] : [$"{command.Replace('|', ' ')} --version"], asked);

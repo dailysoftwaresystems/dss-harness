@@ -1120,7 +1120,8 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// This extract with every node's digest set from <paramref name="text"/>, the file's text it was made from: what the
     /// core does once an implementation has answered, and nothing else does - a digest an implementation set is never
     /// kept. Each is read from the text by position (<see cref="CodeGraphIds.Digest(CodeText, int, int)"/>), so a node over
-    /// a whole file of any size is digested without its lines made strings. A node whose lines are not the file's is left
+    /// a whole file of any size is digested without its lines made strings, and once for all the nodes of the same lines, so a
+    /// file written on one line is read once, however many it declares there. A node whose lines are not the file's is left
     /// without one, for <see cref="Problem"/> to refuse.
     /// </summary>
     /// <param name="text">The file's text.</param>
@@ -1130,14 +1131,25 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
 
         var count = text.LineIndex.Count;
         using var digests = new LineDigests();
+        Dictionary<(int Start, int End), string> made = [];
 
         return this with
         {
             Nodes = [.. (Nodes ?? []).Select(node => node is null ? node! : node with
             {
-                Digest = node.Start >= 1 && node.End >= node.Start && node.End <= count ? digests.Of(text, node.Start, node.End) : null,
+                Digest = node.Start >= 1 && node.End >= node.Start && node.End <= count ? Of(node.Start, node.End) : null,
             })],
         };
+
+        string Of(int start, int end)
+        {
+            if (!made.TryGetValue((start, end), out var digest))
+            {
+                made[(start, end)] = digest = digests.Of(text, start, end);
+            }
+
+            return digest;
+        }
     }
 
     /// <summary>Each name of <see cref="LeftOut"/> with each line that writes it, of an extract its reader made in this process; on no line of one that was stored, which keeps the names alone.</summary>
@@ -1813,6 +1825,23 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
     public bool Test { get; init; }
 
     /// <summary>
+    /// Whether it is a test, or a group of them, marked so its runner runs no other - <c>it.only</c>, <c>describe.only</c>,
+    /// <c>fit</c> - as far as the framework's mark reaches (<see cref="CodeTestFrameworks.ReachOfOnly"/>).
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Only { get; init; }
+
+    /// <summary>
+    /// What a group of tests, or a class whose language runs its body, gives the variables of its file as the file is loaded,
+    /// before any test of it runs, and the functions of the file it calls then, in the order it does - and of a function of a
+    /// file with tests, what its own code does so -; <see langword="null"/> where it does neither. What a hook, a test or any other function given to a call does
+    /// is none of it: that runs later, by the order the tests run in, which nothing here follows. What such a statement names is
+    /// named by the variable too, as what it is made of.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ExtractLoaded>? AtLoad { get; init; }
+
+    /// <summary>
     /// Whether it is a test where a type is a test type that its own file cannot tell is one - a type built on bases, of which
     /// one may be a type tests are built on that another file declares (<see cref="TestBase"/>), and each member such a type
     /// holds that is named as its language names a test: a type so marked is a test type where a type tests are built on is
@@ -1918,6 +1947,14 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
     /// </summary>
     [JsonIgnore]
     internal IReadOnlyList<(long Start, long End)>? Written { get; init; }
+
+    /// <summary>What it is counted in, where it is a constant of an enumeration whose place may say its value and its reader tells it of a file read to be compared; null of any other.</summary>
+    [JsonIgnore]
+    internal CodeCounted? Counted { get; init; }
+
+    /// <summary>Whether it is a constant of an enumeration that says no value and is not the first of it, so it is counted from the one its file declares before it there: another value of that one is another of this.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool CountsOn { get; init; }
 
     /// <summary>
     /// Whether it is run for a whole project, whatever names it: a module initializer, what a test framework runs once
@@ -2118,6 +2155,8 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
             At = At is { } at && other.At is { } there ? Math.Min(at, there) : At ?? other.At,
             Prototype = Prototype && other.Prototype,
             Test = Test || other.Test,
+            Only = Only || other.Only,
+            AtLoad = AtLoad is null ? other.AtLoad : other.AtLoad is null ? AtLoad : [.. AtLoad, .. other.AtLoad],
             TestByType = TestByType || other.TestByType,
             TestByMacro = TestByMacro || other.TestByMacro,
             TestBase = TestBase || other.TestBase,
@@ -2125,6 +2164,7 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
             RunsNone = RunsNone && other.RunsNone,
             WithHolder = WithHolder || other.WithHolder,
             Unwritten = Unwritten && other.Unwritten,
+            CountsOn = CountsOn || other.CountsOn,
             Initialized = Initialized || other.Initialized,
             InitializedBy = InitializedBy is null ? other.InitializedBy : other.InitializedBy is null ? InitializedBy : [.. InitializedBy.Union(other.InitializedBy, StringComparer.Ordinal).Order(StringComparer.Ordinal)],
             WithProject = WithProject || other.WithProject,
@@ -2181,6 +2221,8 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
             : SuffixOf is { } suffixOf && (suffixOf.Count == 0 || suffixOf.Any(id => string.IsNullOrWhiteSpace(id.Whole()))) ? "a node its names are written onto is empty, or it names none"
             : SuffixOf is not null && Name is not ['&', _, ..] ? "it stands for names written onto others', and its name is no & and the suffix it writes"
             : SuffixOf is not null && Exports is { } suffixes && suffixes.Any(exported => exported is not ['&', ..]) ? "it stands for names written onto others', and a name it is exported by is no & and a suffix"
+            : Only && !Test ? "its runner runs no test but it, and it is no test nor a group of them"
+            : AtLoad is { } loaded && (loaded.Count == 0 || loaded.Any(one => string.IsNullOrWhiteSpace(one.Name) || one.Said is { Length: 0 })) ? "what it does as its file is loaded names nothing, or is none"
             : TestByType && Kind is not (CodeNodeKinds.Type or CodeNodeKinds.Member) ? $"it is a test by its type, and a node of kind '{Kind}' is neither a type nor a member a type holds"
             : TestByType && Kind == CodeNodeKinds.Member && Parent is null ? "it is a member that is a test by its type, and no type holds it"
             : TestBase && Kind != CodeNodeKinds.Type ? $"it is a type tests are built on, and a node of kind '{Kind}' is no type"
@@ -2903,6 +2945,10 @@ public sealed record ExtractReference(QualifiedName From, string Kind, string Na
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Probe { get; init; }
+
+    /// <summary>Whether it gives what it names, a variable, a value whatever it had, itself or by a member of it, and so reads none of what it was.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Gives { get; init; }
 
     /// <summary>
     /// Whether it is made around the node it is made from rather than in that node's body - a function's decorator, a
@@ -3707,10 +3753,10 @@ public sealed record ExtractDynamic(int Line, string Why, string Kind)
 {
     /// <summary>
     /// Whether the graph may lack something for it: false of a macro some use of which is not told (<see cref="CodeGraphResolverMarks.UsesUntold"/>), which says how wide a change of that macro is and
-    /// nothing of what else its file holds.
+    /// nothing of what else its file holds, and of a file its build reads in another character set (<see cref="CodeGraphResolverMarks.OtherCharset"/>).
     /// </summary>
     [JsonIgnore]
-    internal bool IsUnbound => Kind != CodeGraphResolverMarks.UsesUntold;
+    internal bool IsUnbound => Kind is not (CodeGraphResolverMarks.UsesUntold or CodeGraphResolverMarks.OtherCharset);
 
     /// <summary>
     /// Whether what follows its line may be read wrong for it, to the file's end: a string or a bracket that never closes, a head the reader cannot read. Not where
@@ -4053,6 +4099,24 @@ public sealed record ExtractRoot(string Directory)
         => string.IsNullOrWhiteSpace(Directory) || Directory != CodeGraphIds.Clean(Directory) ? $"'{Directory}' is empty or not cleaned" : null;
 }
 
+/// <summary>One thing code run as its file is loaded does to what the file declares (<see cref="ExtractNode.AtLoad"/>).</summary>
+/// <param name="Name">The variable of the file it gives a value, or the function of the file it calls.</param>
+/// <param name="Said">The statement that gives it, as the code spells it; <see langword="null"/> where it calls a function.</param>
+public sealed record ExtractLoaded(string Name, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Said = null)
+{
+    /// <summary>
+    /// A digest of what else has a say in the value the statement gives, by its text: the conditions and the loops around it, what
+    /// the names it reads were given in the same code, and what a function it stands in is called with; <see langword="null"/>
+    /// where nothing has.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Of { get; init; }
+
+    /// <summary>The type of the file it is a static member of, by its name alone; <see langword="null"/> where it is of none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? On { get; init; }
+}
+
 /// <summary>
 /// What a runner lists a test by, said by the implementation that reads it in no runner's terms: with the types its node
 /// is declared in, its scope and its lines, all that says which unit of a runner's own listing holds it.
@@ -4128,6 +4192,19 @@ public sealed record ExtractTest(IReadOnlyList<string> Frameworks)
             : null;
 }
 
+/// <summary>How far a test marked to run alone keeps others from running (<see cref="CodeTestFrameworks.ReachOfOnly"/>).</summary>
+public enum CodeOnlyReach
+{
+    /// <summary>Not at all: its runner takes no notice of the mark, or has none.</summary>
+    None,
+
+    /// <summary>Those of its own file.</summary>
+    File,
+
+    /// <summary>Those of every file run with it.</summary>
+    Run,
+}
+
 /// <summary>
 /// The test frameworks an implementation reads tests of: the one vocabulary a test says its own by
 /// (<see cref="ExtractTest.Frameworks"/>), and a runner's strategy reads.
@@ -4199,6 +4276,36 @@ public static class CodeTestFrameworks
 
     /// <summary>Python's own unittest.</summary>
     public const string Unittest = "unittest";
+
+    /// <summary>
+    /// How far a test marked to run alone (<see cref="ExtractNode.Only"/>) keeps the others of <paramref name="framework"/>
+    /// from running. Measured with Mocha 12.0.3, Jasmine 7.0.0, Playwright 1.56.0, Jest 30.5.2, Vitest 3.0.0 and Node.js
+    /// 26.15.1 and Pest 5.3.7, each over two files; Cypress runs each file by itself, and Dart's <c>solo</c> is a file's, by their
+    /// documentation. Mocha's <c>--parallel</c> refuses
+    /// the mark, and Node.js takes no notice of it but with <c>--test-only</c>, which no shard is given.
+    /// </summary>
+    /// <param name="framework">One of <see cref="All"/>.</param>
+    public static CodeOnlyReach ReachOfOnly(string framework) => framework switch
+    {
+        Playwright or Mocha or Jasmine or Pest => CodeOnlyReach.Run,
+        Jest or Vitest or Cypress or Dart => CodeOnlyReach.File,
+        _ => CodeOnlyReach.None,
+    };
+
+    /// <summary>
+    /// Whether the tests of <paramref name="framework"/> are run by <paramref name="other"/> with its own where a project names that, so
+    /// a mark of the other's silences them as well: PHPUnit's classes, by Pest.
+    /// </summary>
+    /// <param name="framework">One of <see cref="All"/>.</param>
+    /// <param name="other">Another.</param>
+    public static bool RunsWith(string framework, string other) => (framework, other) is (PhpUnit, Pest);
+
+    /// <summary>
+    /// Whether a mark inside a marked group of <paramref name="framework"/> silences the rest of that group; Pest runs every
+    /// test of the group all the same, as measured.
+    /// </summary>
+    /// <param name="framework">One of <see cref="All"/>.</param>
+    public static bool NarrowsOnly(string framework) => framework != Pest;
 
     /// <summary>Every framework a test may say is its own.</summary>
     public static IReadOnlyList<string> All { get; } =

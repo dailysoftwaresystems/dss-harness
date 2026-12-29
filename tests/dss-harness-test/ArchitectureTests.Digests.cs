@@ -71,7 +71,7 @@ public sealed partial class ArchitectureTests
     /// <summary>
     /// The shape of a digest is spelt in one place (<c>FileContentHash.Spells</c>, its length <c>FileContentHash.Length</c>,
     /// its first digits <c>FileContentHash.SpellsPrefix</c>, its patterns within a text <c>FileContentHash.Pattern</c> and
-    /// <c>FileContentHash.PrefixPattern</c>): outside it, the row finds the owner's byte length - <c>FileContentHash.ByteLength</c>,
+    /// <c>FileContentHash.PrefixPattern</c>, and in a pattern of file names <c>FileContentHash.NamePattern</c>): outside it, the row finds the owner's byte length - <c>FileContentHash.ByteLength</c>,
     /// or SHA-256's own size - on either side of any arithmetic with a number or with itself (<c>ByteLength * 2</c>,
     /// <c>2 * ByteLength</c>, <c>ByteLength &lt;&lt; 1</c>, <c>ByteLength + ByteLength</c>), a digest's length spelt again;
     /// a text - a literal, or a piece of an interpolated one - holding a count of 64, the digest's alphabet whole, or a
@@ -136,6 +136,8 @@ public sealed partial class ArchitectureTests
                 @"DssHarness.Core\Agents\Policy\WindowsNames.cs|MayShorten: char.IsAsciiHexDigit",
                 // Git's: a commit's id or its start, as an agent names one.
                 @"DssHarness.Core\Agents\Runtime\AgentCommit.cs|IdProblem: <= 'f'",
+                // A letter JSON writes by its number, \uXXXX, as a model wrote it.
+                @"DssHarness.Core\Agents\StoredStream.cs|NumbersRead: NumberStyles.AllowHexSpecifier",
                 // Git's commit id or its start in an arm's text, either case, counted by AgentCommit's bounds.
                 @"DssHarness.Core\Anchors\AnchorArmsService.cs|CommitText: [0-9a-fA-F]{{",
                 // C's numeric escapes - \x, \u, \U - which read as a separator before an anchor's id.
@@ -154,6 +156,10 @@ public sealed partial class ArchitectureTests
                 @"DssHarness.Core\Codebase\CodebaseGraphQueries.cs|ReadsAsANumber: char.IsAsciiHexDigit",
                 // A 64 that is no digest's length: a flag's bit.
                 @"DssHarness.Core\Codebase\GraphFileAnswers.cs|EnumMemberDeclaration: = 64",
+                // The ids a portable PDB names SHA-1 and SHA-256 by, as its format writes them.
+                @"DssHarness.Core\Codebase\Languages\CSharpLent.cs|Sha1: ""ff1816ec-aa5e-4d10-87f7-6f4963833460""",
+                @"DssHarness.Core\Codebase\Languages\CSharpLent.cs|Sha256: ""8829d00f-11b8-4213-878b-770e8597ac16""",
+                // A 64 that is no digest's length: a flag's bit.
                 @"DssHarness.Core\Codebase\Languages\CSharpLibraries.cs|EnumMemberDeclaration: = 64",
                 // MSBuild's %XX escapes.
                 @"DssHarness.Core\Codebase\Languages\MsbuildItems.cs|Escaped: ""%[0-9A-Fa-f]{2}""",
@@ -325,7 +331,7 @@ public sealed partial class ArchitectureTests
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
         Assert.Contains(
-            Prose.Words("whether a value is spelt as a digest is told in the same place alone (`FileContentHash.Spells`, its length `FileContentHash.Length`, its first digits `FileContentHash.SpellsPrefix`, its patterns within a text `FileContentHash.Pattern` and `FileContentHash.PrefixPattern`)"),
+            Prose.Words("whether a value is spelt as a digest is told in the same place alone (`FileContentHash.Spells`, its length `FileContentHash.Length`, its first digits `FileContentHash.SpellsPrefix`, its patterns within a text `FileContentHash.Pattern` and `FileContentHash.PrefixPattern`, and in a pattern of file names `FileContentHash.NamePattern`)"),
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
         // A digest cut to half is cut by its owner, and a sum of digests spelt by it.

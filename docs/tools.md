@@ -147,8 +147,24 @@ and every member of its input.
   gives it, with no hit the same two answers, and the harness's own files left out and said the same way; `blame` - each line with the commit that last changed it, then each of those commits' subject; `status` -
   the tree's staged, changed and untracked paths; `refs` - `HEAD`, then every ref by its full name, each with the
   short id of the commit it names (a tag's own object peeled to what it names). Every path an answer gives is from the
-  repository's root. Every answer
+  repository's root. A path in a submodule, or its own, is read in that submodule's repository: a commit of the tree's stands
+  there for the one it records of the submodule, and an `id` of the submodule's own, as its `log` gives one, is taken too. A
+  `diff`, `show` or `log` there begins with a line that names the submodule, and its paths are from the submodule's root. With no path, or
+  one above a submodule, `diff` and `show` tell what changed in it too, after the tree's own change; `log` tells the tree's own commits
+  alone, and `grep` names each submodule it did not search. A submodule that cannot be read - never fetched, not
+  answered of, or lacking a commit the tree records, as a shallow one does - is named with why at the answer's top (`not whole - submodule 'lib' was not read (...)`)
+  and in its place, beside all that can be read; where nothing else was asked for, the call fails. It is never answered from the tree's own repository. Every answer
   is given a page at a time.
+- **Paths of `log`, `diff` and `show`:** each of `paths` is a file, a directory with all beneath it, or a pattern, read as a
+  work item's `ownedPaths` are (`GlobPattern.FromRoot`), so a review may give them as the plan does: from the directory the
+  path is written from, `*.md` that directory's own and `**/*.md` any depth, either slash parting the names of a pattern, names
+  compared as the file system compares them. git is handed the names a path begins with before its first wildcard, never a pattern, and the harness
+  matches each file git names. A pattern whose names before its first wildcard lie in a submodule is read there: `libs/inner/**`; one that begins above it,
+  as `libs/**`, takes the files changed in the submodule too in a `diff` and a `show`. A
+  path that takes no changed file is said at the answer's end - `[no changed file matches 'docs/**']` - with why
+  where that can be told: a brace or a bracket nothing closes, or that closes nothing, which makes it the path it spells, or a name of the
+  root's own where one lies deeper. A `log` lists a merge where it changes what the paths take against each of its
+  parents. A pattern is decided as a read by the directory it begins with, and each file it takes on its own.
 - **Touches:** reads the repository's objects, and for `diff` without `to` and `status` the work tree; every file an
   answer would show is decided as its own read, and one the agent may not read is left out and counted, never shown;
   writes nothing. No program the configuration names is run: no filter, to clean or smudge a file, whatever the tree's
@@ -159,7 +175,7 @@ and every member of its input.
   below 0 or a `parent` below 1, or either past the most an int holds, by the schema; one that
   gives neither or both of `id` and `ref`, an `id` that is neither `HEAD` nor a run of 4 to 64 hex digits in lower case, or a `ref` that is
   empty or holds a control character - each saying why before git is
-  asked; an `id` that begins the id of no commit, or the ids of several commits, naming how many - an `id` is read by
+  asked; one of `paths` that holds `**` inside a name; an `id` that begins the id of no commit, or the ids of several commits, naming how many - an `id` is read by
   the objects' ids alone, never as a ref's name; a `ref` the repository does not list by that name, or one that names no commit; an `ancestor` past the commit's
   first one, or a `parent` past the commit's parents, and a step to a commit the repository does not hold - past a
   shallow clone's first; a path outside the repository; a pattern that needs
@@ -226,7 +242,9 @@ and every member of its input.
   - `fix-line-endings`: it writes the tree, which the file tools do;
   - `export-workflow`: it writes a file;
   - `query-codebase-graph`: the graph tool answers it;
+  - `follow-submodules`: it commits and pushes, with the person's own credential;
   - `check-ci-legs`: it reaches GitHub with the person's own credential, and a run's ci-read and ci-wait steps read CI;
+  - `read-ci-failures`: it reaches GitHub with the person's own credential, and a run's ci-read and ci-wait steps read CI;
   - `run-side-task`: a side-task is a person's own conversation in the person's terminal, with no limit of a run's, and
     no agent starts one;
   - every other verb the tool has: it reads a credential slot or writes this tool's own state or install, which a

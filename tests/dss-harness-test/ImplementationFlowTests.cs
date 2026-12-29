@@ -639,20 +639,8 @@ public sealed partial class ImplementationFlowTests
     }
 
     /// <summary>Waits, a little at a time, for <paramref name="done"/>, and fails the test when it does not come within <see cref="Bound"/>.</summary>
-    private static async Task WhenAsync(Func<bool> done, Func<string>? said = null)
-    {
-        for (var waited = 0; waited < Bound.Span / Poll && !done(); waited++)
-        {
-            await Task.Delay(Poll, Token);
-        }
-
-        // The diagnostic is read only once the wait has failed: read on every wait, it reads the run's files while the
-        // engine writes them and can fail a wait that was met.
-        if (!done())
-        {
-            Assert.Fail($"{said?.Invoke() ?? "what was waited for did not happen"} within {Bound.Span}");
-        }
-    }
+    private static Task WhenAsync(Func<bool> done, Func<string>? said = null, [System.Runtime.CompilerServices.CallerArgumentExpression(nameof(done))] string what = "")
+        => TestWaits.UntilAsync(done, Token, seen: said, bound: Bound, what: what);
 
     /// <summary>The scripted agents: every request kept, answering by the definition each step works as.</summary>
     private sealed class Scripted : IAgentRunner
@@ -4052,7 +4040,7 @@ public sealed partial class ImplementationFlowTests
             Assert.True(direction.RaisedBy?.Step?.Contains("direction", StringComparison.Ordinal) == true, Shown(kit));
             Assert.Equal(["retry", "continue", "plan", "abort", "idea"], direction.Options.Select(option => option.Answer));
             Assert.Contains("The check reads a job the workflow no longer runs", direction.ProblemShown!.Happened, StringComparison.Ordinal);
-            Assert.Contains("the run builds the fix and the check runs again", direction.ProblemShown!.Happened, StringComparison.Ordinal);
+            Assert.Contains("The choices:\n1. choice: Fix the workflow's file\n   leadsTo: the run builds the fix and the check runs again\nAnswer retry", direction.ProblemShown!.Happened, StringComparison.Ordinal);
             Assert.Equal(("given", "advisor"), (direction.Recommendation!.State, direction.Recommendation!.By));
 
             // The diagnostician read the failure of the step that failed.
@@ -7929,12 +7917,13 @@ public sealed partial class ImplementationFlowTests
             // The person approves the updated plan while both builders are still at work - the drive session itself goes
             // on waiting on them. The change names the item whose builder is at work: that step is ended in order -
             // stopped, ended for the update, its handoff written - and the item is done again by redo in the same
-            // worktree, the agent its round made taken and not made again.
+            // worktree, the agent its round made taken and not made again. No turn's bound is armed until then: looked at before
+            // the answer is given, for the session at work may take it, and arm one, before this row goes on.
+            Assert.Equal(0, clock.Waiting);
             var approving = AnswerOneAsync(kit, approval.Id, "approve");
 
             // The held builder answers no turn: once its turn's bound is armed - the one wait the clock holds - the clock is
             // moved past it, and the attempt is ended, handed off.
-            Assert.Equal(0, clock.Waiting);
             await clock.WaitingAsync().WaitAsync(Bound, Token);
             clock.Advance(handoffBound);
 

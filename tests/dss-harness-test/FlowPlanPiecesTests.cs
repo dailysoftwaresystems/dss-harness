@@ -620,7 +620,7 @@ public sealed class FlowPlanPiecesTests
             {
                 var coordinator = Made(crashing);
                 _ = await coordinator.EndsAsync(Token);
-                Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+                coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
                 var session = coordinator.RunAsync(Token);
                 await runner.StartedAsync("rounds.items[0].verify");
                 Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("build a second item too")));
@@ -1160,7 +1160,7 @@ public sealed class FlowPlanPiecesTests
             // To the planning step, held open by the test: the scope an update is planned in has begun, and no round
             // has opened.
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
             var session = coordinator.RunAsync(Token);
             await runner.StartedAsync("planning.plan");
 
@@ -1200,7 +1200,7 @@ public sealed class FlowPlanPiecesTests
                 foreach (var asked in open)
                 {
                     Assert.StartsWith("added|", asked.Problem, StringComparison.Ordinal);
-                    Assert.True(coordinator.TryAnswer(asked.Id, "go", null, out _));
+                    coordinator.Takes(asked.Id, "go", null);
                 }
             }
 
@@ -1318,7 +1318,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             // The amendment reaches the session while the item's build is in flight: the build is ended in order, and
             // the instance is visited again, whose probe the session ends paused on.
@@ -1332,7 +1332,7 @@ public sealed class FlowPlanPiecesTests
 
             // Anything that ran the ended build again would find it answering at once now.
             build.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
-            Assert.True(coordinator.TryAnswer(asked.Id, "go", null, out _));
+            coordinator.Takes(asked.Id, "go", null);
             var end = await coordinator.EndsAsync(Token);
 
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
@@ -1392,7 +1392,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             // The first update ends the item's build in order and visits the item again, which asks at its probe.
             var session = coordinator.RunAsync(Token);
@@ -1473,12 +1473,25 @@ public sealed class FlowPlanPiecesTests
             }
         }
 
+        /// <summary>What is told of each wait asked (<see cref="TellsEachArmed"/>).</summary>
+        private Action? _told;
+
         /// <inheritdoc/>
-        public bool Holds(TimeSpan bound, DateTimeOffset at)
+        public bool Holds(IReadOnlyList<FlowClockWait> waits)
         {
             lock (_gate)
             {
-                return _held.Any(held => held.Due == bound);
+                // A wait passes as the test passes its length, whatever the time: one of its own stands for each.
+                return waits.GroupBy(wait => IHoldsTimers.ArmedFor(wait.Bound)).All(alike => alike.Count() <= _held.Count(held => IHoldsTimers.ArmedFor(held.Due) == alike.Key));
+            }
+        }
+
+        /// <inheritdoc/>
+        public void TellsEachArmed(Action told)
+        {
+            lock (_gate)
+            {
+                _told += told;
             }
         }
 
@@ -1493,13 +1506,16 @@ public sealed class FlowPlanPiecesTests
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             var held = new Held(this, callback, state, dueTime);
+            Action? told;
 
             lock (_gate)
             {
                 _held.Add(held);
                 _ = AskedOf(dueTime).TrySetResult();
+                told = _told;
             }
 
+            told?.Invoke();
             return held;
         }
 
@@ -1582,7 +1598,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: records, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             // The lint waits on its retry before the amendment is handed over.
             var session = coordinator.RunAsync(Token);
@@ -1734,7 +1750,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, records, harness, layout, clock: new HeldClock());
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             // The item is being brought to rest, its lint in flight, when the run is stopped.
             var session = coordinator.RunAsync(Token);
@@ -1851,7 +1867,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             // The catch-up runs to its own end once the piece is placed, and its success raises the handler.
             var session = coordinator.RunAsync(Token);
@@ -1896,7 +1912,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             // The amendment reaches the session while the item's lint is in flight: the item is brought to rest, and
             // the lint runs to its own end there - which is a failure the retry table would run again.
@@ -1914,7 +1930,7 @@ public sealed class FlowPlanPiecesTests
             Assert.Equal((nameof(FlowInstanceState.Stopped), "u1", 1), (steps["rounds.items[0].lint"].State, steps["rounds.items[0].lint"].EndedFor, steps["rounds.items[0].lint"].Attempt));
             Assert.Single(runner.Started, started => started == "rounds.items[0].lint");
 
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
             var end = await coordinator.EndsAsync(Token);
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
         }
@@ -1988,7 +2004,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             // The item's lint fails and a visit of the recovery inside the item takes it; its diagnosis reports an issue
             // the triage sends to fix, which waits for that visit while its mend works.
@@ -2011,7 +2027,7 @@ public sealed class FlowPlanPiecesTests
             Assert.Equal((nameof(FlowInstanceState.Done), "triage"), (steps["recover"].State, steps["recover"].RaisedBy));
             Assert.Equal("rounds.items[1].probe", coordinator.OpenQuestions.Single().AskedBy(coordinator));
 
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
             var end = await coordinator.EndsAsync(Token);
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
         }
@@ -2057,7 +2073,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             // The item's lint fails and a visit of the recovery inside the item takes it; its diagnosis meets an issue that stops
             // it, whose fix is made beside that visit, which stands open.
@@ -2080,7 +2096,7 @@ public sealed class FlowPlanPiecesTests
             // The fix is done, and nothing goes on with the visit that is over.
             Assert.Equal((FlowInstanceState.Done, "triage"), (coordinator.Instances["recover"].State, coordinator.Instances["recover"].RaisedBy!.Spelling));
             Assert.Equal("rounds.items[1].probe", coordinator.OpenQuestions.Single().AskedBy(coordinator));
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
             var end = await coordinator.EndsAsync(Token);
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
             Assert.Equal(["rounds.items[0].recover.diagnose"], runner.Started.Where(started => started.StartsWith("rounds.items[0].recover", StringComparison.Ordinal)));
@@ -2106,7 +2122,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             // The item is being brought to rest, its lint in flight, when the run is stopped.
             var session = coordinator.RunAsync(Token);
@@ -2220,7 +2236,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, crashing, harness, layout);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             // The item's group fails and the recovery takes it, while the item's tidy is in flight; the amendment is taken
             // and its plan is being checked when the recovery's mend puts the group right, so the visit's redirect back to
@@ -2652,7 +2668,7 @@ public sealed class FlowPlanPiecesTests
         {
             var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             // The update's plan is checked while the item's tidy runs; a safe pause is asked, which leaves the tidy running
             // and records how it ends - before the piece is placed against the item, where it fails, and once the item is
@@ -2856,7 +2872,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             // The item's review reports an issue the triage sends to fix, and the recovery's mend works on it while the
             // item's lint is in flight; the amendment brings the item to rest, and the fix ends done before it is at rest.
@@ -3061,7 +3077,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             // The piece is placed while the lint and the nested catch-up are in flight; the catch-up ends first, which
             // ends every step of its group, and the lint after it.
@@ -3190,7 +3206,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             // The amendment reaches the session while the nested settle is in flight.
             var session = coordinator.RunAsync(Token);
@@ -3213,7 +3229,7 @@ public sealed class FlowPlanPiecesTests
             Assert.Equal((nameof(FlowInstanceState.Skipped), "ended for update u1"), (steps["rounds.items[0].build"].State, steps["rounds.items[0].build"].SkippedBecause));
             Assert.Single(runner.Started, started => started == "rounds.items[0].reconcile.settle");
 
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
             var end = await coordinator.EndsAsync(Token);
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
         }
@@ -3261,7 +3277,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, records, harness, layout, clock: new TimerClock());
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             var session = coordinator.RunAsync(Token);
             await runner.StartedAsync("rounds.items[0].reconcile.settle");
@@ -3305,7 +3321,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, records, harness, layout, clock: clock);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             var session = coordinator.RunAsync(Token);
             await runner.StartedAsync("rounds.items[0].reconcile.settle");
@@ -3416,7 +3432,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, records, harness, layout, clock: clock);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             var session = coordinator.RunAsync(Token);
             await runner.StartedAsync(Settle);
@@ -3474,7 +3490,7 @@ public sealed class FlowPlanPiecesTests
                 streamAccount: account,
                 updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
 
-            Assert.True(resumed.TryAnswer(resumed.OpenQuestions.Single().Id, "go", null, out _));
+            resumed.Takes(resumed.OpenQuestions.Single().Id, "go", null);
             var end = await resumed.EndsAsync(Token);
 
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
@@ -3548,7 +3564,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, records, harness, layout, clock: new TimerClock());
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             using var ending = CancellationTokenSource.CreateLinkedTokenSource(Token);
             var session = coordinator.RunAsync(ending.Token);
@@ -3610,7 +3626,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             // The item is being brought to rest, the nested catch-up in flight, when the run is stopped.
             var session = coordinator.RunAsync(Token);
@@ -3663,7 +3679,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, crashing, harness, layout);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             // The process ends once the update is done, the nested catch-up still in flight; the session's own end is
             // never written.
@@ -3718,7 +3734,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             // The run is paused safely while the nested settle is in flight: it hands off and stops.
             var session = coordinator.RunAsync(Token);
@@ -3764,7 +3780,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, crashing, harness, layout);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             var session = coordinator.RunAsync(Token);
             await runner.StartedAsync("rounds.items[0].build");
@@ -3786,7 +3802,7 @@ public sealed class FlowPlanPiecesTests
             _ = await resumed.EndsAsync(Token);
 
             Assert.Equal("rounds.items[1].probe", resumed.OpenQuestions.Single().AskedBy(resumed));
-            Assert.True(resumed.TryAnswer(resumed.OpenQuestions.Single().Id, "go", null, out _));
+            resumed.Takes(resumed.OpenQuestions.Single().Id, "go", null);
             var end = await resumed.EndsAsync(Token);
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
 
@@ -3890,7 +3906,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, crashing, harness, layout);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             var session = coordinator.RunAsync(Token);
             await runner.StartedAsync("rounds.items[0].build");
@@ -3917,7 +3933,7 @@ public sealed class FlowPlanPiecesTests
             Assert.Equal(["changed", "the one item is done differently"], asked.Problem.Split('|')[..2]);
             Assert.DoesNotContain("rounds.items[0].build", resumedRunner.Started);
 
-            Assert.True(resumed.TryAnswer(asked.Id, "go", null, out _));
+            resumed.Takes(asked.Id, "go", null);
             var end = await resumed.EndsAsync(Token);
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
 
@@ -3950,7 +3966,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, crashing, harness, layout);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             var session = coordinator.RunAsync(Token);
             await runner.StartedAsync("rounds.items[0].build");
@@ -3976,7 +3992,7 @@ public sealed class FlowPlanPiecesTests
             var asked = resumed.OpenQuestions.Single();
             Assert.Equal(("rounds.items[1].probe", before), (asked.AskedBy(resumed), asked.Problem));
 
-            Assert.True(resumed.TryAnswer(asked.Id, "go", null, out _));
+            resumed.Takes(asked.Id, "go", null);
             var end = await resumed.EndsAsync(Token);
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
             Assert.Equal("done", UpdatesOf(harness, layout).Updates.Single().ThePieces.Single().Ended);
@@ -4069,7 +4085,7 @@ public sealed class FlowPlanPiecesTests
             var coordinator = CoordinatorOf(definition, runner, records, harness, layout);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             var session = coordinator.RunAsync(Token);
             await runner.StartedAsync("rounds.items[0].build");
@@ -4139,7 +4155,7 @@ public sealed class FlowPlanPiecesTests
             coordinator = CoordinatorOf(definition, runner, placing, harness, layout);
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             var session = coordinator.RunAsync(Token);
             await runner.StartedAsync(Build);

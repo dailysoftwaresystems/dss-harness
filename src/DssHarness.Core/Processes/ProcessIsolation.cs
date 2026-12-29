@@ -132,12 +132,21 @@ public sealed record IsolationProfile(IReadOnlyList<IsolatedPath> Hidden, IReadO
     public IReadOnlyList<string> Sockets { get; init; } = [];
 
     /// <summary>
-    /// The directories no child may rename or remove, parent first: of <see cref="AnchorsOf"/>, each whose holder a child
-    /// writes - a directory whose own holder no child writes is moved by none, and is no anchor.
+    /// The directories no child may rename or remove, parent first: of <see cref="AnchorsOf"/>, each writable root - the
+    /// child's <see cref="Temp"/> among them - whatever holds it, and each other whose holder a child writes, for any other whose holder no
+    /// child writes is moved by none. A file written alone is no directory, and none of them: its own rule says what is done to it.
     /// </summary>
     public IReadOnlyList<string> Anchors
-        => [.. AnchorsOf(Hidden.Select(place => place.Path).Concat(Writes.Select(write => write.Path)), Writes.Where(write => write.Writable).Select(write => write.Path))
-            .Where(directory => Parent(directory) is { } holder && Writable(holder))];
+    {
+        get
+        {
+            IReadOnlyList<string> roots = [.. Writes.Where(write => write is { Writable: true, Directory: true }).Select(write => write.Path), .. Temp is { } own ? [own] : Array.Empty<string>()];
+            var written = roots.Select(Trimmed).ToHashSet(StringComparer.Ordinal);
+
+            return [.. AnchorsOf(Hidden.Select(place => place.Path).Concat(Writes.Select(write => write.Path)).Concat(roots), roots)
+                .Where(directory => Parent(directory) is { } holder && (written.Contains(directory) || Writable(holder)))];
+        }
+    }
 
     /// <summary>
     /// Every directory that would carry a rule away were it moved, parent first: every directory above a place a rule
@@ -385,6 +394,22 @@ public interface IIsolationMechanism
     /// what it leaves there with its records.
     /// </summary>
     bool OwnTemp { get; }
+
+    /// <summary>The variables a child inside the mechanism is started with beside every profile's own, for a program the mechanism would keep from its work; none where it keeps none.</summary>
+    IReadOnlyDictionary<string, string> Settings => System.Collections.Immutable.ImmutableDictionary<string, string>.Empty;
+
+    /// <summary>What <paramref name="program"/> is started with inside: <paramref name="arguments"/>, but where the mechanism would keep the program from its work as they are.</summary>
+    /// <param name="program">The program, by its resolved path.</param>
+    /// <param name="arguments">Its arguments, as they were asked.</param>
+    IReadOnlyList<string> ArgumentsOf(string program, IReadOnlyList<string> arguments) => arguments;
+
+    /// <summary>
+    /// Why work that failed inside failed for the mechanism itself, a program it does not let start, and what lets it run, as a
+    /// clause; null where nothing the work said or ended with tells so.
+    /// </summary>
+    /// <param name="exitCode">What the work's own program ended with.</param>
+    /// <param name="lines">What it printed, read no further than told.</param>
+    string? Unstarted(int exitCode, IEnumerable<string> lines) => null;
 
     /// <summary>
     /// The command line that runs <paramref name="program"/> with <paramref name="arguments"/> inside

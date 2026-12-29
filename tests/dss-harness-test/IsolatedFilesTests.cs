@@ -86,6 +86,180 @@ public sealed class IsolatedFilesTests
     }
 
     /// <summary>
+    /// A directory looked in once is looked in again as it stands, however often it was judged before: where a link to a hidden place is put in its place, or in the place of one above it, nothing is
+    /// there; where another directory is, what that one holds; and once it stands there again, what it holds. Red where a look trusts what one before it found of the way.
+    /// </summary>
+    /// <param name="moved">The directory put aside, of the way to the file.</param>
+    [Theory]
+    [InlineData("tree")]
+    [InlineData("tree/src")]
+    [InlineData("tree/src/deep")]
+    public void ADirectoryJudgedBefore_IsLookedInAsItStandsNow(string moved)
+    {
+        using var temp = new TempDirectory();
+        var files = new IsolatedFiles(new Asked());
+        var parts = moved.Split('/');
+        var way = temp.Combine(parts);
+        string[] below = [.. new[] { "tree", "src", "deep" }.Skip(parts.Length), "a.txt"];
+        var file = temp.WriteFile(Path.Combine("tree", "src", "deep", "a.txt"), "own");
+        temp.WriteFile(Path.Combine(["secrets", .. below]), "secret");
+        temp.WriteFile(Path.Combine(["other", .. below]), "other");
+
+        using (TestIsolation.Hiding(temp.Combine("secrets")))
+        {
+            for (var turn = 0; turn < 3; turn++)
+            {
+                Assert.Equal((true, "own"), (files.FileExists(file), files.ReadAllText(file)));
+
+                Directory.Move(way, temp.Combine("aside"));
+                Assert.False(files.FileExists(file));
+                TestLinks.DirectoryLink(way, temp.Combine("secrets"));
+                Assert.False(files.FileExists(file));
+                Assert.Null(files.StandingOf(file));
+                Assert.ThrowsAny<IOException>(() => files.OpenRead(file));
+                Directory.Delete(way);
+
+                Directory.Move(temp.Combine("other"), way);
+                Assert.Equal((true, "other"), (files.FileExists(file), files.ReadAllText(file)));
+                Directory.Move(way, temp.Combine("other"));
+
+                TestLinks.DirectoryLink(way, temp.Combine("other"));
+                Assert.Equal((true, "other"), (files.FileExists(file), files.ReadAllText(file)));
+                Assert.Equal(Path.Combine([temp.Combine("other"), .. below]), files.ResolveLinks(file));
+                Directory.Delete(way);
+                Directory.Move(temp.Combine("aside"), way);
+            }
+        }
+    }
+
+    /// <summary>
+    /// A look answers the same, and names the same place, of an entry in a directory judged before as of one judged now: a file, a directory, a link to each, one that leads above where it is, one to a hidden
+    /// place, and what is not there. Red where the look begun at the directory it is in tells anything otherwise than one walked from the root.
+    /// </summary>
+    [Fact]
+    public void ALookInADirectoryJudgedBefore_AnswersAsOneWalkedFromTheRoot()
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile(Path.Combine("tree", "src", "a.txt"), "a");
+        temp.WriteFile(Path.Combine("tree", "b.txt"), "b");
+        temp.WriteFile(Path.Combine("secrets", "key.txt"), "key");
+        Directory.CreateDirectory(temp.Combine("tree", "src", "in"));
+        TestLinks.DirectoryLink(temp.Combine("tree", "src", "above"), temp.Combine("tree"));
+        TestLinks.DirectoryLink(temp.Combine("tree", "src", "hidden"), temp.Combine("secrets"));
+        string[] looked = ["a.txt", "in", "none.txt", "above", "hidden", Path.Combine("above", "b.txt"), Path.Combine("hidden", "key.txt"), Path.Combine("above", "src", "a.txt")];
+
+        using (TestIsolation.Hiding(temp.Combine("secrets")))
+        {
+            var often = new IsolatedFiles(new Asked());
+
+            foreach (var name in looked.Concat(looked).Concat(looked))
+            {
+                var path = temp.Combine("tree", "src", name);
+                Assert.Equal((name, Look(new IsolatedFiles(new Asked()), path)), (name, Look(often, path)));
+            }
+        }
+
+        static string Look(IsolatedFiles files, string path)
+        {
+            string text;
+
+            try
+            {
+                text = files.ReadAllText(path);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                text = $"{ex.GetType().Name}: {ex.Message}";
+            }
+
+            return $"{files.KindOf(path)} {files.KindOf(path, linkKind: true)} {files.FileExists(path)} {files.DirectoryExists(path)} {files.IsLink(path)} {files.IsHidden(path)} {files.ResolveLinks(path)} {files.StandingOf(path)?.Length} {text}";
+        }
+    }
+
+    /// <summary>
+    /// A link in a directory judged before that leads above where a look at it begins, by its parents, is walked there as from the root: to what a plain place holds, and to nothing of a hidden one. Red where a look
+    /// begun at a directory takes a <c>..</c> past it by its handle alone, or the names it leads to for judged.
+    /// </summary>
+    [Fact]
+    public void ALinkByItsParents_InADirectoryJudgedBefore_IsWalkedPastWhereTheLookBegins()
+    {
+        using var temp = new TempDirectory();
+        var files = new IsolatedFiles(new Asked());
+        temp.WriteFile(Path.Combine("tree", "src", "deep", "a.txt"), "own");
+        temp.WriteFile(Path.Combine("plain", "a.txt"), "plain");
+        temp.WriteFile(Path.Combine("secrets", "a.txt"), "secret");
+        var above = Path.Combine("..", "..", "..");
+        TestLinks.OrSkip(() => Directory.CreateSymbolicLink(temp.Combine("tree", "src", "deep", "toPlain"), Path.Combine(above, "plain")));
+        TestLinks.OrSkip(() => Directory.CreateSymbolicLink(temp.Combine("tree", "src", "deep", "toSecrets"), Path.Combine(above, "secrets")));
+
+        using (TestIsolation.Hiding(temp.Combine("secrets")))
+        {
+            for (var turn = 0; turn < 3; turn++)
+            {
+                Assert.Equal("own", files.ReadAllText(temp.Combine("tree", "src", "deep", "a.txt")));
+                Assert.Equal("plain", files.ReadAllText(temp.Combine("tree", "src", "deep", "toPlain", "a.txt")));
+                Assert.Equal(temp.Combine("plain", "a.txt"), files.ResolveLinks(temp.Combine("tree", "src", "deep", "toPlain", "a.txt")));
+                Assert.False(files.FileExists(temp.Combine("tree", "src", "deep", "toSecrets", "a.txt")));
+                Assert.ThrowsAny<IOException>(() => files.OpenRead(temp.Combine("tree", "src", "deep", "toSecrets", "a.txt")));
+            }
+        }
+    }
+
+    /// <summary>
+    /// A directory judged before by a name that later is the short name of a hidden place, which was not there when the isolation began, is another by then: nothing of the hidden place is found by it. What is
+    /// told here is the behaviour: the path is spelt out by its long name before a look may begin near it, so this stays green without the comparison of the directory's identity, which
+    /// <see cref="ADirectoryJudgedBefore_IsLookedInAsItStandsNow"/> holds by a link put in its place.
+    /// </summary>
+    [Fact]
+    public void ADirectoryJudgedBefore_WhoseNameIsAHiddenPlacesShortOneByNow_IsWalkedAsTheHiddenPlace()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows gives a name a short one.");
+
+        using var temp = new TempDirectory();
+        var files = new IsolatedFiles(new Asked());
+        var secret = temp.Combine("longsecretplace");
+        var named = temp.Combine("LONGSE~1");
+        var file = Path.Combine(named, "sub", "a.txt");
+
+        using (TestIsolation.Hiding(secret))
+        {
+            temp.WriteFile(Path.Combine("LONGSE~1", "sub", "a.txt"), "own");
+            Assert.Equal(("own", "own"), (files.ReadAllText(file), files.ReadAllText(file)));
+            Directory.Delete(named, recursive: true);
+            temp.WriteFile(Path.Combine("longsecretplace", "sub", "a.txt"), "secret");
+            Assert.SkipUnless(string.Equals(Path.GetFileName(TestLinks.ShortOf(secret)), "LONGSE~1", StringComparison.OrdinalIgnoreCase), "This volume gives the hidden place no such short name.");
+            Assert.True(File.Exists(file));
+            Assert.False(files.FileExists(file));
+            Assert.ThrowsAny<IOException>(() => files.OpenRead(file));
+        }
+    }
+
+    /// <summary>
+    /// A directory a look began at that is put into a hidden place before the look answers is not answered of: what the look held is in a hidden place by then. Red where the pass does not look again at the directory it began at.
+    /// </summary>
+    [Fact]
+    public void ADirectoryALookBeginsAt_PutIntoAHiddenPlaceBeforeItAnswers_IsRaisedAsMoved()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only on Windows does a look begin at a directory judged before.");
+
+        using var temp = new TempDirectory();
+        var file = temp.WriteFile(Path.Combine("tree", "src", "a.txt"), "own");
+        Directory.CreateDirectory(temp.Combine("secrets"));
+        var swapping = new Swapping();
+        var files = new IsolatedFiles(new HeldThrough(new PhysicalFileSystem(new HarnessFactory().FilePermissions), swapping));
+
+        using (TestIsolation.Hiding(temp.Combine("secrets")))
+        {
+            Assert.Equal("own", files.ReadAllText(file));
+            swapping.Arm(temp.Combine("tree"), () => Directory.Move(temp.Combine("tree"), temp.Combine("secrets", "tree")), afterThePass: false);
+            Assert.ThrowsAny<IOException>(() => files.ReadAllText(file));
+            Assert.True(swapping.Swapped);
+            Directory.Move(temp.Combine("secrets", "tree"), temp.Combine("tree"));
+            Assert.Equal("own", files.ReadAllText(file));
+        }
+    }
+
+    /// <summary>
     /// A path that is no whole one is never named, whether isolated work's view is held or not: refused before anything is
     /// walked, in the whole file system's words, as the whole file system refuses it - never read against whatever directory
     /// is current.
@@ -1486,6 +1660,8 @@ public sealed class IsolatedFilesTests
 
         public override SafeFileHandle OpenAnchor(string path) => base.OpenAnchor(Add(path));
 
+        public override SafeFileHandle? OpenStraight(SafeFileHandle root, string below, string path) => base.OpenStraight(root, below, Add(path));
+
         public override HeldOpen OpenToPass(SafeFileHandle parent, string name, WalkedPath path)
         {
             Add(path.Text);
@@ -1622,6 +1798,14 @@ public sealed class IsolatedFilesTests
             var opened = base.OpenToPass(parent, name, path);
 
             Swap(path, afterThePass: false);
+            return opened;
+        }
+
+        public override SafeFileHandle? OpenStraight(SafeFileHandle root, string below, string path)
+        {
+            var opened = base.OpenStraight(root, below, path);
+
+            Swap(WalkedPath.Whole(path), afterThePass: false);
             return opened;
         }
 

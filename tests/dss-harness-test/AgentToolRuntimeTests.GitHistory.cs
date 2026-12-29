@@ -1,7 +1,11 @@
 using System.Globalization;
 using System.Text.Json.Nodes;
+using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Agents.Runtime;
+using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
 using DssHarness.Core.Git;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using NSubstitute;
 
@@ -125,6 +129,499 @@ public sealed partial class AgentToolRuntimeTests
         Assert.Equal(
             (false, "diff to a commit needs from, the commit to compare it with: give from beside to, or leave both out for what your tree changed since HEAD"),
             Said(await Call(runtime, AgentTools.GitHistory, ("op", "diff"), ("to", AtRef("HEAD")))));
+    }
+
+    /// <summary>
+    /// A path in a submodule is read in that submodule's own history: a commit of the tree stands for the one it records there, so a review's diff of the paths an item
+    /// owns shows what the item changed in it, beside what it changed in the tree. A diff with no path tells what changed in it too, after the tree's own.
+    /// </summary>
+    [Fact]
+    public async Task GitHistory_APathInASubmodule_IsReadInItsOwnHistory()
+    {
+        using var elsewhere = new TempDirectory();
+        var lib = Directory.CreateDirectory(elsewhere.Combine("lib")).FullName;
+        await _harness.InitializeGitRepositoryAsync(lib, Token);
+        File.WriteAllText(Path.Combine(lib, "a.txt"), "one\n");
+        await _harness.CommitAllAsync(lib, "its file", Token);
+        await _harness.InitializeGitRepositoryAsync(_worktree, Token);
+        await _harness.RunGitAsync(_worktree, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib, "lib"], Token);
+        await _harness.RunGitAsync(Path.Combine(_worktree, "lib"), ["config", "user.name", "T"], Token);
+        await _harness.RunGitAsync(Path.Combine(_worktree, "lib"), ["config", "user.email", "t@test.invalid"], Token);
+        Write("b.txt", "one\n");
+        await _harness.CommitAllAsync(_worktree, "the submodule", Token);
+        Write("lib/a.txt", "two\n");
+        await _harness.CommitAllAsync(Path.Combine(_worktree, "lib"), "a mend", Token);
+        Write("b.txt", "two\n");
+        await _harness.CommitAllAsync(_worktree, "records it", Token);
+        var runtime = Open();
+
+        async Task<string> Read(string op, params (string, object)[] rest)
+        {
+            var (ok, text) = Said(await Call(runtime, AgentTools.GitHistory, [("op", op), .. rest]));
+            Assert.True(ok, text);
+            return text;
+        }
+
+        var both = await Read("diff", ("from", AtRef("HEAD", ancestor: 1)), ("to", AtRef("HEAD")), ("paths", new[] { "b.txt", "lib/a.txt" }));
+        Assert.Equal(2, both.Split("\n-one\n+two").Length - 1);
+        Assert.Contains("\nin submodule 'lib', a repository of its own, each path from its root:\n", both, StringComparison.Ordinal);
+        Assert.Equal("M\tb.txt\nM\tlib/a.txt", await Read("diff", ("from", AtRef("HEAD", ancestor: 1)), ("to", AtRef("HEAD")), ("paths", new[] { "b.txt", "lib" }), ("names_only", true)));
+        Assert.Equal("M\tb.txt\nM\tlib\nM\tlib/a.txt", await Read("diff", ("from", AtRef("HEAD", ancestor: 1)), ("to", AtRef("HEAD")), ("names_only", true)));
+        Assert.Equal(2, (await Read("diff", ("from", AtRef("HEAD", ancestor: 1)), ("to", AtRef("HEAD")))).Split("\n-one\n+two").Length - 1);
+        Assert.Equal(2, (await Read("show", ("commit", AtRef("HEAD")))).Split("\n-one\n+two").Length - 1);
+        Assert.EndsWith("\n[not searched: submodule 'lib', a repository of its own: name it in path]", await Read("grep", ("commit", AtRef("HEAD")), ("pattern", "two")), StringComparison.Ordinal);
+        Assert.Contains("\n-one\n+two", await Read("show", ("commit", AtRef("HEAD")), ("paths", new[] { "lib/a.txt" })), StringComparison.Ordinal);
+        Assert.Equal("1\tone", await Read("file", ("commit", AtRef("HEAD", ancestor: 1)), ("path", "lib/a.txt")));
+        Assert.StartsWith("lib/a.txt:1: two", await Read("grep", ("commit", AtRef("HEAD")), ("pattern", "two"), ("path", "lib")), StringComparison.Ordinal);
+        Assert.Contains("a mend", await Read("blame", ("path", "lib/a.txt")), StringComparison.Ordinal);
+        var log = await Read("log", ("paths", new[] { "lib/a.txt" }));
+        Assert.Contains("\ta mend\n", log, StringComparison.Ordinal);
+
+        // An id its log gives is one of the submodule's own, and names it there.
+        var first = log.Split('\n')[^1].Split('\t')[0];
+        Assert.Equal("1\tone", await Read("file", ("commit", AtId(first)), ("path", "lib/a.txt")));
+    }
+
+    /// <summary>
+    /// A path that is a pattern, as a work item's owned paths often are, takes the files it matches: a diff, its changed names, a commit's change and
+    /// the log tell what changed under it and nothing beside it. Red where git is handed it as the name of one file, so a review is told of no change.
+    /// </summary>
+    [Fact]
+    public async Task GitHistory_APathThatIsAPattern_TakesTheFilesItMatches()
+    {
+        await _harness.InitializeGitRepositoryAsync(_worktree, Token);
+        Write("src/a.txt", "one\n");
+        Write("docs/a.txt", "one\n");
+        await _harness.CommitAllAsync(_worktree, "first", Token);
+        Write("src/a.txt", "two\n");
+        await _harness.CommitAllAsync(_worktree, "changes src", Token);
+        Write("docs/a.txt", "three\n");
+        await _harness.CommitAllAsync(_worktree, "changes docs", Token);
+        var runtime = Open();
+        var from = ("from", (object)AtRef("HEAD", ancestor: 2));
+        var to = ("to", (object)AtRef("HEAD"));
+        var paths = ("paths", (object)new[] { "src/**" });
+
+        var diff = await ReadHistoryAsync(runtime, "diff", from, to, paths);
+        Assert.Contains("\n-one\n+two", diff, StringComparison.Ordinal);
+        Assert.DoesNotContain("docs", diff, StringComparison.Ordinal);
+        Assert.Equal("M\tsrc/a.txt", await ReadHistoryAsync(runtime, "diff", from, to, paths, ("names_only", true)));
+        Assert.EndsWith("\n-one\n+two", await ReadHistoryAsync(runtime, "show", ("commit", AtRef("HEAD", ancestor: 1)), paths), StringComparison.Ordinal);
+        Assert.Equal(["changes src", "first"], Subjects(await ReadHistoryAsync(runtime, "log", paths)));
+    }
+
+    /// <summary>
+    /// A pattern whose names written out lie in a submodule is read in that submodule's own history, as a path there is; one that begins above it takes
+    /// what the tree's own repository holds, the submodule's entry among it, and what changed in the submodule that it matches.
+    /// </summary>
+    [Fact]
+    public async Task GitHistory_APatternInASubmodule_IsReadInItsOwnHistory()
+    {
+        using var elsewhere = new TempDirectory();
+        var lib = Directory.CreateDirectory(elsewhere.Combine("inner")).FullName;
+        await _harness.InitializeGitRepositoryAsync(lib, Token);
+        Directory.CreateDirectory(Path.Combine(lib, "src"));
+        File.WriteAllText(Path.Combine(lib, "src", "a.txt"), "one\n");
+        await _harness.CommitAllAsync(lib, "its file", Token);
+        await _harness.InitializeGitRepositoryAsync(_worktree, Token);
+        await _harness.RunGitAsync(_worktree, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib, "libs/inner"], Token);
+        await _harness.CommitAllAsync(_worktree, "the submodule", Token);
+        var inner = Path.Combine(_worktree, "libs", "inner");
+        await _harness.RunGitAsync(inner, ["config", "user.name", "T"], Token);
+        await _harness.RunGitAsync(inner, ["config", "user.email", "t@test.invalid"], Token);
+        Write("libs/inner/src/a.txt", "two\n");
+        await _harness.CommitAllAsync(inner, "a mend", Token);
+        await _harness.CommitAllAsync(_worktree, "records it", Token);
+        var runtime = Open();
+        var from = ("from", (object)AtRef("HEAD", ancestor: 1));
+        var to = ("to", (object)AtRef("HEAD"));
+
+        // The first takes what the submodule's repository began with too.
+        foreach (var (pattern, logged) in new[] { ("libs/inner/**", new[] { "a mend", "its file", "initial" }), ("libs/inner/src/*.txt", ["a mend", "its file"]) })
+        {
+            var paths = ("paths", (object)new[] { pattern });
+
+            Assert.EndsWith("\n-one\n+two", await ReadHistoryAsync(runtime, "diff", from, to, paths), StringComparison.Ordinal);
+            Assert.Equal("M\tlibs/inner/src/a.txt", await ReadHistoryAsync(runtime, "diff", from, to, paths, ("names_only", true)));
+            Assert.EndsWith("\n-one\n+two", await ReadHistoryAsync(runtime, "show", ("commit", AtRef("HEAD")), paths), StringComparison.Ordinal);
+            Assert.Equal(logged, Subjects(await ReadHistoryAsync(runtime, "log", paths)).Skip(1));
+        }
+
+        Assert.Equal("M\tlibs/inner\nM\tlibs/inner/src/a.txt", await ReadHistoryAsync(runtime, "diff", from, to, ("paths", new[] { "libs/**" }), ("names_only", true)));
+        Assert.Equal("M\tlibs/inner\nM\tlibs/inner/src/a.txt", await ReadHistoryAsync(runtime, "diff", from, to, ("paths", new[] { "libs" }), ("names_only", true)));
+        Assert.Equal("M\tlibs/inner/src/a.txt\n[no changed file matches '*.txt': '*.txt' names the root's own: '**/*.txt' names any depth]", await ReadHistoryAsync(runtime, "diff", from, to, ("paths", new[] { "**/a.txt", "*.txt" }), ("names_only", true)));
+        Assert.Equal(
+            "no change\n[no changed file matches 'libs/inner/docs/**']",
+            await ReadHistoryAsync(runtime, "diff", from, to, ("paths", new[] { "libs/inner/docs/**" }), ("names_only", true)));
+    }
+
+    /// <summary>
+    /// A reviewer's tree that no isolated work ever pinned, below a main checkout that is - its client ran with no isolation, under either mode - is
+    /// shown what the item changed in a submodule, and its deletion is told whether a commit made there is found nowhere else. Red where the submodule's
+    /// repository is named to git, which the tool refuses there: the review is then told of no changed line, and the tree is never deleted.
+    /// </summary>
+    [Theory]
+    [InlineData(AgentIsolationMode.Required)]
+    [InlineData(AgentIsolationMode.Preferred)]
+    public async Task GitHistory_InATreeNoIsolatedWorkPinned_ShowsWhatChangedInASubmodule_AndItsDeletionIsAnswered(string mode)
+    {
+        using var home = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var lib = Directory.CreateDirectory(elsewhere.Combine("lib")).FullName;
+        await _harness.InitializeGitRepositoryAsync(lib, Token);
+        File.WriteAllText(Path.Combine(lib, "a.txt"), "one\n");
+        await _harness.CommitAllAsync(lib, "its file", Token);
+        await _harness.InitializeGitRepositoryAsync(_main, Token);
+        await _harness.RunGitAsync(_main, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib, "lib"], Token);
+        await _harness.CommitAllAsync(_main, "the submodule", Token);
+        var mended = Path.Combine(_main, "lib");
+        await _harness.RunGitAsync(mended, ["config", "user.name", "T"], Token);
+        await _harness.RunGitAsync(mended, ["config", "user.email", "t@test.invalid"], Token);
+        File.WriteAllText(Path.Combine(mended, "a.txt"), "two\n");
+        await _harness.CommitAllAsync(mended, "a mend", Token);
+        await _harness.CommitAllAsync(_main, "records it", Token);
+        var main = (await _harness.GitClient.GetMainWorktreeAsync(_main, Token))!.Path;
+
+        async Task<string> TreeAsync(string agent)
+        {
+            var at = Path.Combine(main, "trees", "o1", agent);
+            Directory.CreateDirectory(Path.GetDirectoryName(at)!);
+            Assert.Null((await new DssHarness.Core.Worktrees.AgentRepositories(_harness.GitClient, _harness.FileSystem)
+                .MakeAsync(main, DssHarness.Core.Worktrees.WorktreeAddress.Nested("o1", agent), at, Token)).Failure);
+            return at;
+        }
+
+        var builder = await TreeAsync("b");
+        var reviewer = await TreeAsync("r");
+        var pins = new GitDirectoryPins(new GitWorkRecords(_harness.FileSystem, new ProcessIdentity(new HostPlatform()), home.Combine(GitWorkRecords.FileName)));
+        var git = new GitClient(_harness.ProcessRunner, _harness.Output, WindowsDouble.Disks(), localVariables: _harness.LocalVariables, pins: pins);
+        var platform = new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism()))
+        {
+            Cannot = start => start == IsolationGround.ClaudeCodesSignIn ? IsolationAvailability.None("the container keeps the sign-in from it", "run it elsewhere") : null,
+        };
+        var isolation = IsolationOver.Environment(platform, git, _harness.FileSystem, new HomedPlatform(home.Path), _ => null, pins);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = mode } };
+
+        // The builder's leg pins its own tree and the main checkout; the reviewer's client, which runs with none, pins nothing.
+        using var leg = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, main, builder), main, Token);
+        Assert.NotNull(leg.Mechanism);
+        using var launched = await isolation.ForLaunchAsync(config, PolicyGrounds.Of(reviewer, [main], [], [], [], []), main, home.Combine("launch"), Token);
+        Assert.Null(launched.Mechanism);
+        Assert.Equal((false, true), (pins.Of(reviewer) is not null, pins.Covers(reviewer)));
+
+        var runtime = Open(git: git, working: reviewer, writable: []);
+        var from = ("from", (object)AtRef("HEAD", ancestor: 1));
+        var to = ("to", (object)AtRef("HEAD"));
+
+        foreach (var path in new[] { "lib", "lib/**", "lib/a.txt" })
+        {
+            Assert.EndsWith("\n-one\n+two", await ReadHistoryAsync(runtime, "diff", from, to, ("paths", new[] { path })), StringComparison.Ordinal);
+        }
+
+        Assert.EndsWith("\n-one\n+two", await ReadHistoryAsync(runtime, "diff", from, to), StringComparison.Ordinal);
+        Assert.Contains("a mend", await ReadHistoryAsync(runtime, "blame", ("path", "lib/a.txt")), StringComparison.Ordinal);
+
+        // The deletion's own question: nothing there is found nowhere else, and then one commit is.
+        var inspector = new DssHarness.Core.Worktrees.WorktreeInspector(git, _harness.FileSystem, _harness.Platform, _harness.Output);
+        var identity = new DssHarness.Core.Worktrees.WorktreeIdentity(DssHarness.Core.Worktrees.WorktreeMembership.AgentRepository, Path.Combine(reviewer, ".git"));
+        Assert.Empty((await inspector.FindAsync(main, reviewer, identity, [], Token)).Submodules);
+
+        var own = Path.Combine(reviewer, "lib");
+        await _harness.RunGitAsync(own, ["config", "user.name", "T"], Token);
+        await _harness.RunGitAsync(own, ["config", "user.email", "t@test.invalid"], Token);
+        File.WriteAllText(Path.Combine(own, "a.txt"), "three\n");
+        await _harness.CommitAllAsync(own, "found nowhere else", Token);
+        Assert.Equal([("lib", 1)], (await inspector.FindAsync(main, reviewer, identity, [], Token)).Submodules.Select(loss => (loss.Path, loss.Commits)));
+
+        // What is left out by design is no news to anyone.
+        Assert.DoesNotContain("its mirror leaves out, which stay as they are", _harness.StandardError.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A submodule that cannot be read - git did not answer of it, or it was never fetched - is named with why at the answer's top and in its place, and
+    /// all else is told; a call that asks of it alone fails, never answered from the tree's own repository. Red where its paths are asked of the tree, and
+    /// where one submodule takes the whole answer with it.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task GitHistory_ASubmoduleThatCannotBeRead_IsSaid_AndAllElseIsTold(bool unanswered)
+    {
+        using var elsewhere = new TempDirectory();
+        await _harness.InitializeGitRepositoryAsync(_worktree, Token);
+        Write("b.txt", "one\n");
+        await _harness.CommitAllAsync(_worktree, "before", Token);
+
+        foreach (var name in new[] { "lib", "other" })
+        {
+            await _harness.RunGitAsync(_worktree, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", await SubmoduleAsync(elsewhere, name), name], Token);
+        }
+
+        Write("b.txt", "two\n");
+        await _harness.CommitAllAsync(_worktree, "the submodules", Token);
+
+        if (!unanswered)
+        {
+            _harness.FileSystem.DeleteDirectory(Path.Combine(_worktree, ".git", "modules", "lib"));
+            _harness.FileSystem.DeleteDirectory(Path.Combine(_worktree, "lib"));
+            Directory.CreateDirectory(Path.Combine(_worktree, "lib"));
+        }
+
+        var asked = new List<string>();
+        var runtime = Open(git: new InterceptingGitClient(_harness.GitClient)
+        {
+            InsteadOfRunIn = (directory, arguments) =>
+            {
+                asked.Add(string.Join(' ', arguments));
+                return unanswered && arguments.Contains("--show-object-format", StringComparer.Ordinal) && directory.EndsWith("lib", StringComparison.Ordinal)
+                    ? new GitCommandResult(-1, string.Empty, string.Empty, TimedOut: true)
+                    : null;
+            },
+        });
+        var from = ("from", (object)AtRef("HEAD", ancestor: 1));
+        var to = ("to", (object)AtRef("HEAD"));
+        var why = unanswered ? "git did not finish within its time budget" : "never fetched it";
+
+        foreach (var answer in new[]
+        {
+            await ReadHistoryAsync(runtime, "diff", from, to),
+            await ReadHistoryAsync(runtime, "diff", from, to, ("paths", new[] { "b.txt", "lib/a.txt", "other/a.txt" })),
+            await ReadHistoryAsync(runtime, "show", ("commit", AtRef("HEAD"))),
+        })
+        {
+            Assert.StartsWith("not whole - submodule 'lib' was not read (", answer, StringComparison.Ordinal);
+            Assert.Contains(why, answer.Split('\n')[0], StringComparison.Ordinal);
+            Assert.Contains("\n[submodule 'lib' was not read, so nothing of it is told here: ", answer, StringComparison.Ordinal);
+            Assert.Contains("\n-one\n+two", answer, StringComparison.Ordinal);
+            Assert.Contains("\nin submodule 'other', a repository of its own", answer, StringComparison.Ordinal);
+        }
+
+        // Asked of it alone.
+        foreach (var (op, rest) in new (string, (string, object)[])[]
+        {
+            ("diff", [from, to, ("paths", new[] { "lib/a.txt" })]),
+            ("log", [("paths", new[] { "lib/**" })]),
+            ("show", [("commit", AtRef("HEAD")), ("paths", new[] { "lib/a.txt" })]),
+            ("blame", [("path", "lib/a.txt")]),
+            ("file", [("commit", AtRef("HEAD")), ("path", "lib/a.txt")]),
+        })
+        {
+            var (ok, text) = Said(await Call(runtime, AgentTools.GitHistory, [("op", op), .. rest]));
+            Assert.False(ok, $"{op}: {text}");
+            Assert.Contains("submodule 'lib' was not read", text, StringComparison.Ordinal);
+            Assert.Contains(why, text, StringComparison.Ordinal);
+        }
+
+        // What has nothing of it is told as ever, and a log of no path asks of no submodule.
+        Assert.StartsWith("1\t", await ReadHistoryAsync(runtime, "blame", ("path", "b.txt")), StringComparison.Ordinal);
+        Assert.Contains("\n+one", await ReadHistoryAsync(runtime, "diff", from, to, ("paths", new[] { "other/a.txt" })), StringComparison.Ordinal);
+        asked.Clear();
+        Assert.Equal(["the submodules", "before", "initial"], Subjects(await ReadHistoryAsync(runtime, "log")));
+        Assert.DoesNotContain(asked, line => line.Contains("--show-object-format", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A submodule fetched shallow holds the commit recorded and not the one before it: a change that moved it is told as far as it can be read, the
+    /// submodule named with why at the top and in its place. Red where git's failure to compare the two there takes the whole answer with it.
+    /// </summary>
+    [Fact]
+    public async Task GitHistory_ASubmoduleThatLacksTheCommitBefore_IsSaid_AndAllElseIsTold()
+    {
+        using var elsewhere = new TempDirectory();
+        var lib = await SubmoduleAsync(elsewhere, "lib");
+        await _harness.InitializeGitRepositoryAsync(_main, Token);
+        File.WriteAllText(Path.Combine(_main, "b.txt"), "one\n");
+        await _harness.RunGitAsync(_main, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", new Uri(lib).AbsoluteUri, "lib"], Token);
+        await _harness.CommitAllAsync(_main, "the submodule", Token);
+        File.WriteAllText(Path.Combine(lib, "a.txt"), "two\n");
+        await _harness.CommitAllAsync(lib, "a mend", Token);
+        await _harness.RunGitAsync(Path.Combine(_main, "lib"), ["-c", "protocol.file.allow=always", "pull", "--quiet", "--ff-only"], Token);
+        File.WriteAllText(Path.Combine(_main, "b.txt"), "two\n");
+        await _harness.CommitAllAsync(_main, "records it", Token);
+        await _harness.RunGitAsync(_main, ["clone", "--quiet", _main, _worktree], Token);
+        await _harness.RunGitAsync(_worktree, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init", "--depth", "1"], Token);
+        Assert.Equal("1", (await _harness.RunGitAsync(Path.Combine(_worktree, "lib"), ["rev-list", "--count", "HEAD"], Token)).StandardOutput.Trim());
+        var runtime = Open();
+        var from = ("from", (object)AtRef("HEAD", ancestor: 1));
+        var to = ("to", (object)AtRef("HEAD"));
+
+        foreach (var answer in new[]
+        {
+            await ReadHistoryAsync(runtime, "diff", from, to),
+            await ReadHistoryAsync(runtime, "diff", from, to, ("paths", new[] { "**" })),
+            await ReadHistoryAsync(runtime, "diff", from, to, ("paths", new[] { "b.txt", "lib/a.txt" })),
+            await ReadHistoryAsync(runtime, "show", ("commit", AtRef("HEAD"))),
+            await ReadHistoryAsync(runtime, "show", ("commit", AtRef("HEAD")), ("paths", new[] { "**" })),
+        })
+        {
+            Assert.StartsWith("not whole - submodule 'lib' was not read (its repository holds no commit ", answer, StringComparison.Ordinal);
+            Assert.Contains("\n[submodule 'lib' was not read, so nothing of it is told here: its repository holds no commit ", answer, StringComparison.Ordinal);
+            Assert.Contains("\n-one\n+two", answer, StringComparison.Ordinal);
+        }
+
+        var (ok, text) = Said(await Call(runtime, AgentTools.GitHistory, ("op", "diff"), from, to, ("paths", new[] { "lib/a.txt" })));
+        Assert.False(ok, text);
+        Assert.Contains("submodule 'lib' was not read", text, StringComparison.Ordinal);
+        Assert.Equal("1\ttwo", await ReadHistoryAsync(runtime, "file", ("commit", AtRef("HEAD")), ("path", "lib/a.txt")));
+    }
+
+    /// <summary>
+    /// A path in a submodule is read there though the work tree no longer holds the file that names it: HEAD records the submodule all the same. Red
+    /// where the work tree alone is looked at, so the tree's own repository is asked and tells of no change.
+    /// </summary>
+    [Fact]
+    public async Task GitHistory_WhereTheFileThatNamesTheSubmodulesIsTakenOut_APathInOneIsReadThereStill()
+    {
+        using var elsewhere = new TempDirectory();
+        await _harness.InitializeGitRepositoryAsync(_worktree, Token);
+        await _harness.RunGitAsync(_worktree, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", await SubmoduleAsync(elsewhere, "lib"), "lib"], Token);
+        await _harness.CommitAllAsync(_worktree, "the submodule", Token);
+        Write("lib/a.txt", "two\n");
+        File.Delete(Path.Combine(_worktree, ".gitmodules"));
+        var runtime = Open();
+
+        Assert.EndsWith("\n-one\n+two", await ReadHistoryAsync(runtime, "diff", ("paths", new[] { "lib/a.txt" })), StringComparison.Ordinal);
+    }
+
+    /// <summary>A repository named <paramref name="name"/> in <paramref name="elsewhere"/> whose <c>a.txt</c> holds one line, to be a submodule.</summary>
+    private async Task<string> SubmoduleAsync(TempDirectory elsewhere, string name)
+    {
+        var at = Directory.CreateDirectory(elsewhere.Combine(name)).FullName;
+        await _harness.InitializeGitRepositoryAsync(at, Token);
+        File.WriteAllText(Path.Combine(at, "a.txt"), "one\n");
+        await _harness.CommitAllAsync(at, "its file", Token);
+        return at;
+    }
+
+    /// <summary>
+    /// Every path a call names is read as a work item's owned paths are, beside others and in every form: a choice, a class, a name that holds brackets, a
+    /// directory and a file; a name from the root is the root's own, and one that takes no changed file is said, with how to write what it may have meant, so an answer
+    /// that lacks a file is never taken for one that has no change. Red where one that took nothing goes unsaid.
+    /// </summary>
+    [Fact]
+    public async Task GitHistory_EachPathNamed_IsReadAsAnItemsPathsAre_AndOneThatTookNothingIsSaid()
+    {
+        await _harness.InitializeGitRepositoryAsync(_worktree, Token);
+        await _harness.CommitAllAsync(_worktree, "before", Token);
+
+        foreach (var file in new[] { "a.md", "docs/b.md", "src/a.c", "src/a.h", "src/a.cs", "app/[id]/page.tsx", "lib/deep/x.txt", "odd[name.txt", "a}b.txt", "src/a}b.txt", "gen/x.txt", "gen/in/y.txt" })
+        {
+            Write(file, "one\n");
+        }
+
+        await _harness.CommitAllAsync(_worktree, "adds them", Token);
+        var runtime = Open();
+
+        async Task<string> Changed(params string[] paths)
+            => await ReadHistoryAsync(runtime, "diff", ("from", AtRef("HEAD", ancestor: 1)), ("to", AtRef("HEAD")), ("names_only", true), ("paths", paths));
+
+        Assert.Equal("A\tsrc/a.c\nA\tsrc/a.h", await Changed("src/*.{c,h}"));
+        Assert.Equal("A\tsrc/a.c\nA\tsrc/a.h", await Changed("src/*.[ch]"));
+        Assert.Equal("A\tsrc/a.cs", await Changed("src\\*.cs"));
+        Assert.Equal("A\tapp/[id]/page.tsx", await Changed("app/[id]/page.tsx"));
+        Assert.Equal("A\tapp/[id]/page.tsx", await Changed("app/[id]/*.tsx"));
+        Assert.Equal("A\todd[name.txt", await Changed("odd[name.txt"));
+        Assert.Equal("A\ta}b.txt", await Changed("a}b.txt"));
+        Assert.Equal("A\tsrc/a}b.txt", await Changed("src/a}b.txt"));
+        Assert.Equal("no change\n[no changed file matches 'src/c}d.txt': it holds a '}' that closes no '{': write a choice '{a,b}', or '?' where the character is part of a name]", await Changed("src/c}d.txt"));
+        Assert.Equal("A\tgen/in/y.txt", await Changed("gen/*/"));
+        Assert.Equal("A\tgen/in/y.txt\nA\tgen/x.txt", await Changed("gen/*", "gen/*"));
+        Assert.Equal("A\tlib/deep/x.txt\nA\tsrc/a.cs", await Changed("lib", "src/a.cs"));
+        Assert.Equal("A\ta.md\nA\tdocs/b.md", await Changed("**/*.md"));
+        Assert.Equal("A\ta.md", await Changed("*.md"));
+        Assert.Equal("A\tsrc/a.c\n[no changed file matches 'tests/**']", await Changed("src/a.c", "tests/**"));
+        Assert.Equal("no change\n[no changed file matches '*.cs': '*.cs' names the root's own: '**/*.cs' names any depth]", await Changed("*.cs"));
+        Assert.Equal("no change\n[no changed file matches 'src/{a,b/*': it holds a '{' no '}' closes: write a choice '{a,b}', or '?' where the character is part of a name]", await Changed("src/{a,b/*"));
+        Assert.Equal("no commit\n[no changed file matches 'tests/**']", await ReadHistoryAsync(runtime, "log", ("paths", new[] { "tests/**" })));
+        Assert.EndsWith("\n[no changed file matches 'tests/**']", await ReadHistoryAsync(runtime, "show", ("commit", AtRef("HEAD")), ("paths", new[] { "tests/**" })), StringComparison.Ordinal);
+        Assert.Equal(
+            (false, "'src/a**/b' holds '**' inside a segment; '**' is a segment of its own, standing for any number of segments"),
+            Said(await Call(runtime, AgentTools.GitHistory, ("op", "log"), ("paths", new[] { "src/a**/b" }))));
+    }
+
+    /// <summary>
+    /// Each file a pattern takes is decided as its own read: one the agent may not read is left out and counted once, of a diff and of a log, which lists no
+    /// commit for it alone.
+    /// </summary>
+    [Fact]
+    public async Task GitHistory_AFileAPatternTakesThatTheAgentMayNotRead_IsLeftOutAndCounted()
+    {
+        await _harness.InitializeGitRepositoryAsync(_worktree, Token);
+        Write("src/a.cs", "one\n");
+        Write("src/secret.cs", "hidden one\n");
+        await _harness.CommitAllAsync(_worktree, "first", Token);
+        Write("src/a.cs", "two\n");
+        Write("src/secret.cs", "hidden two\n");
+        await _harness.CommitAllAsync(_worktree, "second", Token);
+        Write("src/secret.cs", "hidden three\n");
+        await _harness.CommitAllAsync(_worktree, "the hidden one alone", Token);
+        var runtime = Open(restrictions: [Restriction("Read(src/secret.cs)")]);
+        const string LeftOut = "[1 file(s) you may not read were left out]";
+        var paths = ("paths", (object)new[] { "src/**" });
+
+        Assert.Equal($"M\tsrc/a.cs\n{LeftOut}", await ReadHistoryAsync(runtime, "diff", ("from", AtRef("HEAD", ancestor: 2)), ("to", AtRef("HEAD")), ("names_only", true), paths));
+        Assert.Equal(["second", "first", LeftOut], Subjects(await ReadHistoryAsync(runtime, "log", paths)));
+        Assert.DoesNotContain("hidden", await ReadHistoryAsync(runtime, "diff", ("from", AtRef("HEAD", ancestor: 2)), ("to", AtRef("HEAD")), paths), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A log of a pattern lists a merge only where it changes what the pattern takes against each of its parents, as git lists one of a path: a merge that
+    /// brings two sides' changes of it together, never one whose other side changed something else; and it lists the first commit, whatever the
+    /// configuration says of either.
+    /// </summary>
+    [Fact]
+    public async Task GitHistory_ALogOfAPattern_ListsAMergeAsALogOfItsDirectoryDoes()
+    {
+        await _harness.InitializeGitRepositoryAsync(_worktree, Token);
+        await _harness.RunGitAsync(_worktree, ["config", "log.showRoot", "false"], Token);
+        await _harness.RunGitAsync(_worktree, ["config", "log.diffMerges", "first-parent"], Token);
+        var main = (await _harness.GitClient.RunAsync(_worktree, ["branch", "--show-current"], cancellationToken: Token)).StandardOutput.Trim();
+
+        async Task Change(string file, string subject)
+        {
+            Write(file, subject + "\n");
+            await _harness.CommitAllAsync(_worktree, subject, Token);
+        }
+
+        await Change("src/a.txt", "base");
+        await _harness.RunGitAsync(_worktree, ["checkout", "--quiet", "-b", "side"], Token);
+        await Change("src/b.txt", "side in src");
+        await _harness.RunGitAsync(_worktree, ["checkout", "--quiet", main], Token);
+        await Change("src/a.txt", "main in src");
+        await _harness.RunGitAsync(_worktree, ["merge", "--quiet", "--no-ff", "-m", "joins src", "side"], Token);
+        await _harness.RunGitAsync(_worktree, ["checkout", "--quiet", "-b", "other"], Token);
+        await Change("docs/b.txt", "other in docs");
+        await _harness.RunGitAsync(_worktree, ["checkout", "--quiet", main], Token);
+        await Change("src/a.txt", "main in src again");
+        await _harness.RunGitAsync(_worktree, ["merge", "--quiet", "--no-ff", "-m", "joins docs", "other"], Token);
+        var runtime = Open();
+        string[] expected = ["base", "joins src", "main in src", "main in src again", "side in src"];
+
+        foreach (var path in new[] { "src/**", "src", "**/{a,b}.txt" })
+        {
+            var subjects = Subjects(await ReadHistoryAsync(runtime, "log", ("paths", new[] { path }))).Order(StringComparer.Ordinal).ToList();
+            Assert.Equal(path.StartsWith("**", StringComparison.Ordinal) ? [.. expected.Append("joins docs").Append("other in docs").Order(StringComparer.Ordinal)] : expected, subjects);
+        }
+    }
+
+    /// <summary>
+    /// A path is matched as the tree's file system compares names, as the fold of an item's work matches its paths: where case is folded, one written in another case takes
+    /// the files all the same, and where it is not, it takes none and is said.
+    /// </summary>
+    [Fact]
+    public async Task GitHistory_APathInAnotherCase_IsReadAsTheFileSystemReadsIt()
+    {
+        await _harness.InitializeGitRepositoryAsync(_worktree, Token);
+        Write("src/a.txt", "one\n");
+        await _harness.CommitAllAsync(_worktree, "adds it", Token);
+        var runtime = Open();
+
+        foreach (var path in new[] { "SRC/**", "Src/A.txt" })
+        {
+            Assert.Equal(
+                _harness.Platform.PathComparison == StringComparison.OrdinalIgnoreCase ? "adds it" : $"[no changed file matches '{path}']",
+                Subjects(await ReadHistoryAsync(runtime, "log", ("paths", new[] { path }))).Last());
+        }
     }
 
     /// <summary>
@@ -563,6 +1060,26 @@ public sealed partial class AgentToolRuntimeTests
             (true, $"M\tsrc/a.cs\n{LeftOut}"),
             Said(await Call(runtime, AgentTools.GitHistory, ("op", "diff"), ("from", AtRef("HEAD", ancestor: 1)), ("to", AtRef("HEAD")), ("names_only", true))));
         Assert.Equal((true, $" M src/a.cs\n{LeftOut}"), Said(await Call(runtime, AgentTools.GitHistory, ("op", "status"))));
+
+        // Beside a path it lies outside of it is no part of the answer; and a pattern that takes it alone is not said to have taken nothing.
+        async Task<string> Changed(string path)
+            => await ReadHistoryAsync(runtime, "diff", ("from", AtRef("HEAD", ancestor: 1)), ("to", AtRef("HEAD")), ("names_only", true), ("paths", new[] { path }));
+
+        Assert.Equal(LeftOut, await Changed("src/?"));
+        Assert.Equal("M\tsrc/a.cs", await Changed("src/*.cs"));
+    }
+
+    /// <summary>A backslash is a character of a name on Linux and macOS: a file whose name holds one is found by its path. Red where the path is read as a pattern is, which either slash parts.</summary>
+    [Fact]
+    public async Task GitHistory_APathThatHoldsABackslash_NamesThatFileWhereANameMayHoldOne()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows reads a backslash as a separator.");
+
+        await _harness.InitializeGitRepositoryAsync(_worktree, Token);
+        Write("a\\b.txt", "one\n");
+        await _harness.CommitAllAsync(_worktree, "adds it", Token);
+
+        Assert.Equal(["adds it"], Subjects(await ReadHistoryAsync(Open(), "log", ("paths", new[] { "a\\b.txt" }))));
     }
 
     /// <summary>
@@ -586,6 +1103,7 @@ public sealed partial class AgentToolRuntimeTests
         Assert.Equal((true, $"src/a.cs\n{LeftOut}"), Said(await Call(runtime, AgentTools.FindFiles, ("pattern", "*.cs"), ("path", "src"))));
         Assert.Equal((true, $"src/a.cs:1: beta one\n{LeftOut}"), Said(await Call(runtime, AgentTools.GitHistory, ("op", "grep"), ("commit", AtRef("HEAD")), ("pattern", "beta"))));
         Assert.Equal((true, $" M src/a.cs\n{LeftOut}"), Said(await Call(runtime, AgentTools.GitHistory, ("op", "status"))));
+        Assert.Equal(LeftOut, await ReadHistoryAsync(runtime, "diff", ("names_only", true), ("paths", new[] { "src/caf*.cs" })));
 
         void Shell(string command)
         {
@@ -737,6 +1255,17 @@ public sealed partial class AgentToolRuntimeTests
     }
 
     private static (bool Ok, string Text) Said(AgentToolCallResult result) => (result.Ok, result.Text);
+
+    /// <summary>What git_history answers of <paramref name="op"/>, which it runs.</summary>
+    private static async Task<string> ReadHistoryAsync(AgentToolRuntime runtime, string op, params (string, object)[] rest)
+    {
+        var (ok, text) = Said(await Call(runtime, AgentTools.GitHistory, [("op", op), .. rest]));
+        Assert.True(ok, text);
+        return text;
+    }
+
+    /// <summary>The last field of each line of a log, which is its commit's subject.</summary>
+    private static IEnumerable<string> Subjects(string log) => log.Split('\n').Select(line => line.Split('\t')[^1]);
 
     /// <summary>A commit named by a ref's full name, or HEAD, with the steps after it where given.</summary>
     private static JsonObject AtRef(string name, long? ancestor = null, long? parent = null) => Commit(AgentCommit.Ref, name, ancestor, parent);

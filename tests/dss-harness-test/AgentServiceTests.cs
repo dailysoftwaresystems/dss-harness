@@ -1386,10 +1386,10 @@ public sealed class AgentServiceTests
         OrchestrationKit.Write(kit.Main, "a.txt", "one\nmain edit\n");
         var copy = Path.Combine(worktree, "a.txt");
 
-        // It is read as it is weighed, and as it is asked whose it is; its third reading is the one that asks, before the
-        // copy, whether it is what was weighed: the session writes first.
+        // It is read as it is weighed, and as it is asked whose it is, and both again under its holds and the tree's lock; its
+        // fifth reading is the one that asks, before the copy, whether it is what was weighed: the session writes first.
         var agents = kit.Harness.Agents(
-            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 3, () => File.WriteAllText(copy, "one\nthe session's edit\n")),
+            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 5, () => File.WriteAllText(copy, "one\nthe session's edit\n")),
             kit.Harness.AnchorRegistryService);
 
         var stopped = await agents.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
@@ -1477,9 +1477,9 @@ public sealed class AgentServiceTests
         File.Delete(Path.Combine(kit.Main, "b.txt"));
         var copy = Path.Combine(worktree, "b.txt");
 
-        // Its third reading is the one that asks, before the removal, whether it is what was weighed: the session writes first.
+        // Weighed twice, two readings each, its fifth reading is the one that asks, before the removal, whether it is what was weighed: the session writes first.
         var agents = kit.Harness.Agents(
-            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 3, () => File.WriteAllText(copy, "two\nthe session's edit\n")),
+            new AgentFoldMergeTests.MeanwhileFileSystem(kit.Harness.FileSystem, copy, 5, () => File.WriteAllText(copy, "two\nthe session's edit\n")),
             kit.Harness.AnchorRegistryService);
 
         var stopped = await agents.SeedAsync(kit.Main, "o1", "ag", empty: false, force: false, Token);
@@ -2093,6 +2093,68 @@ public sealed class AgentServiceTests
         Assert.Equal("refreshed 1 path(s) into agent 'ag' of 'o1', recorded as handed to it, so its fold leaves them out", applied.Message);
         Assert.Equal("  docs/new.md", applied.Details![0]);
         Assert.Equal("one\n", OrchestrationKit.Read(worktree, "a.txt"));
+    }
+
+    /// <summary>
+    /// What a person changed in a file of the main tree git was told not to look at is never handed to an agent, however it is
+    /// asked for: a setting or a secret of their machine, which a model would read. The agent keeps its copy, and the answer
+    /// names the path and says nothing of what it holds. It is so where the main tree committed a change of the file first,
+    /// where the change was staged before the mark, where the agent was handed the file before it was marked, and where the
+    /// path is named as a stale copy.
+    /// </summary>
+    /// <param name="verb">What hands: the making of an agent, a seed forced, a refresh of everything, or one naming a stale copy.</param>
+    /// <param name="before">What came before the person's change: a commit of the file, a staging of it, a hand-over of it, or nothing.</param>
+    /// <param name="mark">The mark.</param>
+    [Theory]
+    [InlineData("refresh", "committed", "--skip-worktree")]
+    [InlineData("refresh", "committed", "--assume-unchanged")]
+    [InlineData("refresh", "handed", "--assume-unchanged")]
+    [InlineData("stale", "nothing", "--skip-worktree")]
+    [InlineData("seed", "committed", "--skip-worktree")]
+    [InlineData("create", "staged", "--skip-worktree")]
+    public async Task APersonsChangeInAMarkedFile_IsNeverHandedToAnAgent(string verb, string before, string mark)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var kept = "two\n";
+
+        if (before == "handed")
+        {
+            OrchestrationKit.Write(kit.Main, "b.txt", kept = "two\nhanded\n");
+        }
+
+        var worktree = verb == "create" ? kit.Worktree("ag") : await kit.CreateAgentAsync("ag");
+
+        if (before is "committed" or "staged")
+        {
+            OrchestrationKit.Write(kit.Main, "b.txt", $"two\n{before}\n");
+            await kit.GitAsync(kit.Main, "add", "--", "b.txt");
+        }
+
+        if (before == "committed")
+        {
+            await kit.Harness.CommitAllAsync(kit.Main, "between waves", Token);
+        }
+
+        await kit.GitAsync(kit.Main, "update-index", mark, "--", "b.txt");
+        OrchestrationKit.Write(kit.Main, "b.txt", "two\nmy secret\n");
+
+        // Something of the main tree's that is handed as ever, beside it.
+        OrchestrationKit.Write(kit.Main, "a.txt", "one\nshown\n");
+
+        var answered = verb switch
+        {
+            "create" => await kit.Harness.AgentService.CreateAsync(kit.Main, "o1", "ag", "model-b", empty: false, session: null, Token),
+            "seed" => await kit.Harness.AgentService.SeedAsync(kit.Main, "o1", "ag", empty: false, force: true, Token),
+            "stale" => await kit.Harness.AgentService.RefreshAsync(kit.Main, "o1", "ag", new RefreshRequest { All = true, Stale = ["b.txt"] }, apply: true, Token),
+            _ => await kit.Harness.AgentService.RefreshAsync(kit.Main, "o1", "ag", new RefreshRequest { All = true }, apply: true, Token),
+        };
+
+        Assert.Equal(kept, OrchestrationKit.Read(worktree, "b.txt"));
+        Assert.Equal("one\nshown\n", OrchestrationKit.Read(worktree, "a.txt"));
+        Assert.True(answered.Succeeded, OrchestrationKit.Describe(answered));
+        Assert.Contains(answered.Details!, line => line.StartsWith("not handed: b.txt - changed in the main tree where git was told not to look", StringComparison.Ordinal));
+        Assert.DoesNotContain("my secret", OrchestrationKit.Describe(answered), StringComparison.Ordinal);
     }
 
     /// <summary>

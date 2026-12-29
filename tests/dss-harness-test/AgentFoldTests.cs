@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Application;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Output;
@@ -46,6 +47,124 @@ public sealed class AgentFoldTests
         Assert.False(Directory.Exists(Path.Combine(kit.Main, "docs")));
         Assert.Equal("one\nmain edit\n", OrchestrationKit.Read(kit.Main, "a.txt"));
         Assert.True(Directory.Exists(worktree));
+    }
+
+    /// <summary>
+    /// A path in a directory of the main tree's that holds a <c>.git</c> of its own - this repository's worktree, another's, a
+    /// clone - is never written, made or removed there, though the agent was handed its files as the main tree's uncommitted
+    /// work: the fold is refused, naming the path and the directory, and the agent keeps its work. Settled by hand, it is left
+    /// out and the rest is folded.
+    /// </summary>
+    [Theory]
+    [InlineData("worktree", "changed")]
+    [InlineData("worktree", "removed")]
+    [InlineData("worktree", "made")]
+    [InlineData("another's worktree", "changed")]
+    [InlineData("another's worktree", "removed")]
+    [InlineData("clone", "changed")]
+    [InlineData("clone", "made")]
+    public async Task APathInARepositoryOfItsOwnInTheMainTree_IsNeverFolded(string repository, string work)
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, "open/x.txt", "a person's\n");
+        var worktree = await kit.CreateAgentAsync("ag");
+        Assert.Equal("a person's\n", OrchestrationKit.Read(worktree, "open/x.txt"));
+
+        var inside = Path.Combine(kit.Main, "open");
+
+        if (repository == "clone")
+        {
+            await kit.Harness.InitializeGitRepositoryAsync(inside, token);
+        }
+        else
+        {
+            var of = repository == "worktree" ? kit.Main : elsewhere.Combine("theirs");
+
+            if (repository != "worktree")
+            {
+                Directory.CreateDirectory(of);
+                await kit.Harness.InitializeGitRepositoryAsync(of, token);
+            }
+
+            await kit.Harness.RunGitAsync(of, ["worktree", "add", "--quiet", "--detach", elsewhere.Combine("tree")], token);
+            File.WriteAllText(Path.Combine(inside, ".git"), File.ReadAllText(elsewhere.Combine("tree", ".git")));
+        }
+
+        var path = work == "made" ? "open/new.txt" : "open/x.txt";
+        OrchestrationKit.Write(worktree, "b.txt", "two\nagent edit\n");
+
+        if (work == "removed")
+        {
+            File.Delete(Path.Combine(worktree, "open", "x.txt"));
+        }
+        else
+        {
+            OrchestrationKit.Write(worktree, path, "the agent's\n");
+        }
+
+        var refused = await kit.FoldAsync("ag", apply: true);
+
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Contains(refused.Details!, line => line.StartsWith($"  '{path}' lies in 'open', which holds a .git of its own in the main tree", StringComparison.Ordinal));
+        Assert.Equal("a person's\n", OrchestrationKit.Read(kit.Main, "open/x.txt"));
+        Assert.False(File.Exists(Path.Combine(inside, "new.txt")));
+        Assert.Equal("two\n", OrchestrationKit.Read(kit.Main, "b.txt"));
+        Assert.Equal(work == "removed", !File.Exists(Path.Combine(worktree, "open", work == "made" ? "new.txt" : "x.txt")));
+
+        var settled = await kit.FoldAsync("ag", apply: true, path);
+
+        Assert.True(settled.Succeeded, OrchestrationKit.Describe(settled));
+        Assert.Contains($"  {path}   (in 'open', which holds a .git of its own in the main tree)", settled.Details!);
+        Assert.Equal("a person's\n", OrchestrationKit.Read(kit.Main, "open/x.txt"));
+        Assert.False(File.Exists(Path.Combine(inside, "new.txt")));
+        Assert.Equal("two\nagent edit\n", OrchestrationKit.Read(kit.Main, "b.txt"));
+    }
+
+    /// <summary>A repository made in a directory of the main tree's between the fold's measuring and its writing there is never written into: the fold stops there, saying so.</summary>
+    /// <param name="removes">Whether the agent removed the file there, rather than changed it.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARepositoryMadeAfterItWasMeasured_IsNeverWrittenInto(bool removes)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+
+        if (removes)
+        {
+            File.Delete(Path.Combine(worktree, "docs", "x.md"));
+        }
+        else
+        {
+            OrchestrationKit.Write(worktree, "docs/x.md", "the agent's\n");
+        }
+
+        var agents = kit.Harness.Agents(new Appearing(kit.Harness.FileSystem, Path.Combine(kit.Main, "docs", ".git")), kit.Harness.AnchorRegistryService);
+        var stopped = await agents.FoldAsync(kit.Main, "o1", "ag", new FoldAllowances(), apply: true, TestContext.Current.CancellationToken);
+
+        Assert.Equal(HarnessExit.Incomplete, stopped.ExitCode);
+        Assert.Contains("'docs/x.md' lies in 'docs', which holds a .git of its own in the main tree", stopped.Message, StringComparison.Ordinal);
+        Assert.Equal("x\n", OrchestrationKit.Read(kit.Main, "docs/x.md"));
+    }
+
+    /// <summary>A file system that has a directory made at <paramref name="place"/> once that was looked for and not found.</summary>
+    private sealed class Appearing(IFileSystem inner, string place) : PassThroughFileSystem(inner)
+    {
+        public override PathKind KindOf(string path)
+        {
+            var kind = base.KindOf(path);
+
+            if (kind == PathKind.None && path == place)
+            {
+                Directory.CreateDirectory(place);
+            }
+
+            return kind;
+        }
     }
 
     /// <summary>
@@ -668,20 +787,19 @@ public sealed class AgentFoldTests
     }
 
     /// <summary>
-    /// A file of a repository nested in the main tree, untracked, is said made since the agent's base by an uncommitted
-    /// edit, never ignored: git status folds the repository into one entry above the file and looks no further inside, so
+    /// A file of a repository nested in the main tree, untracked, is refused as that repository's, which it names, never as
+    /// one git ignores: git status folds the repository into one entry above the file and looks no further inside, so
     /// a rule of the main tree's that matches the file says nothing of it.
     /// </summary>
     /// <param name="ruleMatches">Whether a rule of the main tree's .gitignore matches the file.</param>
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task AFileOfARepositoryNestedInTheMainTree_IsSaidMadeByAnUncommittedEdit_NeverIgnored(bool ruleMatches)
+    public async Task AFileOfARepositoryNestedInTheMainTree_IsSaidThatRepositorys_NeverIgnored(bool ruleMatches)
     {
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
         var worktree = await kit.CreateAgentAsync("ag");
-        var at = ReportText.Commit(kit.Record("ag").Base!);
 
         if (ruleMatches)
         {
@@ -700,8 +818,7 @@ public sealed class AgentFoldTests
         Assert.Contains(
             refused.Details!,
             line => line.StartsWith(
-                $"  'vendor/lib/lib.c' is not at the agent's base {at}, and the main tree made it since, by an uncommitted edit, so writing the agent's "
-                    + "copy would lose that change",
+                "  'vendor/lib/lib.c' lies in 'vendor/lib', which holds a .git of its own in the main tree - another repository, or another worktree - and a fold never writes into or removes from one",
                 StringComparison.Ordinal));
         Assert.DoesNotContain(refused.Details!, line => line.Contains("ignore", StringComparison.Ordinal));
     }
@@ -1082,14 +1199,14 @@ public sealed class AgentFoldTests
             StringComparison.Ordinal);
 
         Assert.Contains(
-            "for a link, a repository of its own, a path in a submodule of the main tree's - which the message says it made by a commit or "
+            "for a link, a repository of its own or a path in one, a path in a submodule of the main tree's - which the message says it made by a commit or "
                 + "staged, and which --settled leaves out - or a path leading out of the main tree",
             help,
             StringComparison.Ordinal);
         Assert.Contains(
             "A path in a submodule the agent's worktree records - where the main tree turned one into files of its own - refuses "
                 + "create-agent before its worktree is made, and seed-agent and refresh-agent, writing nothing: a hand-over never writes "
-                + "into another repository, and rebase-agent brings in what the main tree committed there.",
+                + "into another repository, save the files of a submodule the agent's work names, and rebase-agent brings in what the main tree committed there.",
             help,
             StringComparison.Ordinal);
 
@@ -1104,7 +1221,7 @@ public sealed class AgentFoldTests
             "a path in a submodule the agent's worktree records - at or below a gitlink its index holds, or for a worktree not made yet "
                 + "the main tree's HEAD, where the main tree turned one into files of its own - refuses create-agent before the worktree is "
                 + "made, and seed-agent and refresh-agent before anything is written (`AgentFold.InSubmodulesAsync`): a hand-over never "
-                + "writes into another repository, and rebase-agent, whose move takes the index along, brings in what the main tree "
+                + "writes into another repository, save the files of a submodule the agent's work names (`AgentRecord.Mends`), and rebase-agent, whose move takes the index along, brings in what the main tree "
                 + "committed there.",
             architecture,
             StringComparison.Ordinal);
@@ -1168,6 +1285,242 @@ public sealed class AgentFoldTests
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
         Assert.Contains(refused.Details!, line => line.StartsWith(said, StringComparison.Ordinal));
         Assert.DoesNotContain(refused.Details!, line => line.Contains("handed to the agent", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A file the agent changed is folded though git was told not to look at it in the agent's tree, by either of git's marks, and so is one it removed: what the work changed is its work, whoever
+    /// set the mark.
+    /// </summary>
+    /// <param name="mark">The mark.</param>
+    /// <param name="removes">Whether the agent removed the file, where it else changed it.</param>
+    [Theory]
+    [InlineData("--assume-unchanged", false)]
+    [InlineData("--skip-worktree", false)]
+    [InlineData("--assume-unchanged", true)]
+    public async Task AFileTheAgentChanged_IsFolded_ThoughGitWasToldNotToLookAtIt(string mark, bool removes)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await MarkedAndChangedAsync(kit, mark, removes);
+
+        var applied = await kit.FoldAsync("ag", apply: true);
+
+        Assert.True(applied.Succeeded, OrchestrationKit.Describe(applied));
+        Assert.Equal("one\nagent edit\n", OrchestrationKit.Read(kit.Main, "a.txt"));
+        Assert.Equal(removes ? null : "two\nagent edit\n", File.Exists(Path.Combine(kit.Main, "b.txt")) ? OrchestrationKit.Read(kit.Main, "b.txt") : null);
+        Assert.True(Directory.Exists(worktree));
+    }
+
+    /// <summary>
+    /// An agent's change in a file git was told not to look at outlives the deletion of the agent's tree: folded with the rest where nothing stands against it, and where the main tree changed the file
+    /// too, the deletion is refused, names the file, and the tree stays as it is. What a deletion that discards the work loses names it.
+    /// </summary>
+    /// <param name="mark">The mark.</param>
+    /// <param name="against">Whether the main tree changed the file too.</param>
+    [Theory]
+    [InlineData("--assume-unchanged", false)]
+    [InlineData("--skip-worktree", false)]
+    [InlineData("--assume-unchanged", true)]
+    [InlineData("--skip-worktree", true)]
+    public async Task ADeletedAgentsMarkedChange_IsFoldedOrRefused_NeverLostUnsaid(string mark, bool against)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await MarkedAndChangedAsync(kit, mark, removes: false);
+
+        if (against)
+        {
+            OrchestrationKit.Write(kit.Main, "b.txt", "two\nmine\n");
+        }
+
+        var discarding = await kit.DeleteAsync("ag", apply: false, discard: true);
+        Assert.Contains("b.txt", OrchestrationKit.Describe(discarding), StringComparison.Ordinal);
+
+        var deleted = await kit.DeleteAsync("ag", apply: true);
+
+        Assert.Equal(!against, deleted.Succeeded);
+        Assert.Equal(against, Directory.Exists(worktree));
+        Assert.Equal(against ? "two\nmine\n" : "two\nagent edit\n", OrchestrationKit.Read(kit.Main, "b.txt"));
+
+        if (against)
+        {
+            Assert.Contains("'b.txt'", OrchestrationKit.Describe(deleted), StringComparison.Ordinal);
+            Assert.Equal("two\nagent edit\n", OrchestrationKit.Read(worktree, "b.txt"));
+        }
+    }
+
+    /// <summary>An agent that changed <c>a.txt</c>, and <c>b.txt</c>, which git is told not to look at in its tree.</summary>
+    private static async Task<string> MarkedAndChangedAsync(OrchestrationKit kit, string mark, bool removes)
+    {
+        var worktree = await kit.CreateAgentAsync("ag");
+        await kit.GitAsync(worktree, "update-index", mark, "--", "b.txt");
+        OrchestrationKit.Write(worktree, "a.txt", "one\nagent edit\n");
+
+        if (removes)
+        {
+            File.Delete(Path.Combine(worktree, "b.txt"));
+        }
+        else
+        {
+            OrchestrationKit.Write(worktree, "b.txt", "two\nagent edit\n");
+        }
+
+        return worktree;
+    }
+
+    /// <summary>
+    /// A file a person changed in the main tree and told git not to look at is not written over by a fold, nor removed by one: the fold stops whole, names it and how it came to be so, and writes
+    /// nothing, as it does for a change git shows.
+    /// </summary>
+    /// <param name="mark">The mark.</param>
+    /// <param name="committed">Whether the main tree committed a change of it first.</param>
+    /// <param name="removes">Whether the agent removed the file, where it else changed it.</param>
+    [Theory]
+    [InlineData("--assume-unchanged", false, false)]
+    [InlineData("--skip-worktree", false, false)]
+    [InlineData("--skip-worktree", true, false)]
+    [InlineData("--assume-unchanged", false, true)]
+    public async Task AFileAPersonChangedAndMarked_IsNeverWrittenOverByAFold(string mark, bool committed, bool removes)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+
+        if (committed)
+        {
+            OrchestrationKit.Write(kit.Main, "b.txt", "two\ncommitted\n");
+            await kit.Harness.CommitAllAsync(kit.Main, "a change of its own", TestContext.Current.CancellationToken);
+        }
+
+        await kit.GitAsync(kit.Main, "update-index", mark, "--", "b.txt");
+        OrchestrationKit.Write(kit.Main, "b.txt", "two\nmine\n");
+        OrchestrationKit.Write(worktree, "a.txt", "one\nagent edit\n");
+
+        if (removes)
+        {
+            File.Delete(Path.Combine(worktree, "b.txt"));
+        }
+        else
+        {
+            OrchestrationKit.Write(worktree, "b.txt", "two\nagent edit\n");
+        }
+
+        var refused = await kit.FoldAsync("ag", apply: true);
+
+        Assert.Equal("two\nmine\n", OrchestrationKit.Read(kit.Main, "b.txt"));
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Contains(refused.Details!, line => line.StartsWith("  'b.txt'", StringComparison.Ordinal)
+            && line.Contains(committed ? "by a commit, then changed by an uncommitted edit" : "by an uncommitted edit", StringComparison.Ordinal));
+        Assert.Equal("one\n", OrchestrationKit.Read(kit.Main, "a.txt"));
+        Assert.Equal(removes, !File.Exists(Path.Combine(worktree, "b.txt")));
+    }
+
+    /// <summary>
+    /// The refusal of a file a person changed and told git not to look at says which mark it has, that the change is taken for
+    /// a person's, and the ways on that work there: a merge only where both trees hold a file. git's status shows nothing of
+    /// it, so nothing else would tell the person. One the main tree changed with no mark is refused without a word of it.
+    /// </summary>
+    /// <param name="marks">The marks, in the order git is told them.</param>
+    /// <param name="removes">Whether the agent removed the file, where it else changed it.</param>
+    /// <param name="said">What the refusal says of the marks, or nothing.</param>
+    [Theory]
+    [InlineData(new[] { "--assume-unchanged" }, false, "(assume-unchanged)")]
+    [InlineData(new[] { "--skip-worktree" }, true, "(skip-worktree)")]
+    [InlineData(new[] { "--skip-worktree", "--assume-unchanged" }, false, "(assume-unchanged and skip-worktree)")]
+    [InlineData(new string[0], false, null)]
+    public async Task TheRefusalOfAMarkedFileAPersonChanged_SaysTheMark_AndTheWaysOn(string[] marks, bool removes, string? said)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+
+        foreach (var mark in marks)
+        {
+            await kit.GitAsync(kit.Main, "update-index", mark, "--", "b.txt");
+        }
+
+        OrchestrationKit.Write(kit.Main, "b.txt", "two\nmine\n");
+
+        if (removes)
+        {
+            File.Delete(Path.Combine(worktree, "b.txt"));
+        }
+        else
+        {
+            OrchestrationKit.Write(worktree, "b.txt", "two\nagent edit\n");
+        }
+
+        var refused = await kit.FoldAsync("ag", apply: true);
+        var line = Assert.Single(refused.Details!, detail => detail.StartsWith("  'b.txt'", StringComparison.Ordinal));
+
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+
+        if (said is null)
+        {
+            Assert.DoesNotContain("git was told not to look", line, StringComparison.Ordinal);
+            return;
+        }
+
+        Assert.Contains(
+            $"; git was told not to look at it in the main tree {said}, so its status shows no change there, and the uncommitted one it holds is taken for a person's: "
+                + (removes ? "--settled goes on from there" : "--settled, or --merge where a merge is clean, goes on from there") + ", and hands the agent that change with it",
+            line,
+            StringComparison.Ordinal);
+
+        // What the person wrote is said to nobody: a fold's answer is read by agents too.
+        Assert.DoesNotContain("mine", OrchestrationKit.Describe(refused), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// What a person changed in a file git was told not to look at goes to an agent only as a person names the path, and the
+    /// answer says so, weighed and applied alike. No step of a run hands it over, whatever the step names: the fold is refused
+    /// for itself, asks for no consent a run could be given, and writes nothing.
+    /// </summary>
+    /// <param name="byRun">Whether a step of a run folds.</param>
+    /// <param name="merge">Whether the path is named to be merged, where it else is named settled by hand.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task APersonsMarkedChange_GoesToAnAgentOnlyAsAPersonNamesIt(bool byRun, bool merge)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, "b.txt", AgentFoldMergeTests.Text());
+        await kit.Harness.CommitAllAsync(kit.Main, "a file both trees will change", TestContext.Current.CancellationToken);
+        var worktree = await kit.CreateAgentAsync("ag");
+        var agents = AgentFoldMergeTests.Text((2, "AGENT 2"));
+        await kit.GitAsync(kit.Main, "update-index", "--skip-worktree", "--", "b.txt");
+        OrchestrationKit.Write(kit.Main, "b.txt", AgentFoldMergeTests.Text((9, "MY SECRET")));
+        OrchestrationKit.Write(worktree, "b.txt", agents);
+        var allowances = merge ? new FoldAllowances { Merge = ["b.txt"] } : new FoldAllowances { Settled = ["b.txt"] };
+
+        var weighed = (await FoldAsync(apply: false)).Outcome;
+        var facts = Assert.IsType<AgentVerbFacts>(weighed.Facts);
+        var answered = (await FoldAsync(apply: true)).Outcome;
+
+        if (byRun)
+        {
+            Assert.Equal(RequestStanding.Refused, facts.Standing);
+            Assert.Empty(facts.Needs);
+            Assert.Equal(HarnessExit.Refused, answered.ExitCode);
+            Assert.Equal(agents, OrchestrationKit.Read(worktree, "b.txt"));
+            Assert.Equal(AgentFoldMergeTests.Text((9, "MY SECRET")), OrchestrationKit.Read(kit.Main, "b.txt"));
+            Assert.Contains(answered.Details!, line => line.Contains("no step of a run hands an agent that change", StringComparison.Ordinal));
+            Assert.DoesNotContain("MY SECRET", OrchestrationKit.Describe(answered), StringComparison.Ordinal);
+            return;
+        }
+
+        const string Said = "b.txt: git was told not to look at it in the main tree, and the uncommitted change there, taken for a person's, ";
+
+        Assert.True(answered.Succeeded, OrchestrationKit.Describe(answered));
+        Assert.Contains("MY SECRET", OrchestrationKit.Read(worktree, "b.txt"), StringComparison.Ordinal);
+        Assert.Contains(weighed.Details!, line => line == $"{Said}goes to the agent with it");
+        Assert.Contains(answered.Details!, line => line == $"{Said}went to the agent with it");
+
+        Task<UseCaseResult<AgentVerbFacts>> FoldAsync(bool apply)
+            => kit.Harness.AgentService.FoldAsync(new FoldAgentRequest(kit.Main, OrchestrationKit.Orchestrator, "ag", allowances, apply) { ByRun = byRun }, TestContext.Current.CancellationToken);
     }
 
     /// <summary>

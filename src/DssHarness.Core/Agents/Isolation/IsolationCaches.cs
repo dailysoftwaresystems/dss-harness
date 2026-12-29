@@ -54,7 +54,7 @@ public static class IsolationCaches
     /// <summary>Every declared cache, in the order help names them: the tool, its variable, and its directory under <see cref="Directory"/>.</summary>
     public static IReadOnlyList<IsolationCache> Declared { get; } =
     [
-        new("NuGet's packages", "NUGET_PACKAGES", "nuget-packages"),
+        new("NuGet's packages", "NUGET_PACKAGES", "nuget-packages") { Ended = true },
         new("NuGet's HTTP cache", "NUGET_HTTP_CACHE_PATH", "nuget-http"),
         new("NuGet's plugins cache", "NUGET_PLUGINS_CACHE_PATH", "nuget-plugins"),
 
@@ -231,7 +231,7 @@ public static class IsolationCaches
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(caches);
 
-        return [.. Declared.Select(cache => new KeyValuePair<string, string>(cache.Variable, Path.Combine(caches, cache.Directory)))];
+        return [.. Declared.Select(cache => new KeyValuePair<string, string>(cache.Variable, Path.Combine(caches, cache.Directory) + (cache.Ended ? Path.DirectorySeparatorChar : string.Empty)))];
     }
 }
 
@@ -239,4 +239,11 @@ public static class IsolationCaches
 /// <param name="Tool">What it caches, as help names it.</param>
 /// <param name="Variable">The variable that tells the tool where it is.</param>
 /// <param name="Directory">Its directory under the isolation's cache directory.</param>
-public sealed record IsolationCache(string Tool, string Variable, string Directory);
+public sealed record IsolationCache(string Tool, string Variable, string Directory)
+{
+    /// <summary>
+    /// Whether the variable's value ends with a separator, as NuGet's own folder does where nothing names one: a project writes a
+    /// path in it as <c>$(NuGetPackageRoot)some.package/1.0.0</c>, which by a value without one is a folder beside it.
+    /// </summary>
+    public bool Ended { get; init; }
+}

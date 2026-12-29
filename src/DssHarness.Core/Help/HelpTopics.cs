@@ -90,7 +90,7 @@ public static partial class HelpTopics
         new(HelpTopicNames.SetUps, ["setup", "set-up", "set-ups", "up", "down"], "Set-ups a run brings up around its work, and down after", RenderSetUps),
         new(HelpTopicNames.Verdicts, ["verdict"], "What each leg verdict means, and what to do about it", RenderVerdicts),
         new(HelpTopicNames.Mutations, ["mutation", "check-mutations", "arms", "self-test", "prove-affected-tests"], "Mutation testing: the registry, its workers, the self-test, and the proof of affected tests", RenderMutations),
-        new(HelpTopicNames.Ci, ["check-ci-legs"], "How check-ci-legs finds a workflow's legs and budgets", RenderCi),
+        new(HelpTopicNames.Ci, ["check-ci-legs", CiFailuresService.CommandName], "How CI is read: what its red jobs failed by, and a workflow's legs and budgets", RenderCi),
     ]);
 
     /// <summary>

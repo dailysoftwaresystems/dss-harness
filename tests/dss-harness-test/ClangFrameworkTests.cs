@@ -1434,4 +1434,140 @@ public sealed class ClangFrameworkTests
 
         Assert.Equal(["adds"], Tests(tree, "code.h", "cpp:add(int)"));
     }
+
+    private const string BoxFields = "int spare; int side; char mark;";
+
+    /// <summary>
+    /// How a type's value lies in memory is code of the type, which no name of a field says: a field put in, taken out, moved or
+    /// given another type is followed to each test that makes a value by its order, asks its size or a field's place, or holds
+    /// it in an array or in another type, in the header that declares it and in a source of its own.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "int depth; int spare; int side; char mark;", false)]
+    [InlineData(false, "int spare; int side; char mark; int depth;", false)]
+    [InlineData(false, "int side; char mark;", false)]
+    [InlineData(false, "int side; int spare; char mark;", true)]
+    [InlineData(false, "long long spare; int side; char mark;", true)]
+    [InlineData(true, "int depth; int spare; int side; char mark;", false)]
+    [InlineData(true, "int spare; int side; char mark; int depth;", false)]
+    [InlineData(true, "int side; char mark;", false)]
+    [InlineData(true, "int side; int spare; char mark;", true)]
+    [InlineData(true, "long long spare; int side; char mark;", true)]
+    public void AFieldOfAType_ChoosesEachTestOfTheTypesOrderOrSize(bool inSource, string now, bool parts)
+    {
+        const string Type = "struct Box { " + BoxFields + " };\nstruct Crate { Box box; int last; };\ninline Box make() { return {1, 2}; }\ninline unsigned long size() { return sizeof(Box); }\n";
+        (string Name, string Body)[] uses =
+        [
+            ("Braces", "Box box{1, 2}; EXPECT_EQ(2, box.side);"), ("Equals", "Box box = {1, 2}; EXPECT_EQ(2, box.side);"), ("Made", "EXPECT_EQ(2, make().side);"),
+            ("SizeOfType", "EXPECT_EQ(12u, sizeof(Box));"), ("SizeOfValue", "Box box; EXPECT_EQ(12u, sizeof(box));"), ("SizeCalled", "EXPECT_EQ(12u, size());"),
+            ("Alignment", "EXPECT_EQ(4u, alignof(Box));"), ("FieldAfter", "EXPECT_EQ(8u, __builtin_offsetof(Box, mark));"),
+            ("Array", "Box all[2] = {{1, 2}, {3, 4}}; EXPECT_EQ(4, all[1].side);"), ("ArraySize", "EXPECT_EQ(24u, sizeof(Box[2]));"),
+            ("Holder", "Crate crate{{1, 2}, 3}; EXPECT_EQ(3, crate.last);"), ("HolderSize", "EXPECT_EQ(16u, sizeof(Crate));"),
+
+            // As many names as the type has fields, or it does not compile.
+            .. parts ? [("Parts", "auto [one, two, three] = Box{1, 2}; EXPECT_EQ(2, two);")] : ((string, string)[])[],
+        ];
+        var tests = string.Concat(uses.Select(use => $"TEST(Uses, {use.Name}) {{ {use.Body} }}\n")) + "TEST(Other, Is) { EXPECT_EQ(1, 1); }\n";
+        (string Path, string Text)[] files = inSource
+            ? [("tests/box_test.cpp", "#include <gtest/gtest.h>\n" + Type + tests)]
+            : [("box.hpp", "#pragma once\n" + Type), ("tests/box_test.cpp", "#include <gtest/gtest.h>\n#include \"../box.hpp\"\n" + tests)];
+
+        Assert.Equal(uses.Select(use => $"Uses.{use.Name}").Order(StringComparer.Ordinal), ChosenBy(files, BoxFields, now));
+    }
+
+    /// <summary>What a type's layout goes through chooses the tests of its order and size as a field of it does, and what is no layout does not.</summary>
+    [Theory]
+    [InlineData("a name of a field's type", "using Side = int;\nstruct Box { Side side; };\n", "using Side = int;", "using Side = long long;", true)]
+    [InlineData("a name of a name", "typedef int Deep;\ntypedef Deep Side;\nstruct Box { Side side; };\n", "typedef int Deep;", "typedef long long Deep;", true)]
+    [InlineData("what an enumeration is of", "enum class Side : int { One };\nstruct Box { Side side; };\n", "Side : int", "Side : long long", true)]
+    [InlineData("a field of its base", "struct Base { int one; };\nstruct Box : Base { int side; };\n", "int one;", "int one; int two;", true)]
+    [InlineData("its base", "struct Base { int one; };\nstruct Box { int side; };\n", "struct Box {", "struct Box : Base {", true)]
+    [InlineData("a field of a field's type", "struct Inner { int one; };\nstruct Outer { Inner inner; };\nstruct Box { Outer outer; };\n", "int one;", "int one; int two;", true)]
+    [InlineData("a field of an array's type", "struct Inner { int one; };\nstruct Box { Inner inner[2]; };\n", "int one;", "int one; int two;", true)]
+    [InlineData("a field of a virtual base's base", "struct Inner { int one; };\nstruct Base : Inner { int two; };\nstruct Box : virtual Base { int side; };\n", "int one;", "int one; int more;", true)]
+    [InlineData("a base made virtual", "struct Base { int one; };\nstruct Box : Base { int side; };\n", "struct Box : Base", "struct Box : virtual Base", true)]
+    [InlineData("a type given final", "struct Box { int side; };\n", "struct Box {", "struct Box final {", true)]
+    [InlineData("a first field", "struct Box { };\n", "{ }", "{ int side; }", true)]
+    [InlineData("the last field out", "struct Box { int side; };\n", "{ int side; }", "{ }", true)]
+    [InlineData("a field of a union", "union Box { int side; };\n", "int side;", "int side; long long wide;", true)]
+    [InlineData("a field put into the union beside it", "struct Box { union { int one; }; int side; };\n", "int one; }; int side;", "int one; int side; };", true)]
+    [InlineData("a width", "struct Box { unsigned one : 3; unsigned side : 3; };\n", "side : 3", "side : 31", true)]
+    [InlineData("a width of no name put elsewhere", "struct Box { unsigned one : 3; unsigned : 0; unsigned two : 3; unsigned three : 3; };\n", "unsigned : 0; unsigned two : 3; unsigned three : 3;", "unsigned two : 3; unsigned three : 3; unsigned : 0;", true)]
+    [InlineData("an alignment of a field", "struct Box { int side; };\n", "int side;", "alignas(16) int side;", true)]
+    [InlineData("an alignment of the type", "struct Box { int side; };\n", "struct Box", "struct alignas(16) Box", true)]
+    [InlineData("a bound", "struct Box { int side[2]; };\n", "side[2]", "side[3]", true)]
+    [InlineData("a constant in a bound", "constexpr int Sides = 2;\nstruct Box { int side[Sides]; };\n", "Sides = 2", "Sides = 3", true)]
+    [InlineData("a macro in a bound", "#define SIDES 2\nstruct Box { int side[SIDES]; };\n", "SIDES 2", "SIDES 3", true)]
+    [InlineData("a constant in a type of no name written in it", "constexpr int Sides = 2;\nstruct Box { struct { int side[Sides]; } in; };\n", "Sides = 2", "Sides = 3", true)]
+    [InlineData("a field of a type of no name written in it", "struct Box { struct { int side; } in; };\n", "int side;", "int side; int more;", true)]
+    [InlineData("a field of a type written in it", "struct Box { struct In { int side; } in; };\n", "int side;", "int side; int more;", true)]
+    [InlineData("a field of what a type written in it holds", "struct Inner { int one; };\nstruct Box { struct In { Inner one; } in; };\n", "int one;", "int one; int two;", true)]
+    [InlineData("a field of what a type of two names holds", "struct Inner { int one; };\ntypedef struct Tag { Inner one; } Box;\n", "int one;", "int one; int two;", true)]
+    [InlineData("a field of what a marked type of two names holds", "struct Inner { int one; };\ntypedef struct __attribute__((packed)) Tag { Inner one; } Box;\n", "int one;", "int one; int two;", true)]
+    [InlineData("a field of what a type marked behind it holds", "struct Inner { int one; };\n#define PACKED __attribute__((packed))\ntypedef struct Tag { Inner one; } PACKED Box;\n", "int one;", "int one; int two;", true)]
+    [InlineData("a field of what a type marked by a macro holds", "struct Inner { int one; };\n#define PACKED __attribute__((packed))\nstruct Box { struct PACKED In { Inner one; } in; };\n", "int one;", "int one; int two;", true)]
+    [InlineData("a field of a type written in another of one name", "struct Box { struct Of { int side; } of; };\nstruct Case { struct Of { int lid; } of; };\n", "int lid;", "int lid; int more;", false)]
+    [InlineData("a field of a type of two names", "typedef struct Tag { int side; } Box;\n", "int side;", "int side; int more;", true)]
+    [InlineData("a bound of a name past ASCII", "constexpr int Gr\u00f6\u00dfe = 2;\nstruct Box { int side[Gr\u00f6\u00dfe]; };\n", "= 2", "= 3", true)]
+    [InlineData("a constexpr function in a bound", "constexpr int sides() { return 2; }\nstruct Box { int side[sides()]; };\n", "return 2", "return 3", true)]
+    [InlineData("a constant in a width", "constexpr int Wide = 2;\nstruct Box { unsigned side : Wide; };\n", "Wide = 2", "Wide = 3", true)]
+    [InlineData("a size in a bound", "struct Inner { int one; };\nstruct Box { char side[sizeof(Inner)]; };\n", "int one;", "int one; int two;", true)]
+    [InlineData("a field of what it points to", "struct Inner { int one; };\nstruct Box { Inner *inner; };\n", "int one;", "int one; int two;", false)]
+    [InlineData("a field of what it refers to", "struct Inner { int one; };\nstruct Box { Inner &inner; };\n", "int one;", "int one; int two;", false)]
+    [InlineData("a constant a field is given, which a value is made with", "constexpr int Side = 2;\nstruct Box { int side = Side; };\n", "Side = 2", "Side = 3", true)]
+    [InlineData("a template's field", "template <typename T> struct Of { T one; };\nusing Box = Of<int>;\n", "T one;", "T one; T two;", true)]
+    [InlineData("a field of what a template is of", "struct Inner { int one; };\ntemplate <typename T> struct Of { T one; };\nusing Box = Of<Inner>;\n", "int one;", "int one; int two;", true)]
+    [InlineData("a field of a specialization", "template <typename T> struct Of { T one; };\ntemplate <> struct Of<int> { int one; };\nusing Box = Of<int>;\n", "struct Of<int> { int one; }", "struct Of<int> { int one; int two; }", true)]
+    [InlineData("a first virtual function", "struct Box { int side; int area() { return 1; } };\n", "int area()", "virtual int area()", true)]
+    [InlineData("a virtual function put in", "struct Box { int side; };\n", "int side;", "int side; virtual int area() { return 1; }", true)]
+    [InlineData("a field's name", "struct Box { int side; };\n", "int side;", "int edge;", true)]
+    [InlineData("a comment and a line", "struct Box { int side; int edge; };\n", "int side; int edge;", "int side; // the side\n  int edge;", false)]
+    [InlineData("two fields written as one", "struct Box { int side; int edge; };\n", "int side; int edge;", "int side, edge;", false)]
+    [InlineData("a function that is not virtual", "struct Box { int side; };\n", "int side;", "int side; int area() { return 1; }", false)]
+    [InlineData("a static field", "struct Box { int side; };\n", "int side;", "int side; static int all;", false)]
+    public void WhatATypesLayoutGoesThrough_ChoosesTheTestsOfItsSize(string what, string type, string was, string now, bool chosen)
+    {
+        string[] uses = ["Array", "Size"];
+        const string Tests = "TEST(Uses, Array) { EXPECT_EQ(8u, sizeof(Box[2])); }\nTEST(Uses, Size) { EXPECT_EQ(4u, sizeof(Box)); }\nTEST(Other, Is) { EXPECT_EQ(1, 1); }\n";
+        var chose = ChosenBy([("box.hpp", "#pragma once\n" + type), ("tests/box_test.cpp", "#include <gtest/gtest.h>\n#include \"../box.hpp\"\n" + Tests)], was, now);
+
+        Assert.True((chosen ? uses.Select(use => $"Uses.{use}") : []).SequenceEqual(chose), $"{what}: chose {string.Join(' ', chose)}");
+    }
+
+    /// <summary>What packs the types of a file is code outside them, of all the file is loaded with.</summary>
+    [Fact]
+    public void APackingAroundAType_IsCodeOfItsFile()
+        => Assert.Equal(["Other.Is", "Uses.Size"], ChosenBy(
+            [("box.hpp", "#pragma once\n#pragma pack(push, 8)\nstruct Box { char one; int side; };\n#pragma pack(pop)\n"), ("tests/box_test.cpp", "#include <gtest/gtest.h>\n#include \"../box.hpp\"\nTEST(Uses, Size) { EXPECT_EQ(8u, sizeof(Box)); }\nTEST(Other, Is) { EXPECT_EQ(1, 1); }\n")],
+            "push, 8", "push, 1"));
+
+    /// <summary>
+    /// A constant of an enumeration that says no value is counted from those before it: one put before it, taken out before it
+    /// or changed places with is a change of it, and chooses the test that names it alone; one before it that does not count for it is none.
+    /// </summary>
+    [Theory]
+    [InlineData("enum Hue { Red, Green };", "Red, Green", "Red, Blue, Green", "Green")]
+    [InlineData("enum Hue { Red, Green };", "Red, Green", "Green, Red", "Green Red")]
+    [InlineData("enum class Hue { Red, Green }; using enum Hue;", "Red, Green", "Red, Blue, Green", "Green")]
+    [InlineData("enum { Red, Green };", "Red, Green", "Blue, Red, Green", "Green Red")]
+    [InlineData("enum Hue { Red, Dark, Green };", "Red, Dark, Green", "Red, Green", "Green")]
+    [InlineData("enum Hue { Red, Dark = 4, Green };", "Red, Dark = 4", "Blue, Red, Dark = 4", "Red")]
+    [InlineData("const int Base = 2; enum Hue { Red = Base, Green };", "Base = 2", "Base = 5", "Green Red")]
+    [InlineData("\n#define BASE 2\nenum Hue { Red = BASE, Green };", "BASE 2", "BASE 5", "Green Red")]
+    [InlineData("enum Hue { Red, Green }; enum Tone { Low, High };", "Low, High", "Low, Mid, High", "")]
+    [InlineData("enum Hue { Red, Green };", "Red, Green", "Red, Green, Blue", "")]
+    public void AnEnumeratorOfNoValue_IsCountedFromThoseBeforeIt(string type, string was, string now, string chosen)
+        => Assert.Equal(chosen, string.Join(' ', ChosenBy(
+            [("hue.hpp", "#pragma once\n" + type + "\n"), ("tests/hue_test.cpp", "#include <gtest/gtest.h>\n#include \"../hue.hpp\"\nTEST(Is, Green) { EXPECT_EQ(1, (int)Green); }\nTEST(Is, Red) { EXPECT_EQ(0, (int)Red); }\nTEST(Other, Is) { EXPECT_EQ(1, 1); }\n")],
+            was, now)).Replace("Is.", string.Empty, StringComparison.Ordinal));
+
+    /// <summary>The tests a change of <paramref name="was"/> to <paramref name="now"/> in the first of <paramref name="files"/> chooses, by their names.</summary>
+    private static IReadOnlyList<string> ChosenBy((string Path, string Text)[] files, string was, string now)
+    {
+        Assert.Contains(was, files[0].Text, StringComparison.Ordinal);
+        var before = AffectedTree.Of(files);
+        files[0].Text = files[0].Text.Replace(was, now, StringComparison.Ordinal);
+        var tree = before.With(files);
+        return [.. tree.AffectedSince(before, [.. tree.ChangesSince(before)]).Tests.Select(test => tree.Queries.PartsOf(test.Id)[0].Node.Name).Order(StringComparer.Ordinal)];
+    }
 }

@@ -210,9 +210,15 @@ public sealed record AgentPolicyGround(
 
     /// <summary>
     /// The directories of the submodules of the agent's worktree, whole: read and built with, and written by no file tool, as each
-    /// is a repository of its own that no fold takes a change of. None of an agent that only reads.
+    /// is a repository of its own that no fold takes a change of. None of an agent that only reads, and none of <see cref="MendedSubmodules"/>.
     /// </summary>
     public IReadOnlyList<string> Submodules { get; init; } = [];
+
+    /// <summary>
+    /// The directories of the submodules, whole, whose files the agent's work changes, as its plan named them: written as the worktree is, within the
+    /// step's <c>writes</c>, for a fold takes a change there. One of <see cref="Submodules"/> inside one of these stays refused, and so the other way.
+    /// </summary>
+    public IReadOnlyList<string> MendedSubmodules { get; init; } = [];
 
     /// <summary>
     /// The credential slots of the trees the agent touches beside the main checkout's (<see cref="SlotDirectories"/>), its

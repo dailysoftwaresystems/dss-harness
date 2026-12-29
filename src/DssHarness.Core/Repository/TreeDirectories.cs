@@ -101,6 +101,11 @@ public sealed class TreeDirectories
         }
     }
 
+    /// <summary>This tree with <paramref name="directories"/> too, each a path from its root: those of the submodules its commit records. One that could not be read stays so.</summary>
+    /// <param name="directories">The directories.</param>
+    public TreeDirectories With(IEnumerable<string> directories)
+        => _directories is null ? this : new(Commit, new HashSet<string>(_directories.Concat(directories), _directories.Comparer), null);
+
     /// <summary>A tree that holds exactly <paramref name="directories"/>, each a path from its root with forward separators.</summary>
     /// <param name="commit">The commit the tree is of.</param>
     /// <param name="directories">Its directories.</param>

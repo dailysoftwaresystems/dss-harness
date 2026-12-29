@@ -1,0 +1,23 @@
+2026-12-29T02:54:31.2720280Z ##[group]Run set -eo pipefail
+2026-12-29T02:54:31.2829400Z ##[endgroup]
+2026-12-29T02:54:31.3366250Z Shard 15 of 27: 61 whole test classes of 1000, and 100 methods of others.
+2026-12-29T02:55:02.0685990Z [m[33mskipped[m DssHarness.Tests.ClaudeCodeClientLiveTests.AStep_RunsThroughTheClient_OnTheMachinesClaude [90m(0ms)[m
+2026-12-29T02:55:02.1694420Z   DSSHARNESS_TESTS_LIVE_CLAUDE_CLIENT is not set: the live smoke runs only where the person said it might.
+2026-12-29T02:57:07.6614390Z [slow] still running after 1m 00s: DssHarness.Tests.FlowScheduleRulesTests.TheWaitsOfAQueueToldPerStep_AreSaidOnceForEachTurnOfItsTreesPlace_InEntriesLinearInTheRun (dss-harness-test.dll|net11.0|x64)
+2026-12-29T02:57:49.2588250Z [slow] still running after 1m 00s: DssHarness.Tests.ClaimLeftAnswerTests.NoSourceButTheLocksOwn_GivesALockBackAnotherWay (dss-harness-test.dll|net11.0|x64)
+2026-12-29T02:58:07.8245830Z [slow] still running after 2m 00s: DssHarness.Tests.FlowScheduleRulesTests.TheWaitsOfAQueueToldPerStep_AreSaidOnceForEachTurnOfItsTreesPlace_InEntriesLinearInTheRun (dss-harness-test.dll|net11.0|x64)
+2026-12-29T02:59:02.8687320Z [93m[Long Running Test] 'DssHarness.Tests.FlowScheduleRulesTests.TheWaitsOfAQueueToldPerStep_AreSaidOnceForEachTurnOfItsTreesPlace_InEntriesLinearInTheRun', Elapsed: 00:02:55
+2026-12-29T03:00:01.2052900Z [m[slow] still running after 1m 00s: DssHarness.Tests.FlowRandomRunTests.TheThirdFiveHundredRunsDrawnFromASeed_DoWhatTheirSchedulesRulesSay_InEveryPass(hundred: 14) (dss-harness-test.dll|net11.0|x64)
+2026-12-29T03:00:07.5962730Z [slow] still running after 4m 00s: DssHarness.Tests.FlowScheduleRulesTests.TheWaitsOfAQueueToldPerStep_AreSaidOnceForEachTurnOfItsTreesPlace_InEntriesLinearInTheRun (dss-harness-test.dll|net11.0|x64)
+2026-12-29T03:00:21.4941720Z [slow] still running after 1m 00s: DssHarness.Tests.CSharpRazorTests.TheNewestSdk11OfTheMachine_BindsTheRowsFiles_AsTheDoublesDoes (dss-harness-test.dll|net11.0|x64)
+2026-12-29T03:01:00.8401750Z [slow] still running after 2m 00s: DssHarness.Tests.FlowRandomRunTests.TheThirdFiveHundredRunsDrawnFromASeed_DoWhatTheirSchedulesRulesSay_InEveryPass(hundred: 14) (dss-harness-test.dll|net11.0|x64)
+2026-12-29T03:01:03.8233370Z [93m[Long Running Test] 'DssHarness.Tests.FlowScheduleRulesTests.TheWaitsOfAQueueToldPerStep_AreSaidOnceForEachTurnOfItsTreesPlace_InEntriesLinearInTheRun', Elapsed: 00:04:56
+2026-12-29T03:01:03.9235810Z [93m[Long Running Test] 'DssHarness.Tests.FlowRandomRunTests.TheThirdFiveHundredRunsDrawnFromASeed_DoWhatTheirSchedulesRulesSay_InEveryPass(hundred: 14)', Elapsed: 00:02:03
+2026-12-29T03:02:04.5574010Z [33mskipped[m DssHarness.Tests.PhysicalFileSystemTests.InADirectoryHeld_AnEntryBeingDeleted_IsNotThere(directory: False) [90m(0ms)[m
+2026-12-29T03:02:04.5576810Z   Only Windows denies what is asked of an entry being deleted.
+2026-12-29T03:02:04.5760900Z time: command terminated abnormally
+2026-12-29T03:02:04.5762630Z       453.23 real       741.58 user       233.87 sys
+2026-12-29T03:02:04.5763900Z           1964912640  maximum resident set size
+2026-12-29T03:02:04.5788200Z /Users/runner/work/_temp/917417ce-b481-47e8-9792-b5b005ff6fd1.sh: line 21:  1630 Bus error: 10           "${measured[@]}" "$suite" --xunit-diagnostics on --long-running 120 --show-slowest-tests 20 --timeout 70m --report-xunit-junit --report-xunit-junit-filename "$RUNS_ON-$SHARD.xml" --results-directory "$RUNNER_TEMP/test-report" "@$filters"
+2026-12-29T03:02:04.5870080Z ##[error]Process completed with exit code 138.
+2026-12-29T03:02:04.6202200Z Prepare all required actions

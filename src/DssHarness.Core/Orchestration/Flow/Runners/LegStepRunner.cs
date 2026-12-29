@@ -983,7 +983,9 @@ public sealed class BuildStepRunner(IHarnessContextLoader contextLoader, IHostPl
 /// <param name="proof">Proves who broke each red test.</param>
 /// <param name="outputs">Fills in what a project's build makes where the configuration does not say it.</param>
 /// <param name="git">Reads what an agent's worktree holds as its tests run (<see cref="LegTreeStand"/>).</param>
-public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IFileSystem fileSystem, IHarnessOutput output, ChildSessions children, ITestLegs tests, IAgentIsolation isolation, FlowGraphSyncs graph, IItemAffected affected, IBuildLegs builds, RedProof proof, BuildOutputsFill? outputs = null, Git.IGitClient? git = null)
+/// <param name="treeRooms">The room on the disk the copy red tests are run again in takes; null asks for none.</param>
+/// <param name="clock">What a wait for that room is spaced by.</param>
+public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IFileSystem fileSystem, IHarnessOutput output, ChildSessions children, ITestLegs tests, IAgentIsolation isolation, FlowGraphSyncs graph, IItemAffected affected, IBuildLegs builds, RedProof proof, BuildOutputsFill? outputs = null, Git.IGitClient? git = null, AgentTreeRooms? treeRooms = null, TimeProvider? clock = null)
     : LegStepRunner(contextLoader, platform, store, fileSystem, output, children, isolation, graph, outputs, git)
 {
     /// <inheritdoc/>
@@ -1002,7 +1004,7 @@ public sealed class TestStepRunner(IHarnessContextLoader contextLoader, IHostPla
         ArgumentNullException.ThrowIfNull(layout);
 
         return proof.ProveAsync(
-            new RedProofAsk(place, context, run.Instance, run.Attempt, run.WorksIn, run.Step.Affected is { Length: > 0 } name ? name : null, tree, layout.InstanceDirectory(Files, run.Instance, run.WorksIn), lines) { Filters = FiltersOf(run), Held = run.Held },
+            new RedProofAsk(place, context, run.Instance, run.Attempt, run.WorksIn, run.Step.Affected is { Length: > 0 } name ? name : null, tree, layout.InstanceDirectory(Files, run.Instance, run.WorksIn), lines) { Room = StepCopyRoom.Of(treeRooms, run, place, context, Type, Says, clock), Filters = FiltersOf(run), Held = run.Held },
             (again, token) => RunAgainAsync(
                 run,
                 context,
@@ -1386,7 +1388,9 @@ public sealed class RunStepRunner(IHarnessContextLoader contextLoader, IHostPlat
 /// <param name="isolation">Decides the isolation the work of the step's legs is held inside.</param>
 /// <param name="worktrees">Makes and takes away the copy of the commit the sweep runs on.</param>
 /// <param name="graph">The engine's own reads of the run's codebase graph: the declarations at the places a red leg's digest names.</param>
-public sealed class SweepStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IFileSystem fileSystem, IHarnessOutput output, ChildSessions children, IMutationLegs mutations, IAgentIsolation isolation, IWorktreeService worktrees, FlowGraphSyncs graph)
+/// <param name="treeRooms">The room on the disk the copy takes; null asks for none.</param>
+/// <param name="clock">What a wait for that room is spaced by.</param>
+public sealed class SweepStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IFileSystem fileSystem, IHarnessOutput output, ChildSessions children, IMutationLegs mutations, IAgentIsolation isolation, IWorktreeService worktrees, FlowGraphSyncs graph, AgentTreeRooms? treeRooms = null, TimeProvider? clock = null)
     : LegStepRunner(contextLoader, platform, store, fileSystem, output, children, isolation, graph)
 {
     /// <inheritdoc/>
@@ -1468,9 +1472,25 @@ public sealed class SweepStepRunner(IHarnessContextLoader contextLoader, IHostPl
         // The copy is made and taken away under the main tree's lock, for its making writes into the repository's git
         // directory as a fold's commit does; the sweep itself runs on the frozen bytes, holding nothing. The one owner
         // makes it, taking away first a copy an earlier attempt of this instance left - a stop, a pause or a crash.
+        // Its room is waited for before the lock, for a fold frees some too, and claimed until it is made - with the copy of the
+        // earlier attempt gone first, whose room is this one's: one that cannot be taken away is said by the making, which tries it too,
+        // or where the room is short without it.
+        string? stays = null;
+
+        if (Files.StandsAtNameOrUnlooked(path))
+        {
+            using (await MainTreeWriteLock.TakeAsync(main, cancellationToken).ConfigureAwait(false))
+            {
+                var removed = await worktrees.RemoveCopyAsync(main, path).ConfigureAwait(false);
+                stays = removed.Succeeded ? null : $" The copy an earlier attempt of it left at '{path}' holds room there, and could not be taken away: {ReportText.Sentence(removed.Outcome.Message)}";
+            }
+        }
+
+        using var claimed = await RoomAsync(StepCopyRoom.Of(treeRooms, run, place, context, Type, Says, clock)).ConfigureAwait(false);
+
         using (await MainTreeWriteLock.TakeAsync(main, cancellationToken).ConfigureAwait(false))
         {
-            var made = await worktrees.CreateCopyAsync(main, path, commit, cancellationToken).ConfigureAwait(false);
+            var made = await KeptCopy.ToldAsync(Says, Type, $"make the copy '{path}' '{run.Spelling}' sweeps on, of commit {ReportText.Commit(commit)}", stop => worktrees.CreateCopyAsync(main, path, commit, stop), clock, cancellationToken).ConfigureAwait(false);
 
             if (!made.Succeeded)
             {
@@ -1510,6 +1530,35 @@ public sealed class SweepStepRunner(IHarnessContextLoader contextLoader, IHostPl
 
                 return left;
             });
+
+        async Task<IDisposable?> RoomAsync(StepCopyRoom? room)
+        {
+            if (room is null)
+            {
+                return null;
+            }
+
+            using var waits = room.Waits();
+
+            while (true)
+            {
+                var (lacks, claim) = await room.ClaimAsync(path, commit, "the copy its arms are swept on", cancellationToken).ConfigureAwait(false);
+
+                if (lacks is null)
+                {
+                    return claim;
+                }
+
+                claim.Dispose();
+
+                if (!await waits.AgainAsync(lacks, cancellationToken).ConfigureAwait(false))
+                {
+                    throw new HarnessException(
+                        HarnessExit.Refused,
+                        $"'{run.Spelling}' has no room on the disk for its copy of commit '{commit}' to sweep on, and nothing at work frees any: {ReportText.Sentence(lacks.Said)}{stays} Nothing was swept.");
+                }
+            }
+        }
     }
 
     /// <summary>
@@ -1547,7 +1596,7 @@ public sealed class SweepStepRunner(IHarnessContextLoader contextLoader, IHostPl
 /// taken away is said in the step's output; an attempt that never took it away - a crash, or a stop that ended its wait
 /// for the main tree's lock - leaves it for the next attempt's making, which takes it away first, or for the run's deletion.
 /// </summary>
-/// <param name="Path">The copy's directory, a detached worktree of the commit it was made of.</param>
+/// <param name="Path">The copy's directory, a repository of its own at the commit it was made of.</param>
 /// <param name="takeAway">
 /// Takes the copy away, called once the step is done with it, however its legs ended, with the step's stop, which ends
 /// only its wait for the main tree's lock; answers what was left, or null.

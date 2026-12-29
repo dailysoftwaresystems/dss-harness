@@ -2034,7 +2034,7 @@ public sealed class FlowHandlerTests
         {
             var resumed = TestAdvice.Coordinator(definition, new FakeRunner(), new RunnerFacts(), clock, records: again, resume: taken);
 
-            Assert.True(resumed.TryAnswer(Assert.Single(resumed.OpenQuestions).Id, "ship", out _));
+            resumed.Takes(Assert.Single(resumed.OpenQuestions).Id, "ship");
 
             var done = await resumed.EndsAsync(cancel);
 
@@ -2473,9 +2473,17 @@ public sealed class FlowHandlerTests
         Assert.Equal(["loop#1.review"], runner.Started);
     }
 
-    /// <summary>A repeat bound by rounds runs its first rounds on until alone; past them, a false blocking ends it with no question and its leftover said.</summary>
-    [Fact]
-    public async Task ARoundsRepeatEndsWhereBlockingReadsFalse_WithItsLeftoverSaid()
+    /// <summary>
+    /// A repeat bound by rounds runs its first rounds on until alone; past them, a false blocking ends it with no question and its leftover said:
+    /// to a person each loop by its name, a list it left in plain words. Red where a question is filled with the text a prompt is given, whose lists are JSON.
+    /// </summary>
+    /// <param name="left">What the loop leaves, as its step's output holds it.</param>
+    /// <param name="said">What the question says of it.</param>
+    [Theory]
+    [InlineData("\"one function and one test\"", "loop: one function and one test")]
+    [InlineData("[\"a.cs\",\"b.cs\"]", "loop: a.cs; b.cs")]
+    [InlineData("[{\"file\":\"a.cs\",\"rows\":[1,2]}]", "loop: (file: a.cs, rows: (1; 2))")]
+    public async Task ARoundsRepeatEndsWhereBlockingReadsFalse_WithItsLeftoverSaid(string left, string said)
     {
         var definition = Parse("""
             name: flow
@@ -2501,7 +2509,7 @@ public sealed class FlowHandlerTests
         var runner = new FakeRunner().On("review", FlowStepResult.Ended(
             passed: true,
             HarnessExit.Success,
-            output: Output("""{"passed": false, "blocking": false, "left": "one function and one test"}""")));
+            output: Output($$"""{"passed": false, "blocking": false, "left": {{left}}}""")));
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
         var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
@@ -2510,11 +2518,11 @@ public sealed class FlowHandlerTests
         Assert.Equal(2, coordinator.Instances["loop"].Children.Count);
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal(FlowInstanceState.Done, coordinator.Instances["loop"].State);
-        Assert.Equal("\"one function and one test\"", coordinator.Instances["loop"].Leftover?.ToJsonString());
+        Assert.Equal(left, coordinator.Instances["loop"].Leftover?.ToJsonString());
 
-        // The run's leftover is what its loops left, as a template reads it.
+        // The run's leftover is what its loops left, as a question says it.
         var asked = AssertSingle(coordinator.OpenQuestions, question => question.Kind == "pause");
-        Assert.Equal("what is left: 'loop' left one function and one test", asked.Problem);
+        Assert.Equal($"what is left:\n{said}", asked.Problem);
     }
 
     /// <summary>Past the rounds a true blocking runs on, and at the blockers' bound the run asks the loop's question.</summary>
@@ -3797,7 +3805,7 @@ public sealed class FlowHandlerRecordsTests
                 }
 
                 armed = true;
-                Assert.True(first.TryAnswer(asked.Id, "fail", out _));
+                first.Takes(asked.Id, "fail");
 
                 if (cut > 0 && !crashing.Ended)
                 {

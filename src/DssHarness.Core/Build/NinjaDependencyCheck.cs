@@ -221,9 +221,11 @@ public sealed class NinjaDependencyCheck(IProcessRunner processRunner, IFileSyst
     /// unit that includes nothing, or only the standard library and the Windows SDK, records none. So
     /// does one built from a precompiled header under <c>/Yu</c> that includes, besides, only headers
     /// the precompiled header holds and guards - with <c>#pragma once</c> or an include guard - which
-    /// cl has compiled and never opens again. Under <c>deps = gcc</c> the source is always listed, so
-    /// zero can never be legitimate, and an object built that way keeps the check's full strength
-    /// whatever else the manifest builds.
+    /// cl has compiled and never opens again. Under <c>deps = gcc</c> a source that is preprocessed is always
+    /// listed, so zero can never be legitimate, and an object built that way keeps the check's full strength
+    /// whatever else the manifest builds. An assembler's <c>.s</c> is not preprocessed: gcc writes no
+    /// dependency file for one, as measured, so it records zero, and is excused where it takes in no other
+    /// file by a directive of the assembler's, which nothing records (<see cref="NinjaRebuildGraph.ReadsItsSourceAlone"/>).
     /// </para>
     /// <para>
     /// So a zero is excused only where ninja rebuilds the object, all the same, for every header its
@@ -279,6 +281,10 @@ public sealed class NinjaDependencyCheck(IProcessRunner processRunner, IFileSyst
                 && graph.RebuildsFor(edge, included))
             {
                 excused[obj] = source;
+            }
+            else if (graph.EdgeFor(obj) is { Source: { } assembled } assembling && graph.ReadsItsSourceAlone(assembling, assembled))
+            {
+                excused[obj] = assembled;
             }
             else
             {

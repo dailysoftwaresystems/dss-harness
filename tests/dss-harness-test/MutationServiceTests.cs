@@ -548,7 +548,7 @@ public sealed class MutationServiceTests
         await service.RunAsync(new MutationRequest(temp.Path, ["native"], null), RunId.New(), TestContext.Current.CancellationToken);
 
         Assert.Contains("arm 'charge' runs on none of the selected legs: its S row, line 5, names other", saidBefore, StringComparison.Ordinal);
-        Assert.Contains("starting 1 leg(s)", harness.StandardOutput.ToString(), StringComparison.Ordinal);
+        Assert.Contains("native: starting on ", harness.StandardOutput.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain("arm 'depth'", harness.StandardError.ToString(), StringComparison.Ordinal);
     }
 

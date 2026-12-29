@@ -65,6 +65,30 @@ public static class PhaseIsolation
     internal static IDisposable Enter(HeldIsolation? held) => Set(held);
 
     /// <summary>
+    /// Holds the isolation held here, with <paramref name="directory"/> written too, for what is started in this flow until the answer is disposed; nothing
+    /// where none is held. What was started under it before, and what is started after, never writes there.
+    /// </summary>
+    /// <param name="directory">The directory, absolute, as the file system names it: every link along it followed. It stands before anything is started.</param>
+    /// <param name="led">Asked for each command line: why nothing is started with it to write now, a link having come to stand there or on the way; null where none has.</param>
+    /// <returns>What puts back the isolation held before.</returns>
+    public static IDisposable Writing(string directory, Func<string?> led)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        ArgumentNullException.ThrowIfNull(led);
+
+        if (Held is not { } held)
+        {
+            return Set(null);
+        }
+
+        var profile = held.Isolation.Profile;
+
+        return Set(new HeldIsolation(
+            held.Isolation with { Profile = profile with { Writes = [.. profile.Writes, new IsolatedWrite(directory, Directory: true, Writable: true)], LedAway = () => profile.LedAway?.Invoke() ?? led() } },
+            held.Windows));
+    }
+
+    /// <summary>
     /// Holds none until the answer is disposed: for what the tool reads by itself of a hidden place, and hands on masked -
     /// the runner's secrets - never for a path that anything else names.
     /// </summary>

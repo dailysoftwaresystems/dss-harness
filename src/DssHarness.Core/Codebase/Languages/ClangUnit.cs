@@ -63,7 +63,7 @@ internal enum ClangSharing
 /// </summary>
 /// <param name="Id">
 /// The symbol's name as clang makes it; of one only its own file sees - a <c>static</c> function, what an unnamed namespace
-/// holds - with the file's path, since clang writes the file's name alone, which two directories may share.
+/// holds, a type of one given to a template - with what tells the file from another of its name wherever the tree and its libraries stand, since clang writes the file's name alone, which two directories may share.
 /// </param>
 /// <param name="Name">Its name as the code spells it.</param>
 /// <param name="File">The file it is declared in, among the unit's.</param>
@@ -105,6 +105,9 @@ internal enum ClangUnboundKind
 
     /// <summary>A macro a file outside the graph's names, or another may join the name of: it may be used where nothing says.</summary>
     Macro = 3,
+
+    /// <summary>Its file is read as UTF-8, which its bytes are, and clang reads it in the character set its build names.</summary>
+    Charset = 4,
 }
 
 /// <summary>A name clang bound to nothing.</summary>
@@ -185,7 +188,7 @@ internal sealed record ClangUnit(
                 symbols,
                 [.. Rows(answer, "declarations", 6).Select(row => new ClangDeclaration(Within(row[0], symbols.Count), Within(row[1], files.Count), Counted(row[2]), Counted(row[3]), Counted(row[4]), Within(row[5], 2) == 1))],
                 [.. Rows(answer, "links", 6).Select(row => new ClangLink(Within(row[0], files.Count), Counted(row[1]), Counted(row[2]), (ClangLinkKind)Within(row[3], (int)ClangLinkKind.Macro + 1), Within(row[4], symbols.Count), OrNone(row[5], symbols.Count)))],
-                [.. Rows(answer, "unbound", 4).Zip(TextsOf(answer, "words"), (row, word) => new ClangUnbound(Within(row[0], files.Count), Counted(row[1]), Counted(row[2]), (ClangUnboundKind)Within(row[3], (int)ClangUnboundKind.Macro + 1), word))],
+                [.. Rows(answer, "unbound", 4).Zip(TextsOf(answer, "words"), (row, word) => new ClangUnbound(Within(row[0], files.Count), Counted(row[1]), Counted(row[2]), (ClangUnboundKind)Within(row[3], (int)ClangUnboundKind.Charset + 1), word))],
                 [.. Rows(answer, "instances", 6).Select(row => new ClangInstance(
                     row[0].GetString() is { Length: > 0 } id ? id : throw new FormatException(),
                     row[1].GetString() is { Length: > 0 } shown ? shown : throw new FormatException(),

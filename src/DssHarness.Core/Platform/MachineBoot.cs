@@ -44,6 +44,45 @@ public sealed class MachineBoot(IHostPlatform platform) : IMachineBoot
     /// <exception cref="UnauthorizedAccessException">The id could not be read.</exception>
     internal static string LinuxBootId() => File.Exists(ProcStat.BootIdPath) ? File.ReadAllText(ProcStat.BootIdPath).Trim() : string.Empty;
 
+    /// <summary>
+    /// When this machine last started, by its clock now, so a file's date is held against it; <see langword="null"/> where the
+    /// system does not say. Windows counts the time since, a sleep's too, and a start that takes its kernel up from the disk
+    /// is none; Linux and macOS keep the instant, and move it as their clock is set.
+    /// </summary>
+    internal static DateTime? StartedUtc()
+    {
+        try
+        {
+            return OperatingSystem.IsWindows() ? DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64)
+                : OperatingSystem.IsLinux() ? LinuxStarted(File.ReadAllText("/proc/stat"))
+                : OperatingSystem.IsMacOS() ? MacStarted()
+                : null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The instant <c>/proc/stat</c> says Linux started, the seconds its <c>btime</c> line holds.</summary>
+    /// <param name="stat">What the file holds.</param>
+    internal static DateTime? LinuxStarted(string stat)
+        => stat.Split('\n').FirstOrDefault(line => line.StartsWith("btime ", StringComparison.Ordinal)) is { } line
+            && long.TryParse(line.AsSpan("btime ".Length), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var seconds)
+            ? DateTime.UnixEpoch.AddSeconds(seconds)
+            : null;
+
+    /// <summary>The instant macOS keeps of its start, the seconds of <c>kern.boottime</c>.</summary>
+    private static DateTime? MacStarted()
+    {
+        var buffer = new byte[16];
+        nint length = buffer.Length;
+
+        return SysctlByName("kern.boottime", buffer, ref length, IntPtr.Zero, 0) == 0 && length == buffer.Length && BitConverter.ToInt64(buffer) is > 0 and var seconds
+            ? DateTime.UnixEpoch.AddSeconds(seconds)
+            : null;
+    }
+
     private static string? Read(IHostPlatform platform)
     {
         try

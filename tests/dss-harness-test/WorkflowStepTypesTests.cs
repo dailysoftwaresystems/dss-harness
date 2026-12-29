@@ -35,7 +35,7 @@ public sealed class WorkflowStepTypesTests
                 ("delete-agent", "DeleteAgentStepRunner: IAgentService.DeleteAsync held to its dry run, FoldLedger, FoldWithin, ItemChanges, RerunTree.TakeAwayAsync"),
                 ("refresh", "RefreshStepRunner: IAgentService.RefreshAsync, ItemChanges"),
                 ("rebase", "RebaseStepRunner: IAgentService.RebaseAsync, ItemChanges"),
-                ("validate-plan", "PlanCheckRunner: PlanValidator with FlowRunPaths over IPathBudget.Check and CopyPathBudget"),
+                ("validate-plan", "PlanCheckRunner: PlanValidator with FlowRunPaths over IPathBudget.Check and CopyPathBudget, PlanSubmodules"),
                 ("anchor-balance", "AnchorBalanceStepRunner: IAnchorBalanceService.CheckAsync, AnchorBalanceReport.HeldTo, AnchorBalanceReport.LettingWaiting, AnchorReports.BalanceFindings"),
                 ("anchor-citations", "AnchorCitationsStepRunner: IAnchorCitationService.CheckAsync, AnchorCitationReport.HeldTo, AnchorCitationReports.Line"),
                 ("class-closure", "ClassClosureStepRunner: ClassClosureRules over IAgentService.FoldAsync (dry), FoldLedger, AgentStreamCalls, AgentMeasureSupport.RecordOf, CodebaseGraphService.ReadOnlyAsync, ArmListingReader.DeclaredArmsAsync, IGitClient.CountTouchesAsync, AgentValuePlaces.In"),
@@ -185,7 +185,7 @@ public sealed class WorkflowStepTypesTests
                 ("delete-agent", "written, deleted, registries, rows, lines"),
                 ("refresh", null),
                 ("rebase", null),
-                ("validate-plan", "ok, problems, items, existingTests"),
+                ("validate-plan", "ok, problems, items, existingTests, submodules"),
                 ("anchor-balance", "passed, findings"),
                 ("anchor-citations", "passed, findings"),
                 ("class-closure", "passed, problems, hotspots, touches, untold, record"),
@@ -193,9 +193,9 @@ public sealed class WorkflowStepTypesTests
                 ("review-delta", "first, commit, aspects, asks, left, untold, read"),
                 ("ci-read", "passed, branch, matrixRan, legs, red"),
                 ("ci-wait", "passed, commit, checks, red, pending, unsettled"),
-                ("commit", "committed, sha, paths, ignored, isolation"),
-                ("push", "pushed, remote, branch, sha, isolation"),
-                ("pull-request", "number, url, created"),
+                ("commit", "committed, sha, paths, ignored, submodules, isolation"),
+                ("push", "pushed, remote, branch, sha, submodules, isolation"),
+                ("pull-request", "number, url, created, submodules"),
                 ("pause", "answer, text"),
             ],
             outputs);
@@ -227,7 +227,7 @@ public sealed class WorkflowStepTypesTests
     public void TheKeysHoldingAnExpression_AreOneListEach_AndEachIsAStepsKey()
     {
         Assert.Equal(
-            ["when", "forEach", "repeat.until", "repeat.blocking", "repeat.leftover", "filterWhen", "shards", "leg", "form", "items", "scope", "classes", "record", "findings", "questions", "preAnswer.when", "preAnswer.quote.text"],
+            ["when", "forEach", "repeat.until", "repeat.blocking", "repeat.leftover", "filterWhen", "shards", "leg", "form", "items", "scope", "classes", "record", "findings", "submodules", "questions", "preAnswer.when", "preAnswer.quote.text"],
             WorkflowStepTypes.ExpressionKeys);
         Assert.Equal(
             ["writes", "filter", "arms", "allow.new", "allow.merge", "within", "paths", "except", "stale", "merge", "rows"],

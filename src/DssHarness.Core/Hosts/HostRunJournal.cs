@@ -484,7 +484,16 @@ public sealed class HostRunJournal(IFileSystem fileSystem, Func<string> root)
     private void Write<T>(string directory, string file, T value, CancellationToken cancellationToken)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(value, HostAgentProtocol.JsonOptions);
-        _fileSystem.WriteAtomicIntoExisting(Path.Combine(directory, file), stream => stream.Write(bytes), cancellationToken);
+
+        // On the disk before it is in its place (WholeFiles.WriteOnDisk): a power loss leaves no journal of zeros.
+        _fileSystem.WriteAtomicIntoExisting(
+            Path.Combine(directory, file),
+            stream =>
+            {
+                stream.Write(bytes);
+                _fileSystem.PutOnDisk(stream);
+            },
+            cancellationToken);
     }
 
     /// <summary>The record of the agent that began a held run's journal, as it records the keeper it starts (<see cref="RecordStart"/>).</summary>

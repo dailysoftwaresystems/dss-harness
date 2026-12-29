@@ -45,6 +45,12 @@ public sealed record ProcessRequest
     internal bool MakesItsRepository { get; init; }
 
     /// <summary>
+    /// The root of the tree the tool made that this git works in, as the system names it, above which it finds no repository, whatever became of the tree's own as it starts
+    /// (<see cref="Git.GitCeilings.AboveATree"/>); null where it works in none. <see cref="WorkingDirectory"/> is in it, spelt as the system names it too.
+    /// </summary>
+    internal string? InTree { get; init; }
+
+    /// <summary>
     /// What is written to the child's standard input - text, or what a writer writes as it makes it - which is then closed
     /// so the child sees its end; <see langword="null"/> gives it an input that ends at once. A child is never connected
     /// to this process's own input.
@@ -240,4 +246,14 @@ public sealed record ProcessRequest
     /// <see cref="ProcessScope"/> starts is apart from the terminal whatever this says.
     /// </summary>
     public bool ApartFromTerminal { get; init; }
+
+    /// <summary>
+    /// Whether the child, and what it starts, ignores an interruption typed at this process's terminal on Linux and macOS,
+    /// while it stays at that terminal: in this process's group, so that what of it asks a question there is answered -
+    /// which a child in a group of its own never is, the system stopping it as it reads. For a child that this process
+    /// stops by what it writes to it, and that the interruption would otherwise end first, with the word unsaid: an ssh
+    /// that carries a run. On Windows the child starts as any other, whose console of its own keeps the interruption from
+    /// it. Nothing of a child that is <see cref="Contained"/> or <see cref="ApartFromTerminal"/>, which none reaches.
+    /// </summary>
+    public bool IgnoresInterruption { get; init; }
 }

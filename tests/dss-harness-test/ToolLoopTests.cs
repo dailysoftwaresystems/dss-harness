@@ -7,8 +7,10 @@ using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
+using DssHarness.Core.Runners;
 using DssHarness.Core.Waiting;
 using DssHarness.Core.Web;
 
@@ -868,10 +870,10 @@ public sealed class ToolLoopTests : IDisposable
         _chat.Answer(Calling(100, "c1")).Answer(Calling(200, "c2")).Answer(Calling(290, "c3")).Answer(Calling(310, "c4")).Answer(Calling(320, "c5")).Answer(Calling(330, "c6"))
             .Answer(FakeChat.Said("done: a; left: b", FakeChat.Used(340, 0)));
 
-        var result = await Ran(Run() with { Fill = fill }, sink: new Measuring(_events, fill, context: 500));
+        var result = await Ran(Run() with { Fill = fill }, sink: new Measuring(_events, fill, fullAt: 310));
 
         Assert.Equal((AgentRunStatus.ContextHandedOff, "done: a; left: b", 7), (result.Status, result.Handoff!.Answer, result.Turns));
-        Assert.Equal("the conversation held 310 of the 500 tokens its model's context holds, and one answer had added up to 100", result.Error);
+        Assert.StartsWith("the conversation held 310 of the 310 tokens its model's context holds, and about ", result.Error, StringComparison.Ordinal);
         Assert.Equal([false, false, false, false, true, false, false], _chat.Requests.Select(request => request.Messages[^1] == FakeChat.User(AgentHandoffSignal.FullPrompt)));
         Assert.True(Answer(_chat.Requests[4].Messages, "c4").Ok);
         Assert.True(Answer(_chat.Requests[5].Messages, "c5").Ok);
@@ -881,8 +883,149 @@ public sealed class ToolLoopTests : IDisposable
     }
 
     /// <summary>
+    /// One answer that opens two files, with room for one of them in the context: the one read first is given, the other held back with
+    /// what gives it, the handoff asked with both, and nothing sent that passes the context. The conversation that goes on
+    /// is told to make the view again, for its record says the file was never seen. Red where an answer of a call is sent unweighed.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerTheConversationHasNoRoomFor_IsHeldBack()
+    {
+        Write("one.txt", new string('o', 6000));
+        Write("two.txt", new string('t', 6000));
+        var fill = new AgentContextFill();
+        _chat.Answer(FakeChat.Calling(FakeChat.Used(990, 10), View("c1", "one.txt"), View("c2", "two.txt")))
+            .Answer(FakeChat.Calling(FakeChat.Used(4000, 10), Edit("e1", "one.txt", "o"), Edit("e2", "two.txt", "t")))
+            .Answer(FakeChat.Said("left: two.txt", FakeChat.Used(4100, 10)));
+        var run = Run() with { Fill = fill };
+
+        var result = await Ran(run, sink: new Measuring(_events, fill, fullAt: 0, context: 1000 + 16_000 + 5_000));
+
+        Assert.Equal((AgentRunStatus.ContextHandedOff, "left: two.txt"), (result.Status, result.Handoff!.Answer));
+        var sent = _chat.Requests[1].Messages;
+        var held = Answer(sent, "c1").Text.StartsWith('[') ? "c1" : "c2";
+        var given = Answer(sent, held == "c1" ? "c2" : "c1").Text;
+        Assert.Contains(held == "c1" ? new string('t', 1000) : new string('o', 1000), given, StringComparison.Ordinal);
+        Assert.Matches($"^\\[held back unseen: view_file did what it was asked, and its answer of 6,[0-9]{{3}} characters has no room left in this conversation: ask for it no more here\\. In the one you go on in, make the same call again\\]$", Answer(sent, held).Text);
+        Assert.Equal(FakeChat.User(AgentHandoffSignal.FullPrompt), sent[^1]);
+
+        // The round after the asking edits what it saw, and nothing it did not.
+        var last = _chat.Requests[2].Messages;
+        Assert.True(Answer(last, held == "c1" ? "e2" : "e1").Ok);
+        Assert.Equal((false, AgentToolRuntime.NeverViewed), (Answer(last, held == "c1" ? "e1" : "e2").Ok, Answer(last, held == "c1" ? "e1" : "e2").Text));
+
+        var kept = KeptResults.Of(_harness.FileSystem, run.StepDirectory);
+        Assert.Contains(
+            AgentCompaction.Reduce([new RunStarted(1), .. _events.All], new AgentCompactionBounds(), run.Ground!, kept).Record.Split('\n'),
+            line => line.StartsWith($"  call {held} (view_file): ", StringComparison.Ordinal) && line.Contains("[held back unseen: ", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Two views of one file in one answer, both held back, show the agent nothing: an edit of it is refused. Red where the one
+    /// stands for the other.
+    /// </summary>
+    [Fact]
+    public async Task TwoViewsOfOneFile_HeldBack_ShowNothingOfIt()
+    {
+        Write("one.txt", string.Join('\n', Enumerable.Repeat(new string('o', 90), 120)));
+        var fill = new AgentContextFill();
+        ChatCall Part(string id, int from) => FakeChat.Call(id, AgentTools.ViewFile, ("path", "one.txt"), ("start_line", from), ("end_line", from + 59));
+        _chat.Answer(FakeChat.Calling(FakeChat.Used(990, 10), Part("c1", 1), Part("c2", 61)))
+            .Answer(FakeChat.Calling(FakeChat.Used(1700, 10), Edit("e1", "one.txt", "x")))
+            .Answer(FakeChat.Said("left: one.txt", FakeChat.Used(1800, 10)));
+
+        var result = await Ran(Run() with { Fill = fill }, sink: new Measuring(_events, fill, fullAt: 0, context: 1000 + 16_000 + 2_000));
+
+        Assert.Equal(AgentRunStatus.ContextHandedOff, result.Status);
+        Assert.All(new[] { "c1", "c2" }, id => Assert.StartsWith("[held back unseen: ", Answer(_chat.Requests[1].Messages, id).Text, StringComparison.Ordinal));
+        Assert.Equal((false, AgentToolRuntime.NeverViewed), (Answer(_chat.Requests[2].Messages, "e1").Ok, Answer(_chat.Requests[2].Messages, "e1").Text));
+    }
+
+    /// <summary>
+    /// A call's input is told with a secret masked however its model wrote it in JSON - escaped, or
+    /// its plain letters by their numbers -, and as it was written where it holds none. Red where it is masked as text alone.
+    /// </summary>
+    /// <param name="input">The input, as the model wrote it.</param>
+    /// <param name="told">What is told of it.</param>
+    [Theory]
+    [InlineData("""{"path":"bpa\"s\\s\n1.txt"}""", """{"path":"b***.txt"}""")]
+    [InlineData("""{"path":"\u0070a\"s\\s\n1.txt"}""", """{"path":"***.txt"}""")]
+    [InlineData("""{"path":"\u0070a\"s\\s\n1","path":"a.txt"}""", """{"path":"***","path":"a.txt"}""")]
+    [InlineData("""{ "path":  "\u0061.txt" }""", """{ "path":  "\u0061.txt" }""")]
+    public async Task ACallsInput_TellsNoSecret_HoweverItsModelWroteIt(string input, string told)
+    {
+        const string Secret = "pa\"s\\s\n1";
+        var mask = new GrowingMask(new ActionValues(new EnvironmentVariables(), new EnvironmentVariables { ["KEY"] = Secret }));
+        Write("a.txt", "alpha");
+        _chat.Answer(FakeChat.Calling(FakeChat.Used(990, 10), new ChatCall("c1", AgentTools.ViewFile, input))).Answer(FakeChat.Said("done", FakeChat.Used(1000, 10)));
+
+        _ = await Ran(Run() with { Mask = mask });
+
+        Assert.Equal(told, Assert.Single(_events.All.OfType<ToolCallFinished>()).Input);
+    }
+
+    /// <summary>
+    /// The agent's calls, which read an input anew, hold no secret its model wrote by its letters' numbers. Red where the input is masked as
+    /// text alone: the secret then stands there in plain letters.
+    /// </summary>
+    [Fact]
+    public async Task TheAgentsCalls_HoldNoSecretItsModelWroteByNumbers()
+    {
+        var mask = new GrowingMask(new ActionValues(new EnvironmentVariables(), new EnvironmentVariables { ["KEY"] = "hunter2secret" }));
+        var kept = Directory.CreateDirectory(_temp.Combine("agent")).FullName;
+        _chat.Answer(FakeChat.Calling(FakeChat.Used(990, 10), new ChatCall("c1", AgentTools.ViewFile, """{"path":"\u0068unter2secret.txt"}"""))).Answer(FakeChat.Said("done", FakeChat.Used(1000, 10)));
+
+        _ = await Ran(Run() with { Mask = mask, Calls = new AgentCallLog(_harness.FileSystem, kept, "s1", TimeProvider.System) });
+
+        Assert.DoesNotContain("hunter2secret", File.ReadAllText(Path.Combine(kept, AgentCallLog.FileName)), StringComparison.Ordinal);
+        Assert.Equal("""{"path":"***.txt"}""", Assert.Single(AgentCallLog.Read(_harness.FileSystem, kept)).Asked);
+    }
+
+    /// <summary>
+    /// An answer to a schema is the JSON its model wrote: told, and given as the run's text, with a secret masked that stands in it by its letters' numbers.
+    /// Red where it is masked as text alone, for whoever reads the message again has the letters.
+    /// </summary>
+    [Fact]
+    public async Task ASchemasAnswer_TellsNoSecretItsModelWroteByNumbers()
+    {
+        var mask = new GrowingMask(new ActionValues(new EnvironmentVariables(), new EnvironmentVariables { ["KEY"] = "hunter2secret" }));
+        _chat.Answer(FakeChat.Said(Envelopes.Text("""{ "a": "hunter2secret" }""").Replace("hunter2secret", "\\u0068unter2secret", StringComparison.Ordinal)));
+
+        var result = await Ran(Run(output: Schema) with { Mask = mask });
+
+        Assert.Equal((AgentRunStatus.Completed, """{"a":"***"}"""), (result.Status, result.StructuredOutput));
+        Assert.All(
+            new[] { result.FinalText!, Assert.Single(_events.All.OfType<AssistantMessage>()).Text },
+            text => Assert.Equal("***", JsonNode.Parse(text)!["output"]!["a"]!.GetValue<string>()));
+    }
+
+    /// <summary>
+    /// An answer that is no view, held back, is kept whole, and <c>read_result</c> gives it by the call's id; asked for in the same
+    /// conversation all the same, it is held back again, and no second copy is kept. Red where it is lost, or each asking keeps one.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerThatIsNoView_HeldBack_IsKeptOnce()
+    {
+        Write("one.txt", string.Join('\n', Enumerable.Repeat(new string('o', 90), 60)));
+        var fill = new AgentContextFill();
+        _chat.Answer(FakeChat.Calling(FakeChat.Used(990, 10), FakeChat.Call("c1", AgentTools.SearchFiles, ("pattern", "ooo"))))
+            .Answer(FakeChat.Calling(FakeChat.Used(1700, 10), FakeChat.Call("c2", AgentTools.ReadResult, ("id", "c1"))))
+            .Answer(FakeChat.Said("left: the search", FakeChat.Used(1800, 10)));
+        var run = Run() with { Fill = fill };
+
+        var result = await Ran(run, sink: new Measuring(_events, fill, fullAt: 0, context: 1000 + 16_000 + 2_000));
+
+        Assert.Equal((AgentRunStatus.ContextHandedOff, "left: the search"), (result.Status, result.Handoff!.Answer));
+        Assert.EndsWith("ask for it no more here. In the one you go on in, read_result with id 'c1' gives it]", Answer(_chat.Requests[1].Messages, "c1").Text, StringComparison.Ordinal);
+        Assert.EndsWith("ask for it no more here. In the one you go on in, make the same call again]", Answer(_chat.Requests[2].Messages, "c2").Text, StringComparison.Ordinal);
+
+        var kept = KeptResults.Of(_harness.FileSystem, run.StepDirectory);
+        Assert.Contains(new string('o', 90), (await kept.ReadAsync("c1", 1, Token))!.Text, StringComparison.Ordinal);
+        Assert.Null(await kept.ReadAsync("c2", 1, Token));
+    }
+
+    /// <summary>
     /// A nearly full conversation whose last answer is the step's ends as it always did: nothing is asked, for nothing goes on.
-    /// One of a single answer is asked nothing however full it is. Where the context fills before the handoff is given, the run
+    /// One full at its first answer that called is asked with that call's answer. Where the context fills before the handoff is given, the run
     /// ends <see cref="AgentRunStatus.ContextExhausted"/>, saying that none was. And a pause outranks it: the pause's own question
     /// is asked, and the run ends handed off by it.
     /// </summary>
@@ -892,7 +1035,7 @@ public sealed class ToolLoopTests : IDisposable
         Write("a.txt", "alpha");
         AgentRun Measured() => Run() with { Fill = new AgentContextFill() };
         Task<AgentRunResult> Works(AgentRun run, FakeChat chat, RecordedEvents events, Action<AgentEvent>? told = null)
-            => Ran(run, chat: chat, sink: new Measuring(events, run.Fill!, context: 500, told));
+            => Ran(run, chat: chat, sink: new Measuring(events, run.Fill!, fullAt: 390, told));
 
         var chat = new FakeChat().Answer(Calling(100, "c1")).Answer(FakeChat.Said("the answer", FakeChat.Used(390, 0)));
         var events = new RecordedEvents();
@@ -900,8 +1043,9 @@ public sealed class ToolLoopTests : IDisposable
         Assert.Empty(events.All.OfType<HandoffAsked>());
 
         chat = new FakeChat().Answer(Calling(490, "c1")).Answer(FakeChat.Said("the answer", FakeChat.Used(495, 0)));
-        Assert.Equal(AgentRunStatus.Completed, (await Works(Measured(), chat, events)).Status);
-        Assert.Empty(events.All.OfType<HandoffAsked>());
+        Assert.Equal(AgentRunStatus.ContextHandedOff, (await Works(Measured(), chat, events)).Status);
+        Assert.Single(events.All.OfType<HandoffAsked>());
+        events = new RecordedEvents();
 
         chat = new FakeChat().Answer(Calling(100, "c1")).Answer(Calling(390, "c2")).Answer(FakeChat.Said(string.Empty, FakeChat.Used(500, 0), stop: ChatStop.ContextFull));
         Assert.Equal((AgentRunStatus.ContextExhausted, null), (await Works(Measured(), chat, events)) is var full ? (full.Status, full.Handoff) : default);
@@ -942,7 +1086,7 @@ public sealed class ToolLoopTests : IDisposable
             : _chat.Answer(FakeChat.Said("not json", FakeChat.Used(390, 0)));
         _ = _chat.Answer(FakeChat.Said(final, FakeChat.Used(400, 0)));
 
-        var result = await Ran(run, sink: new Measuring(_events, fill, context: 500));
+        var result = await Ran(run, sink: new Measuring(_events, fill, fullAt: 390));
 
         Assert.True(fill.NearlyFull);
         Assert.Equal(AgentRunStatus.Completed, result.Status);
@@ -966,7 +1110,7 @@ public sealed class ToolLoopTests : IDisposable
         _chat.Answer(Calling(100, "c1")).Answer(Calling(390, "c2")).Answer(Calling(391, "c3")).Answer(Calling(392, "c4")).Answer(FakeChat.Said(" ", FakeChat.Used(393, 0)))
             .Answer(late ? FakeChat.Said("at last", FakeChat.Used(394, 0)) : Calling(394, "c6"));
 
-        var result = await Ran(Run() with { Fill = fill }, sink: new Measuring(_events, fill, context: 500));
+        var result = await Ran(Run() with { Fill = fill }, sink: new Measuring(_events, fill, fullAt: 390));
 
         Assert.Equal(
             (AgentRunStatus.ContextHandedOff, late ? "at last" : null, late ? null : "the agent gave no handoff in 3 answers"),
@@ -978,13 +1122,13 @@ public sealed class ToolLoopTests : IDisposable
     /// <summary>An answer that calls view_file, its request and it <paramref name="tokens"/> tokens in all.</summary>
     private static ChatTurn Calling(long tokens, string id) => FakeChat.Calling(FakeChat.Used(tokens - 10, 10), View(id, "a.txt"));
 
-    /// <summary>A sink that measures the conversation of what it is told, as the runner does, against a context of its own.</summary>
-    private sealed class Measuring(RecordedEvents inner, AgentContextFill fill, long context, Action<AgentEvent>? told = null) : IAgentEventSink
+    /// <summary>A sink that measures the conversation of what it is told, as the runner does, against a context full once it holds <c>fullAt</c> tokens.</summary>
+    private sealed class Measuring(RecordedEvents inner, AgentContextFill fill, long fullAt, Action<AgentEvent>? told = null, long? context = null) : IAgentEventSink
     {
         public async ValueTask EmitAsync(AgentEvent @event)
         {
             await inner.EmitAsync(@event);
-            _ = fill.Read(@event, context);
+            _ = fill.Read(@event, context ?? (@event is UsageReported used && used.Turn.AllTokens >= fullAt ? fullAt : 1_000_000));
             told?.Invoke(@event);
         }
     }
@@ -3012,7 +3156,7 @@ public sealed class ToolLoopTests : IDisposable
 
         Assert.Equal((AgentRunStatus.HandedOff, "handed"), (result.Status, result.Handoff!.Answer));
         Assert.Equal([AgentEnvelope.Schema(Schema), null], _chat.Requests.Select(request => request.Schema));
-        Assert.Equal([FakeChat.User(Asked), FakeChat.User(AgentEnvelope.InWords(AgentEnvelope.Schema(Schema))), FakeChat.User(AgentHandoffSignal.Prompt)], _chat.Requests[1].Messages);
+        Assert.Equal([FakeChat.User(Asked), FakeChat.User(AgentEnvelope.InWords(AgentEnvelope.Schema(Schema))), FakeChat.User(AgentHandoffSignal.Prompt + AgentHandoffSignal.HowHeld)], _chat.Requests[1].Messages);
     }
 
     /// <summary>
@@ -3302,6 +3446,9 @@ public sealed class ToolLoopTests : IDisposable
     private static readonly AgentOutput Schema = new("result", """{ "type": "object", "additionalProperties": false, "required": ["a"], "properties": { "a": { "type": "string" } } }""");
 
     private static ChatCall View(string id, string path) => FakeChat.Call(id, AgentTools.ViewFile, ("path", path));
+
+    /// <summary>A call that adds a line before the first of <paramref name="path"/>.</summary>
+    private static ChatCall Edit(string id, string path, string text) => FakeChat.Call(id, AgentTools.InsertInFile, ("path", path), ("line", 1), ("text", text + "\n"));
 
     /// <summary>A call that writes <c>made.txt</c> in the worktree: one that stands alone in its turn, after the calls before it.</summary>
     private static ChatCall Made(string id) => FakeChat.Call(id, AgentTools.CreateFile, ("path", "made.txt"), ("content", "x"));

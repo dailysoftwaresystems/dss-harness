@@ -33,6 +33,31 @@ public sealed class SshEndTests
     [InlineData(SshCause.KeyRefused, "Host key for mac.local has changed and you have requested strict checking.\nHost key verification failed.\n", "Host key verification failed.")]
     [InlineData(SshCause.LoginRefused, "harness@mac.local: Permission denied (publickey).\n", "harness@mac.local: Permission denied (publickey).")]
     [InlineData(SshCause.LoginRefused, "harness@192.0.2.10: Permission denied (publickey).\n", "harness@192.0.2.10: Permission denied (publickey).")]
+    [InlineData(
+        SshCause.LoginRefused,
+        "Received disconnect from 192.0.2.10 port 2222:2: Too many authentication failures\r\nDisconnected from 192.0.2.10 port 2222\r\n",
+        "Received disconnect from 192.0.2.10 port 2222:2: Too many authentication failures")]
+    [InlineData(
+        SshCause.LoginRefused,
+        "Received disconnect from 192.0.2.10: 2: Too many authentication failures for harness\n",
+        "Received disconnect from 192.0.2.10: 2: Too many authentication failures for harness")]
+    [InlineData(
+        SshCause.LoginRefused,
+        "Received disconnect from fe80::1%2 port 2222:14: No supported methods left\nDisconnected from fe80::1%2 port 2222\n",
+        "Received disconnect from fe80::1%2 port 2222:14: No supported methods left")]
+    [InlineData(
+        SshCause.LoginRefused,
+        "Received disconnect from UNKNOWN port 65535:2: Too many authentication failures\nDisconnected from UNKNOWN port 65535\n",
+        "Received disconnect from UNKNOWN port 65535:2: Too many authentication failures",
+        true)]
+    [InlineData(
+        SshCause.LoginRefused,
+        "Received disconnect from UNKNOWN port 65535:2: Too many authentication failures\r\nDisconnected from UNKNOWN port 65535\r\n",
+        "Received disconnect from UNKNOWN port 65535:2: Too many authentication failures")]
+    [InlineData(
+        SshCause.NotAgreed,
+        "Unable to negotiate with 192.0.2.10 port 2222: no matching key exchange method found. Their offer: sntrup761x25519-sha512\n",
+        "Unable to negotiate with 192.0.2.10 port 2222: no matching key exchange method found. Their offer: sntrup761x25519-sha512")]
     [InlineData(SshCause.ConfigurationUnread, "command-line: line 0: Bad configuration option: hostt\n", "command-line: line 0: Bad configuration option: hostt")]
     [InlineData(
         SshCause.ConfigurationUnread,
@@ -54,6 +79,10 @@ public sealed class SshEndTests
     [InlineData("kex_exchange_identification: read: Connection reset by peer\n")]
     [InlineData("banner exchange: Connection to 192.0.2.10 port 2222: invalid format\n")]
     [InlineData("Timeout, server mac.local not responding.\n")]
+    [InlineData("Received disconnect from 192.0.2.10 port 2222:11: shutting down\nDisconnected from 192.0.2.10 port 2222\n")]
+    [InlineData("Received disconnect from 192.0.2.10 port 2222:5: message authentication code incorrect\nDisconnected from 192.0.2.10 port 2222\n")]
+    [InlineData("Received disconnect from 198.51.100.7 port 2222:2: Too many authentication failures\n")]
+    [InlineData("Received disconnect from 192.0.2.10 port 2222:2: Too many authentication failures\nclient_loop: send disconnect: Broken pipe\n")]
     [InlineData("the build said: ssh: connect to host 192.0.2.10 port 2222: Connection refused\n")]
     [InlineData("the build said: Host key verification failed.\n")]
     [InlineData("ssh: connect to host mac.local port 2222: Connection timed out\nConnection closed by remote host.\n")]
@@ -88,6 +117,55 @@ public sealed class SshEndTests
         Assert.Null(SshEnd.Of(refused with { StandardError = string.Empty, EarlierError = refused.StandardError }, Mac()));
         Assert.Null(SshEnd.Of(refused, new HostConnection { Host = HostId.Wsl("Example-Linux"), Distribution = "Example-Linux" }));
         Assert.Null(SshEnd.Of(refused, null));
+    }
+
+    /// <summary>
+    /// A connection lost is what ssh's own last word says it lost, each way it says so; no other last word is, whatever code it
+    /// ended with: a program's of the host, ssh's own of another host, ssh's own further up, one that ended before any session for
+    /// a cause of its own, or none, as where a signal ended the program there. Red where what is left over is read as lost.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "Read from remote host mac.local: Connection reset by peer\r\nclient_loop: send disconnect: Connection reset by peer\r\n")]
+    [InlineData(true, "client_loop: send disconnect: Broken pipe\n")]
+    [InlineData(true, "Read from remote host mac.local: Connection reset by peer\n")]
+    [InlineData(true, "Connection to mac.local closed by remote host.\r\n")]
+    [InlineData(true, "Connection closed by 192.0.2.10 port 2222\r\n")]
+    [InlineData(true, "kex_exchange_identification: read: Connection reset by peer\nConnection reset by 192.0.2.10 port 2222\n")]
+    [InlineData(true, "kex_exchange_identification: Connection closed by remote host\n")]
+    [InlineData(true, "Timeout, server mac.local not responding.\r\n")]
+    [InlineData(true, "Connection to 192.0.2.10 port 2222 timed out\n")]
+    [InlineData(true, "client_loop: ssh_packet_write_poll: Connection to 192.0.2.10 port 2222: Broken pipe\n")]
+    [InlineData(true, "ssh_dispatch_run_fatal: Connection to 192.0.2.10 port 2222: message authentication code incorrect\n")]
+    [InlineData(true, "Received disconnect from 192.0.2.10 port 2222:11: shutting down\nDisconnected from 192.0.2.10 port 2222\n")]
+    [InlineData(true, "Killed by signal 15.\n")]
+    [InlineData(true, "a line of the host's\nWrite failed: Broken pipe\n")]
+    [InlineData(true, "mux_client_request_session: read from master failed: Broken pipe\n")]
+    [InlineData(true, "Connection reset by UNKNOWN port 65535\r\n")]
+    [InlineData(true, "Connection reset by UNKNOWN port -1\r\n")]
+    [InlineData(true, "Connection closed by UNKNOWN port 65535\r\n")]
+    [InlineData(true, "Connection to UNKNOWN port 65535 timed out\r\n")]
+    [InlineData(true, "client_loop: ssh_packet_write_poll: Connection to UNKNOWN port 65535: Broken pipe\r\n")]
+    [InlineData(true, "Connection closed by UNKNOWN port 65535\n", true)]
+    [InlineData(true, "Connection to jump.example.test closed by remote host.\n", true)]
+    [InlineData(false, "")]
+    [InlineData(false, "Unhandled exception. System.IO.IOException: Connection reset by peer\n   at Program.Main()\n")]
+    [InlineData(false, "Process terminated. Couldn't find a valid ICU package installed on the system.\nAborted\n")]
+    [InlineData(false, "client_loop: send disconnect: Broken pipe\nAborted (core dumped)\n")]
+    [InlineData(false, "Connection closed by 198.51.100.7 port 22\n")]
+    [InlineData(false, "Connection reset by UNKNOWN port 22\n")]
+    [InlineData(false, "Connection to git.example.test closed by remote host.\n")]
+    [InlineData(false, "the build said: Write failed: Broken pipe\n")]
+    [InlineData(false, "Host key verification failed.\n")]
+    public void AConnectionLost_IsWhatSshsOwnLastWordSaysItLost(bool lost, string standardError, bool jumped = false)
+    {
+        var through = jumped ? Jumped() : Mac();
+        var result = HostResults.Failed(255, standardError);
+
+        Assert.Equal(lost, SshEnd.SaysItLost(result, through));
+        Assert.Equal(lost, HostOutages.LostUnder(result, through) is not null);
+        Assert.False(SshEnd.SaysItLost(result with { ExitCode = 134 }, through));
+        Assert.False(SshEnd.SaysItLost(result with { TimedOut = true }, through));
+        Assert.False(SshEnd.SaysItLost(result, new HostConnection { Host = HostId.Wsl("Example-Linux"), Distribution = "Example-Linux" }));
     }
 
     /// <summary>The connection to mac.local through a jump host its own configuration names: no name looked up here, no pin.</summary>

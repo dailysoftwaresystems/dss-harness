@@ -186,12 +186,12 @@ public sealed class VitestShards : ITestShardStrategy
         {
             var list = Path.Combine(tests.Results, ListName);
 
-            tests.Files.DeleteFile(list);
+            tests.Delete(list);
 
             var asked = words.With(["--filesOnly", $"--json={list}"], [.. files.Select(Options.Placed)]);
             var answer = await tests.Ask(start.Giving(tests.Command, ["list", .. asked]), cancellationToken).ConfigureAwait(false);
 
-            return answer.ExitCode == 0 && tests.Files.IsFileOrUnlooked(list) && Read(tests.Files.ReadAllText(list)) is { } found
+            return answer.ExitCode == 0 && tests.Wrote(list) && Read(tests.ReadText(list)) is { } found
                 ? found
                 : throw new HarnessException(HarnessExit.CommandFailed, $"vitest could not list the files it would test as JSON: {answer.Said}. No test was run.");
         }

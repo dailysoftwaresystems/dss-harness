@@ -46,6 +46,14 @@ internal static class TemporaryBeside
     /// <param name="seed">What the put is, whole: the same for each time it is made again, another for every other put.</param>
     public static string For(string path, ReadOnlySpan<byte> seed) => Named(path, FileContentHash.Of(seed)[..Digits]);
 
+    /// <summary>
+    /// The rule of a <c>.gitignore</c> that takes every temporary's name (<see cref="Is"/>), at any depth - where git folds
+    /// case, one of capitals too, which this never makes: init's managed block holds it, so git lists none of a tree's while it
+    /// is written - to a person, to a commit, or as the work an agent made then is handed. The readers of a tree's changes pass
+    /// over one gone since git listed it besides (<see cref="Git.GitClient"/>), for a tree whose block has no such rule yet.
+    /// </summary>
+    public static string IgnoreRule { get; } = Named("?*", FileContentHash.NamePattern(Digits));
+
     /// <summary>The one form of a temporary's name: <paramref name="path"/>, <c>.tmp-</c>, then <paramref name="digits"/>.</summary>
     private static string Named(string path, string digits) => path + Suffix + digits;
 

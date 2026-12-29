@@ -1,6 +1,7 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Results;
 using DssHarness.Core.Testing;
 
 namespace DssHarness.Tests;
@@ -42,6 +43,45 @@ public sealed class LegRedLedgerTests
         Assert.Equal(
             ["  Shop.CartTests.Adds (unit 'Shop.CartTests', shard 1)", "  Shop.Gone (shard 2)", "  Shop.BoxTests.Fills (unit 'Shop.BoxTests')", "  whole.test"],
             rows.Skip(at + 1).Take(4));
+    }
+
+    /// <summary>
+    /// A red test the digest's block has named, with why it failed, is counted below it and not named a second time - one of
+    /// several cases by its name without their values - and that the run may have failed beyond such tests is its line's few
+    /// words, why being <c>--json</c>'s; one the digest does not name is listed, and every one is where the list says a unit, a shard or which of
+    /// several projects ran it. Red where the list is the leg's whole beside a digest that names them.
+    /// </summary>
+    [Fact]
+    public void ARedTestItsDigestHasNamed_IsCounted_AndNotNamedAgain()
+    {
+        LegRedTest cart = new("Shop.CartTests.Adds") { Class = "Shop.CartTests", Project = "shop-test" };
+        LegRedTest box = new("Shop.BoxTests.Fills") { Class = "Shop.BoxTests", Project = "shop-test" };
+        var beyond = new LegRedBeyond(null, "its runner says nothing of it");
+
+        Assert.Empty(Block(new LegRed([cart, box]) { Beyond = beyond }));
+        Assert.Contains(Report(Entry(new LegRed([cart, box]) { Beyond = beyond })).Render(), row => row.EndsWith("test.s1of2 exited 1; 2 test(s) red, maybe more", StringComparison.Ordinal));
+        Assert.Equal([$"linux: {beyond.Describe()}"], Block(new LegRed([cart, box]) { Beyond = beyond with { Shown = true } }));
+        Assert.Equal(
+            [$"linux: 3 test(s) reported red, 2 of them named above; {Unknown}", "  whole.test"],
+            Block(new LegRed([cart, box, new LegRedTest("whole.test") { Project = "shop-test" }], Unknown)));
+        Assert.Equal([$"linux: {Unknown}"], Block(new LegRed([], Unknown)));
+        Assert.Empty(Block(new LegRed([])));
+        Assert.Equal(["linux: 1 test(s) reported red", "  Shop.CartTests.Adds (project 'shop-test', shard 1)"], Block(new LegRed([cart with { Shard = 1 }])));
+        Assert.Equal(
+            ["linux: 2 test(s) reported red", "  Shop.CartTests.Adds (project 'shop-test')", "  Shop.CartTests.Adds (project 'other-test')"],
+            Block(new LegRed([cart, cart with { Project = "other-test" }])));
+
+        static IReadOnlyList<string> Block(LegRed red)
+        {
+            var digest = new ResultDigest.Gathering();
+            digest.Add(new TestFailure("trx", "Shop.CartTests.Adds(price: 3)", Message: "3 is not 4"));
+            digest.Add(new TestFailure("trx", "Shop.BoxTests.Fills", Message: "it is empty"));
+
+            var rows = Report(Entry(red) with { Digest = digest.Digest() }).Render().ToList();
+            var at = rows.FindIndex(row => row.StartsWith("linux: ", StringComparison.Ordinal));
+
+            return at < 0 ? [] : [.. rows.Skip(at).TakeWhile(row => row.Length > 0)];
+        }
     }
 
     /// <summary>
@@ -127,7 +167,7 @@ public sealed class LegRedLedgerTests
         Assert.Null(await LegRed.BeyondOfAsync("s1of2", failed: false, namesRed: true, pytest, () => Shards.Ended(2, Shards.PytestRan), cancellationToken));
         Assert.Null(await LegRed.BeyondOfAsync("s1of2", failed: true, namesRed: false, pytest, () => Shards.Ended(2, Shards.PytestRan), cancellationToken));
         Assert.Null(await LegRed.BeyondOfAsync("s1of2", failed: true, namesRed: true, pytest, () => Shards.Ended(1, Shards.RootedIn(Shards.PytestRan, temp.Path), given) with { Reported = true }, cancellationToken));
-        Assert.Equal(new LegRedBeyond("s1of2", Interrupted), await LegRed.BeyondOfAsync("s1of2", failed: true, namesRed: true, pytest, () => Shards.Ended(2, Shards.PytestRan), cancellationToken));
+        Assert.Equal(new LegRedBeyond("s1of2", Interrupted) { Shown = true }, await LegRed.BeyondOfAsync("s1of2", failed: true, namesRed: true, pytest, () => Shards.Ended(2, Shards.PytestRan), cancellationToken));
         Assert.Equal(new LegRedBeyond(null, LegRed.NoStrategy), await LegRed.BeyondOfAsync(null, failed: true, namesRed: true, strategy: null, () => Shards.Ended(1, Shards.PytestRan), cancellationToken));
         Assert.Equal(
             $"1 test(s) reported red; s1of2 may have failed beyond the tests its reports name red: {Interrupted}",
@@ -161,7 +201,8 @@ public sealed class LegRedLedgerTests
 
         Assert.Equal(red.Beyond, read.Entry(text => text).Red!.Beyond);
         Assert.Equal(new LegRedBeyond("s1of2", "SAID"), read.Entry(_ => "SAID").Red!.Beyond);
-        Assert.Contains("linux: 1 test(s) reported red; s1of2 may have failed beyond the tests its reports name red: it was dealt more", Report(Entry(red)).Render());
+        Assert.Contains("linux: 1 test(s) reported red", Report(Entry(red)).Render());
+        Assert.Contains("linux: 1 test(s) reported red; s1of2 may have failed beyond the tests its reports name red: it was dealt more", Report(Entry(red with { Beyond = red.Beyond with { Shown = true } })).Render());
     }
 
     /// <summary>

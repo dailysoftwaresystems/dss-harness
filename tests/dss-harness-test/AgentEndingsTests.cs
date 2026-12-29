@@ -149,6 +149,15 @@ public sealed class AgentEndingsTests
     {
         Assert.Equal(AgentHandoffSignal.Prompt, AgentHandoffSignal.Question(null));
         Assert.Equal($"Your work item was withdrawn.\n\n{AgentHandoffSignal.Prompt}", AgentHandoffSignal.Question("Your work item was withdrawn."));
+
+        // Where a schema holds the run's answers, each asking says where the handoff goes in one: every member the schema
+        // requires named, for an answer that leaves one out is refused before the harness sees it.
+        var output = new AgentOutput("o", """{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"]}""");
+        Assert.Equal($"told\n\n{AgentHandoffSignal.Prompt}{AgentHandoffSignal.HowHeld}", AgentHandoffSignal.Question("told", output));
+        Assert.Equal((AgentHandoffSignal.FullPrompt, AgentHandoffSignal.FullPrompt + AgentHandoffSignal.HowHeld), (AgentHandoffSignal.FullQuestion(null), AgentHandoffSignal.FullQuestion(output)));
+        Assert.All(
+            System.Text.Json.Nodes.JsonNode.Parse(AgentEnvelope.Schema(output))!["required"]!.AsArray(),
+            member => Assert.Contains($"'{member!.GetValue<string>()}'", AgentHandoffSignal.HowHeld, StringComparison.Ordinal));
         Assert.Equal("the agent gave no handoff in 3 answers", AgentHandoffSignal.NoneIn(3));
         Assert.Equal("the handoff turn ended Failed: boom", AgentHandoffSignal.TurnEnded(AgentRunStatus.Failed, "boom"));
 

@@ -3443,6 +3443,15 @@ public sealed partial class FlowService(
             var (definition, runContext, resume) = begin();
 
             Action<string> warn = line => _output.Warn(command, line);
+
+            // What a session before this one left of a fold it was killed in: nothing takes that part for the whole
+            // before its step has gone again.
+            if (resume is not null)
+            {
+                var part = await new FoldLedger(_store, _fileSystem, _clock).PartWayAsync(_gitClient, layout, context.Layout.MainCheckoutRoot, cancellationToken).ConfigureAwait(false);
+                resume = resume with { FoldsPartWay = [.. part.Select(fold => fold.Fold.Instance)] };
+            }
+
             // The records carry the request the claim handed on to the session until its engine acts on it (FlowState.Handed), so
             // a start that never goes on leaves it handed on in the run's state, for the session's answer to say it stays.
             using var records = new FlowRunRecords(_fileSystem, _store, layout, runContext, _clock, warn, claimed.Held, leaving.Closing, resume?.EventsRead);
@@ -3451,7 +3460,12 @@ public sealed partial class FlowService(
             // from, which no fold of the run changes - read once for the session: the plan's check, the holds, a step's
             // writes and a fold's within ask it alike. One that could not be read is warned of once, through the records'
             // warner, and every refusal its reading causes says why too.
-            var startTree = await TreeDirectories.AtAsync(_gitClient, context.Layout.MainCheckoutRoot, runContext.StartCommit, _platform.PathComparison, cancellationToken).ConfigureAwait(false);
+            var startTree = await SubmoduleMends.WithSubmodulesAsync(
+                await TreeDirectories.AtAsync(_gitClient, context.Layout.MainCheckoutRoot, runContext.StartCommit, _platform.PathComparison, cancellationToken).ConfigureAwait(false),
+                _gitClient,
+                _fileSystem,
+                context.Layout.MainCheckoutRoot,
+                cancellationToken).ConfigureAwait(false);
 
             if (startTree.UnreadWarning is { } unread)
             {

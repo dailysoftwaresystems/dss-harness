@@ -28,8 +28,88 @@ public sealed class EditedTextTests
             Assert.Equal(encoding, reading.Text.Encoding);
             Assert.Equal("café\n", reading.Text.Text);
             Assert.Equal(bytes, reading.Text.Encode(reading.Text.Text));
-            Assert.Equal(bytes, EditedText.Of(reading.Text).Bytes());
+            Assert.Equal(bytes, Written(EditedText.Of(reading.Text)));
         }
+    }
+
+    /// <summary>
+    /// A file of another character set is written back in it, each line not changed in the bytes it had: a letter the set has two codes of keeps the one it was found as, where the whole text encoded again takes the
+    /// other, and one whose second byte is a backslash is a letter.
+    /// </summary>
+    [Fact]
+    public void AnotherCharacterSet_IsWrittenBackInIt_TheLinesNotChangedAsTheyWere()
+    {
+        byte[] bytes = [0xED, 0x40, 0x0D, 0x0A, 0x61, 0x0D, 0x0A, 0x95, 0x5C];
+        var edited = EditedText.Of(Of("shift_jis", bytes));
+        Assert.Equal("\u7E8A\r\na\r\n\u8868", edited.Text);
+        Assert.NotEqual(bytes.AsSpan(0, 2).ToArray(), CodePagesEncodingProvider.Instance.GetEncoding(932)!.GetBytes("\u7E8A"));
+        Assert.Equal(bytes, Written(edited));
+
+        edited.ReplaceLines(2, 2, "b\u8868\nc");
+        Assert.Equal([0xED, 0x40, 0x0D, 0x0A, 0x62, 0x95, 0x5C, 0x0D, 0x0A, 0x63, 0x0D, 0x0A, 0x95, 0x5C], Written(edited));
+
+        edited.ReplaceLines(1, 4, string.Empty);
+        Assert.Equal([], Written(edited));
+    }
+
+    /// <summary>What the set does not hold is not written, naming the letter, its line and the set; nor a file whose bytes would then be read as UTF-8.</summary>
+    [Theory]
+    [InlineData("shift_jis", "one \u20AC", "line 2 holds '\u20AC' (U+20AC), which 'shift_jis', the character set the tree's builds name, does not hold")]
+    [InlineData("windows-1252", "x\n\U0001F600", "line 3 holds '\U0001F600' (U+1F600), which 'windows-1252', the character set the tree's builds name, does not hold")]
+    [InlineData("windows-1252", "e", "with this change its bytes would read as UTF-8, and not as 'windows-1252', the character set the tree's builds name")]
+    public void WhatAnotherCharacterSetDoesNotHold_IsNotWritten(string set, string line, string why)
+    {
+        var edited = EditedText.Of(Of(set, set == "shift_jis" ? [0x95, 0x5C, 0x0A, 0x61, 0x0A] : [0xC3, 0xA9, 0x0A, 0xE9, 0x0A]));
+        edited.ReplaceLines(2, 2, line);
+
+        Assert.Equal((null, why), edited.Written());
+    }
+
+    /// <summary>Bytes that are no character of the set are not read, though .NET would give a character in their place.</summary>
+    [Theory]
+    [InlineData("shift_jis", new byte[] { 0x61, 0x81, 0xAD })]
+    [InlineData("shift_jis", new byte[] { 0x61, 0x95 })]
+    [InlineData("euc-jp", new byte[] { 0x61, 0x81, 0x40 })]
+    [InlineData("gb2312", new byte[] { 0x61, 0x81, 0x7F })]
+    public void BytesOfNoCharacterOfTheSet_AreNotRead(string set, byte[] bytes)
+        => Assert.EndsWith($"; nor is it '{set}', the character set the tree's builds name", EncodedText.Read(bytes, () => CharacterSet.Of(set)).Why, StringComparison.Ordinal);
+
+    /// <summary>
+    /// A set that shifts from one table to another writes every character in bytes of ASCII, by which its file is read as UTF-8: none is written, and one whose line ends within another table is not
+    /// read. One of a set whose line feed is another byte is read, and not written, for its lines cannot be told apart.
+    /// </summary>
+    [Fact]
+    public void ASetOfShifts_OrOfAnotherLineFeed_IsNotWritten()
+    {
+        byte[] two = [0x1B, 0x24, 0x42, 0x4A, 0x38, 0x1B, 0x28, 0x42];
+        var edited = EditedText.Of(Shifting([.. two, 0x0A, 0x61, 0x0A, .. two, 0x0A]));
+        Assert.Equal("\u6587\na\n\u6587\n", edited.Text);
+        edited.ReplaceLines(2, 2, "b\u6587");
+        Assert.Equal((null, "with this change its bytes would read as UTF-8, and not as 'iso-2022-jp', the character set the tree's builds name"), edited.Written());
+
+        Assert.False(CharacterSet.Of("iso-2022-jp").Read([0x1B, 0x24, 0x42, 0x4A, 0x38, 0x0A, 0x4A, 0x38, 0x1B, 0x28, 0x42, 0x0A], "it is not UTF-8").IsRead);
+
+        var other = EditedText.Of(Of("IBM037", [0x51, 0x25, 0x81, 0x25, 0x51, 0x25]));
+        Assert.Equal("\u00e9\na\n\u00e9\n", other.Text);
+        other.ReplaceLines(2, 2, "b");
+        Assert.Equal((null, "where its lines end cannot be told from its bytes in 'IBM037', the character set the tree's builds name, so those not changed would not be kept as they are"), other.Written());
+    }
+
+    private static EncodedText Shifting(byte[] bytes) => CharacterSet.Of("iso-2022-jp").Read(bytes, "it is not UTF-8").Text!;
+
+    private static byte[] Written(EditedText edited)
+    {
+        var (bytes, why) = edited.Written();
+        Assert.Null(why);
+        return Assert.IsType<byte[]>(bytes);
+    }
+
+    private static EncodedText Of(string set, byte[] bytes)
+    {
+        var reading = EncodedText.Read(bytes, () => CharacterSet.Of(set));
+        Assert.True(reading.IsRead, reading.Why);
+        Assert.Equal((TextEncoding.Other, set), (reading.Text.Encoding, reading.Text.Set));
+        return reading.Text;
     }
 
     /// <summary>A NUL among the first bytes is binary; bytes that form no UTF-8 are not read, and say why; a UTF-32 mark is no UTF-16.</summary>

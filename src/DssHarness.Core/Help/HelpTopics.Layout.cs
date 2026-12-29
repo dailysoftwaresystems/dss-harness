@@ -139,19 +139,17 @@ public static partial class HelpTopics
             + "CLAUDE_CODE_TMPDIR, its /tmp under bubblewrap - held for the run's life and never in the user's own places; "
             + "taken away whole with the run's directory"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorTempDirectoryName}/{OrchestratorLayout.AdvisorCopyName}[-<n>]/",
-            "ignored; the copy of the main tree's HEAD the run's advisor reads for a step that works in no agent's tree: a "
-            + "worktree of that commit, moved to each new one in place, a numbered one for an asking that reads another "
+            "ignored; the copy of the main tree's HEAD the run's advisor reads for a step that works in no agent's tree: a repository of its own at that commit, borrowing this checkout's objects as an agent's tree does, moved to each new one in place, a numbered one for an asking that reads another "
             + "commit beside it, taken away after unless it was stopped; all taken away with the run"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorTempDirectoryName}/{OrchestratorLayout.AdvisorTestsName}[-<n>]/",
-            "ignored; the worktree an advisor that asked for one runs tests in: gone once it ends, or with the run"),
+            "ignored; the copy an advisor that asked for one runs tests in: gone once it ends, or with the run"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorTempDirectoryName}/{OrchestratorLayout.RerunCopyName}[-<agent>]/",
             "ignored; the copy of the main tree, or of an agent's tree, that red tests are run again in without one work "
-            + "item's changes: a worktree of the commit the tree stands on, moved to it in place where that moves - made again "
+            + "item's changes: a repository of its own at the commit the tree stands on, borrowing this checkout's objects as an agent's tree does, moved to it in place where that moves - made again "
             + "only where it cannot be, saying why - holding what git ignores only as its own runs leave it; kept between runs "
             + "and moves so its builds stay incremental, and taken away with its agent and with the run"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorTempDirectoryName}/{Orchestration.Flow.SweepStepRunner.CopyPrefix}<step-key>/",
-            $"ignored; the copy a {MutationService.CommandName} step sweeps its arms on: a worktree of the commit its base "
-            + "names, the item's own newest where it names the item, made as the step starts and taken away as its legs end, "
+            $"ignored; the copy a {MutationService.CommandName} step sweeps its arms on: a repository of its own at the commit its base names, borrowing this checkout's objects as an agent's tree does, the item's own newest where it names the item, made as the step starts and taken away as its legs end, "
             + "however they end, both under the main tree's write lock; one an earlier attempt of the step left - a stop, a "
             + "pause or a crash - taken away as it runs again, and made again where it was: under the step's dotted instance id where an "
             + "earlier release left it there"),
@@ -178,8 +176,8 @@ public static partial class HelpTopics
             + $"before the entry of {OrchestratorLayout.FoldsFileName} that names it and kept for the run's life"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.OwnChangesDirectoryName}/<id>.jsonl",
             "ignored; what the write of one fold of a run wrote into the main tree, written down as it goes: a line for "
-            + "each path with what it left there, and one more before it records what both trees hold as shared - so, "
-            + "where it is cut off, what it wrote is told from what another did; kept for the run's life"),
+            + "each path with what it left there, one before each merge and each registry with what it is to leave, and one "
+            + "more before it records what both trees hold as shared - so, where it is cut off, what it wrote is told from what another did; kept for the run's life"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.OwnChangesDirectoryName}/{OrchestratorLayout.OwnContentsDirectoryName}/<sha256>",
             "ignored; the bytes of one side of a file an agent of a run changed itself, or of an anchor registry its rows "
             + "change, each content once: what both trees held or the agent's own, never what a fold merged them to; "
@@ -305,6 +303,9 @@ public static partial class HelpTopics
             $"ignores itself; the checkout's own codebase graph, which '{ToolPackage.Command} {Codebase.CodebaseGraphQueryService.CommandName}' with no run and its "
             + $"{Codebase.CodebaseGraphServer.Option} make and sync, in the tree they are typed in, never sent to a host by sync ('{ToolPackage.Command} help codebase-graph'); "
             + "gone with the tree, or when you delete it"),
+        ("**/<file>.tmp-<8 hexadecimal digits>",
+            "ignored by init's block, wherever in the tree; what a file is written to whole before it takes the file's name, there "
+            + "for a moment, or left by a process that was killed: remove such a one"),
         (AnchorSettings.DefaultPendingAnchorsPath, "tracked; live anchors (anchors.pendingAnchorsPath)"),
         (AnchorSettings.DefaultDoneAnchorsPath, "tracked; closed anchors (anchors.doneAnchorsPath)"),
     ];
@@ -408,7 +409,14 @@ public static partial class HelpTopics
         builder.AppendLine("told by its system alike and never taken back from the other - each recording its system");
         builder.AppendLine("in a file beside it, '<record>.systems', which a release before this one never reads,");
         builder.AppendLine("so each record still reads as that release wrote it; a record with none beside it is");
-        builder.AppendLine("told by its machine's name, as before. Each hold on a host's copy is written in the");
+        builder.AppendLine("told by its machine's name, as before. A record of holds a power cut left empty or");
+        builder.AppendLine("as zeros names nobody, so no --force-lock is asked for it: it holds nothing where");
+        builder.AppendLine("this machine started after it was written, which ended every run here, said once and");
+        builder.AppendLine("written anew by its next change, and is refused where that start does not tell it - in");
+        builder.AppendLine("a WSL distribution, for Windows to judge, or on a share this machine reaches. A tree");
+        builder.AppendLine("this machine itself shares is judged by its start too, though a run on another machine");
+        builder.AppendLine("may have written the record: after a power cut of the machine that keeps the tree, let");
+        builder.AppendLine("no run on another go on in it. Each hold on a host's copy is written in the");
         builder.AppendLine("tree's own run lock as well, where a release before this one looks for it, so a");
         builder.AppendLine("run of that release on the same system never takes a copy this one holds, and a");
         builder.AppendLine("hold that release keeps there is honoured too; a run of that release on the other");
@@ -418,12 +426,17 @@ public static partial class HelpTopics
         builder.AppendLine($"exception, and so are a tree's {HarnessLayout.MutationsDirectoryName} and {HarnessLayout.LegsDirectoryName}: each belongs to the tree that");
         builder.AppendLine("ran or made it, so a run started inside a worktree writes its records there, and");
         builder.AppendLine("build, test, run and check-mutations name the directory in");
-        builder.AppendLine("their output and as runDirectory in --json. Each leg that kept records has a line of");
-        builder.AppendLine("its own naming its directory and the logs in it - 'logs of <leg>[ on <host>]' - as its");
-        builder.AppendLine("verdict is said and in the run's closing lines, and as records and the phase logs as");
+        builder.AppendLine("their output - from the tree's top where typed there, else whole - and as runDirectory in --json. A run of one leg");
+        builder.AppendLine("ends on one line that names the log of the phase that did not pass, or else the run's");
+        builder.AppendLine("directory. Of several, each leg that kept records has a line of");
+        builder.AppendLine("its own naming its directory and the logs in it - 'logs of <leg>[ on <host>]' - in the");
+        builder.AppendLine("run's closing lines, from the run's directory where it is below it, and, at a");
+        builder.AppendLine("terminal, whole as its verdict is said; and as records and the phase logs as");
         builder.AppendLine("logs in --json, a host's paths with its home written as ~ (see");
         builder.AppendLine($"'{ToolPackage.Command} help legs'). Each names its run");
-        builder.AppendLine("too, in its first line, 'run <id>', and as runId in --json, however it ended: a run");
+        builder.AppendLine("too, and as runId in --json, however it ended - in its first line, 'run <id>', at a");
+        builder.AppendLine("terminal, with --verbose and beside --json, and elsewhere in the path of its records, or in");
+        builder.AppendLine("that line where it ends naming none, or once it has gone on for a minute: a run");
         builder.AppendLine("refused before it had a directory keeps no records, and is cited by that id alone.");
         builder.AppendLine("check-mutations --list begins no run, and names neither.");
         AppendWrapped(
@@ -444,7 +457,7 @@ public static partial class HelpTopics
         builder.AppendLine("progress, and named on no line. Whatever such a leg reached, the line its host");
         builder.AppendLine($"answered is kept there too, as a ledger of the one leg ('<leg>/{Execution.LegRecords.HostLedgerFile}'),");
         builder.AppendLine("naming where its records and each log are on the host as the host spells them; the");
-        builder.AppendLine("closing lines name it ('ledger of <leg> from <host>: <file>'), and --json as hostLedger.");
+        builder.AppendLine("closing lines of a run of several name it ('ledger of <leg> from <host>: <file>'), and --json as hostLedger.");
         builder.AppendLine("Action files are tracked, so a worktree has its own and a runner acts on the tree it");
         builder.AppendLine("was asked about.");
 

@@ -278,7 +278,7 @@ public sealed partial class FlowCoordinatorTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records);
         var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
-        AssertDone(coordinator, end);
+        Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Empty(runner.Runs.Single(run => run.Spelling == "items[0].verify").Named);
         Assert.Equal([new AffectedNamed("Starts.1", AffectedNamers.PlanAudit)], runner.Runs.Single(run => run.Spelling == "items[1].verify").Named);
         Assert.Equal(["Late.1", "Starts.1"], runner.Runs.Single(run => run.Spelling == "gate").Together!.Of("wsl").Named.Order(StringComparer.Ordinal));
@@ -299,12 +299,6 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal(["tests: is no list of the tests named for a work item"], held(Output("{}")!));
         Assert.Null(runner.Runs.Single(run => run.Spelling == "other").AnswerHolds);
     }
-
-    /// <summary>The run ended done; where it did not, each step that failed is said with its error.</summary>
-    private static void AssertDone(FlowCoordinator coordinator, FlowSessionEnd end)
-        => Assert.True(
-            end.Status == FlowRunStatus.Done,
-            $"{end.Status}: {end.Summary}{string.Concat(coordinator.Instances.Values.Where(step => step.State == FlowInstanceState.Failed).Select(step => $"\n{step.Id} ({step.Exit}): {step.Error}"))}");
 
     /// <summary>
     /// The audit of a plan that comes again, over a plan that keeps its other items, takes nothing away of what an earlier one named: an item not begun runs that too, and one built already
@@ -358,7 +352,7 @@ public sealed partial class FlowCoordinatorTests
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
         var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
-        AssertDone(coordinator, end);
+        Assert.Equal(FlowRunStatus.Done, end.Status);
 
         var verified = runner.Runs.Where(run => run.Step.Name == "verify").ToList();
 

@@ -170,18 +170,19 @@ public sealed class InputFingerprint
             var relative = Normalize(input);
             var full = Path.Combine(root, input);
 
-            if (!_fileSystem.IsFileOrUnlooked(full))
-            {
-                files.Add(new FileFingerprint(relative, AbsentLength, AbsentContent));
-                continue;
-            }
-
             try
             {
                 files.Add(await FingerprintAsync(relative, full, cancellationToken).ConfigureAwait(false));
             }
             catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is NotSupportedException)
             {
+                // Whether a file is there is asked only of what could not be read, so each that is there is looked up once.
+                if (!_fileSystem.IsFileOrUnlooked(full))
+                {
+                    files.Add(new FileFingerprint(relative, AbsentLength, AbsentContent));
+                    continue;
+                }
+
                 // Recorded, never passed over. An input that could not be read is what makes the
                 // whole snapshot unusable, and a snapshot short of one file would otherwise compare
                 // equal to another snapshot short of the same file. One that leads past a place the
@@ -258,6 +259,8 @@ public sealed class InputFingerprint
         ArgumentNullException.ThrowIfNull(before);
         ArgumentNullException.ThrowIfNull(after);
 
+        watch?.Weigh();
+
         if (watch?.Untold is { } untold)
         {
             ExceptionDispatchInfo.Throw(untold);
@@ -283,7 +286,7 @@ public sealed class InputFingerprint
             return new InputComparison(
                 InputChange.Unmeasured,
                 [],
-                $"the inputs could not be watched while the phase ran: {failure}");
+                $"{Unwatched}{failure}");
         }
 
         var moved = Differences(before, after)
@@ -292,6 +295,12 @@ public sealed class InputFingerprint
             .OrderBy(path => path, StringComparer.Ordinal)
             .ToList();
 
+        // Only where nothing is known to have moved, which says more.
+        if (moved.Count == 0 && watch?.Doubt is { } doubt)
+        {
+            return new InputComparison(InputChange.Unmeasured, [], $"{Unwatched}{doubt}");
+        }
+
         return moved.Count == 0
             ? new InputComparison(InputChange.Unchanged, [], string.Empty)
             : new InputComparison(
@@ -299,6 +308,9 @@ public sealed class InputFingerprint
                 moved,
                 $"{Describe(moved.Count, "input")} changed: {Names.Line(moved, WholeList)}");
     }
+
+    /// <summary>What a span whose watch cannot answer for it says before why.</summary>
+    private const string Unwatched = "the inputs could not be watched while the phase ran: ";
 
     private static IEnumerable<string> Differences(InputSnapshot before, InputSnapshot after)
     {
@@ -429,6 +441,28 @@ public sealed class InputWatch : IDisposable, IWatchSink
     private readonly IDisposable _watching;
     private readonly Action<string>? _heardElsewhere;
     private readonly HashSet<string> _holding;
+
+    // The entries the end of the span is weighed by, and how each stood as the watch began, before any of the work.
+    private readonly EntryStandings _entries;
+    private readonly IReadOnlyDictionary<string, EntryLook> _began;
+
+    // Each entry the watch was told was written to, by its change time as that word was looked at, and each directory it was
+    // told of something in: where it was not deaf, and until when.
+    private readonly Dictionary<string, DateTime> _toldOf;
+    private readonly HashSet<string> _toldIn;
+
+    // Each entry any word was had of, its name's too, that did not stand then as the watch began: something but its mode or
+    // its links can have moved its change time.
+    private readonly HashSet<string> _toldSince;
+
+    // The inputs word of a change was had of, not yet looked at; one look at a time.
+    private readonly Lock _looking = new();
+    private readonly HashSet<string> _heard = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _words = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _names = new(StringComparer.Ordinal);
+    private bool _reading;
+    private string? _dropped;
+    private string? _doubt;
     private string? _failure;
     private UntoldPathException? _untold;
 
@@ -495,7 +529,12 @@ public sealed class InputWatch : IDisposable, IWatchSink
             throw InputsUnwatchedException.NoTree(_root);
         }
 
-        var directories = Looked(Directories);
+        var (directories, entries) = Looked(Directories);
+        _entries = entries;
+        _toldOf = new Dictionary<string, DateTime>(comparer);
+        _toldIn = new HashSet<string>(comparer);
+        _toldSince = new HashSet<string>(comparer);
+        _began = Looked(() => entries.Look(ListedAsFound));
 
         // The root at least, wherever an input is: a directory of inputs that is not there yet is heard arriving.
         _targets = kind.WatchesTheRootWhole ? [WatchTarget.AllTheWayDown(_root)] : directories;
@@ -540,12 +579,13 @@ public sealed class InputWatch : IDisposable, IWatchSink
     /// its inputs are absent, which the fingerprints on either side of the work report on their own.
     /// </para>
     /// </remarks>
-    private List<WatchTarget> Directories()
+    private (List<WatchTarget> Targets, EntryStandings Entries) Directories()
     {
         var comparer = _tracked.Comparer;
         var tree = Asked(() => _fileSystem.ResolveLinks(_root));
         var holding = new HashSet<string>(comparer);
         var above = new HashSet<string>(comparer) { string.Empty };
+        var others = new HashSet<string>(comparer);
 
         // Where each directory is, by its name in the tree, the tree's own the empty one. A directory is longer than the
         // one it is in, so that one's place is known first.
@@ -553,8 +593,16 @@ public sealed class InputWatch : IDisposable, IWatchSink
 
         foreach (var directory in (string[])[.. _below.Keys.OrderBy(name => name.Length)])
         {
-            if (At(directory) is not { } at || KindOf(Full(at)) is not { } kind || kind is not (PathKind.Directory or PathKind.Link))
+            if (At(directory) is not { } at || KindOf(Full(at)) is not { } kind)
             {
+                continue;
+            }
+
+            if (kind is not (PathKind.Directory or PathKind.Link))
+            {
+                // Not there, as far as is told: looked at for it arriving.
+                AddTo(_below, at, _below[directory]);
+                others.Add(at);
                 continue;
             }
 
@@ -569,6 +617,7 @@ public sealed class InputWatch : IDisposable, IWatchSink
             }
 
             holding.Add(Holder(at));
+            others.Add(at);
 
             if (LedFrom(at, PathKind.Directory) is { } led)
             {
@@ -587,6 +636,7 @@ public sealed class InputWatch : IDisposable, IWatchSink
             }
 
             holding.Add(Holder(at));
+            others.Add(at);
 
             if (!comparer.Equals(at, input))
             {
@@ -596,17 +646,19 @@ public sealed class InputWatch : IDisposable, IWatchSink
             if (KindOf(Full(at)) == PathKind.Link && LedFrom(at, PathKind.File) is { } led)
             {
                 holding.Add(Holder(led));
+                others.Add(led);
                 AddTo(_led, led, [input]);
                 AddAbove(led, [input]);
             }
         }
 
-        return
-        [
-            .. holding.Select(directory => Target(directory, WatchTarget.Entries))
-                .Concat(above.Where(directory => !holding.Contains(directory)).Select(directory => Target(directory, WatchTarget.NamesOnly)))
-                .OrderBy(target => target.Directory, StringComparer.Ordinal),
-        ];
+        return (
+            [
+                .. holding.Select(directory => Target(directory, WatchTarget.Entries))
+                    .Concat(above.Where(directory => !holding.Contains(directory)).Select(directory => Target(directory, WatchTarget.NamesOnly)))
+                    .OrderBy(target => target.Directory, StringComparer.Ordinal),
+            ],
+            new EntryStandings(_fileSystem, Full, comparer, holding.Concat(above), others));
 
         // Where what has a name in the tree is, no link on the way to it: null where what it is in is not there.
         string? At(string name)
@@ -666,7 +718,7 @@ public sealed class InputWatch : IDisposable, IWatchSink
     }
 
     /// <summary>The directory <paramref name="name"/> is in: the empty name for the tree.</summary>
-    private static string Holder(string name) => name.LastIndexOf('/') is var at and > 0 ? name[..at] : string.Empty;
+    internal static string Holder(string name) => name.LastIndexOf('/') is var at and > 0 ? name[..at] : string.Empty;
 
     /// <summary>Each directory <paramref name="name"/> is below, short of the tree, the nearest first.</summary>
     private static IEnumerable<string> Above(string name)
@@ -716,9 +768,10 @@ public sealed class InputWatch : IDisposable, IWatchSink
     /// stands as the work found it - there, the same size, and written and created when it was - is one
     /// it was told of late, and counts for nothing; any other counts. Looked at then, and not once the
     /// work is done: a file moved aside and put back reads the same at both ends, and was something else
-    /// while the work ran. What goes unseen is a change undone before word of it is looked at, and one of
-    /// the same size undone in place by a tool that also puts the old time back. A file the work found
-    /// absent, or whose times could not be read, is never taken for one that stands as it was found.
+    /// while the work ran. What goes uncounted is a change told of and undone before that look, by whatever
+    /// leaves its time of last write as it was. A file the work found absent, or whose times could not be
+    /// read, is never taken for one that stands as it was found. And what such a watch told nothing of is
+    /// held, once the work has ended, to how it stood as the watch began (<see cref="Weigh"/>).
     /// </remarks>
     public bool ReportsEarlierWrites { get; }
 
@@ -727,6 +780,8 @@ public sealed class InputWatch : IDisposable, IWatchSink
     {
         get
         {
+            Settle();
+
             lock (_gate)
             {
                 return [.. _changed.OrderBy(path => path, StringComparer.Ordinal)];
@@ -749,9 +804,29 @@ public sealed class InputWatch : IDisposable, IWatchSink
     {
         get
         {
+            Settle();
+
             lock (_gate)
             {
                 return _failure;
+            }
+        }
+    }
+
+    /// <summary>
+    /// What was touched while the work ran, and stands as it did, so that what the work read meanwhile cannot be told - an
+    /// input, or a directory above one, that events dropped or a watch that told nothing left unsaid - or
+    /// <see langword="null"/> where nothing was. Said only where no input is known to have moved.
+    /// </summary>
+    internal string? Doubt
+    {
+        get
+        {
+            Settle();
+
+            lock (_gate)
+            {
+                return _doubt;
             }
         }
     }
@@ -765,6 +840,8 @@ public sealed class InputWatch : IDisposable, IWatchSink
     {
         get
         {
+            Settle();
+
             lock (_gate)
             {
                 return _untold;
@@ -776,7 +853,7 @@ public sealed class InputWatch : IDisposable, IWatchSink
     public void Dispose() => _watching.Dispose();
 
     /// <inheritdoc/>
-    void IWatchSink.Written(string fullPath) => Record(fullPath);
+    void IWatchSink.Written(string fullPath) => Record(fullPath, written: true);
 
     /// <inheritdoc/>
     void IWatchSink.Named(string fullPath) => Named(fullPath);
@@ -796,18 +873,29 @@ public sealed class InputWatch : IDisposable, IWatchSink
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Every input is looked at again, as it stands now, against how the work found it: one that no longer stands so
-    /// counts, as word of its change would have counted it. What the events lost could have told and this look cannot is
-    /// only a change undone before it - the class a watch told of writes late already passes over
-    /// (<see cref="ReportsEarlierWrites"/>). An input whose standing cannot be told - no record of how the work found it,
-    /// its times unread, or no look at it allowed - leaves the span unanswered for, with why.
+    /// Kept, for the end of the span to be weighed by (<see cref="ReadAgain"/>): looked at once however often events are
+    /// dropped, and never on the thread they come on, which would drop more of them as it read.
     /// </remarks>
-    void IWatchSink.Overflowed(string why) => ReadAgain(why);
-
-    /// <summary>Counts each input that no longer stands as the work found it, as an overflow has them read again.</summary>
-    /// <param name="why">What overflowed, as the span's failure says it where an input cannot be read again.</param>
-    internal void ReadAgain(string why)
+    void IWatchSink.Overflowed(string why)
     {
+        lock (_gate)
+        {
+            _dropped ??= why;
+        }
+    }
+
+    /// <summary>
+    /// Counts each input that no longer stands as the work found it, once events were dropped: as it stands now, against
+    /// how the work found it, as word of its change would have counted it. One that stands so was still only where its
+    /// change time says so too, and that of each directory above it (<see cref="WeighEntries"/>). An input whose standing
+    /// cannot be told - no record of how the work found it, its times unread, or no look at it allowed - leaves the span
+    /// unanswered for, with why.
+    /// </summary>
+    /// <param name="why">What was dropped, as the span's failure says it.</param>
+    private void ReadAgain(string why)
+    {
+        why = why.TrimEnd('.');
+
         foreach (var declared in _tracked.Values)
         {
             switch (StandsAsFound(declared))
@@ -824,6 +912,245 @@ public sealed class InputWatch : IDisposable, IWatchSink
                     return;
             }
         }
+
+        WeighEntries(why);
+    }
+
+    /// <summary>
+    /// Looks at each input word was had of and not yet looked at, and at every one again where events were dropped: what
+    /// the watch says is asked for once this is done, and by nobody before the work has ended.
+    /// </summary>
+    private void Settle()
+    {
+        ReadHeard();
+
+        lock (_looking)
+        {
+            string? dropped;
+
+            lock (_gate)
+            {
+                (dropped, _dropped) = (_dropped, null);
+            }
+
+            if (dropped is not null)
+            {
+                ReadAgain(dropped);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Weighs the end of the span, once the work has ended: what was heard of is looked at, and - where the watch goes
+    /// through a service that can fall silent or tell late, as macOS's does - each entry it told nothing of is held to how
+    /// it stood as the watch began (<see cref="WeighEntries"/>). So a watch that heard nothing is not believed where
+    /// something happened, whatever kept it from hearing.
+    /// </summary>
+    internal void Weigh()
+    {
+        Settle();
+
+        if (ReportsEarlierWrites)
+        {
+            lock (_looking)
+            {
+                WeighEntries(dropped: null);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Holds each entry to how it stood as the watch began, its change time with it: an input written since counts, and one
+    /// that was touched and stands as it did - or a directory above it, which takes its inputs with it as it is moved aside
+    /// and back - leaves the span in doubt (<see cref="Doubt"/>), since what the work read meanwhile cannot be told.
+    /// </summary>
+    /// <param name="dropped">
+    /// What the watch says was dropped, so that nothing it did not tell is believed; null where nothing was, and what it
+    /// told of an entry is taken at its word.
+    /// </param>
+    private void WeighEntries(string? dropped)
+    {
+        var now = Looked(() => _entries.Look());
+        string? doubt = null;
+
+        foreach (var name in _entries.Names)
+        {
+            // One whose directory was not there as the watch began, or is not now, is said by that one.
+            if (!_began.TryGetValue(name, out var began) || !now.TryGetValue(name, out var stands))
+            {
+                continue;
+            }
+
+            var touch = TouchOf(name, began, stands, now, dropped is not null);
+
+            if (touch == EntryTouch.Written)
+            {
+                foreach (var input in InputsAt(name))
+                {
+                    Count(input);
+                }
+            }
+            else if (touch != EntryTouch.None && doubt is null && InputsAt(name).FirstOrDefault(input => Hidden(input) == false) is not null)
+            {
+                doubt = Doubted(name, touch, dropped);
+            }
+        }
+
+        if (doubt is not null)
+        {
+            lock (_gate)
+            {
+                _doubt ??= doubt;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Whether the entry <paramref name="name"/> is taken, as the watch begins, as the listing of its directory says it
+    /// stands: only an input that stands there as the work found it, read a moment before. One a listing has otherwise - it
+    /// lags behind a file a program still writes to - is asked itself, or it would read as written to meanwhile. Its change
+    /// time can lag too, and is then older than the file's own: held to that, the end can only be doubted, never believed.
+    /// </summary>
+    /// <param name="name">The entry.</param>
+    /// <param name="listed">How the listing says it stands.</param>
+    private bool ListedAsFound(string name, HeldStanding listed)
+        => _found.TryGetValue(name, out var found) && (found.Length, found.Written, found.Created) == (listed.Length, listed.Written, listed.Created);
+
+    /// <summary>What the entry <paramref name="name"/> says was done to it since the watch began.</summary>
+    /// <param name="name">The entry.</param>
+    /// <param name="began">How it stood then.</param>
+    /// <param name="stands">How it stands now.</param>
+    /// <param name="now">How each entry stands now.</param>
+    /// <param name="dropped">Whether events were dropped, so that nothing told says that no more happened.</param>
+    private EntryTouch TouchOf(string name, EntryLook began, EntryLook stands, IReadOnlyDictionary<string, EntryLook> now, bool dropped)
+    {
+        if (!began.Told || !stands.Told)
+        {
+            return dropped ? EntryTouch.Untold : EntryTouch.None;
+        }
+
+        var root = EntryStandings.IsRoot(name);
+
+        if (began.Standing is not { } then)
+        {
+            // Not there then: there meanwhile, as far as is told, only where its directory was written to.
+            return dropped && (stands.Standing is not null || HolderWritten()) ? EntryTouch.Arrived : EntryTouch.None;
+        }
+
+        if (stands.Standing is not { } still || (still.Link, still.Directory) != (then.Link, then.Directory))
+        {
+            return then is { Regular: true } ? EntryTouch.Written : Untold(byName: true, EntryTouch.Moved);
+        }
+
+        if (then.Changed == NoTime || still.Changed == NoTime)
+        {
+            return dropped ? EntryTouch.Untold : EntryTouch.None;
+        }
+
+        if (then.Directory)
+        {
+            // Written to as well, it can have been moved before it was: only where the directory it is in was written to,
+            // as each name put into it or taken out of it writes it.
+            return still.Changed == then.Changed ? EntryTouch.None
+                : still.Written == then.Written ? Untold(byName: true, EntryTouch.Moved)
+                : !root && HolderWritten() ? Untold(byName: false, EntryTouch.Moved)
+                : EntryTouch.None;
+        }
+
+        return (still.Length, still.Written, still.Created) != (then.Length, then.Written, then.Created) ? EntryTouch.Written
+            : still.Changed == then.Changed || (!dropped && Marked()) ? EntryTouch.None
+            : Untold(byName: true, EntryTouch.Touched);
+
+        // Whether its mode or its number of links is another, which moves its change time and nothing it holds: a build made it
+        // runnable or linked it into its output. macOS tells nothing of a file a link is made of, and late of a mode. Only
+        // where the watch told nothing of it since it began: a write or a rename told of can have been what moved its change time too.
+        bool Marked()
+        {
+            if (then.Marks is not { } before || still.Marks is not { } after || before == after)
+            {
+                return false;
+            }
+
+            lock (_gate)
+            {
+                return !_toldSince.Contains(name);
+            }
+        }
+
+        // Whether the directory it is in was written to: said to have been where it cannot be told.
+        bool HolderWritten()
+            => root
+                || !(_began.TryGetValue(Holder(name), out var held) && now.TryGetValue(Holder(name), out var holds))
+                || held.Standing is not { } before
+                || holds.Standing is not { } after
+                || before.Written != after.Written;
+
+        // What was told of it was weighed as it was told, where nothing was dropped: told by a write alone, and only where
+        // nothing was done to it since that word was looked at.
+        EntryTouch Untold(bool byName, EntryTouch touch)
+        {
+            lock (_gate)
+            {
+                return !dropped && ((_toldOf.TryGetValue(name, out var told) && told == stands.Standing?.Changed) || (!byName && _toldIn.Contains(name)))
+                    ? EntryTouch.None
+                    : touch;
+            }
+        }
+    }
+
+    /// <summary>The inputs an entry is, or holds: itself, those a link leads to it from, and those below it.</summary>
+    private IEnumerable<string> InputsAt(string name)
+    {
+        if (name.Length == 0)
+        {
+            return _tracked.Values;
+        }
+
+        IEnumerable<string> itself = _tracked.TryGetValue(name, out var input) ? [input] : [];
+
+        return itself.Concat(_led.GetValueOrDefault(name) ?? []).Concat(_below.GetValueOrDefault(name) ?? []);
+    }
+
+    /// <summary>Why the span is unanswered for where the entry <paramref name="name"/> was touched and what it was meanwhile cannot be told.</summary>
+    private string Doubted(string name, EntryTouch touch, string? dropped)
+    {
+        var printable = ReportText.Printable(name);
+        var directory = _entries.IsDirectory(name);
+        var called = name.Length == 0 ? "the tree itself" : directory ? $"the directory '{printable}'" : $"'{printable}'";
+        var what = touch switch
+        {
+            EntryTouch.Untold => $"whether {called} was changed cannot be told by its times",
+            EntryTouch.Arrived => $"{called}, which was not there as the work began, can have been there meanwhile",
+            EntryTouch.Moved => $"{called} was touched - moved aside and back, or its mode changed - and what was below it meanwhile cannot be told",
+            _ => $"{called} was touched - its change time is another, its size and its other times are not - and what it held meanwhile cannot be told",
+        };
+
+        return dropped is null ? $"{what}: the watch told nothing that says what" : $"{dropped}, and {what}";
+    }
+
+    /// <summary>What the system gives for a change time where its file system keeps none.</summary>
+    private static readonly DateTime NoTime = DateTime.FromFileTimeUtc(0);
+
+    /// <summary>What an entry's times say was done to it.</summary>
+    private enum EntryTouch
+    {
+        /// <summary>Nothing, or nothing that the watch did not tell of.</summary>
+        None,
+
+        /// <summary>It was written, replaced or removed.</summary>
+        Written,
+
+        /// <summary>It was touched, and stands as it did.</summary>
+        Touched,
+
+        /// <summary>It can have been moved aside and back, with all below it.</summary>
+        Moved,
+
+        /// <summary>It was not there, and can have been meanwhile.</summary>
+        Arrived,
+
+        /// <summary>Its times cannot be read, or its file system keeps none that tells.</summary>
+        Untold,
     }
 
     /// <summary>
@@ -852,7 +1179,7 @@ public sealed class InputWatch : IDisposable, IWatchSink
 
         foreach (var input in inputs)
         {
-            Count(input);
+            Hear(input);
         }
     }
 
@@ -862,11 +1189,34 @@ public sealed class InputWatch : IDisposable, IWatchSink
     /// work found it.
     /// </summary>
     /// <param name="fullPath">The file the platform said changed.</param>
-    internal void Record(string fullPath)
+    /// <param name="written">
+    /// Whether it said what the file holds or is allowed changed, rather than its name arriving or going: the one word a
+    /// change time alone is told by, for a name that went and came back is another thing below it meanwhile.
+    /// </param>
+    internal void Record(string fullPath, bool written = false)
     {
         if (Relative(fullPath) is not { } relative)
         {
             return;
+        }
+
+        if (ReportsEarlierWrites)
+        {
+            var name = relative == "." ? string.Empty : relative;
+
+            if (name.Length > 0 && _entries.IsDirectory(Holder(name)))
+            {
+                lock (_gate)
+                {
+                    _toldIn.Add(Holder(name));
+                }
+            }
+
+            // Only of what the end is weighed by, never of a build's every file.
+            if (_entries.Has(name) && (written || !_entries.IsDirectory(name)))
+            {
+                Take(written ? _words : _names, name);
+            }
         }
 
         var input = _tracked.GetValueOrDefault(relative);
@@ -891,12 +1241,120 @@ public sealed class InputWatch : IDisposable, IWatchSink
 
         if (input is not null)
         {
-            Count(input);
+            Hear(input);
         }
 
         foreach (var other in led ?? [])
         {
-            Count(other);
+            Hear(other);
+        }
+    }
+
+    /// <summary>
+    /// Takes down that word of the input <paramref name="declared"/> was had, for a thread of the watch's own to look at it
+    /// at once: the thread that tells of it is, on macOS, the one every watch of the process hears on, and reading a file
+    /// on it would make each of them late, and have events dropped.
+    /// </summary>
+    private void Hear(string declared)
+    {
+        lock (_gate)
+        {
+            if (_changed.Contains(declared))
+            {
+                return;
+            }
+        }
+
+        Take(_heard, declared);
+    }
+
+    /// <summary>Puts <paramref name="name"/> into <paramref name="taken"/>, and has it read where nobody reads yet.</summary>
+    private void Take(HashSet<string> taken, string name)
+    {
+        lock (_gate)
+        {
+            if (!taken.Add(name) || _reading)
+            {
+                return;
+            }
+
+            _reading = true;
+        }
+
+        _ = Task.Run(ReadHeard);
+    }
+
+    /// <summary>
+    /// Looks at each input word was had of, until none is left: on a thread of the watch's own as word comes, and on that of
+    /// whoever asks what the watch saw, which then waits for the look under way. One a look raised at is left to be looked
+    /// at again, so that it is raised to who asks.
+    /// </summary>
+    private void ReadHeard()
+    {
+        lock (_looking)
+        {
+            while (true)
+            {
+                string[] heard;
+                string[] words;
+                string[] names;
+
+                lock (_gate)
+                {
+                    heard = [.. _heard];
+                    words = [.. _words];
+                    names = [.. _names];
+                    _heard.Clear();
+                    _words.Clear();
+                    _names.Clear();
+                    _reading = heard.Length + words.Length + names.Length > 0;
+                }
+
+                if (heard.Length + words.Length + names.Length == 0)
+                {
+                    return;
+                }
+
+                // Raises nothing: what cannot be told is not held as told.
+                foreach (var (word, written) in words.Select(word => (word, true)).Concat(names.Select(name => (name, false))))
+                {
+                    var changed = Looked(() => _entries.ChangedAt(word));
+
+                    lock (_gate)
+                    {
+                        if (written && changed is { } at)
+                        {
+                            _toldOf[word] = at;
+                        }
+
+                        if (changed is null || changed != _began.GetValueOrDefault(word).Standing?.Changed)
+                        {
+                            _toldSince.Add(word);
+                        }
+                    }
+                }
+
+                var looked = 0;
+
+                try
+                {
+                    for (; looked < heard.Length; looked++)
+                    {
+                        Count(heard[looked]);
+                    }
+                }
+                finally
+                {
+                    if (looked < heard.Length)
+                    {
+                        lock (_gate)
+                        {
+                            _heard.UnionWith(heard.Skip(looked));
+                            _reading = false;
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -920,29 +1378,7 @@ public sealed class InputWatch : IDisposable, IWatchSink
             }
         }
 
-        // What is hidden is not there, whatever happens to it: told of, it would say that something is. Where that cannot be
-        // told, it is read as hidden - nothing of it looked at - and the span is left unanswered for, never up to date: no
-        // raise leaves the watch's own thread, which a platform's watcher tells it on. Where the walk to it met a place it
-        // could not see past, that place is kept, for what reads what the watch saw to raise (Keep), as every look the
-        // watch takes keeps one.
-        bool hidden;
-
-        try
-        {
-            hidden = Looked(() => _fileSystem.IsHidden(Full(declared)));
-        }
-        catch (UntoldPathException ex)
-        {
-            Keep(ex);
-            return;
-        }
-        catch (Exception ex) when (KnownCauses.FileFailure(ex))
-        {
-            Fail(Unjudged(declared, ex));
-            return;
-        }
-
-        if (hidden || (ReportsEarlierWrites && AsFound(declared)))
+        if (Hidden(declared) is not false || (ReportsEarlierWrites && AsFound(declared)))
         {
             return;
         }
@@ -950,6 +1386,34 @@ public sealed class InputWatch : IDisposable, IWatchSink
         lock (_gate)
         {
             _changed.Add(declared);
+        }
+    }
+
+    /// <summary>
+    /// Whether the input <paramref name="declared"/> is kept from the work by the isolation: null where that cannot be told,
+    /// which is kept, for what reads what the watch saw.
+    /// </summary>
+    /// <remarks>
+    /// What is hidden is not there, whatever happens to it: told of, it would say that something is. Where that cannot be
+    /// told, it is read as hidden - nothing of it looked at - and the span is left unanswered for, never up to date: no
+    /// raise leaves the watch's own thread. Where the walk to it met a place it could not see past, that place is kept, for
+    /// what reads what the watch saw to raise (<see cref="Keep"/>), as every look the watch takes keeps one.
+    /// </remarks>
+    private bool? Hidden(string declared)
+    {
+        try
+        {
+            return Looked(() => _fileSystem.IsHidden(Full(declared)));
+        }
+        catch (UntoldPathException ex)
+        {
+            Keep(ex);
+            return null;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            Fail(Unjudged(declared, ex));
+            return null;
         }
     }
 

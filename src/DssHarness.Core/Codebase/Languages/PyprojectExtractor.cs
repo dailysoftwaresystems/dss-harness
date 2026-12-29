@@ -57,7 +57,7 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
     public string Language => "pyproject";
 
     /// <inheritdoc/>
-    public int Version => 7;
+    public int Version => 8;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = new(
@@ -91,7 +91,8 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
             ("other-configurations", "a requirements file of another name than requirements.txt, unless the project's dynamic dependencies name it; of a requirements.txt, all but the directories it installs projects from and the files it takes in with -r, each read where it is a requirements.txt too - where one is of another name, or a variable of the environment is part of a path, or it is from the root of the disk, the project may be built on any other of its kind; a build backend of the project's own (backend-path); what pytest's options name but those modules and its pythonpath, such as another configuration; a configuration under any other name no tool looks for; and what only checks, formats or measures code, such as Ruff's, mypy's and coverage.py's configurations"),
             new CodeGraphLimit("unread-naming", "a python_files, python_classes or python_functions value the reader cannot read - a quote that never closes, which pytest refuses - and a python_files pattern it cannot match to a path of the tree - one written from a disk's root, or one holding a backslash, a separator on Windows alone: which files and names pytest collects tests by is not told, so the line is marked dynamic") { Signs = [UnreadNaming] },
             new CodeGraphLimit("tests-outside", "a testpaths entry that leaves the configuration's directory - by .., or written from the root of the disk: pytest collects tests there that run with what the configuration loads, which the file's place does not tell, so the line is marked dynamic, naming the entry") { Signs = [Outside] },
-            new CodeGraphLimit("unclosed-values", "a value whose bracket or string never closes: the rest of the file is read as that value - a one-line string's, the rest of its line - and the line it begins on is marked dynamic") { Signs = [PytestConfiguration.Unclosed] },
+            new CodeGraphLimit("unclosed-values", "a value whose bracket or string never closes: the rest of the file is read as that value, and the line it begins on is marked dynamic") { Signs = [PytestConfiguration.Unclosed] },
+            new CodeGraphLimit("unclosed-strings", "a value whose string of one line never closes on it: the rest of the line is read as that value, and what follows the line for what it is; marked dynamic") { Signs = [PytestConfiguration.UnclosedOnItsLine], StandsAlone = true },
         ]);
 
     /// <inheritdoc/>
@@ -231,8 +232,8 @@ public sealed class PyprojectExtractor : ICodeGraphExtractor
         {
             References = [.. depends.Distinct().Select(on => new ExtractReference(id, CodeEdgeKinds.ProjectReference, on.Name, Math.Max(on.Line, 1)))],
 
-            // What it depends on is in a file its build reads, or may stand past where the reading stopped.
-            ProjectsUnseen = project && (untold || dynamic.Exists(mark => mark.Kind == PytestConfiguration.Unclosed)),
+            // What it depends on is in a file its build reads, or may stand past where the reading stopped, on its line or in the file.
+            ProjectsUnseen = project && (untold || dynamic.Exists(mark => mark.Kind is PytestConfiguration.Unclosed or PytestConfiguration.UnclosedOnItsLine)),
             LayoutRoots = roots.Count > 0 ? [.. roots.Distinct(StringComparer.Ordinal)] : null,
             Imports = files.Imports,
             Dynamic = dynamic,

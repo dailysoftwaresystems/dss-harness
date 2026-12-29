@@ -155,7 +155,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     /// (<see cref="Read(string, CodeFileInput)"/>) and carries what it reads in its extracts holds in its own - Razor's
     /// (<see cref="RazorExtractor.Version"/>), as <see cref="ReadingVersions"/> holds it - so a raise of it reaches theirs.
     /// </summary>
-    internal const int Current = 28;
+    internal const int Current = 29;
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SharesNamesWith { get; } = ["razor"];
@@ -271,7 +271,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     /// <inheritdoc/>
     /// <remarks>
     /// A C# file may be built there where a project file says it takes it in, or may by what is not seen (<see cref="CSharpTakers"/>), and where a project's build references one through the link the file is met by
-    /// (<see cref="ExtractBuilt.Elsewhere"/>, or a reference the tree holds as a link), whose build may take in any file by it, beside its own folder too, or was not read, which may. A project's own file is one any may name.
+    /// (<see cref="ExtractBuilt.Elsewhere"/>, or a reference the tree holds as a link), whose build may take in any file by it, beside its own folder too, or was not read, which may; a file-based app is such a project as a project file's is. A project's own file is one any may name.
     /// </remarks>
     public Func<string, bool> MayTakeIn(CodeFilesStanding tree)
     {
@@ -279,7 +279,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         var takers = new Lazy<CSharpTakers>(() => TakersOf(tree));
         var links = new Lazy<HashSet<string>?>(() =>
         {
-            var builds = Work.Each(tree.Files).Where(IsProject).Select(path => tree.ExtractOf(path)?.Built).ToList();
+            var builds = Work.Each(tree.Files.Where(IsProject).Concat(tree.Projects.Where(CSharpApps.Is))).Select(path => tree.ExtractOf(path)?.Built).ToList();
             return builds.Exists(built => built?.References is null) ? null : builds.SelectMany(built => (built!.Elsewhere ?? []).Concat(built.References!.Where(path => tree.ExtractOf(path) is null))).Select(tree.LinkOf).OfType<string>().ToHashSet(tree.Paths);
         });
 
@@ -295,6 +295,43 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     }
 
     private static bool IsProject(string path) => path.EndsWith(".csproj", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The types of each file read that an attribute lays out, told once a file.</summary>
+    private static readonly ConditionalWeakTable<FileExtract, HashSet<QualifiedName>> LaidOut = [];
+
+    /// <summary>A type whose values are held where they are declared, and a constant, an enumeration's among them.</summary>
+    /// <param name="named">A declaration.</param>
+    public bool LaysOut(ExtractNode named)
+    {
+        ArgumentNullException.ThrowIfNull(named);
+        return named.SubKind is "enum" or "constant" || IsValue(named) || named.Modifiers.Contains(CodeModifiers.Constant, StringComparer.Ordinal);
+    }
+
+    /// <summary>A field of a type that is laid out (<see cref="IsLaidOut"/>), or its property that may be one, of a type that is a value itself - what one of a class points to lies elsewhere -, and one a constant says a size of.</summary>
+    /// <param name="field">A member of a type.</param>
+    /// <param name="named">What the field names.</param>
+    public bool LiesBy(ExtractNode field, ExtractNode named)
+    {
+        ArgumentNullException.ThrowIfNull(field);
+        ArgumentNullException.ThrowIfNull(named);
+        return field is { SubKind: "field" or "property" } && !field.Modifiers.Contains(CodeModifiers.Static, StringComparer.Ordinal) && !field.Modifiers.Contains(CodeModifiers.Constant, StringComparer.Ordinal)
+            && LaysOut(named);
+    }
+
+    /// <summary>A struct, and a class an attribute lays out: where the fields of any other class lie no code asks.</summary>
+    /// <param name="type">A type, as the file declares it.</param>
+    /// <param name="file">What was read of the file.</param>
+    public bool IsLaidOut(ExtractNode type, FileExtract file)
+    {
+        ArgumentNullException.ThrowIfNull(type);
+        ArgumentNullException.ThrowIfNull(file);
+        return IsValue(type) || LaidOut.GetValue(file, LaidOutIn).Contains(type.Id);
+
+        static HashSet<QualifiedName> LaidOutIn(FileExtract file)
+            => [.. Work.Each(file.References).Where(reference => reference is { Kind: CodeEdgeKinds.References, Name: "StructLayoutAttribute" }).Select(reference => reference.From)];
+    }
+
+    private static bool IsValue(ExtractNode type) => type.SubKind == "struct" || (type.SubKind == "record" && type.Signature.Contains("record struct ", StringComparison.Ordinal));
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
@@ -2656,6 +2693,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                         Parent = type.Node.Id,
                         Summary = Summary(constant),
                         ValueType = type.Node.Name,
+                        CountsOn = constant is { EqualsValue: null, Parent: EnumDeclarationSyntax { Members: [var first, ..] } } && first != constant,
                     });
                     Declares(constant, node.Id);
 

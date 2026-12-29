@@ -1676,6 +1676,8 @@ public static class WorkflowFileParser
                     Person = BooleanIn(keys, $"{where}.person", problems),
                     AnotherRound = StringListIn(keys, $"{where}.anotherRound", problems) ?? [],
                     EndsTheLoop = StringListIn(keys, $"{where}.endsTheLoop", problems) ?? [],
+                    Approves = StringListIn(keys, $"{where}.approves", problems) ?? [],
+                    Submodules = ScalarIn(keys, $"{where}.submodules", problems),
                     Questions = ScalarIn(keys, $"{where}.questions", problems),
                     PreAnswer = ReadPreAnswers(keys, where, problems),
                 };

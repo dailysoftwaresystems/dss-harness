@@ -50,7 +50,7 @@ internal sealed class NamedLibraries(IFileSystem files, PlatformId system, strin
     /// <summary>The words of a step's command, those a shell's one word holds - on Windows all of it is <c>cmd</c>'s - and those a compiler hands its linker each by itself.</summary>
     internal static IReadOnlyList<string> WordsOf(string command, PlatformId system)
     {
-        return [.. Split(command).SelectMany(word => word.Any(char.IsWhiteSpace) ? Split(word) : [word]).SelectMany(word => word.StartsWith("-Wl,", StringComparison.Ordinal) ? word[4..].Split(',') : [word])];
+        return [.. Split(command).SelectMany(word => word.Any(char.IsWhiteSpace) ? (IEnumerable<string>)[word, .. Split(word)] : [word]).SelectMany(word => word.StartsWith("-Wl,", StringComparison.Ordinal) ? word[4..].Split(',') : [word])];
 
         IEnumerable<string> Split(string text) => Work.Each(system == PlatformId.Windows ? NinjaRebuildGraph.CommandLineArguments(text) : IncludeSearch.ShellWords(text));
     }

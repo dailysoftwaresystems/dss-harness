@@ -66,6 +66,14 @@ public interface ICodeGraphExtractor
     IReadOnlyList<string>? BuiltBy => null;
 
     /// <summary>
+    /// The test framework (<see cref="CodeTestFrameworks"/>) a project of its files has by naming the package
+    /// <paramref name="package"/> among those it is built on, for a test its own file does not say the framework of;
+    /// <see langword="null"/> where it is none's.
+    /// </summary>
+    /// <param name="package">The package, as a project names it.</param>
+    string? FrameworkOf(string package) => null;
+
+    /// <summary>
     /// What every spelling of a project's name comes to in a kind of project it reads, so two that are one name to its tools are found alike;
     /// <see langword="null"/> where <paramref name="name"/>, as a project file names another, is a value a build computes, which names none by itself.
     /// </summary>
@@ -225,6 +233,34 @@ public interface ICodeGraphExtractor
     /// </summary>
     /// <param name="node">A definition.</param>
     bool GivesWay(ExtractNode node) => false;
+
+    /// <summary>
+    /// Whether a value of some type may lie by <paramref name="named"/> (<see cref="LiesBy"/>), or a constant of an enumeration be counted from one that names it
+    /// (<see cref="ExtractNode.CountsOn"/>): asked of a changed declaration alone, before the file of anything that names it is read, which is read for one of which this is so.
+    /// </summary>
+    /// <param name="named">A declaration.</param>
+    bool LaysOut(ExtractNode named) => false;
+
+    /// <summary>
+    /// Whether a value of its type lies otherwise in memory where <paramref name="named"/> does or is another,
+    /// for its field <paramref name="field"/> names that: the field's type, held by its value and by no pointer to it, or what a bound, a width or an alignment is of.
+    /// Where the field's own text does not tell, it does.
+    /// </summary>
+    /// <param name="field">A member of a type.</param>
+    /// <param name="named">What the field names: a type, a constant, a macro, a function.</param>
+    bool LiesBy(ExtractNode field, ExtractNode named) => false;
+
+    /// <summary>Whether code may ask how a value of <paramref name="type"/> lies in memory, by this part of its declaration: asked once a type, before any field of it (<see cref="LiesBy"/>).</summary>
+    /// <param name="type">A type, as the file declares it.</param>
+    /// <param name="file">What it read of the file.</param>
+    bool IsLaidOut(ExtractNode type, FileExtract file) => true;
+
+    /// <summary>
+    /// The names of which one may be that of a type whose definition is written within <paramref name="node"/>, a field or another name of a type - <c>struct In { ... } in;</c> -, which
+    /// no compiler says the declaration names: each word that may be the type's or a mark's beside it. None where it is written with none, or only points to it.
+    /// </summary>
+    /// <param name="node">A declaration of a file it read.</param>
+    IReadOnlyList<string> TypesWrittenIn(ExtractNode node) => [];
 
     /// <summary>
     /// How its language compares the names the file at <paramref name="path"/> declares (<see cref="NameCase"/>): each as it
@@ -526,4 +562,5 @@ public sealed record CodeFilesTakenOut(IReadOnlyList<string> Files, CodeFilesSta
 /// <param name="ExtractOf">What the graph holds of one of those; null where it holds nothing of it.</param>
 /// <param name="LinkOf">The first link a path goes through, from the tree's root; null where it goes through none (<see cref="CodeGraphTreeRoot.LinkOf"/>).</param>
 /// <param name="Paths">How paths compare where the tree stands.</param>
-public sealed record CodeFilesStanding(IReadOnlyCollection<string> Files, Func<string, FileExtract?> ExtractOf, Func<string, string?> LinkOf, StringComparer Paths);
+/// <param name="Projects">Each file that declares a project of the graph, once: a project file, and a source that is a project of its own, which no name of a file tells.</param>
+public sealed record CodeFilesStanding(IReadOnlyCollection<string> Files, Func<string, FileExtract?> ExtractOf, Func<string, string?> LinkOf, StringComparer Paths, IEnumerable<string> Projects);

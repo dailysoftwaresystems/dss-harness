@@ -31,7 +31,7 @@ public static partial class HelpTopics
             + "what the other branch did since is none of your changes. With no ref it is the remote's default branch, or main or master "
             + $"here where there is no remote; where none is found, or HEAD names no commit, the command is refused ({HarnessExit.Refused}), "
             + $"and a ref that names no commit, or shares no history with HEAD, ends it {HarnessExit.CommandFailed}. A file git does not "
-            + "follow yet counts, one it ignores does not, and a repository inside the checkout, a submodule among them, is not read. A leg that "
+            + "follow yet counts, and a changed one marked assume-unchanged or skip-worktree does as any other, one it ignores does not, and a repository inside the checkout, a submodule among them, is not read. A leg that "
             + "names a worktree is given what that worktree changed, compared with the same ref.");
         builder.AppendLine();
         AppendWrapped(
@@ -78,12 +78,17 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
-            "A changed file that a custom command of CMake's takes in, a schema or a grammar, runs on a leg that ninja or make builds the tests of what the command makes of it, as the leg's build says it: by its DEPENDS, "
-            + "by its name in the command, or by what its DEPFILE said it read. So does a change a program of the project's own runs, where a command runs that program to make files. Said by name, choosing none: one whose command names no file it makes, and one in a directory a command names, where nothing says what it reads there.");
+            "A changed file that a custom command of CMake's takes in, a schema or a grammar, runs on a leg that ninja, make or Visual Studio's generator builds the tests of what the command makes of it, as the leg's build says it: by its DEPENDS, "
+            + "by its name in the command, or by what its DEPFILE said it read. So does a change a program of the project's own runs, where a command runs that program to make files. So too of a file a link takes in, as a linker script or a library the tree holds, and of what a command before or after one copies, as POST_BUILD copies data beside a program: the tests of that program run. Said by name, choosing none: one whose command names no file it makes, and one in a directory a command names, where nothing says what it reads there and it is not CMake's copy_directory. "
+            + "Of a Visual Studio build that is told by what MSBuild recorded that each compile and link read; where a record is not there, a change a command may take in, or of a program it runs, runs every test, saying why. "
+            + "Of any other generator's build, of a command that says what it read only as it runs, and of a target of another language's, so does each changed file that is no source a compiler reads, and of a source the leg says that a command may take it in unread. A build by ninja runs the tests of it alone. "
+            + "A leg whose tests are a program's own that the build makes, as one of GoogleTest, Catch2, doctest or Boost.Test, is told by its build in the same way, of a changed file of CMake's too: where a command or how it is made makes "
+            + "that program otherwise, all its tests run, for the build does not say which of them; what its code alone changed chooses by that code.");
         builder.AppendLine();
         AppendWrapped(
             builder,
-            "A leg whose changes reach no test ends skipped-not-selected, unbuilt where none of the changes reaches any, and does not fail the command; one of ctest's is built "
+            "A leg whose changes reach no test ends skipped-not-selected, unbuilt where none of the changes reaches any, and does not fail the command; one whose tests are a program's own that CMake builds is built only where its last build does not say that no command of it takes a "
+            + "changed file in, its line saying why where none of its tests runs then; and one of ctest's is built "
             + "whatever changed, for its build alone says what its tests run. "
             + "A leg nothing can choose on runs whole, its line saying why: its runner is one no shard way serves ('help shards'), as cargo's and go's, it "
             + "could not list its tests, or what a worktree changed could not be told. The tests are chosen by the tree as it stood when "

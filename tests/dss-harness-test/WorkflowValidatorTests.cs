@@ -1173,16 +1173,19 @@ public sealed class WorkflowValidatorTests
                 question: and now?
                 options: [go, stop]
                 text: [halt]
+                approves: [halt]
             answers:
               unboundLoop: accept
             """);
 
         Assert.Equal(
             [
-                "the workflow answers the kind 'unboundLoop', which is no question kind. Known: 'loopBound', 'visitBound', 'recoveryBound', 'openAgents', 'foldNewRows', 'foldLostRows', 'foldOverCells', 'foldTwoChanges', 'foldConflicts', 'foldOutside', 'turnLimit', 'truncated', 'stepBudget', 'contextLimit', 'runBudget', 'noChecks', 'checksUnsettled', 'checksPending', 'failure', 'pause', 'ask', 'buildOutputs', 'compilerId', 'olderIssue', 'disagreement'.",
+                "the workflow answers the kind 'unboundLoop', which is no question kind. Known: 'loopBound', 'visitBound', 'recoveryBound', 'openAgents', 'foldNewRows', 'foldLostRows', 'foldOverCells', 'foldTwoChanges', 'foldConflicts', 'foldOutside', 'turnLimit', 'truncated', 'stepBudget', 'contextLimit', 'runBudget', 'noChecks', 'checksUnsettled', 'checksPending', 'failure', 'pause', 'ask', 'buildOutputs', 'compilerId', 'olderIssue', 'disagreement', 'submodule', 'submoduleKept'.",
                 "step 'asked' answers 'pause' and says person: the step is one only a person answers",
                 "step 'asked' offers no options; a question with nothing to answer leaves a person typing into a run that reads nothing",
                 "step 'offered' says the option 'halt' takes a text, and offers no such option",
+                "step 'offered' says the option 'halt' approves its submodules, and offers no such option",
+                "step 'offered' says approves, and names no submodules; the two go together",
             ],
             problems);
     }

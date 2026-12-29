@@ -180,7 +180,8 @@ public sealed class HarnessFactory
             new DssHarness.Core.Mutations.ArmListingReader(SyncKit.Service(this, fileSystem: fileSystem, git: gitClient), fileSystem, Platform),
             Local(fileSystem),
             new DssHarness.Core.Sync.HostCopyRecord(fileSystem, Platform.PathComparison),
-            Identity);
+            Identity,
+            CodebaseGraph);
     }
 
     /// <summary>The worktree service over <paramref name="fileSystem"/>, as <see cref="Agents"/> makes the one its agents' worktrees are made and removed by.</summary>

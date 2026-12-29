@@ -110,6 +110,146 @@ public sealed class ProcessIdentityTests
             => path != WslKernel.StateDirectory && base.DirectoryExists(path);
     }
 
+    /// <summary>
+    /// A process that cannot ask after those outside its isolation never takes one recorded there for ended, nor one of another isolation, though its own table holds no such id: each stands,
+    /// said to run outside this isolation. From outside, one recorded inside an isolation is told by the id it has here: running while that process does, ended where none is it.
+    /// </summary>
+    [Fact]
+    public void AProcessThatCannotBeAskedAfter_IsNeverTakenForEnded()
+    {
+        var platform = new HostPlatform();
+        var outside = new ProcessIdentity(platform, view: new View(null, [Environment.ProcessId]));
+        var inside = new ProcessIdentity(platform, view: new View("7", []));
+        var beside = new ProcessIdentity(platform, view: new View("8", []));
+        const int nobody = int.MaxValue - 7;
+
+        Assert.Equal((outside.CurrentSystem + "~7", outside.CurrentSystem + "~8"), (inside.CurrentSystem, beside.CurrentSystem));
+        Assert.False(outside.Stands(outside.CurrentMachine, nobody, "gone", outside.CurrentSystem));
+        Assert.True(inside.Stands(outside.CurrentMachine, nobody, "gone", outside.CurrentSystem));
+        Assert.True(inside.Stands(outside.CurrentMachine, nobody, "gone", beside.CurrentSystem));
+        Assert.False(inside.Stands(outside.CurrentMachine, nobody, "gone", inside.CurrentSystem));
+        Assert.Equal($"pid {nobody} outside this isolation", inside.Name(outside.CurrentMachine, nobody, outside.CurrentSystem));
+        Assert.Contains("runs outside the isolation this runs in", inside.ElsewhereNote(outside.CurrentMachine, outside.CurrentSystem, WayOut.ForceLock), StringComparison.Ordinal);
+
+        Assert.True(outside.Stands(outside.CurrentMachine, 2, outside.Current, inside.CurrentSystem));
+        Assert.False(outside.Stands(outside.CurrentMachine, 2, "gone", inside.CurrentSystem));
+        Assert.True(outside.Stands(outside.CurrentMachine, 2, "gone", "another system~7"));
+        Assert.Equal("pid 2 inside an isolation", outside.Name(outside.CurrentMachine, 2, inside.CurrentSystem));
+    }
+
+    /// <summary>A process inside an isolation is known outside by the first of the ids its status names, asked by the last; one of the reader's own table is none such.</summary>
+    [Theory]
+    [InlineData("Name:\tsh\nNSpid:\t469\t2\nThreads:\t1\n", 2, 469)]
+    [InlineData("Name:\tsh\nNSpid:\t469\t31\t2\n", 2, 469)]
+    [InlineData("Name:\tsh\nNSpid:\t469\t2\n", 469, null)]
+    [InlineData("Name:\tsh\nNSpid:\t2\n", 2, null)]
+    [InlineData("", 2, null)]
+    public void AProcessInsideAnIsolation_IsKnownOutsideByItsFirstId(string status, int named, int? here)
+        => Assert.Equal(here, ProcessView.IdHere(status, named));
+
+    /// <summary>
+    /// A process whose status cannot be read is never passed over as one that ended, for it may be the one asked after: none is told then. One gone since it was listed, before its file is
+    /// opened or once it is, is no process any more.
+    /// </summary>
+    [Fact]
+    public void AStatusThatCannotBeRead_LeavesTheProcessUntold_AndOneGoneSinceIsNone()
+    {
+        using var temp = new TempDirectory();
+
+        foreach (var name in new[] { "469", "470", "self" })
+        {
+            Directory.CreateDirectory(temp.Combine(name));
+        }
+
+        IReadOnlyList<int>? Read(Exception? other, long owner = 1000) => ProcessView.Among(
+            temp.Path,
+            2,
+            "7-1000",
+            new ProcessView.Published(path => Path.GetFileName(Path.GetDirectoryName(path)) == "469" ? "NSpid:\t469\t2\n" : throw other!, _ => "7", _ => owner));
+
+        Assert.Equal([469], Read(new FileNotFoundException()));
+        Assert.Equal([469], Read(new IOException("No such process", ProcessView.NoSuchProcess)));
+        Assert.Null(Read(new IOException("Too many open files", 24)));
+        Assert.Null(Read(new UnauthorizedAccessException()));
+
+        // Another user's is no process of an isolation of this one's: a system may show nobody another user's.
+        Assert.Equal([469], Read(new UnauthorizedAccessException(), owner: 0));
+    }
+
+    /// <summary>
+    /// Two isolations number their processes alike and may begin in one tick: a process recorded in one is never taken for the other's of the same id, told apart by the table the
+    /// record names. One whose table cannot be read, or a record that names none, is not told; another user's of that id, a container's say, whose table is hidden, is passed over.
+    /// </summary>
+    [Fact]
+    public void TwoIsolationsProcessesOfOneId_AreToldApartByTheirTables()
+    {
+        using var temp = new TempDirectory();
+
+        foreach (var name in new[] { "469", "570" })
+        {
+            Directory.CreateDirectory(temp.Combine(name));
+        }
+
+        IReadOnlyList<int>? Read(string view, Func<string, string?>? table = null, long owner = 1000) => ProcessView.Among(
+            temp.Path,
+            5,
+            view,
+            new ProcessView.Published(
+                path => $"NSpid:\t{Path.GetFileName(Path.GetDirectoryName(path))}\t5\n",
+                table ?? (directory => Path.GetFileName(directory) == "469" ? "71" : "72"),
+                directory => Path.GetFileName(directory) == "469" ? 1000 : owner));
+
+        Assert.Equal([469], Read("71-1000"));
+        Assert.Equal([570], Read("72-1000"));
+        Assert.Equal([], Read("73-1000"));
+        Assert.Equal([], Read("71-1000", _ => null));
+
+        string? Hidden(string directory) => Path.GetFileName(directory) == "469" ? "71" : throw new UnauthorizedAccessException();
+        Assert.Null(Read("71-1000", Hidden));
+        Assert.Equal([469], Read("71-1000", Hidden, owner: 0));
+        Assert.Null(Read("71"));
+    }
+
+    /// <summary>
+    /// A process recorded inside an isolation is ended from outside by the id it has here, never by the one its record names, which is another's here; one that ended is
+    /// already gone, and one of another view is left as it is.
+    /// </summary>
+    [Fact]
+    public async Task AProcessInsideAnIsolation_IsEndedFromOutsideByItsIdHere()
+    {
+        var platform = new HostPlatform();
+        using var running = Process.Start(TestHost.StartOf(TestHost.ChildRequest("sleep", "300000")))!;
+
+        try
+        {
+            var outside = new ProcessIdentity(platform, view: new View(null, [running.Id]));
+            var system = outside.CurrentSystem + "~7";
+            var ended = new List<int>();
+
+            Task<ProcessEnding> EndAsync(IProcessIdentity identity, string? stamp) => identity.EndWhereItStandsWithAsync(
+                identity.CurrentMachine, 2, stamp, system, TimeSpan.FromMinutes(1), (id, _) => { ended.Add(id); return Task.CompletedTask; }, TestContext.Current.CancellationToken);
+
+            Assert.Equal(ProcessEnded.Ended, (await EndAsync(outside, outside.StampOf(running.Id))).How);
+            Assert.Equal([running.Id], ended);
+            Assert.Equal(ProcessEnded.AlreadyGone, (await EndAsync(outside, "gone")).How);
+            Assert.Equal(ProcessEnded.Elsewhere, (await EndAsync(new ProcessIdentity(platform, view: new View("8", [running.Id])), outside.StampOf(running.Id))).How);
+            Assert.Single(ended);
+        }
+        finally
+        {
+            running.Kill();
+            await running.WaitForExitAsync(TestContext.Current.CancellationToken);
+        }
+    }
+
+    /// <summary>What a test says a process can ask after.</summary>
+    internal sealed class View(string? own, IReadOnlyList<int> here) : IProcessView
+    {
+        public string? Own => own;
+
+        public IReadOnlyList<int>? Here(int processId, string view) => here;
+    }
+
     [Fact]
     public void ThisProcess_IsAliveUnderItsOwnStamp()
     {

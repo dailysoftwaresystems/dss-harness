@@ -238,11 +238,12 @@ public sealed class ExitCodeContractTests
 
         Assert.Equal(ofEvery, blocks["build, test, run, check-mutations"]);
         Assert.Equal([LegsExit.Unavailable], blocks["build, test, run, clean"]);
+        Assert.Equal([LegsExit.Unavailable, HarnessExit.Incomplete, HarnessExit.InternalError], blocks["legs, sync"]);
         Assert.Equal([.. ofASweep.Order(), MutationService.NothingRuns], blocks["check-mutations"]);
 
         foreach (var line in new[]
         {
-            $"    {LegsExit.Unavailable,3}  no selected leg can run, and no failure turned one away",
+            $"    {LegsExit.Unavailable,3}  no selected leg can run, no failure turned one away and no ssh host was lost",
             $"    {MutationService.NothingRuns,3}  no selected leg can run, and no failure turned one away: incomplete, since",
             $"         {LegsExit.Unavailable} is an arm violated here",
         })
@@ -276,7 +277,7 @@ public sealed class ExitCodeContractTests
         // per-command code from shipping undocumented.
         var result = await CliRunner.RunAsync(["help", "exit-codes"], TestContext.Current.CancellationToken);
 
-        foreach (var expected in new[] { "install-missing-tools", "check-ci-legs", "build, test, run, check-mutations", "legs, sync", AffectedProof.CommandName })
+        foreach (var expected in new[] { "install-missing-tools", "check-ci-legs", CiFailuresService.CommandName, "build, test, run, check-mutations", "legs, sync", AffectedProof.CommandName })
         {
             Assert.Contains(expected, result.StandardOutput, StringComparison.Ordinal);
         }

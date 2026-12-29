@@ -755,6 +755,9 @@ public sealed record CodeGraphFileEntry([property: JsonIgnore(Condition = JsonIg
     /// </summary>
     public string? Settings { get; init; }
 
+    /// <summary>The character set it was read in, by its name, which its tree's builds name (<see cref="CharacterSet"/>); null of one that is UTF-8 or UTF-16, or was not read.</summary>
+    public string? Charset { get; init; }
+
     /// <summary>The digest of what of the file says how it is built, where it is a project of its own though it is code (<see cref="ICodeGraphExtractor.AppOf"/>); <see langword="null"/> of every other.</summary>
     public string? App { get; init; }
 

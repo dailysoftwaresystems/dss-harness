@@ -1,0 +1,24 @@
+{
+  "read": {
+    "ci": "dss-harness"
+  },
+  "errors": 1,
+  "warnings": 0,
+  "notes": 4,
+  "unparsed": 1,
+  "saidTo": 21,
+  "first": {
+    "tool": "shell",
+    "code": null,
+    "file": null,
+    "line": null,
+    "column": null
+  },
+  "diagnostics": [
+    "note still-running -:-",
+    "note still-running -:-",
+    "note still-running -:-",
+    "note still-running -:-",
+    "error - -:-"
+  ]
+}

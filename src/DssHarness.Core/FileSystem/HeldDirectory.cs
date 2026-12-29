@@ -374,6 +374,9 @@ public sealed class HeldDirectory : IDisposable
     /// <exception cref="IOException">It could not be looked up.</exception>
     internal HeldStanding? StandingOf(string name) => _native.StandingAt(_handle, Checked(name), Child(name));
 
+    /// <summary>Whether <see cref="Entries"/> says how each entry stands (<see cref="IHeldNative.ListsStandings"/>).</summary>
+    internal bool ListsStandings => _native.ListsStandings;
+
     /// <summary>How the directory held stands, read by its handle.</summary>
     /// <exception cref="IOException">It could not be read.</exception>
     internal HeldStanding Standing() => _native.StandingOf(_handle, Path);
@@ -1121,7 +1124,7 @@ public sealed class HeldDirectory : IDisposable
     /// <exception cref="UnauthorizedAccessException">This process may not list <paramref name="top"/>.</exception>
     /// <exception cref="OperationCanceledException">It was stopped.</exception>
     internal static IEnumerable<HeldWalkStep> WalkWhere(HeldDirectory top, Func<HeldDirectory, HeldName, string, bool> enters, CancellationToken cancellationToken)
-        => WalkWhere(top, enters, listed: null, cancellationToken);
+        => WalkWhere(top, enters, listed: null, again: null, cancellationToken);
 
     /// <summary>
     /// <see cref="WalkWhere(HeldDirectory, Func{HeldDirectory, HeldName, string, bool}, CancellationToken)"/>, where whoever walks
@@ -1142,15 +1145,36 @@ public sealed class HeldDirectory : IDisposable
     /// <exception cref="UnauthorizedAccessException">This process may not list <paramref name="top"/>.</exception>
     /// <exception cref="OperationCanceledException">It was stopped.</exception>
     internal static IEnumerable<HeldWalkStep> WalkWhere(HeldDirectory top, Func<HeldDirectory, HeldName, string, bool> enters, Func<HeldDirectory, IReadOnlyList<HeldName>?>? listed, CancellationToken cancellationToken)
+        => WalkWhere(top, enters, listed, again: null, cancellationToken);
+
+    /// <summary>
+    /// <see cref="WalkWhere(HeldDirectory, Func{HeldDirectory, HeldName, string, bool}, Func{HeldDirectory, IReadOnlyList{HeldName}?}, CancellationToken)"/>,
+    /// where whoever walks may say how <paramref name="top"/> is held anew: then a directory removed, with all it held, while
+    /// the walk was below it does not end the walk. It goes on from the nearest directory on the way that still stands as
+    /// itself, found from <paramref name="top"/> down, and nothing met before is met again: each directory given up is said
+    /// (<see cref="HeldWalkKind.Gone"/>), deepest first; then the outermost of them, by its entry, as one that fell
+    /// (<see cref="HeldWalkKind.Fell"/>) - or, where a directory stands under its name by now, entered as any other, once: one
+    /// that goes again while it is so entered fell, so the walk ends however often what it walks goes.
+    /// </summary>
+    /// <param name="top">The directory to walk, which this takes over: let go once the walk ends, however it ends. It is always listed.</param>
+    /// <param name="enters">Whether a directory is entered, as the walk without <paramref name="again"/> asks it.</param>
+    /// <param name="listed">What a directory entered holds, as whoever walks says it; null where it is to be listed.</param>
+    /// <param name="again">Holds <paramref name="top"/> anew, for the walk to let go; null where a directory gone ends the walk.</param>
+    /// <param name="cancellationToken">Stops the walk between entries.</param>
+    /// <exception cref="IOException"><paramref name="top"/> could not be listed or held anew, or a directory walked is no longer in the one it was entered from.</exception>
+    /// <exception cref="HeldAboveGoneException"><paramref name="top"/> itself is gone, or, where <paramref name="again"/> is null, a directory the walk was to come back to.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not list <paramref name="top"/>.</exception>
+    /// <exception cref="OperationCanceledException">It was stopped.</exception>
+    internal static IEnumerable<HeldWalkStep> WalkWhere(HeldDirectory top, Func<HeldDirectory, HeldName, string, bool> enters, Func<HeldDirectory, IReadOnlyList<HeldName>?>? listed, Func<HeldDirectory>? again, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(top);
         ArgumentNullException.ThrowIfNull(enters);
 
-        return Walked(top, enters, listed, cancellationToken);
+        return Walked(top, enters, listed, again, cancellationToken);
     }
 
     /// <summary>The walk <see cref="WalkWhere(HeldDirectory, Func{HeldDirectory, HeldName, string, bool}, CancellationToken)"/> makes, a listing of whoever walks taken where one is given, its arguments checked.</summary>
-    private static IEnumerable<HeldWalkStep> Walked(HeldDirectory top, Func<HeldDirectory, HeldName, string, bool> enters, Func<HeldDirectory, IReadOnlyList<HeldName>?>? listed, CancellationToken cancellationToken)
+    private static IEnumerable<HeldWalkStep> Walked(HeldDirectory top, Func<HeldDirectory, HeldName, string, bool> enters, Func<HeldDirectory, IReadOnlyList<HeldName>?>? listed, Func<HeldDirectory>? again, CancellationToken cancellationToken)
     {
         var current = top;
         var levels = new Stack<WalkedLevel>();
@@ -1216,7 +1240,7 @@ public sealed class HeldDirectory : IDisposable
                             // cannot: nothing tells it, or the one entered may be listed and not searched, so nothing climbs
                             // out of it - which would end the walk.
                             level.Above = current.LetGoBelow(child);
-                            levels.Push(new WalkedLevel(pending.Entry, relative, below));
+                            levels.Push(new WalkedLevel(pending.Entry, relative, below) { Renewed = level.Renewed || (pending.Entry.Told && level.Renews.Contains(pending.Entry.Name)) });
                             current = child;
                             handed = true;
                         }
@@ -1237,19 +1261,62 @@ public sealed class HeldDirectory : IDisposable
                     continue;
                 }
 
-                _ = levels.Pop();
+                var went = levels.Pop();
 
                 if (!levels.TryPeek(out var above))
                 {
                     yield break;
                 }
 
-                var held = above.Above!.Back(current);
+                HeldDirectory? held = null;
+                HeldAboveGoneException? gone = null;
+
+                try
+                {
+                    held = above.Above!.Back(current);
+                }
+                catch (HeldAboveGoneException ex) when (again is not null)
+                {
+                    gone = ex;
+                }
+
+                if (held is null)
+                {
+                    current.Dispose();
+                    (current, var standing) = NearestStanding(again!(), [.. levels.Reverse()], gone!);
+
+                    yield return new HeldWalkStep(HeldWalkKind.Gone, current, above.Relative, went.Entry!);
+
+                    while (levels.Count > standing)
+                    {
+                        went = levels.Pop();
+                        went.Above?.Dispose();
+
+                        yield return new HeldWalkStep(HeldWalkKind.Gone, current, levels.Peek().Relative, went.Entry!);
+                    }
+
+                    var nearest = levels.Peek();
+                    var entry = went.Entry!;
+
+                    // A directory made under the name since is another, none of which was met: entered as any other, once.
+                    if (!went.Renewed && entry.Told && current.KindOf(entry.Name) == PathKind.Directory)
+                    {
+                        nearest.Renews.Add(entry.Name);
+                        nearest.Pending.Enqueue((entry, enters(current, entry, nearest.Relative)));
+                    }
+                    else
+                    {
+                        yield return new HeldWalkStep(HeldWalkKind.Fell, current, nearest.Relative, entry, Why: gone);
+                    }
+
+                    continue;
+                }
+
                 above.Above = null;
                 current.Dispose();
                 current = held;
 
-                yield return new HeldWalkStep(HeldWalkKind.Left, current, above.Relative, level.Entry!);
+                yield return new HeldWalkStep(HeldWalkKind.Left, current, above.Relative, went.Entry!);
             }
         }
         finally
@@ -1260,6 +1327,74 @@ public sealed class HeldDirectory : IDisposable
             {
                 level.Above?.Dispose();
             }
+        }
+    }
+
+    /// <summary>
+    /// The nearest directory of <paramref name="way"/> - the directories a walk stands in, the one it began at first, each let
+    /// go as the one below it was entered - that still stands as itself: each entered from <paramref name="top"/> down by its
+    /// entry in the one above and told by what tells it, never by its name alone, up to the last or to the one before the
+    /// first that is gone or is another by now. Each one passed is let go again as a walk lets one go.
+    /// </summary>
+    /// <param name="top">The directory the walk began at, held anew: taken over, let go where another is answered.</param>
+    /// <param name="way">The directories on the way, let go.</param>
+    /// <param name="gone">What the walk met, raised where the directory it began at is itself another by now.</param>
+    /// <returns>The directory, held, and how many of the way stand.</returns>
+    private static (HeldDirectory Held, int Standing) NearestStanding(HeldDirectory top, IReadOnlyList<WalkedLevel> way, HeldAboveGoneException gone)
+    {
+        var current = top;
+
+        try
+        {
+            if (!way[0].Above!.Is(current))
+            {
+                throw gone;
+            }
+
+            for (var at = 0; ; at++)
+            {
+                way[at].Above!.Dispose();
+                way[at].Above = null;
+
+                if (at == way.Count - 1)
+                {
+                    return (current, at + 1);
+                }
+
+                HeldDirectory below;
+
+                try
+                {
+                    below = current.Below(way[at + 1].Entry!, make: false);
+                }
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
+                {
+                    return (current, at + 1);
+                }
+
+                try
+                {
+                    if (!way[at + 1].Above!.Is(below))
+                    {
+                        below.Dispose();
+                        return (current, at + 1);
+                    }
+
+                    way[at].Above = current.LetGoBelow(below);
+                }
+                catch
+                {
+                    below.Dispose();
+                    throw;
+                }
+
+                current = below;
+            }
+        }
+        catch
+        {
+            current.Dispose();
+            throw;
         }
     }
 
@@ -1283,6 +1418,12 @@ public sealed class HeldDirectory : IDisposable
     {
         /// <summary>It, let go while a directory below it is walked, or kept held where it could not be (<see cref="LetGoBelow"/>); null until one is entered.</summary>
         public LeftAbove? Above { get; set; }
+
+        /// <summary>The names in it entered again, each a directory made under the name of one that went while the walk was below it.</summary>
+        public HashSet<string> Renews { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Whether it was so entered again, or lies in one that was: gone once more, it is not entered a third time.</summary>
+        public bool Renewed { get; init; }
     }
 
     /// <summary>
@@ -1663,6 +1804,11 @@ public sealed class HeldDirectory : IDisposable
     /// <exception cref="ArgumentException">A name on it is no name an entry can have: <c>.</c> or <c>..</c>.</exception>
     internal string? Unled(string path, byte[] identity) => Unled(_native, identity, path);
 
+    /// <summary>The directory at the names <paramref name="below"/> below this one, held by one open that follows no link; null where it cannot be so held (<see cref="IHeldNative.OpenStraight"/>).</summary>
+    /// <param name="below">The names, parted as this system parts them.</param>
+    /// <param name="path">Its whole path.</param>
+    internal HeldDirectory? Straight(string below, string path) => _native.OpenStraight(_handle, below, path) is { } handle ? new HeldDirectory(_native, handle, path) : null;
+
     /// <summary>
     /// Why <paramref name="named"/>, walked by name as <see cref="Named"/> walks it, does not lead to what
     /// <paramref name="identity"/> tells; null where it does.
@@ -1933,6 +2079,16 @@ public sealed class HeldDirectory : IDisposable
             {
                 throw new HeldAboveGoneException(_path.Text, ex);
             }
+        }
+
+        /// <summary>Whether <paramref name="held"/> is this directory, by what tells it; never where nothing does.</summary>
+        /// <param name="held">A directory held.</param>
+        /// <exception cref="IOException">What tells it could not be read.</exception>
+        public bool Is(HeldDirectory held)
+        {
+            ArgumentNullException.ThrowIfNull(held);
+
+            return _identity is not null && held.Identity() is { } told && told.AsSpan().SequenceEqual(_identity);
         }
 
         /// <summary>Lets go of it where it was kept held and not taken back.</summary>
@@ -2341,6 +2497,12 @@ public sealed record HeldName(string Name, PathKind Kind, byte[]? Bytes = null)
 /// </param>
 public sealed record HeldStanding(long Length, DateTime Written, DateTime Created, bool Link, bool Directory, bool Regular, DateTime Changed)
 {
+    /// <summary>
+    /// Its mode and how many hard links it has, where the look that read it says both: macOS's look at an entry of a directory
+    /// by its name; null of any other. What moves its change time and nothing it holds (<see cref="Execution.InputWatch"/>).
+    /// </summary>
+    public (int Mode, int Links)? Marks { get; init; }
+
     /// <summary>What an entry that stands as <paramref name="standing"/> is itself: nothing where it is not there, and a link as a link.</summary>
     /// <param name="standing">How it stands; null where it is not there.</param>
     internal static PathKind KindOf(HeldStanding? standing)
@@ -2373,6 +2535,12 @@ internal enum HeldWalkKind
 
     /// <summary>A directory that was held and could not be listed.</summary>
     Unread,
+
+    /// <summary>
+    /// A directory entered and never left, gone while the walk was in it or below it: said of each such, deepest first, the
+    /// walk back in the nearest directory that stands - which <see cref="HeldWalkStep.Directory"/> is, not the one the entry was in.
+    /// </summary>
+    Gone,
 }
 
 /// <summary>
@@ -2533,6 +2701,12 @@ internal interface IHeldNative
     /// acts on the directories takes the path as text alone - a test's stand-in - its text is made for it.
     /// </summary>
     HeldOpen OpenDirectory(SafeFileHandle parent, string name, WalkedPath path) => OpenDirectory(parent, name, path.Text);
+
+    /// <summary>
+    /// The directory at the names <paramref name="below"/>, parted as this system parts them, below <paramref name="root"/>, held by one open that follows no link on the way;
+    /// null where a link is on it, or no directory is there, or this process may not list it - and on a system that offers no such open: it is walked a name at a time then.
+    /// </summary>
+    SafeFileHandle? OpenStraight(SafeFileHandle root, string below, string path) => null;
 
     /// <summary>
     /// <see cref="OpenDirectory(SafeFileHandle, string, string)"/> for an entry the listing named by bytes that are no UTF-8
@@ -2818,6 +2992,13 @@ internal interface IHeldNative
     /// link is of no kind but a link's (<see cref="IFileSystem.KindOf(string, bool)"/>).
     /// </summary>
     bool LinksKeepAKind { get; }
+
+    /// <summary>
+    /// Whether <see cref="Entries"/> says how each entry stands (<see cref="HeldName.Standing"/>), so a look at many of one
+    /// directory costs one listing and no open of each: so on Windows, whose listing keeps it; on Linux and macOS a listing
+    /// says names and kinds alone.
+    /// </summary>
+    bool ListsStandings { get; }
 
     /// <summary>
     /// Hard-links the entry <paramref name="name"/> of <paramref name="parent"/> as <paramref name="newName"/> in

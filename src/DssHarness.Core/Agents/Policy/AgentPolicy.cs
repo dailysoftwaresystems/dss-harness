@@ -118,7 +118,7 @@ public sealed partial class AgentPolicy
     private readonly AgentPolicyGround _ground;
     private readonly IReadOnlyList<string> _readRoots;
     private readonly IReadOnlyList<string> _writableRoots;
-    private readonly IReadOnlyList<string> _submodules;
+    private readonly IReadOnlyList<(string Directory, bool Mended)> _submodules;
     private readonly IReadOnlyList<string> _refusalReadRoots;
     private readonly IReadOnlyList<string> _allRoots;
     /// <summary>The places no action reaches, as they were as the policy was made (<see cref="Reached"/>).</summary>
@@ -166,7 +166,9 @@ public sealed partial class AgentPolicy
         _ground = ground;
         _readRoots = Resolve([ground.WorkingDirectory, .. ground.ReadRoots]);
         _writableRoots = Resolve(ground.WritableRoots);
-        _submodules = Resolve(ground.Submodules);
+
+        // The innermost first, so what is asked beneath one inside another is answered by that one.
+        _submodules = [.. Resolve(ground.Submodules).Select(directory => (directory, false)).Concat(Resolve(ground.MendedSubmodules).Select(directory => (directory, true))).OrderByDescending(one => one.Item1.Length)];
 
         // The places a refusal names, one of each key, as every path asked is compared (PathCase.Refusing).
         _refusalReadRoots = [.. _readRoots.Concat(Resolve(ground.RuleRoots)).DistinctBy(PathCase.Refusing)];
@@ -614,7 +616,8 @@ public sealed partial class AgentPolicy
             return refused;
         }
 
-        if (_submodules.FirstOrDefault(submodule => RefusingAtOrBelowOf(submodule, resolved) || RefusingAtOrBelowOf(submodule, asked)) is { } within)
+        // Asked of each spelling, as either may lie in one: refused where any does that its work does not change.
+        if (new[] { resolved, asked }.Select(form => _submodules.FirstOrDefault(submodule => RefusingAtOrBelowOf(submodule.Directory, form))).FirstOrDefault(met => met is { Directory: not null, Mended: false }).Directory is { } within)
         {
             return new AgentPolicyAnswer.Denied(
                 "the submodules",

@@ -427,6 +427,7 @@ public sealed class CodebaseCodeChangesTests
     [InlineData("a.js", "import { x } from './b.js';\nexport function add(one) {\n  return one + 1;\n}\nexport function take(one) { return one; }\n", "import { x, y } from './b.js';\n// Adds.\nexport function add(one)\n{\n  /* so */\n  return one\n    + 1;\n}\nexport function take(one) { return one; }\n", "")]
     [InlineData("a.js", "export function add(one) {\n  return one + 1;\n}\nexport function take(one) { return one; }\n", "export function add(one) {\n  return one + 2;\n}\nexport function take(one) { return one; }\n", "add")]
     [InlineData("a.js", "export function add(one) {\n  return one;\n}\n", "export function add(one) {\n  return\n  one;\n}\n", "add")]
+    [InlineData("a.js", "export function add(one, two) {\n  one = two\n  ++one\n}\n", "export function add(one, two) {\n  one = two++\n  one\n}\n", "add")]
     [InlineData("a.ts", "export function add(one: number): number {\n  return one + 1;\n}\n", "/** Adds. */\nexport function add(\n  one: number): number {\n  return one + 1;\n}\n", "")]
     [InlineData("a.ts", "export function add(one: number): number {\n  return one + 1;\n}\n", "export function add(one: string): number {\n  return one + 1;\n}\n", "add")]
     [InlineData("a.php", "<?php\nnamespace Shop;\nuse Shop\\One;\nfunction add($one) { return $one + 1; }\nfunction take($one) { return $one; }\n", "<?php\nnamespace Shop;\nuse Shop\\Two;\nuse Shop\\One;\n# Adds.\nfunction add($one)\n{\n    return $one + 1; // So.\n}\nfunction take($one) { return $one; }\n", "")]
@@ -436,9 +437,9 @@ public sealed class CodebaseCodeChangesTests
     [InlineData("a.c", "#include <stdio.h>\n\nint add(int one)\n{\n    return one + 1;\n}\n\nint take(int one) { return one; }\n", "#include <stdio.h>\n#include <stdlib.h>\n\n/* Adds. */\nint add(int one) {\n    return one + 1; // So.\n}\n\nint take(int one) { return one; }\n", "")]
     [InlineData("a.cpp", "using namespace std;\n\nint add(int one)\n{\n    return one + 1;\n}\n\nint take(int one) { return one; }\n", "int add(int one)\n{\n#pragma region a\n    return one + 1;\n#pragma endregion\n}\n\nint take(int one) { return one; }\n", "")]
     [InlineData("a.cpp", "int add(int one)\n{\n    return one + 1;\n}\n\nint take(int one) { return one; }\n", "int add(int one)\n{\n    return one + 2;\n}\n\nint take(int one) { return one; }\n", "add")]
-    [InlineData("a.cpp", "struct P { int x; int y; };\n", "struct P { int x; long y; };\n", "P.y")]
+    [InlineData("a.cpp", "struct P { int x; int y; };\n", "struct P { int x; long y; };\n", "P P.y")]
     [InlineData("a.cpp", "struct P { int x; int y; };\n", "struct P\n{\n    int x;\n    int y;\n};\n", "")]
-    [InlineData("a.cpp", "struct P { int x; };\n", "struct P { int x; int y; };\n", "P.y")]
+    [InlineData("a.cpp", "struct P { int x; };\n", "struct P { int x; int y; };\n", "P P.y")]
     [InlineData("a.cpp", "struct P { int x; int y; };\n", "struct P { int y; int x; };\n", "P")]
     [InlineData("a.cpp", "struct P {\n    int x;\n    int y;\n};\n", "struct P {\n    int y;\n    int x;\n};\n", "P")]
     [InlineData("a.cpp", "struct P { static int x; static int y; };\n", "struct P { static int y; static int x; };\n", "")]
@@ -452,7 +453,11 @@ public sealed class CodebaseCodeChangesTests
     [InlineData("a.cpp", "enum E { A, B };\n", "enum E { A, B = 3 };\n", "B")]
     [InlineData("a.cpp", "enum E { A, B };\n", "enum E { A, B, C };\n", "C")]
     [InlineData("a.cpp", "int f() { return 1; } int g() { return 1; }\n", "int f() { return 1; } int g() { return 2; }\n", "g")]
-    [InlineData("a.c", "struct P { int x; int y; };\n", "struct P { int x; long y; };\n", "P.y")]
+    [InlineData("a.c", "struct P { int x; int y; };\n", "struct P { int x; long y; };\n", "P P.y")]
+    [InlineData("a.c", "struct P { int x; int y; };\n", "struct P { int x; };\n", "P P.y")]
+    [InlineData("a.c", "enum E { A, B };\n", "enum E { A, C, B };\n", "B own C")]
+    [InlineData("a.c", "enum E { A, B };\n", "enum E { B, A };\n", "A own B own")]
+    [InlineData("a.c", "enum E { A = 1, B };\n", "enum E { A = 2, B };\n", "A B own")]
     [InlineData("a.c", "int f(void) { return 1; } int g(void) { return 1; }\n", "int f(void) { return 1; } int g(void) { return 2; }\n", "g")]
     [InlineData("a.css", ".a { color: red; }\n.b { color: red; }\n", "/* A. */\n.a { color: red; }\n\n.b { color: red; }\n", "")]
     [InlineData("a.css", ".a { color: red; }\n.b { color: red; }\n", ".a { color: blue; }\n.b { color: red; }\n", ".a")]
@@ -509,7 +514,8 @@ public sealed class CodebaseCodeChangesTests
 
     /// <summary>
     /// The order of a type's members given a value is code: a static one now given its value before what it reads is changed,
-    /// and what it reads is not; a value's own, whatever makes the type; a struct's fields, the type. One whose value is a
+    /// and what it reads is not; a value's own, whatever makes the type; a struct's fields, the type,
+    /// as one put in, taken out or of another type does, and each type that holds it. One whose value is a
     /// literal is the same wherever it stands.
     /// </summary>
     /// <param name="was">What the edit takes the place of.</param>
@@ -520,20 +526,32 @@ public sealed class CodebaseCodeChangesTests
     [InlineData("public static int One = 5; public static int[] All = [One];", "public static int[] All = [One]; public static int One = 5;", "Rows.All own", "Alls")]
     [InlineData("public static int Two = 2; public static int Three = 3;", "public static int Three = 3; public static int Two = 2;", "", "")]
     [InlineData("private int _a = Rows.Next(); private int _b = Rows.Next();", "private int _b = Rows.Next(); private int _a = Rows.Next();", "Box making", "Boxes")]
-    [InlineData("public int X; public byte Y;", "public byte Y; public int X;", "Pair", "Pairs")]
+    [InlineData("public int X; public byte Y;", "public byte Y; public int X;", "Pair", "Pairs Spans Holds Class Took")]
+    [InlineData("public int X; public byte Y;", "public int X; public byte Y; public long Z;", "Pair Pair.Z own", "Pairs Spans Holds Class Took")]
+    [InlineData("public int X; public byte Y;", "public int X;", "Pair Pair.Y own", "Pairs Spans Holds Class Took")]
+    [InlineData("public int X; public byte Y;", "public int X; public long Y;", "Pair Pair.Y own", "Pairs Spans Holds Class Took")]
+    [InlineData("public int X; public byte Y;", "public int X; public byte Y { get; set; }", "Pair.Y own", "")]
+    [InlineData("public int X; public byte Y;", "public int X; public byte Y; public static long Z;", "Pair.Z own", "")]
+    [InlineData("public int A;", "public int A; public int B;", "One One.B own", "OneSpans")]
+    [InlineData("public int X; public byte Y;", "public int X; public byte Y; public int W;", "Pair Pair.W own", "Pairs Spans Holds Class Took")]
+    [InlineData("Size = 4", "Size = 8", "Rest.Size own", "Sized Marshaled Inlined")]
+    [InlineData("Two = 2 }", "Two = 3 }", "Count.Two own", "Counted")]
+    [InlineData("Took(Pair p)", "Took(Pair p, int more)", "Took", "Took")]
+    [InlineData("Base = 1", "Base = 3", "Rest.Base own", "Counts")]
+    [InlineData("FieldOffset(4)", "FieldOffset(8)", "Laid Laid.Q own", "Laids")]
     public void TheOrderOfMembersGivenAValue_IsCode(string was, string made, string changed, string tests)
     {
         const string Path = "src/Rows.cs";
-        const string Code = "public static class Rows { public static int One = 5; public static int[] All = [One]; public static int Two = 2; public static int Three = 3; public static int Next() => 1; }\npublic class Box { private int _a = Rows.Next(); private int _b = Rows.Next(); public int Sum() => _a + _b; }\npublic struct Pair { public int X; public byte Y; }\n";
+        const string Code = "public static class Rows { public static int One = 5; public static int[] All = [One]; public static int Two = 2; public static int Three = 3; public static int Next() => 1; }\npublic class Box { private int _a = Rows.Next(); private int _b = Rows.Next(); public int Sum() => _a + _b; }\npublic struct Pair { public int X; public byte Y; }\npublic class Rest { public const int Size = 4; public const int Base = 1; }\npublic enum Hue { Red = Rest.Base, Green }\n[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)] public class Classed { public Pair Has; }\npublic struct Took(Pair p) { public int Of() => p.X; }\n[System.Runtime.CompilerServices.InlineArray(Rest.Size)] public struct Inlined { private byte _at; }\npublic unsafe struct Sized { public fixed byte Data[Rest.Size]; }\npublic enum Count { Two = 2 }\npublic unsafe struct Counted { public fixed byte Data[(int)Count.Two]; }\npublic struct Marshaled { [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.ByValTStr, SizeConst = Rest.Size)] public string Text; }\npublic struct Hold { public Pair[] None; public Pair Has; }\npublic struct One { public int A; }\n[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Explicit)] public struct Laid { [System.Runtime.InteropServices.FieldOffset(0)] public int P; [System.Runtime.InteropServices.FieldOffset(4)] public int Q; }\n";
         var before = AffectedTree.Bound(
             (Path, Code),
-            ("tests/RowsTests.cs", "public class RowsTests\n{\n    [Fact] public void Ones() => Assert.Equal(5, Rows.One);\n    [Fact] public void Alls() => Assert.NotNull(Rows.All);\n    [Fact] public void Boxes() => new Box().Sum();\n    [Fact] public void Pairs() => Assert.Equal(0, new Pair().X);\n}\n"));
+            ("tests/RowsTests.cs", "public class RowsTests\n{\n    [Fact] public void Ones() => Assert.Equal(5, Rows.One);\n    [Fact] public void Alls() => Assert.NotNull(Rows.All);\n    [Fact] public void Boxes() => new Box().Sum();\n    [Fact] public void Pairs() => Assert.Equal(0, new Pair().X);\n    [Fact] public void Spans() => System.Runtime.CompilerServices.Unsafe.SizeOf<Pair>();\n    [Fact] public void Holds() => System.Runtime.CompilerServices.Unsafe.SizeOf<Hold>();\n    [Fact] public void Class() => System.Runtime.InteropServices.Marshal.SizeOf<Classed>();\n    [Fact] public void Took() => System.Runtime.CompilerServices.Unsafe.SizeOf<Took>();\n    [Fact] public void Sized() => System.Runtime.CompilerServices.Unsafe.SizeOf<Sized>();\n    [Fact] public void Counted() => System.Runtime.CompilerServices.Unsafe.SizeOf<Counted>();\n    [Fact] public void Marshaled() => System.Runtime.InteropServices.Marshal.SizeOf<Marshaled>();\n    [Fact] public void Inlined() => System.Runtime.CompilerServices.Unsafe.SizeOf<Inlined>();\n    [Fact] public void Counts() => Assert.Equal(2, (int)Hue.Green);\n    [Fact] public void OneSpans() => System.Runtime.CompilerServices.Unsafe.SizeOf<One>();\n    [Fact] public void Laids() => System.Runtime.CompilerServices.Unsafe.SizeOf<Laid>();\n}\n"));
         Assert.Contains(was, Code, StringComparison.Ordinal);
         var after = before.BoundWith((Path, Code.Replace(was, made, StringComparison.Ordinal)));
         var changes = after.ChangesSince(before);
 
         Assert.Equal(changed, string.Join(' ', Said(changes)));
-        Assert.Equal(tests, string.Join(' ', after.AffectedSince(before, [.. changes]).Tests.Select(test => test.Qualified["RowsTests.".Length..])));
+        Assert.Equal(string.Join(' ', tests.Split(' ').Order(StringComparer.Ordinal)), string.Join(' ', after.AffectedSince(before, [.. changes]).Tests.Select(test => test.Qualified["RowsTests.".Length..]).Order(StringComparer.Ordinal)));
     }
 
     /// <summary>

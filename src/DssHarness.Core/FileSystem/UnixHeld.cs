@@ -302,6 +302,10 @@ internal sealed class UnixHeld : IHeldNative
     public bool LinksKeepAKind => false;
 
     /// <inheritdoc/>
+    /// <remarks>Never: a directory's entry keeps its name, its inode's number and its kind.</remarks>
+    public bool ListsStandings => false;
+
+    /// <inheritdoc/>
     public void Link(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path)
     {
         if (Kept(parent, from => Kept(into, to => LinkEntry(from, name, to, newName, 0))) != 0)

@@ -53,6 +53,13 @@ internal sealed record ShardedLeg
     /// <summary>The phase's own results directory, which the listing's and each process's are under.</summary>
     public required string Results { get; init; }
 
+    /// <summary>The leg's records, which hold that and which none of its work writes (<see cref="SplitTests.Root"/>).</summary>
+    public string Root
+    {
+        get => field ?? Path.GetDirectoryName(Results)!;
+        init;
+    }
+
     /// <summary>The leg's command for a process whose results go to the directory given, on as many cores as given.</summary>
     public required Func<string, int, TestCommand> Command { get; init; }
 
@@ -309,7 +316,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     /// </summary>
     private async Task<TestListing> ListedAsync(ShardedLeg leg, SplitTests tests, string why, Func<SplitTests, CancellationToken, Task<TestListing>> list, CancellationToken cancellationToken)
     {
-        _fileSystem.CreateDirectory(tests.Results);
+        UnfollowedFiles.CreateDirectory(_fileSystem, tests.Root, tests.Results);
         leg.Progress($"lists its tests, {why}");
 
         var listing = await list(Asking(leg, tests), cancellationToken).ConfigureAwait(false);
@@ -401,7 +408,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         // no shard of another split stands beside its own.
         if (leg.Listed is null)
         {
-            TestResults.MakeEmpty(_fileSystem, leg.Results);
+            TestResults.MakeEmpty(_fileSystem, leg.Root, leg.Results);
         }
 
         var tests = Asking(leg, leg.Tests);
@@ -675,9 +682,9 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         {
             var results = Path.Combine(leg.Results, ++made == 1 ? shard.Name : string.Create(CultureInfo.InvariantCulture, $"{shard.Name}.{made}"));
 
-            _fileSystem.CreateDirectory(results);
+            UnfollowedFiles.CreateDirectory(_fileSystem, leg.Root, results);
 
-            return new ShardRun(leg.Command(results, cores), results) { Shard = shard.Index, Shards = shard.Count };
+            return new ShardRun(leg.Command(results, cores), results) { Root = leg.Root, Shard = shard.Index, Shards = shard.Count };
         };
     }
 
@@ -792,11 +799,11 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
 
         var results = Path.Combine(leg.Results, LegWhole.Name);
 
-        _fileSystem.CreateDirectory(results);
+        UnfollowedFiles.CreateDirectory(_fileSystem, leg.Root, results);
 
         var run = Started(
             leg,
-            leg.Strategy.Whole(leg.Tests, new ShardRun(leg.Command(results, leg.Cores), results))
+            leg.Strategy.Whole(leg.Tests, new ShardRun(leg.Command(results, leg.Cores), results) { Root = leg.Root })
                 ?? throw new InvalidOperationException("Shards are held to a whole command only where their strategy has one."),
             leg.Cores);
 
@@ -863,7 +870,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         // test it ran reported as its shards between them reported it, or not; and where what it reported is wrong, it failed
         // by that too.
         var beyond = await LegRed.BeyondOfAsync(WholePart, own.Verdict == LegVerdict.Failed, red.Count > 0, leg.Strategy, () => EndedAs(leg, process, unread is null && missed.Count == 0 && added.Count == 0), cancellationToken).ConfigureAwait(false)
-            ?? (wrong.Count > 0 && red.Count > 0 ? new LegRedBeyond(WholePart, ReportText.Apart(wrong)) : null);
+            ?? (wrong.Count > 0 && red.Count > 0 ? new LegRedBeyond(WholePart, ReportText.Apart(wrong)) { Shown = true } : null);
 
         if (wrong.Count > 0)
         {
@@ -1092,7 +1099,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
                 ?? failed.Select(ran => LegRed.Unexplained(ran.Part, ran.Failed, ran.NamesRed)).FirstOrDefault(why => why is not null)
                 ?? LegRed.Unexplained(dealt.Name, reached.Verdict == LegVerdict.Failed, red.Count > 0),
             RedBeyond = beyond
-                ?? (wrongly is not null && red.Count > 0 ? new LegRedBeyond(dealt.Name, wrongly) : null),
+                ?? (wrongly is not null && red.Count > 0 ? new LegRedBeyond(dealt.Name, wrongly) { Shown = true } : null),
         };
     }
 

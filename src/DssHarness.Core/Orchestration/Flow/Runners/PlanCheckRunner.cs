@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Json;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -35,7 +36,8 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="contextLoader">Finds the repository and its configuration.</param>
 /// <param name="platform">This machine.</param>
 /// <param name="validator">Checks the items.</param>
-public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, PlanValidator validator) : IFlowStepTypeRunner, IFlowAnswerCheckRunner
+/// <param name="submodules">Says which submodules the items change, and what keeps the run from it; null where none is asked of.</param>
+public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, PlanValidator validator, PlanSubmodules? submodules = null) : IFlowStepTypeRunner, IFlowAnswerCheckRunner
 {
     /// <inheritdoc/>
     public string Type => "validate-plan";
@@ -48,19 +50,48 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
         var (place, context) = await FlowStepRunners.PlaceOf(run, contextLoader, platform, cancellationToken).ConfigureAwait(false);
         var found = Checked(run, run.Read, context, place);
 
-        return found.Refused is { } refused
-            ? FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, refused)
-            : FlowStepResult.Ended(
+        if (found.Refused is { } refused)
+        {
+            return FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, refused);
+        }
+
+        var changed = await SubmodulesAsync(found.Items!, context, place, looked: true, cancellationToken).ConfigureAwait(false);
+        var without = run.Answers.LastOrDefault() is { Kind: FlowQuestions.SubmoduleKept, Answer: FlowQuestions.Without } given && given.Attempt == run.Attempt;
+
+        // No plan mends what keeps a submodule from being changed here: a person is asked at once, and no planner paid to plan around it unless they say so.
+        if (changed.Kept.Count > 0 && !without)
+        {
+            return new()
+            {
+                Asked = new FlowQuestion(
+                    FlowQuestions.SubmoduleKept,
+                    FlowQuestions.SubmoduleKept,
+                    run.Instance,
+                    $"'{run.Spelling}': this run cannot change what the plan names. {string.Join(" ", changed.Kept.Select(ReportText.Sentence))}",
+                    FlowQuestions.OptionsOf(FlowQuestions.SubmoduleKept, run.Step)),
+                Passed = false,
+                Exit = HarnessExit.Refused,
+            };
+        }
+
+        IReadOnlyList<string> problems = [.. found.Problems, .. changed.Problems, .. changed.Kept.Select(kept => $"{kept}. A person was asked, and has the plan do without it")];
+
+        return FlowStepResult.Ended(
                 passed: true,
                 HarnessExit.Success,
                 output: new JsonObject
                 {
-                    ["ok"] = found.Problems.Count == 0,
-                    ["problems"] = new JsonArray([.. found.Problems.Select(problem => (JsonNode)problem)]),
+                    ["ok"] = problems.Count == 0,
+                    ["problems"] = new JsonArray([.. problems.Select(problem => (JsonNode)problem)]),
                     ["items"] = found.Items.Copy(),
                     ["existingTests"] = new JsonArray([.. PlanValidator.ExistingTests(found.Items!).Select(unit => (JsonNode)unit)]),
+                    ["submodules"] = new JsonArray([.. changed.Named.Select(one => (JsonNode)new JsonObject { ["path"] = one.Path, ["repository"] = one.Repository })]),
                 });
     }
+
+    /// <summary>The submodules the items change, with what keeps the run from it; none where none is asked of.</summary>
+    private async Task<PlanSubmodules.Found> SubmodulesAsync(JsonArray items, HarnessContext context, FlowRunPlace place, bool looked, CancellationToken cancellationToken)
+        => submodules is null ? new([], [], []) : await submodules.OfAsync([.. items], context, place.Run, looked, cancellationToken).ConfigureAwait(false);
 
     /// <summary>
     /// What this step, run as <paramref name="check"/> is with a reason step's answer in its read, would find wrong with that
@@ -82,7 +113,9 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
 
         var (place, context) = await FlowStepRunners.PlaceOf(check, contextLoader, platform, cancellationToken).ConfigureAwait(false);
 
-        return Checked(check, read, context, place) is { Refused: null } found ? found.Problems : [];
+        return Checked(check, read, context, place) is { Refused: null } found
+            ? [.. found.Problems, .. (await SubmodulesAsync(found.Items!, context, place, looked: false, cancellationToken).ConfigureAwait(false)).Problems]
+            : [];
     }
 
     /// <summary>

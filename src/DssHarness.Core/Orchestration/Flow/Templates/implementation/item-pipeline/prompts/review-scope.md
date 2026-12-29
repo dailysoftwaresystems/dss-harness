@@ -7,7 +7,8 @@ The item: {input.item.title}
 It is what this run changed under these paths since commit `{input.orient.startCommit}`: {input.item.ownedPaths}
 
 Read it as your tree holds it, which stands at the commit this round reviews: `git_history` shows it, its `diff` from
-the commit whose `id` is `{input.orient.startCommit}` to the `ref` `HEAD`, with the paths above in `paths`.
+the commit whose `id` is `{input.orient.startCommit}` to the `ref` `HEAD`, with the paths above in `paths`,
+each as it stands there, a pattern as a pattern; one that takes no changed file is named at the answer's end.
 
 Where the item names no test, the reason it gives, which the review of tests judges: {input.item.noTests}
 

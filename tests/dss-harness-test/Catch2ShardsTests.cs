@@ -474,7 +474,7 @@ public sealed class Catch2ShardsTests : IDisposable
     {
         var report = _temp.WriteFile("red.xml", ShardFixtures.Text("catch2", "report.xml").Replace("catch2-version=\"3.16.1\"", version, StringComparison.Ordinal));
 
-        Assert.Equal(beyond, await new Catch2Shards().BeyondAsync(Shards.Ended(exitCode) with { Reported = reported, Report = report }, TestContext.Current.CancellationToken));
+        Assert.Equal(beyond, await new Catch2Shards().BeyondAsync(Shards.Ended(exitCode).Reporting(_temp.Path, report, reported), TestContext.Current.CancellationToken));
     }
 
     /// <summary>How help says Catch2 tells it, whole.</summary>

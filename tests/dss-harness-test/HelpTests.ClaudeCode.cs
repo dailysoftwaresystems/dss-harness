@@ -240,8 +240,8 @@ public sealed partial class HelpTests
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
-            "Claude Code's own process runs inside one profile on every mechanism - a layer of bubblewrap's on Linux, macOS's sandbox, MXC's "
-                + "container on Windows - which holds its process alone: the machine read-only, every credential slot hidden, git's code-running "
+            "Claude Code's own process runs inside one profile on each mechanism that takes it - a layer of bubblewrap's on Linux and macOS's sandbox, but not MXC's "
+                + "container on Windows, outside which it runs - which holds its process alone: the machine read-only, every credential slot hidden, git's code-running "
                 + "files and the tool's state sealed as for the agents' work, and written but its writable roots, its own temporary directory - in "
                 + "the run's temp under `.orchestrators/<run>/temp/`, one directory a launch, held for the run's life and taken away with the run's "
                 + "directory, where the launch is a step's of a run, in the launch's own records for a side-task's, and in its call's own "

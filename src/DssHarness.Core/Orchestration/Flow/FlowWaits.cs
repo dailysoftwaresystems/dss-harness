@@ -158,6 +158,10 @@ public static class FlowWaits
     /// <summary>The machine a step's legs run on, its dispatch queue: every leg of the step still to run waits its turn there.</summary>
     public const string MachineQueue = "the machine's queue";
 
+    /// <summary>The step whose fold ended part way in a session before, its write cut off: a step that takes the main tree as it stands starts once it has ended.</summary>
+    /// <param name="fold">The spelling of that step's instance, as every line a person reads names it.</param>
+    public static string RestOfFold(string fold) => $"the rest of the fold of {fold}, cut off as it wrote the main tree";
+
     /// <summary>The machine a step's legs run on, its memory in use: every leg of the step still to run waits for it to fall.</summary>
     public const string MachineMemory = "the machine's memory";
 
@@ -173,6 +177,10 @@ public static class FlowWaits
         return $"{OnTheDisk}{shortOf.Unnamed}; an agent of a run deleted, a build ended or anything removed there frees it ('dssharness clean' says what can go)"
             + (shortOf.Unnamed == shortOf.Said ? string.Empty : $"{HeldBy}{string.Join("; ", shortOf.Holders)}");
     }
+
+    /// <summary>Whether <paramref name="wait"/> is a wait for room on the disk (<see cref="Disk"/>).</summary>
+    /// <param name="wait">One word of a record's <c>waitsOn</c>.</param>
+    internal static bool IsOfTheDisk(string wait) => wait.StartsWith(OnTheDisk, StringComparison.Ordinal);
 
     /// <summary>
     /// <paramref name="wait"/> as a model is told it: a wait for room on the disk without the names of those that hold it, which are other trees' and may be

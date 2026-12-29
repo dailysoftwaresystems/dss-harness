@@ -51,6 +51,13 @@ public sealed record LegRunResult(
     public OutcomeCause Cause { get; init; }
 
     /// <summary>
+    /// The line the text form of a run of one leg ends on, in place of <see cref="Message"/> (<see cref="LedgerReport.Closing"/>);
+    /// <see langword="null"/> for every other run, whose text ends on <see cref="Message"/>. A document holds
+    /// <see cref="Message"/> whichever it is.
+    /// </summary>
+    public string? Closing { get; init; }
+
+    /// <summary>
     /// The end raised that ended the run where something other than its legs raised it (<see cref="Stopped"/>) - a refusal
     /// of the whole run, or a stop raised beside what was met on its way out - as it was raised: its code and its words are
     /// the run's (<see cref="ExitCode"/>, <see cref="Message"/>), and what it carries beside them - a place the walk could
@@ -169,7 +176,7 @@ public sealed record LegRunResult(
                 Quiet = true,
                 Cause = Cause,
             }
-            : new CommandOutcome(ExitCode, Message, Details) { Cause = Cause };
+            : new CommandOutcome(ExitCode, Closing ?? Message, Details) { Cause = Cause };
 
         // A place the walk could not see past that ended the run is carried on by the answer, never left in its words alone.
         return EndedBy is { } raised ? KnownCauses.Carrying(answer, raised) : answer;

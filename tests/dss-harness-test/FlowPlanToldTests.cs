@@ -872,7 +872,7 @@ public sealed class FlowPlanToldTests
             var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: records, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             var session = coordinator.RunAsync(Token);
             await runner.StartedAsync("planning.plan");
@@ -1498,7 +1498,7 @@ public sealed class FlowPlanToldTests
                 });
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             var session = coordinator.RunAsync(Token);
             await runner.StartedAsync("planning.plan");
@@ -1517,7 +1517,7 @@ public sealed class FlowPlanToldTests
 
             // A person's retry begins the second attempt, whose prompt would read the update: it answers before its prompt
             // is built, as the first did.
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "retry", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "retry", null);
             Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
 
             Assert.Equal(2, answered);
@@ -1863,7 +1863,7 @@ public sealed class FlowPlanToldTests
             var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: records, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             var session = coordinator.RunAsync(Token);
             await runner.StartedAsync("planning.plan");
@@ -1891,7 +1891,7 @@ public sealed class FlowPlanToldTests
 
             // A person's retry makes the second attempt, which waits on the claim the first's runner keeps: nothing of it
             // begins, and the step's record still says the message.
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "retry", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "retry", null);
             session = coordinator.RunAsync(Token);
             await UntilAsync(() => harness.OrchestrationStore.ReadSpeltFlow(layout)!.Steps.Single(step => step.Instance == "planning.watch") is { State: nameof(FlowInstanceState.NotStarted), WaitsOn: ["a claim"] }, "the second attempt never waited on the first runner's claim");
 
@@ -1983,7 +1983,7 @@ public sealed class FlowPlanToldTests
             var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: records, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             // The watcher's first attempt passes its time limit and the drain's bound, its runner going on: it fails and asks.
             var session = coordinator.RunAsync(Token);
@@ -1998,7 +1998,7 @@ public sealed class FlowPlanToldTests
 
             // A person's retry makes the second attempt, which waits on the claim the first's runner keeps; the gate
             // answered meanwhile, the breaker fails and its stop ends the run, the second attempt never run.
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single(question => question.Kind == "failure").Id, "retry", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single(question => question.Kind == "failure").Id, "retry", null);
             session = coordinator.RunAsync(Token);
             await UntilAsync(() => harness.OrchestrationStore.ReadSpeltFlow(layout)!.Steps.Single(step => step.Instance == "planning.watch") is { State: nameof(FlowInstanceState.NotStarted), WaitsOn: ["a claim"] }, "the second attempt never waited on the first runner's claim");
 
@@ -4387,7 +4387,9 @@ public sealed class FlowPlanToldTests
     /// stands as it was recorded then once the later attempt's own runner says the same. Red where a message of an attempt
     /// that is over is passed by before what its prompt told is read, or is recorded of the visit it was given, which a later
     /// one took the place of - no record of the visit that stands is written then, so the telling reaches the disk only with
-    /// that visit's next change, its attempt's start (FlowCoordinator.TakeMessage).
+    /// that visit's next change, its attempt's start (FlowCoordinator.TakeMessage). What that runner spent meanwhile is charged
+    /// by the same visit: red where it is charged by the one it was given, whose record the other's is written over, so the run's
+    /// spend is more than its steps' records hold and a resume, which sums them, loses it.
     /// </summary>
     /// <param name="drawnAgain">Whether the step was drawn again as a new visit before the first runner ended.</param>
     [Theory]
@@ -4407,15 +4409,17 @@ public sealed class FlowPlanToldTests
         var second = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
         var clock = new TimerClock([TimeSpan.FromMinutes(1), DssHarness.Core.Execution.PointOfNoReturn.SafePauseDrain]);
         var breaks = 0;
+        IFlowRunEvents? outliving = null;
 
         var runner = BesideAfterAnUpdate(FlowStepResult.Ended(passed: true, HarnessExit.Success), out var plan, out var watch);
         var first = new StepStarts.Gate<FlowStepResult>(runner.Starts);
         _ = runner
             .OnAsync("beside", async (run, cancellationToken) =>
             {
-                // The first attempt's runner hears no stop and goes on; a later one runs until the run is stopped.
+                // The first attempt's runner hears no stop and goes on, then spends and ends; a later one runs until the run is stopped.
                 if (run.Attempt == 1)
                 {
+                    outliving = run.Events;
                     return await first.Hand().ConfigureAwait(false);
                 }
 
@@ -4442,7 +4446,7 @@ public sealed class FlowPlanToldTests
             Assert.Equal(FlowRunStatus.Paused, (await session.WaitAsync(Bound, Token)).Status);
 
             // A person's retry makes the second attempt, which waits on the claim the first's runner keeps.
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single(question => question.Kind == "failure").Id, "retry", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single(question => question.Kind == "failure").Id, "retry", null);
             session = coordinator.RunAsync(Token);
             await UntilAsync(() => WaitsOnTheClaim(), "the second attempt never waited on the first runner's claim");
 
@@ -4458,6 +4462,7 @@ public sealed class FlowPlanToldTests
 
             // The first runner ends: what its prompt told is recorded before the second attempt starts, which says nothing yet.
             told.Looks = true;
+            outliving!.Used(new FlowTurnSpend(new DssHarness.Core.Agents.AgentUsage(100, 0, 0, 0, 0, 0), 40));
             first.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
             Assert.Equal(2, await second.Task.WaitAsync(Bound, Token));
             await UntilAsync(() => harness.OrchestrationStore.ReadSpeltTold(layout, "planning.beside") is not null, "what the first attempt's prompt told was never recorded");
@@ -4473,6 +4478,10 @@ public sealed class FlowPlanToldTests
 
             // The write that put it on the disk was the telling's own, the second attempt still to start.
             Assert.Equal(nameof(FlowInstanceState.NotStarted), told.Stood);
+
+            var flow = harness.OrchestrationStore.ReadSpeltFlow(layout)!;
+            var spent = flow.Steps.Single(step => step.Instance == "planning.beside").Measure!.EntryOf(1)!;
+            Assert.Equal((40, 40, null), (flow.Spent.Usd, spent.Usd, spent.SpendOwed));
         }
 
         bool WaitsOnTheClaim() => harness.OrchestrationStore.ReadSpeltFlow(layout)!.Steps.Single(step => step.Instance == "planning.beside") is { State: nameof(FlowInstanceState.NotStarted), WaitsOn: ["a claim"] };
@@ -4549,7 +4558,7 @@ public sealed class FlowPlanToldTests
     private static async Task<Task<FlowSessionEnd>> BesideStartedAsync(FlowCoordinator coordinator, FakeRunner runner, HarnessFactory harness, OrchestratorLayout layout, StepStarts.Gate<FlowStepResult> plan, StepStarts.Gate<FlowStepResult> watch, CancellationToken? ending = null)
     {
         _ = await coordinator.EndsAsync(Token);
-        Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+        coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
         var session = coordinator.RunAsync(ending ?? Token);
         await runner.StartedAsync("planning.plan");
@@ -5895,7 +5904,7 @@ public sealed class FlowPlanToldTests
             var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: records, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
             var session = Task.Run(() => coordinator.RunAsync(Token), Token);
 
             // The round has ended, and the group around it has taken the failure of 'side' while 'slow' is at work.
@@ -6015,7 +6024,7 @@ public sealed class FlowPlanToldTests
             {
                 coordinator = Over(crashing);
                 _ = await coordinator.EndsAsync(Token);
-                Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+                coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
                 var session = Task.Run(() => coordinator.RunAsync(Token), Token);
 
                 await UntilStepAsync(harness, layout, "rounds.heard", nameof(FlowInstanceState.NotStarted));
@@ -6166,7 +6175,7 @@ public sealed class FlowPlanToldTests
         {
             coordinator = CoordinatorOver(records);
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
             var session = Task.Run(() => coordinator.RunAsync(Token), Token);
 
             // The step is written off as the run stops, and only then does another step fail, which its group takes.
@@ -6254,7 +6263,7 @@ public sealed class FlowPlanToldTests
             var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: crashing, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
             var session = Task.Run(() => coordinator.RunAsync(Token), Token);
 
             // The round has ended and the group around it took the failure of 'side' while 'slow' is at work: the update
@@ -6316,7 +6325,7 @@ public sealed class FlowPlanToldTests
             var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: crashing, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
             var session = Task.Run(() => coordinator.RunAsync(Token), Token);
 
             // The round has ended and the group around it took the failure of 'side' while 'slow' is at work: the update
@@ -6523,11 +6532,11 @@ public sealed class FlowPlanToldTests
             var coordinator = TestAdvice.Coordinator(definition, AddingThree([]), new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: crashing, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
             var audit = await UntilAskedAsync(coordinator, "anything else?");
 
             Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("add the registry too", "amend-orchestrator-request", out var problem), problem ?? "taken");
-            Assert.True(coordinator.TryAnswer(audit.Id, "go", null, out _));
+            coordinator.Takes(audit.Id, "go", null);
             _ = await coordinator.EndsAsync(Token);
             Assert.True(crashing.Ended);
         }
@@ -6921,11 +6930,11 @@ public sealed class FlowPlanToldTests
             var coordinator = TestAdvice.Coordinator(definition, AddingThree([]), new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: crashing, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
             var audit = await UntilAskedAsync(coordinator, "anything else?");
 
             Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("add the registry too", "amend-orchestrator-request", out var problem), problem ?? "taken");
-            Assert.True(coordinator.TryAnswer(audit.Id, "go", null, out _));
+            coordinator.Takes(audit.Id, "go", null);
             _ = await coordinator.EndsAsync(Token);
             Assert.True(crashing.Ended);
         }
@@ -7316,12 +7325,12 @@ public sealed class FlowPlanToldTests
             var coordinator = TestAdvice.Coordinator(definition, AddingThenWithdrawing([]), new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: crashing, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
             var audit = await UntilAskedAsync(coordinator, "anything else?");
 
             Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("add the registry too", "amend-orchestrator-request", out var problem), problem ?? "taken");
             Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("drop the registry after all", "amend-orchestrator-request", out problem), problem ?? "taken");
-            Assert.True(coordinator.TryAnswer(audit.Id, "go", null, out _));
+            coordinator.Takes(audit.Id, "go", null);
             _ = await coordinator.EndsAsync(Token);
             Assert.True(crashing.Ended);
         }
@@ -7368,12 +7377,12 @@ public sealed class FlowPlanToldTests
             var coordinator = TestAdvice.Coordinator(definition, AddingThenWithdrawing([]), new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: crashing, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
             var audit = await UntilAskedAsync(coordinator, "anything else?");
 
             Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("add the registry too", "amend-orchestrator-request", out var problem), problem ?? "taken");
             Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("drop the registry after all", "amend-orchestrator-request", out problem), problem ?? "taken");
-            Assert.True(coordinator.TryAnswer(audit.Id, "go", null, out _));
+            coordinator.Takes(audit.Id, "go", null);
             _ = await coordinator.EndsAsync(Token);
             Assert.True(crashing.Ended);
         }
@@ -7429,11 +7438,11 @@ public sealed class FlowPlanToldTests
             var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: records, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
             var audit = await UntilAskedAsync(coordinator, "anything else?");
 
             Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("add the registry too", "amend-orchestrator-request", out var problem), problem ?? "taken");
-            Assert.True(coordinator.TryAnswer(audit.Id, "go", null, out _));
+            coordinator.Takes(audit.Id, "go", null);
 
             var stopped = await DriveAsync(coordinator);
             Assert.True(FlowRunStatus.Failed == stopped.Status, stopped.Summary);
@@ -8018,10 +8027,10 @@ public sealed class FlowPlanToldTests
             var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: records, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
             var review = await UntilAskedAsync(coordinator, "reviewed?");
             Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("add the registry too", "amend-orchestrator-request", out var problem), problem ?? "taken");
-            Assert.True(coordinator.TryAnswer(review.Id, "go", null, out _));
+            coordinator.Takes(review.Id, "go", null);
 
             var session = Task.Run(() => coordinator.RunAsync(Token), Token);
             await EndedAsync(harness, layout, "rounds#2.item-audit", nameof(FlowInstanceState.Paused));
@@ -8130,7 +8139,7 @@ public sealed class FlowPlanToldTests
             var coordinator = TestAdvice.Coordinator(definition, Runner(), new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: records, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
 
             var audit = await UntilTheSecondRoundsAuditAsync(coordinator);
-            Assert.True(coordinator.TryAnswer(audit.Id, "go", null, out _));
+            coordinator.Takes(audit.Id, "go", null);
             _ = await UntilAskedAsync(coordinator, "mend?");
             Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("add a fourth", "amend-orchestrator-request", out var problem), problem ?? "taken");
 
@@ -8605,11 +8614,11 @@ public sealed class FlowPlanToldTests
             else
             {
                 _ = await coordinator.EndsAsync(Token);
-                Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+                coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
                 var audit = await UntilAskedAsync(coordinator, "anything else?");
 
                 Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("add the registry too", "amend-orchestrator-request", out var problem), problem ?? "taken");
-                Assert.True(coordinator.TryAnswer(audit.Id, "go", null, out _));
+                coordinator.Takes(audit.Id, "go", null);
             }
 
             _ = await coordinator.EndsAsync(Token);
@@ -8771,11 +8780,11 @@ public sealed class FlowPlanToldTests
 
             var first = await UntilAskedAsync(coordinator, "reviewed?");
             Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("add the registry too", "amend-orchestrator-request", out var problem), problem ?? "taken");
-            Assert.True(coordinator.TryAnswer(first.Id, "go", null, out _));
+            coordinator.Takes(first.Id, "go", null);
 
             var second = await UntilAskedAsync(coordinator, "reviewed?");
             Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("do the registry differently", "amend-orchestrator-request", out problem), problem ?? "taken");
-            Assert.True(coordinator.TryAnswer(second.Id, "go", null, out _));
+            coordinator.Takes(second.Id, "go", null);
             await UntilTheCrashAsync(coordinator, crashing);
         }
 
@@ -8948,7 +8957,7 @@ public sealed class FlowPlanToldTests
             var coordinator = TestAdvice.Coordinator(definition, FindingQWanting([], [], scope), new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: crashing, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             await UntilTheCrashAsync(coordinator, crashing);
         }
@@ -9102,7 +9111,7 @@ public sealed class FlowPlanToldTests
             // The amendment is taken while the round's item is under way, and its plan stands once the round has ended:
             // its work is owed to the loop's next iteration, at the loop's bound, with no iteration left to add.
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
             var session = coordinator.RunAsync(Token);
             await runner.StartedAsync("rounds#1.items[0].build");
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("add the registry too")));
@@ -9196,7 +9205,7 @@ public sealed class FlowPlanToldTests
             var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new ManualClock(), inputs: new Dictionary<string, string> { ["request"] = "build the tool" }, records: records, updates: () => harness.OrchestrationStore.ReadFlowUpdates(layout));
 
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
             var session = coordinator.RunAsync(Token);
             await runner.StartedAsync("rounds#1.items[0].build");
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("add the registry too")));
@@ -9216,7 +9225,7 @@ public sealed class FlowPlanToldTests
             Assert.Equal(new FlowRecommendation("notObtained", Why: $"no recommendation: one was sought and not obtained ({TestAdvice.NotObtained})"), bound.Recommendation);
 
             // More is answered, and the iteration it gives carries the work.
-            Assert.True(coordinator.TryAnswer(bound.Id, "more", null, out _));
+            coordinator.Takes(bound.Id, "more", null);
             var end = await DriveAsync(coordinator);
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
 
@@ -9521,7 +9530,7 @@ public sealed class FlowPlanToldTests
             // The round runs, the loop's bound is accepted with its until false, and it ends leaving what its leftover
             // reads; the audit after it asks, and the amendment is taken there.
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
             var audit = await UntilAskedAsync(coordinator, "anything else?");
             var ended = harness.OrchestrationStore.ReadSpeltFlow(layout)!.Steps.Single(step => step.Instance == "rounds");
             Assert.Equal((nameof(FlowInstanceState.Done), "true", true), (ended.State, ended.Leftover?.ToJsonString(), ended.FinishedAt is not null));
@@ -9537,7 +9546,7 @@ public sealed class FlowPlanToldTests
 
             _ = planning.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Concluded(Item("one"))));
             _ = await coordinator.Ends(session);
-            Assert.True(coordinator.TryAnswer(audit.Id, "go", null, out _));
+            coordinator.Takes(audit.Id, "go", null);
             var end = await DriveAsync(coordinator);
             Assert.True(FlowRunStatus.Done == end.Status, end.Summary);
         }
@@ -9716,7 +9725,7 @@ public sealed class FlowPlanToldTests
             // To the item's probe, its build done; the first update changes the item, which is visited again and rebuilt: the
             // step that rebuilds runs in the place of the one that builds, under its name.
             _ = await coordinator.EndsAsync(Token);
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
             _ = await coordinator.EndsAsync(Token);
             Assert.True(FlowHandedOver.Taken == coordinator.AmendmentHandedOver("the one item is different", "amend-orchestrator-request", out var problem), problem ?? "taken");
 
@@ -9750,7 +9759,7 @@ public sealed class FlowPlanToldTests
                 update.Told!.Select(one => (one.Who, one.How)));
             Assert.Empty(update.NotDelivered ?? []);
 
-            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single(asked => asked.Kind == "ask").Id, "go", null, out _));
+            coordinator.Takes(coordinator.OpenQuestions.Single(asked => asked.Kind == "ask").Id, "go", null);
             var driven = await DriveAsync(coordinator);
             Assert.True(FlowRunStatus.Done == driven.Status, $"{driven.Status}: {driven.Summary}");
 

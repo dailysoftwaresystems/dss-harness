@@ -28,6 +28,33 @@ namespace DssHarness.Tests;
 public sealed partial class HelpTests
 {
     /// <summary>
+    /// The CI topic says what read-ci-failures reads and leaves out, where a job's log is kept, how one failure is read whole and
+    /// what each exit means.
+    /// </summary>
+    [Fact]
+    public void CiTopic_SaysWhatReadCiFailuresTells_WhereTheLogsAre_AndHowItEnds()
+    {
+        var said = Prose.Words(HelpText.Of("ci").StandardOutput);
+
+        foreach (var words in (string[])
+        [
+            "read-ci-failures says what a commit's red checks failed by, as they stand when it is typed",
+            "It needs nothing of config.json's ci section.",
+            "Each failed test is said once, however many jobs it failed",
+            "and a record of several JSON lines by how many they are; what is left out is marked, and --json and --item hold it.",
+            "one that printed none this tool reads by what its step marks an error itself, or else by what the step it failed in printed, with that step",
+            "of the rows of one test that failed at one place the first is said, how many more did, and the item each is read whole by",
+            $"in {HarnessLayout.RunsDirectoryRelative}/ci of the tree the command is typed in, and read of the forge once by one build of the tool",
+            "read-ci-failures --item 162022028868/f1, which asks the forge nothing",
+            $"It exits {CiExit.LegRed} where a check is red, though others are still to end",
+            $"{HarnessExit.Incomplete} where none is red and one is still to end, or ended neither green nor red",
+        ])
+        {
+            Assert.Contains(words, said, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
     /// check-ci-legs assumes no workflow of its own, and its topic says what it reads a workflow by instead.
     /// </summary>
     [Fact]

@@ -133,6 +133,9 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
     /// </summary>
     internal Action<string>? Waiting { get; init; }
 
+    /// <summary>Whether this process runs inside an isolation, which hides every mirror's place (<see cref="HeldTrees"/>).</summary>
+    internal Func<bool> Isolated { get; init; } = HeldTrees.Isolated;
+
     /// <summary>
     /// Awaited, with the tree, each time a question has let its place's exclusive hold go and before it takes its shared one:
     /// the seam a test makes another holder write the place by, between the two, never a time. Nothing in the tool listens.
@@ -162,6 +165,19 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
     /// <param name="arguments">The command's arguments, as git takes them.</param>
     /// <param name="ownObjects">Whether the objects it writes go to a store of the question's own, never the repository's (<see cref="KindOf"/>).</param>
     public static bool WritesNothing(IReadOnlyList<string> arguments, bool ownObjects = false) => KindOf(arguments, ownObjects) is GitVerbKind.Question or GitVerbKind.Reader;
+
+    /// <summary>
+    /// Whether the command <paramref name="arguments"/> ask for starts no program a repository's settings name, once it fetches nothing: one that reads the git directory
+    /// alone (<see cref="GitVerbKind.Reader"/>) and reaches no remote nor another store's refs, or that lists the worktrees, or reads or writes a setting or a ref. What such a
+    /// one could start - a hook, a file-system monitor, the transport of an object it lacks - is turned off in its environment (<see cref="GitOwnSettings"/>), which
+    /// outranks every configuration file and whatever one includes, so no setting left there, by a file or an include, adds a program. Every other may run a filter over what
+    /// a file holds, or a program that signs, reaches or shows.
+    /// </summary>
+    /// <param name="arguments">The command's arguments, as git takes them.</param>
+    internal static bool StartsNothing(IReadOnlyList<string> arguments)
+        => GitHooks.SubcommandAt(arguments) is >= 0 and var at && at < arguments.Count
+            && (arguments[at] is "config" or "symbolic-ref" or "update-ref" || Lists(arguments) is true || (KindOf(arguments) is GitVerbKind.Reader && arguments[at] != "ls-remote"))
+            && !arguments.Any(word => word == "--alternate-refs" || (arguments[at] == "config" && word is ("--edit" or "-e")) || word.Contains("%(signature", StringComparison.Ordinal) || word.Contains("%G", StringComparison.Ordinal));
 
     /// <summary>
     /// The class of the verb <paramref name="arguments"/> run, as its owner lists it - a question in a form that reads no
@@ -375,6 +391,7 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
     /// gave their bytes, one character a byte - as one git leaves unexamined, and unmarks those of the set given, the ones
     /// this tool marked, that are at none of them; answers the set it marked, each as given.
     /// </param>
+    /// <param name="indexed">Those of the directories given, by their paths from the tree, the tree's index holds an entry at or below, asked of git over the mirror.</param>
     /// <param name="reach">
     /// Asks git what the command line's remotes reach (<see cref="RemotesAsked"/>, <see cref="GitRemotes"/>), in the directory
     /// git is asked in - or, given where git works over a mirror (<see cref="GitOver"/>), there, over it, as git there reads
@@ -396,10 +413,24 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
         CancellationToken cancellationToken,
         Func<GitOver, Task> refresh,
         Func<GitOver, IReadOnlyList<string>, IReadOnlySet<string>, Task<IReadOnlySet<string>>> mark,
+        Func<GitOver, IReadOnlyList<string>, Task<IReadOnlySet<string>>> indexed,
         Func<GitRemoteAsk, Func<string, GitLegacyRemote?>, GitOver?, Task<GitRemoteReach>> reach,
         Action<string> say)
     {
-        var met = await MeetingAsync(pins, directory, arguments, nested, index, objects, cancellationToken, refresh, mark, reach, say).ConfigureAwait(false);
+        GitMet met;
+        var isolated = Isolated();
+
+        try
+        {
+            met = await MeetingAsync(pins, directory, arguments, nested, index, objects, cancellationToken, refresh, mark, indexed, reach, say).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (isolated && KnownCauses.FileFailure(ex))
+        {
+            // Inside an isolation the mirrors' places and their locks are hidden, so a tree it was not made over is met by no git there.
+            return new GitMet(null, $"{RefusedOver(arguments, directory)}: git is asked there over a mirror of the tree alone, and this runs inside an isolation, which keeps the mirrors from what runs in it and "
+                + $"does not hold this tree for the launch it was made for ({ReportText.Sentence(ex.Message)}) Run it outside the isolation, or in the tree it was made over");
+        }
+
         var given = met.Arguments ?? arguments;
 
         // What writes nothing - weighed as the meeting weighed it - is asked over a mirror with --no-optional-locks, so git
@@ -420,6 +451,7 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
         CancellationToken cancellationToken,
         Func<GitOver, Task> refresh,
         Func<GitOver, IReadOnlyList<string>, IReadOnlySet<string>, Task<IReadOnlySet<string>>> mark,
+        Func<GitOver, IReadOnlyList<string>, Task<IReadOnlySet<string>>> indexed,
         Func<GitRemoteAsk, Func<string, GitLegacyRemote?>, GitOver?, Task<GitRemoteReach>> reach,
         Action<string> say)
     {
@@ -427,6 +459,7 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
         ArgumentNullException.ThrowIfNull(arguments);
         ArgumentNullException.ThrowIfNull(refresh);
         ArgumentNullException.ThrowIfNull(mark);
+        ArgumentNullException.ThrowIfNull(indexed);
         ArgumentNullException.ThrowIfNull(reach);
         ArgumentNullException.ThrowIfNull(say);
 
@@ -668,7 +701,10 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
                 // the stamp written anew now, so every other holder knows the same of its own, counting a write where a mirror is
                 // made - none held yet, or one dropped just now - or the git writes.
                 var stamps = _stamps.GetOrAdd(locked, _ => new Stamped());
-                var dropped = !string.Equals(exclusive.Stamp, stamps.Last, StringComparison.Ordinal);
+
+                // So is one whose place is gone: its repository was taken away, and one stands at its path again.
+                var dropped = !string.Equals(exclusive.Stamp, stamps.Last, StringComparison.Ordinal)
+                    || (held.GitPath is { } mirrored && fileSystem.KindOf(mirrored) != PathKind.Directory);
 
                 if (dropped)
                 {
@@ -809,7 +845,9 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
 
             // The work tree is mirrored where it is (mirrorsTree). Elsewhere git is given the tree itself, and an init the
             // mirror's work tree made anew holding the directories on the way to where it is asked and to what it makes.
-            if (mirrorsTree && (!(reads || opensNoTree) || readsNamed || Relative(directory).Length > 0))
+            var synced = mirrorsTree && (!(reads || opensNoTree) || readsNamed || Relative(directory).Length > 0);
+
+            if (synced)
             {
                 mirror.Sync(cancellationToken);
             }
@@ -840,7 +878,7 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
             // an agent's repository does, whose worktrees/ the isolation made empty to seal it.
             if (lists is true && pin.GitMirrored && mirror.LeavesARecordOut())
             {
-                return new GitMet(null, NoWorktree(arguments, directory));
+                return new GitMet(null, NoWorktree(arguments, directory)) { WorktreesUntold = true };
             }
 
             if (InMirror(directory) is not { } asked)
@@ -890,6 +928,12 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
             var over = mirrorsTree || makes
                 ? new GitOver(mirror.Path, asked, Path.Join(mirror.GitDirectoryPath, Index), mirror.GitDirectoryPath, mirror.GitPath, pin.GitMirrored, makes)
                 : new GitOver(pin.Tree, directory, Path.Join(mirror.GitDirectoryPath, Index), mirror.GitDirectoryPath, mirror.GitPath, pin.GitMirrored);
+
+            // Another tree of the repository inside this one is told from this one's own files, as the index holds none of them.
+            if (synced)
+            {
+                mirror.StandIn(mirror.WorktreesInside is [_, ..] inside ? await indexed(over, inside).ConfigureAwait(false) : System.Collections.ObjectModel.ReadOnlySet<string>.Empty);
+            }
 
             // Weighed last here where git runs under this hold - a writer's, handed through its git, or a second round's; a first
             // round's reader, a question among them, is weighed again once it holds the place beside others.
@@ -1037,7 +1081,8 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
 
         foreach (var place in (IEnumerable<string>)[directory, .. NamedPlaces(arguments, directory).Select(one => one.Place)])
         {
-            if (pins.Covers(place))
+            // One the isolation this process runs in was made over is met as the work's own git meets it there, held as it is.
+            if (pins.Covers(place) || pins.Holds(place))
             {
                 continue;
             }
@@ -2098,10 +2143,20 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
                 say(NotCarried(tree, left));
             }
 
-            if (leftOut.Count > 0)
+            // A submodule's or a linked worktree's git directory is left out of every mirror, and is asked over its own or not at
+            // all: no news to anyone. What else is, is said once for each set of it, as a question's is (LeftOutSaid).
+            var unmet = leftOut.Where(left => left.Why != TreeMirror.OthersOut).ToList();
+            var told = string.Join('\n', unmet.Select(left => $"{left.Path}\0{left.Why}"));
+
+            if (!string.Equals(told, held.UnmetTold, StringComparison.Ordinal))
             {
-                say($"git met none of the {leftOut.Count} entries of '{tree}' its mirror leaves out, which stay as they are: "
-                    + string.Join(", ", leftOut.Select(left => $"'{left.Path}' ({left.Why})")));
+                held.UnmetTold = told;
+
+                if (unmet.Count > 0)
+                {
+                    say($"git met none of the {unmet.Count} entries of '{tree}' its mirror leaves out, which stay as they are: "
+                        + string.Join(", ", unmet.Select(left => $"'{left.Path}' ({left.Why})")));
+                }
             }
 
             return null;
@@ -2503,6 +2558,18 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
             MarkedFor = null;
         }
 
+        /// <summary>Where the mirror made holds the git directory (<see cref="TreeMirror.GitPath"/>); null where none is made.</summary>
+        public string? GitPath
+        {
+            get
+            {
+                lock (_making)
+                {
+                    return _mirror?.GitPath;
+                }
+            }
+        }
+
         /// <summary>How many times a git let the mirror go (<see cref="Let"/>).</summary>
         public int Released => Volatile.Read(ref _released);
 
@@ -2532,6 +2599,9 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
 
         /// <summary>What was left out when it was last said, each entry by its path and why, joined; null before any.</summary>
         public string? Told { get; set; }
+
+        /// <summary>What a writer met none of when it was last said (<see cref="Back"/>), each entry by its path and why, joined; null before any.</summary>
+        public string? UnmetTold { get; set; }
 
         /// <summary>What the configurations the tool made did not carry when it was last said (<see cref="Narrowed"/>), joined; null before any.</summary>
         public string? NarrowedTold { get; set; }
@@ -2566,6 +2636,9 @@ internal sealed class Stamped
 /// <param name="Refused">Why it runs nowhere, said whole; null where it runs.</param>
 internal readonly record struct GitMet(GitOver? Over, string? Refused)
 {
+    /// <summary>Whether it is refused for the records of the linked worktrees alone, which the mirror leaves out as the work's to write.</summary>
+    public bool WorktreesUntold { get; init; }
+
     /// <summary>The arguments it runs with instead of those asked (<see cref="GitMirrors.Staged"/>); null where those.</summary>
     public IReadOnlyList<string>? Arguments { get; init; }
 

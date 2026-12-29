@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Unicode;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
@@ -650,7 +651,7 @@ public sealed partial class GitClient
         });
     }
 
-    public Task<GitTextMerge> MergeAsync(string directory, string path, IReadOnlyList<GitContent> versions, GitMergeNames names, CancellationToken cancellationToken = default)
+    public Task<GitTextMerge> MergeAsync(string directory, string path, IReadOnlyList<GitContent> versions, GitMergeNames names, CancellationToken cancellationToken = default, Func<CharacterSet?>? said = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
         ArgumentNullException.ThrowIfNull(versions);
@@ -716,7 +717,7 @@ public sealed partial class GitClient
 
             if (merged is { TimedOut: false, ExitCode: >= 1 and <= GitTextMerge.MostConflictsCounted })
             {
-                var (conflicts, shown) = ConflictsOf(Path.Combine(scratch, MergedFile), size);
+                var (conflicts, shown) = ConflictsOf(Path.Combine(scratch, MergedFile), size, said);
 
                 return conflicts > 0
                     ? GitTextMerge.Conflicting(conflicts, shown)
@@ -1188,13 +1189,13 @@ public sealed partial class GitClient
     /// feed, as git's do - each from its opening marker to its closing one, a line to an element: every conflict, counted,
     /// and every line of each. A marker is a line that begins with as many of its character as the merge was told to
     /// write, which no line of the three versions does. A line outside a conflict is read past and held nowhere, so the
-    /// merged file's size costs nothing but its conflicts.
+    /// merged file's size costs nothing but its conflicts. Where the lines of the conflicts are not all UTF-8, each is read in the character set <paramref name="said"/> gives, and as UTF-8 where it is no text of that.
     /// </summary>
-    private (int Conflicts, List<string> Shown) ConflictsOf(string merged, int markerSize)
+    private (int Conflicts, List<string> Shown) ConflictsOf(string merged, int markerSize, Func<CharacterSet?>? said)
     {
         var opening = new string('<', markerSize);
         var closing = new string('>', markerSize);
-        var shown = new List<string>();
+        var shown = new List<byte[]>();
         var conflicts = 0;
         var inside = false;
         var line = new List<byte>();
@@ -1213,7 +1214,7 @@ public sealed partial class GitClient
 
             if (inside)
             {
-                shown.Add(ReportText.Visible(text));
+                shown.Add([.. line]);
 
                 if (text.StartsWith(closing, StringComparison.Ordinal))
                 {
@@ -1262,7 +1263,8 @@ public sealed partial class GitClient
             }
         }
 
-        return (conflicts, shown);
+        var set = shown.All(bytes => Utf8.IsValid(bytes)) ? null : said?.Invoke();
+        return (conflicts, [.. shown.Select(bytes => ReportText.Visible((set?.Line(bytes) ?? Encoding.UTF8.GetString(bytes)).TrimEnd('\r')))]);
     }
 
     /// <summary>

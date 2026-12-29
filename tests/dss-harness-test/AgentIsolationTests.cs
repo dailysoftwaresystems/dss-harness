@@ -235,8 +235,8 @@ public sealed class AgentIsolationTests
 
     /// <summary>
     /// A profile's anchors are the directories above any place a rule stands at - a place written by nobody above a
-    /// writable root inside it among them - and the writable roots themselves, each only where the directory holding it is
-    /// written, parent first; the machine is written nowhere a rule does not write, the nearest rule above a place deciding
+    /// writable root inside it among them - each only where the directory holding it is written, and the writable roots
+    /// themselves, the child's temporary directory among them, whatever holds them, parent first; the machine is written nowhere a rule does not write, the nearest rule above a place deciding
     /// it and the child's temporary directory among the rules.
     /// </summary>
     [Fact]
@@ -249,7 +249,7 @@ public sealed class AgentIsolationTests
             Temp = "/t/x",
         };
 
-        Assert.Equal(["/r/w/c", "/r/w/a", "/r/w/a/b", "/r/w/a/b/sealed"], profile.Anchors);
+        Assert.Equal(["/r/w", "/t/x", "/r/w/c", "/r/w/a", "/r/w/a/b", "/r/w/a/b/sealed", "/r/w/a/b/sealed/root"], profile.Anchors);
         Assert.Equal(
             (false, true, true, false, true, true, false),
             (profile.Writable("/r"), profile.Writable("/r/w"), profile.Writable("/r/w/a/b"), profile.Writable("/r/w/a/b/sealed/x"), profile.Writable("/r/w/a/b/sealed/root/x"), profile.Writable("/t/x/y"), profile.Writable("/t/xy")));
@@ -408,7 +408,7 @@ public sealed class AgentIsolationTests
         var downloaded = RunDownloads.OfRun(kit.Main, kit.Layout.Name, DateTimeOffset.UnixEpoch).Directory;
         Assert.Equal([worktree, kit.Main, work, kit.Layout.InputsDirectory, downloaded], claudeCode.Reads);
         Assert.False(claudeCode.Writable(downloaded));
-        Assert.Equal([new(IsolationCaches.TempVariable, claudeTemp), new(AgentIsolation.ClaudeCodeTempVariable, claudeTemp), .. IsolationCaches.Environment(caches), .. DotnetFirstRun.Settings, .. AgentIsolation.GitVariables], claudeCode.Environment);
+        Assert.Equal([new(IsolationCaches.TempVariable, claudeTemp), new(AgentIsolation.ClaudeCodeTempVariable, claudeTemp), .. IsolationCaches.Environment(caches), .. DotnetFirstRun.Settings, .. AgentIsolation.GitVariables, new(HeldTrees.Variable, HeldTrees.Said(new[] { worktree, kit.Main }.Select(pins.MarkOf)))], claudeCode.Environment);
         Assert.Empty(claudeCode.Reopened);
         Assert.True(Directory.Exists(Path.Combine(own, "modules")) && Directory.Exists(Path.Combine(own, "refs", "replace")) && Directory.Exists(Path.Combine(own, "worktrees")) && Directory.Exists(caches));
         Assert.False(Directory.Exists(claudeTemp), "the isolation made Claude Code's temporary directory, which is its client's to make");
@@ -1786,6 +1786,73 @@ public sealed class AgentIsolationTests
     }
 
     /// <summary>
+    /// The tree the work writes is looked at as each command line is made: a link at it starts nothing, naming it, while a volume mounted there, told as a link too and
+    /// leading nowhere else, is the tree itself. Red where the tree is never looked at, and where a mounted volume is taken for a link that leads away.
+    /// </summary>
+    /// <param name="mounted">Whether a volume is mounted there.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALinkAtTheTreeItself_StartsNothing_AndAVolumeMountedThereDoes(bool mounted)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var tree = await kit.CreateAgentAsync("a1");
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = AgentIsolationMode.Preferred } };
+        var files = new MountedOn(kit.Harness.FileSystem, kit.Harness.FileSystem.ResolveLinks(tree));
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, files, new HomedPlatform(home.Path), _ => null);
+        using var held = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfProgram(config, kit.Main, tree, [tree]), kit.Main, Token);
+
+        if (mounted)
+        {
+            files.Mounted = true;
+            Assert.Equal("program", held.ForProcess!.Command("program", []).Program);
+            return;
+        }
+
+        var moved = Path.Combine(temp.Path, "moved");
+        Directory.Move(tree, moved);
+        TestLinks.DirectoryLink(tree, moved);
+
+        Assert.Contains("is a link where the agents' work writes, and what a link there leads to is not theirs to write", Assert.Throws<ProgramStartException>(() => held.ForProcess!.Command("program", [])).Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A tree the machine would not look at starts nothing either, and is said as that, with the machine's own words: never as a link, which nobody saw.
+    /// </summary>
+    [Fact]
+    public async Task ATreeThatCannotBeLookedAt_StartsNothing_AndIsCalledNoLink()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var tree = await kit.CreateAgentAsync("a1");
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = AgentIsolationMode.Preferred } };
+        var place = kit.Harness.FileSystem.ResolveLinks(tree);
+        var files = new MountedOn(kit.Harness.FileSystem, place);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, files, new HomedPlatform(home.Path), _ => null);
+        using var held = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfProgram(config, kit.Main, tree, [tree]), kit.Main, Token);
+
+        files.Unread = "the disk gave an error.";
+        var said = Assert.Throws<ProgramStartException>(() => held.ForProcess!.Command("program", [])).Message;
+
+        Assert.Contains($"whether '{place}', which the agents' work writes, is a link that leads elsewhere cannot be told: the disk gave an error; put right what keeps it from being looked at", said, StringComparison.Ordinal);
+        Assert.DoesNotContain("take the link", said, StringComparison.Ordinal);
+    }
+
+    /// <summary>The machine's files, a volume mounted on one folder of them once it is said so: told as a link, and its own real place; or that folder not to be looked at.</summary>
+    private sealed class MountedOn(IFileSystem inner, string folder) : PassThroughFileSystem(inner)
+    {
+        public bool Mounted { get; set; }
+
+        /// <summary>What the machine says as it is asked of the folder; null where it answers.</summary>
+        public string? Unread { get; set; }
+
+        public override bool IsLink(string path) => path == folder && Unread is { } why ? throw new IOException(why) : (Mounted && path == folder) || base.IsLink(path);
+    }
+
+    /// <summary>
     /// What an agent's program can leave in its tree never takes the isolation away from what runs there next, under preferred
     /// as under required: a directory named reftable in its git directory is none git keeps its refs in, and one named as a
     /// guarded place in another case is another entry, so both run isolated; a link on the way to a guarded place, which a
@@ -1870,16 +1937,27 @@ public sealed class AgentIsolationTests
 
         Assert.Equal(
             [
+                "Tree: $\"git could not say what the configuration of",
+                "Machine: $\"git makes no {work.Name} inside {mechanism.N",
+                "Machine: noShell.Unavailable, noShell.Remedy)",
+                "Machine: $\"git makes no {work.Name} inside {mechanism.N",
                 "Machine: availability.Unavailable, availability.Remedy)",
+                "Machine: unserved.Unavailable, unserved.Remedy) with {",
                 "Machine: $\"the isolation's caches have nowhere to be ke",
+                "Machine: $\"the isolation's caches would be kept in '{ro",
                 "Machine: AccountUnnamed, AccountUnnamedRemedy)",
+                "Machine: unlisted, listing)",
                 "Tree: unreadBefore, \"look at what keeps git from lis",
+                "Machine: untrusted, trusted)",
                 "Tree: $\"'{pointer}' leads git to another repository'",
                 "Tree: $\"git could not say where '{tree}' keeps its o",
                 "Tree: PlatformPaths.Untold($\"git answered '{line}' f",
                 "Tree: $\"git answered '{line}' for where '{tree}' kee",
                 "Tree: $\"git could not list the worktrees of '{tree}'",
                 "Tree: untold.Untold(tree, \"its .git file, which says",
+                "Tree: fault, $\"look at what is in '{worktrees}', and",
+                "Tree: $\"the records of the linked worktrees of '{tre",
+                "Tree: distrust, $\"end the command that works without",
                 "Tree: $\"the git directories of the submodules and wo",
                 "Tree: $\"git could not say which configuration files",
                 "Tree: PlatformPaths.Untold($\"git answered '{origin}'",
@@ -3200,6 +3278,365 @@ public sealed class AgentIsolationTests
     }
 
     /// <summary>
+    /// A leg of the agents' work is decided alike after every launch this process made: one after a launch that ran with no
+    /// isolation - Claude Code, given no tool of its own, where the mechanism does not hold it, under either mode - as one after an
+    /// isolated launch, in a main checkout with a linked worktree, as an advisor's copy is, or with none, with a submodule or
+    /// with none: the first leg, before which nothing is pinned, and the next, before which the main checkout is.
+    /// </summary>
+    [Theory]
+    [InlineData(AgentIsolationMode.Required, true, false, false)]
+    [InlineData(AgentIsolationMode.Preferred, true, false, false)]
+    [InlineData(AgentIsolationMode.Required, true, true, false)]
+    [InlineData(AgentIsolationMode.Preferred, true, true, false)]
+    [InlineData(AgentIsolationMode.Required, false, false, false)]
+    [InlineData(AgentIsolationMode.Preferred, false, false, false)]
+    [InlineData(AgentIsolationMode.Required, false, true, false)]
+    [InlineData(AgentIsolationMode.Preferred, false, true, false)]
+    [InlineData(AgentIsolationMode.Required, true, false, true)]
+    [InlineData(AgentIsolationMode.Preferred, true, true, true)]
+    public async Task ALegAfterALaunchWithNoIsolation_IsDecidedAsAfterAnIsolatedOne(string mode, bool linkedWorktree, bool submodule, bool launchIsolated)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+
+        if (submodule)
+        {
+            await kit.Harness.InitializeGitRepositoryAsync(elsewhere.Path, Token);
+            await kit.GitAsync(kit.Main, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", elsewhere.Path, "lib");
+            await kit.Harness.CommitAllAsync(kit.Main, "a submodule", Token);
+        }
+
+        if (linkedWorktree)
+        {
+            await kit.GitAsync(kit.Main, "worktree", "add", "--quiet", "--detach", temp.Combine("advisor"));
+        }
+
+        var tree = await kit.CreateAgentAsync("a1");
+        var work = Directory.CreateDirectory(kit.Layout.WorkDirectory("a1")).FullName;
+        var pins = new GitDirectoryPins(new GitWorkRecords(kit.Harness.FileSystem, new ProcessIdentity(new HostPlatform()), Path.Combine(AccountRoot(home.Path), GitWorkRecords.FileName)));
+        var git = new GitClient(kit.Harness.ProcessRunner, kit.Harness.Output, WindowsDouble.Disks(), localVariables: kit.Harness.LocalVariables, pins: pins);
+        var platform = new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism()))
+        {
+            Cannot = start => !launchIsolated && start == IsolationGround.ClaudeCodesSignIn ? IsolationAvailability.None("the container keeps the sign-in from it", "run it elsewhere") : null,
+        };
+        var isolation = IsolationOver.Environment(platform, git, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null, pins);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = mode } };
+        var ground = AgentStepGround.Of(
+            config,
+            definition: null,
+            new WorkflowStep { Name = "think", Type = "reason" },
+            new AgentWorkspace(tree, work, kit.Main, [], tree, kit.Layout.Directory) { Downloads = RunDownloads.OfRun(kit.Main, kit.Layout.Name, DateTimeOffset.UnixEpoch) },
+            webSearchGiven: false,
+            new HiddenGround([], [], []));
+
+        using (var launched = await isolation.ForLaunchAsync(config, ground, kit.Main, Path.Combine(kit.Layout.Directory, "steps", "think"), Token))
+        {
+            Assert.Equal(launchIsolated, launched.Mechanism is not null);
+            Assert.Equal(
+                launchIsolated ? null : $"agentPolicy.isolation is \"{mode}\" and the container keeps the sign-in from it, so Claude Code's own process runs outside it, with no tool of its own but a side-task's two for the web, and what this tool's tools build, test and run is held inside; run it elsewhere",
+                launched.Notice);
+        }
+
+        var said = new List<string?>();
+
+        for (var leg = 1; leg <= 2; leg++)
+        {
+            using var held = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, tree), kit.Main, Token);
+            said.Add(held.Without);
+        }
+
+        Assert.Equal([null, null], said);
+    }
+
+    /// <summary>
+    /// Where work that did write every place ran without the isolation - a launch given tools of its own, or a leg preferred let
+    /// run so - git's own files beside a linked worktree can be told no more: a leg after it runs without the isolation too
+    /// under preferred, as it did where no mechanism served the first, and is refused for that under required, never for a
+    /// fault of the trees, which no mode passes.
+    /// </summary>
+    [Theory]
+    [InlineData(AgentIsolationMode.Required)]
+    [InlineData(AgentIsolationMode.Preferred)]
+    public async Task ALegAfterWorkThatWroteEveryPlace_GoesAsTheModeLetsItsWorkWithoutTheIsolationGo(string mode)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.GitAsync(kit.Main, "worktree", "add", "--quiet", "--detach", temp.Combine("advisor"));
+        var tree = await kit.CreateAgentAsync("a1");
+        var records = new GitWorkRecords(kit.Harness.FileSystem, new ProcessIdentity(new HostPlatform()), Path.Combine(AccountRoot(home.Path), GitWorkRecords.FileName));
+        var pins = new GitDirectoryPins(records);
+        var git = new GitClient(kit.Harness.ProcessRunner, kit.Harness.Output, WindowsDouble.Disks(), localVariables: kit.Harness.LocalVariables, pins: pins);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), git, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null, pins);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = mode } };
+
+        using (var before = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, tree), kit.Main, Token))
+        {
+            Assert.NotNull(before.Mechanism);
+        }
+
+        records.Record([], writes: null);
+        using var after = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, tree), kit.Main, Token);
+
+        Assert.Equal((null, mode == AgentIsolationMode.Required, false), (after.Mechanism, after.Refused, after.EveryMode));
+        Assert.Equal(
+            $"work that ran without the isolation, of a command of the tool's that still runs, may have written the records of the linked worktrees of '{kit.Main}', so what they say cannot be trusted",
+            after.Without);
+    }
+
+    /// <summary>
+    /// A leg after work that ran without the isolation, over a tree whose git directory isolated work writes - this command's or
+    /// another's - is isolated as before where the repository records no linked worktree and git listed none before, for no
+    /// record's word is taken: so an agent's own repository, whose empty <c>worktrees</c> the isolation made. Where there is one,
+    /// a record that lost its <c>gitdir</c> among them, or one git listed is gone, it is refused under either mode, naming the
+    /// process to end.
+    /// </summary>
+    [Theory]
+    [InlineData(AgentIsolationMode.Required, "missing", false)]
+    [InlineData(AgentIsolationMode.Required, "missing", true)]
+    [InlineData(AgentIsolationMode.Required, "empty", false)]
+    [InlineData(AgentIsolationMode.Required, "empty", true)]
+    [InlineData(AgentIsolationMode.Required, "an agent's own", false)]
+    [InlineData(AgentIsolationMode.Required, "an agent's own", true)]
+    [InlineData(AgentIsolationMode.Required, "a record", false)]
+    [InlineData(AgentIsolationMode.Required, "a record", true)]
+    [InlineData(AgentIsolationMode.Required, "a record with no gitdir", false)]
+    [InlineData(AgentIsolationMode.Required, "a record with no gitdir", true)]
+    [InlineData(AgentIsolationMode.Required, "gone", false)]
+    [InlineData(AgentIsolationMode.Required, "gone", true)]
+    [InlineData(AgentIsolationMode.Preferred, "missing", false)]
+    [InlineData(AgentIsolationMode.Preferred, "missing", true)]
+    [InlineData(AgentIsolationMode.Preferred, "empty", false)]
+    [InlineData(AgentIsolationMode.Preferred, "empty", true)]
+    [InlineData(AgentIsolationMode.Preferred, "an agent's own", false)]
+    [InlineData(AgentIsolationMode.Preferred, "an agent's own", true)]
+    [InlineData(AgentIsolationMode.Preferred, "a record", false)]
+    [InlineData(AgentIsolationMode.Preferred, "a record", true)]
+    [InlineData(AgentIsolationMode.Preferred, "a record with no gitdir", false)]
+    [InlineData(AgentIsolationMode.Preferred, "a record with no gitdir", true)]
+    [InlineData(AgentIsolationMode.Preferred, "gone", false)]
+    [InlineData(AgentIsolationMode.Preferred, "gone", true)]
+    public async Task ALegAfterWorkOutside_BesideIsolatedWorkThatWritesTheGitDirectory_IsRefusedOnlyWhereAWorktreeIsOrWasRecorded(string mode, string worktrees, bool another)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var tree = worktrees == "an agent's own" ? await kit.CreateAgentAsync("a1") : kit.Main;
+        var kept = Path.Combine(tree, ".git", "worktrees");
+
+        if (worktrees is "a record" or "a record with no gitdir" or "gone")
+        {
+            await kit.GitAsync(kit.Main, "worktree", "add", "--quiet", "--detach", Path.Combine(kit.Main, "inside"));
+        }
+
+        var file = Path.Combine(AccountRoot(home.Path), GitWorkRecords.FileName);
+        var running = new HashSet<int> { 41, 42, 43 };
+        (AgentIsolation Isolation, GitWorkRecords Records) Command(int id)
+        {
+            var records = new GitWorkRecords(kit.Harness.FileSystem, new GitMirrorTests.Launching(id, running), file);
+            var pins = new GitDirectoryPins(records);
+            var git = new GitClient(kit.Harness.ProcessRunner, kit.Harness.Output, WindowsDouble.Disks(), localVariables: kit.Harness.LocalVariables, pins: pins);
+            return (IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), git, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null, pins), records);
+        }
+
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = mode } };
+        var first = Command(41).Isolation;
+        var second = another ? Command(42).Isolation : first;
+
+        using (var before = await first.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, tree), kit.Main, Token))
+        {
+            Assert.Null(before.Without);
+        }
+
+        Command(43).Records.Record([], writes: null);
+
+        switch (worktrees)
+        {
+            case "missing" or "gone" when Directory.Exists(kept):
+                kit.Harness.FileSystem.DeleteDirectory(kept);
+                break;
+            case "empty":
+                Directory.CreateDirectory(kept);
+                break;
+            case "a record with no gitdir":
+                File.Delete(Path.Combine(kept, "inside", "gitdir"));
+                break;
+        }
+
+        using (var after = await second.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, tree), kit.Main, Token))
+        {
+            // What git listed before is kept by the command that asked it: another reads the records alone.
+            if (worktrees is "missing" or "empty" or "an agent's own" || (another && worktrees == "gone"))
+            {
+                Assert.Equal((null, true), (after.Without, after.Mechanism is not null));
+                return;
+            }
+
+            Assert.Equal((null, true, true), (after.Mechanism, after.Refused, after.EveryMode));
+            Assert.StartsWith("work that ran without the isolation, ", after.Without, StringComparison.Ordinal);
+            Assert.Contains("process 43, ", after.Remedy, StringComparison.Ordinal);
+        }
+
+        running.Remove(43);
+        using var ended = await second.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, tree), kit.Main, Token);
+        Assert.Null(ended.Without);
+    }
+
+    /// <summary>
+    /// A fault of the trees is refused under either mode whatever ran without the isolation before, though git was not asked for
+    /// the linked worktrees, or there are none: a commondir that leads the git directory elsewhere, an included configuration no git reads, one
+    /// the work writes, a record of a linked worktree that is none git makes, and a git directory git reads no more.
+    /// </summary>
+    [Theory]
+    [InlineData("commondir", true)]
+    [InlineData("include", true)]
+    [InlineData("include", false)]
+    [InlineData("included", true)]
+    [InlineData("included", false)]
+    [InlineData("includedIf", true)]
+    [InlineData("includedIf", false)]
+    [InlineData("record", true)]
+    [InlineData("head", true)]
+    public async Task AFaultOfTheTrees_IsRefusedUnderEitherMode_WhateverRanWithoutTheIsolationBefore(string fault, bool linkedWorktree)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+
+        if (linkedWorktree)
+        {
+            await kit.GitAsync(kit.Main, "worktree", "add", "--quiet", "--detach", temp.Combine("advisor"));
+        }
+
+        var tree = await kit.CreateAgentAsync("a1");
+        var records = new GitWorkRecords(kit.Harness.FileSystem, new ProcessIdentity(new HostPlatform()), Path.Combine(AccountRoot(home.Path), GitWorkRecords.FileName));
+        var pins = new GitDirectoryPins(records);
+        var git = new GitClient(kit.Harness.ProcessRunner, kit.Harness.Output, WindowsDouble.Disks(), localVariables: kit.Harness.LocalVariables, pins: pins);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), git, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null, pins);
+        HarnessConfig Config(string mode) => new() { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = mode } };
+
+        using (await isolation.ForExecutionAsync(Config(AgentIsolationMode.Preferred), ExecutionGrounds.OfLegs(Config(AgentIsolationMode.Preferred), kit.Main, tree), kit.Main, Token))
+        {
+        }
+
+        records.Record([], writes: null);
+        var dotGit = Path.Combine(kit.Main, ".git");
+
+        switch (fault)
+        {
+            case "commondir":
+                await File.WriteAllTextAsync(Path.Combine(dotGit, "commondir"), "../elsewhere\n", Token);
+                break;
+            case "include":
+                await File.WriteAllTextAsync(temp.Combine("broken.config"), "[include\n", Token);
+                await kit.GitAsync(kit.Main, "config", "include.path", temp.Combine("broken.config").Replace('\\', '/'));
+                break;
+            case "included":
+                await kit.GitAsync(kit.Main, "config", "include.path", Path.Combine(tree, "made.config").Replace('\\', '/'));
+                break;
+            case "includedIf":
+                await kit.GitAsync(kit.Main, "config", "includeIf.onbranch:none.path", Path.Combine(tree, "made.config").Replace('\\', '/'));
+                break;
+            case "record":
+                File.Delete(Path.Combine(dotGit, "worktrees", "advisor", "gitdir"));
+                Directory.CreateDirectory(Path.Combine(dotGit, "worktrees", "advisor", "gitdir"));
+                break;
+            default:
+                File.Delete(Path.Combine(dotGit, "HEAD"));
+                break;
+        }
+
+        foreach (var mode in new[] { AgentIsolationMode.Preferred, AgentIsolationMode.Required })
+        {
+            using var after = await isolation.ForExecutionAsync(Config(mode), ExecutionGrounds.OfLegs(Config(mode), kit.Main, tree), kit.Main, Token);
+
+            Assert.True((after.Mechanism, after.Refused, after.EveryMode) == (null, true, true), $"{mode}: {after.Without}");
+        }
+    }
+
+    /// <summary>
+    /// The main checkout's toolchain, asked for the codebase graph, writes the tree and nothing of git's: its git directory stays
+    /// sealed for every launch, so a commit there, and a leg, are decided with linked worktrees beside it as before. A commit's
+    /// hooks there write its git directory, which is sealed no more for as long as the process runs, whatever a toolchain seals.
+    /// </summary>
+    [Fact]
+    public async Task TheMainCheckoutsToolchain_LeavesItsGitDirectorySealed_AndACommitsHooksDoNot()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.GitAsync(kit.Main, "worktree", "add", "--quiet", "--detach", temp.Combine("rerun"));
+        var tree = await kit.CreateAgentAsync("a1");
+        var records = new GitWorkRecords(kit.Harness.FileSystem, new ProcessIdentity(new HostPlatform()), Path.Combine(AccountRoot(home.Path), GitWorkRecords.FileName));
+        var pins = new GitDirectoryPins(records);
+        var git = new GitClient(kit.Harness.ProcessRunner, kit.Harness.Output, WindowsDouble.Disks(), localVariables: kit.Harness.LocalVariables, pins: pins);
+        var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), git, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null, pins);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var dotGit = kit.Harness.FileSystem.ResolveLinks(Path.Combine(kit.Main, ".git"));
+
+        async Task<(string? Without, bool Sealed)> AskedAsync(ExecutionGround ground)
+        {
+            using var held = await isolation.ForExecutionAsync(config, ground, kit.Main, Token);
+            return (held.Without, records.Seals(dotGit));
+        }
+
+        Assert.Equal((null, true), await AskedAsync(ExecutionGrounds.OfLegs(config, kit.Main, tree)));
+        Assert.Equal((null, true), await AskedAsync(ExecutionGrounds.OfLegs(config, kit.Main, temp.Combine("rerun"))));
+        Assert.Equal((null, true), await AskedAsync(ExecutionGrounds.OfToolchain(config, kit.Main, kit.Main, [], [])));
+        Assert.Equal((null, true), await AskedAsync(ExecutionGrounds.OfLegs(config, kit.Main, tree)));
+        Assert.Equal((null, false), await AskedAsync(ExecutionGrounds.OfHooks(config, kit.Main, kit.Main, sshAgent: false)));
+        Assert.False((await AskedAsync(ExecutionGrounds.OfToolchain(config, kit.Main, kit.Main, [], []))).Sealed);
+    }
+
+    /// <summary>
+    /// What another command of the tool's on this machine started with no isolation counts as what this one did: its Claude Code,
+    /// given no tool that writes, leaves this one's legs as they were, and its work that writes every place has them go as the
+    /// mode lets, until that command has ended.
+    /// </summary>
+    [Fact]
+    public async Task ALeg_BesideWhatAnotherCommandOfTheToolsRanWithNoIsolation()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.GitAsync(kit.Main, "worktree", "add", "--quiet", "--detach", temp.Combine("advisor"));
+        var tree = await kit.CreateAgentAsync("a1");
+        var file = Path.Combine(AccountRoot(home.Path), GitWorkRecords.FileName);
+        var running = new HashSet<int> { 41, 42 };
+        (AgentIsolation Isolation, GitWorkRecords Records) Command(int id, IsolationAvailability machine)
+        {
+            var records = new GitWorkRecords(kit.Harness.FileSystem, new GitMirrorTests.Launching(id, running), file);
+            var pins = new GitDirectoryPins(records);
+            var git = new GitClient(kit.Harness.ProcessRunner, kit.Harness.Output, WindowsDouble.Disks(), localVariables: kit.Harness.LocalVariables, pins: pins);
+            return (IsolationOver.Environment(new FixedIsolationPlatform(machine), git, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null, pins), records);
+        }
+
+        var (isolation, _) = Command(41, IsolationAvailability.Of(new PassThroughMechanism()));
+        var (other, its) = Command(42, IsolationAvailability.None("nothing holds it", "run it elsewhere"));
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var layout = new HarnessLayout(kit.Main, kit.Main);
+
+        async Task<string?> LegAsync()
+        {
+            using var held = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, tree), kit.Main, Token);
+            return held.Without;
+        }
+
+        Assert.Null(await LegAsync());
+        using var chat = await other.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, HiddenGround.None), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
+        Assert.Null(chat.Mechanism);
+        Assert.Null(await LegAsync());
+
+        its.Record([], writes: null);
+        Assert.StartsWith("work that ran without the isolation, of a command of the tool's that still runs, ", await LegAsync(), StringComparison.Ordinal);
+
+        running.Remove(42);
+        Assert.Null(await LegAsync());
+    }
+
+    /// <summary>
     /// A launch whose record of what its work writes cannot be kept for every process - the file holds what cannot be read,
     /// which no change writes over - starts no work: it is refused whole, naming the file, the file left as it was, nothing
     /// pinned, and the temporary directory it made taken away.
@@ -3231,6 +3668,7 @@ public sealed class AgentIsolationTests
 
         Assert.Equal((HarnessExit.Refused, MachineWideFile.Damaged(GitWorkRecords.Unread(recordFile, refused.InnerException!), GitWorkRecords.Remove)), (refused.ExitCode, refused.Message));
         Assert.Equal("{", File.ReadAllText(recordFile));
+        File.Delete(recordFile);
         Assert.Null(pins.Of(worktree));
         Assert.Null(pins.Of(kit.Main));
         Assert.Empty(Directory.Exists(kit.Layout.TempDirectory) ? Directory.GetFileSystemEntries(kit.Layout.TempDirectory) : []);
@@ -3259,6 +3697,7 @@ public sealed class AgentIsolationTests
 
         Assert.Equal((HarnessExit.Refused, MachineWideFile.Damaged(GitWorkRecords.Unread(recordFile, refused.InnerException!), GitWorkRecords.Remove)), (refused.ExitCode, refused.Message));
         Assert.Equal("{", File.ReadAllText(recordFile));
+        File.Delete(recordFile);
         Assert.Null(pins.Of(kit.Main));
         Assert.True(Directory.Exists(temps), "the execution made its temporary directory under the isolation's own");
         Assert.Empty(Directory.GetFileSystemEntries(temps));
@@ -3267,8 +3706,8 @@ public sealed class AgentIsolationTests
     /// <summary>
     /// With no mechanism on the machine a launch starts under either mode with no isolation of the operating system's -
     /// never refused - its notice saying why, then, under required, that nothing it writes is built, tested or run here,
-    /// and the remedy; its record why there was none; and it records for every process, before its work starts, that its
-    /// work writes every place. Any mode but preferred refuses an execution of the agents' work alone.
+    /// and the remedy; its record why there was none; and it records for every process, before its work starts, what its
+    /// work writes: its own records alone, a side-task's with the web's two among them, and every place once Claude Code says it runs a hook. Any mode but preferred refuses an execution of the agents' work alone.
     /// </summary>
     [Fact]
     public async Task WithNoMechanism_ALaunchStartsUnderEitherMode_SayingWhyAtTheLaunchAndInTheRecord()
@@ -3283,7 +3722,10 @@ public sealed class AgentIsolationTests
         var required = await isolation.ForLaunchAsync(new HarnessConfig(), ground, temp.Path, temp.Path, Token);
         var record = Assert.Single(JsonStateFile.Read<GitWorkRecordFile>(new HarnessFactory().FileSystem, file)!.Records);
 
-        Assert.Equal((identity.CurrentId, identity.Current, 0, (IReadOnlyList<string>?)null), (record.ProcessId, record.ProcessStamp, record.Sealed.Count, record.Writes));
+        Assert.Equal((identity.CurrentId, identity.Current, 0), (record.ProcessId, record.ProcessStamp, record.Sealed.Count));
+
+        // Given no tool of Claude Code's own, it writes its own records and nothing of the agent's by itself.
+        Assert.Equal([new HarnessFactory().FileSystem.ResolveLinks(temp.Path)], record.Writes);
 
         var preferred = await isolation.ForLaunchAsync(new HarnessConfig { AgentPolicy = new AgentPolicyConfig { Isolation = AgentIsolationMode.Preferred } }, ground, temp.Path, temp.Path, Token);
 
@@ -3298,6 +3740,18 @@ public sealed class AgentIsolationTests
             (new AgentIsolationRecord(AgentIsolationMode.Required) { None = "bubblewrap is not here" }, new AgentIsolationRecord(AgentIsolationMode.Preferred) { None = "bubblewrap is not here" }),
             (required.Record, preferred.Record));
         Assert.Equal(((ProcessIsolation?)null, (ProcessIsolation?)null), (required.ForClaudeCode, preferred.ForClaudeCode));
+
+        // Nor by an administrator's hook, which runs any program: told of one, it writes every place.
+        using var hooked = await isolation.ForLaunchAsync(new HarnessConfig(), ground, temp.Path, temp.Path, Token);
+        hooked.RanAHook!();
+
+        Assert.Null(Assert.Single(JsonStateFile.Read<GitWorkRecordFile>(new HarnessFactory().FileSystem, file)!.Records).Writes);
+        File.Delete(file);
+
+        // One given Claude Code's own web tools too, a side-task's, writes no more: they write and start nothing.
+        using var sideTask = await isolation.ForLaunchAsync(new HarnessConfig(), ground with { SideTask = true }, temp.Path, temp.Path, Token);
+
+        Assert.Equal([new HarnessFactory().FileSystem.ResolveLinks(temp.Path)], Assert.Single(JsonStateFile.Read<GitWorkRecordFile>(new HarnessFactory().FileSystem, file)!.Records).Writes);
 
         // Under preferred the notice never tells the person to set what is set: the configuration's own way past is left
         // out of the remedies, and where it was the only one the notice names none.
@@ -3429,7 +3883,7 @@ public sealed class AgentIsolationTests
         Assert.Equal([Path.Combine(ssh, "known_hosts"), Path.Combine(ssh, "config")], isolated.ForClaudeCode.Profile.Reopened);
         Assert.Equal(
             [".aws", ".netrc", ".ssh"],
-            Directory.GetFileSystemEntries(home.Path).Where(entry => !IsolationProfile.Covers(entry, IsolationRoot(home.Path))).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+            Directory.GetFileSystemEntries(home.Path).Where(entry => !IsolationProfile.Covers(entry, IsolationRoot(home.Path)) && !IsolationProfile.Covers(entry, AccountRoot(home.Path))).Select(Path.GetFileName).Order(StringComparer.Ordinal));
     }
 
     /// <summary>

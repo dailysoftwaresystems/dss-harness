@@ -58,7 +58,10 @@ public sealed class CodebaseAffectedLacks
     }
 
     /// <summary>The files <paramref name="queries"/>' view holds, for what an implementation is asked of their project files.</summary>
-    internal static CodeFilesStanding Standing(CodebaseGraphQueries queries) => new([.. queries.Files.Where(file => file.Value.State != CodeFileStates.Link).Select(file => file.Key)], queries.ExtractOf, queries.Root.LinkOf, queries.Root.Paths);
+    internal static CodeFilesStanding Standing(CodebaseGraphQueries queries) => new([.. queries.Files.Where(file => file.Value.State != CodeFileStates.Link).Select(file => file.Key)], queries.ExtractOf, queries.Root.LinkOf, queries.Root.Paths, FilesOfProjects(queries));
+
+    /// <summary>Each file that declares a project <paramref name="queries"/>' view holds, once, as it is asked for.</summary>
+    internal static IEnumerable<string> FilesOfProjects(CodebaseGraphQueries queries) => queries.NodesOf(CodeNodeKinds.Project).SelectMany(queries.PartsOf).Select(part => part.Path).Distinct(StringComparer.Ordinal);
 
     /// <summary>Each lack, in order.</summary>
     public IReadOnlyList<GraphLacking> Lacking { get; }
@@ -129,7 +132,11 @@ public sealed class CodebaseAffectedLacks
 
             if (its.Count == 0 && index.UnreadLanguageOf(file) is null)
             {
-                unstated.UnionWith(index.LanguagesOf(file));
+                var languages = index.LanguagesOf(file);
+                unstated.UnionWith(languages);
+
+                // A program is linked of C and of C++ alike, so what a file of the one left so calls may be the other's. One that only changed unread counts for itself alone.
+                unstated.UnionWith(lack.FilesAlone ? [] : CodeGraphExtractors.OfThisBuild.All.Where(of => of.DefinesByProgram && languages.Contains(of.Language, StringComparer.Ordinal)).SelectMany(of => of.SharesNamesWith));
             }
         }
 

@@ -58,6 +58,12 @@ internal static class CSharpQuestionsAsked
     };
 
     /// <summary>
+    /// Those a constructor answers by standing in its type, whatever types it is written with: whether there is one of no arguments that requires none given. One that names a type as a parameter's is none, before and after that
+    /// type came, went or moved; one of no arguments names a type in what it is marked with alone, of which one mark counts (<c>SetsRequiredMembers</c>).
+    /// </summary>
+    public const CSharpQuestions AnsweredByStanding = CSharpQuestions.New | CSharpQuestions.NewOfWritten;
+
+    /// <summary>
     /// Whether no file but its own can call <paramref name="declared"/>: a function in code, or a method private to a type written in one part. What such a one asks is put by its file, and by no other that writes
     /// a method of the name.
     /// </summary>

@@ -309,10 +309,10 @@ public static class WorkflowStepTypes
             [new("items", "an expression yielding the work items to check") { Required = true, Reading = KeyReading.Expression }, new("scope", "an expression yielding the pieces of a plan update, checked with them") { Reading = KeyReading.Expression }],
             [],
             null,
-            "PlanCheckRunner: PlanValidator with FlowRunPaths over IPathBudget.Check and CopyPathBudget",
+            "PlanCheckRunner: PlanValidator with FlowRunPaths over IPathBudget.Check and CopyPathBudget, PlanSubmodules",
             ["read main"],
             null,
-            ObjectOf(("ok", Flag), ("problems", ListOf(Text)), ("items", UntypedList), ("existingTests", ListOf(Text)))) { ChecksAsOutput = true, JudgesAnswer = "items", OnlyReads = true },
+            ObjectOf(("ok", Flag), ("problems", ListOf(Text)), ("items", UntypedList), ("existingTests", ListOf(Text)), ("submodules", ListOf(ObjectOf(("path", Text), ("repository", TextOrNull)))))) { ChecksAsOutput = true, JudgesAnswer = "items", OnlyReads = true },
         new(
             "anchor-balance",
             [new("base", "the commit it measures from"), new("rows", "the row ids it is held to; absent, the whole tree") { Reading = KeyReading.ListOrExpression }, new("letWaiting", "whether an anchor opened that says what is in the way of doing it now and what would lift it counts against nothing, as an issue an agent files with both does; absent, every one opened counts, as check-anchor-balance counts it"), new("failOn", "what a red finding does: red (the default) or never")],
@@ -411,7 +411,7 @@ public static class WorkflowStepTypes
             "CommitStepRunner: FoldLedger.Owed, CommitTemplate, IGitPublisher over IGitClient.RunWithinAsync and RunWithHooksAsync, IAgentIsolation.ForExecutionAsync",
             ["write main"],
             null,
-            ObjectOf(("committed", Flag), ("sha", TextOrNull), ("paths", ListOf(Text)), ("ignored", ListOf(Text)), ("isolation", IsolationOutput))),
+            ObjectOf(("committed", Flag), ("sha", TextOrNull), ("paths", ListOf(Text)), ("ignored", ListOf(Text)), ("submodules", ListOf(ObjectOf(("path", Text), ("sha", Text), ("branch", Text)))), ("isolation", IsolationOutput))),
         new(
             "push",
             [new("remote", "the remote it pushes to; absent, the one the run's branch goes to"), new("checkpoint", "a push made before the run's end, which runs only where the workflow says pushCheckpoints")],
@@ -420,7 +420,7 @@ public static class WorkflowStepTypes
             "PushStepRunner: FlowCheckout, OrchestrationStore.ReadFolds, IGitPublisher.PushAsync over IGitClient.RunWithHooksAsync, IAgentIsolation.ForExecutionAsync",
             ["the remote resource"],
             null,
-            ObjectOf(("pushed", Flag), ("remote", Text), ("branch", Text), ("sha", Text), ("isolation", IsolationOutput))),
+            ObjectOf(("pushed", Flag), ("remote", Text), ("branch", Text), ("sha", Text), ("submodules", ListOf(ObjectOf(("path", Text), ("pushed", Flag), ("remote", Text), ("branch", Text), ("sha", Text)))), ("isolation", IsolationOutput))),
         new(
             "pull-request",
             [
@@ -434,7 +434,7 @@ public static class WorkflowStepTypes
             "PullRequestStepRunner: FlowCheckout, IGitPublisher over GhProcess",
             ["the remote resource"],
             null,
-            ObjectOf(("number", WholeNumber), ("url", Text), ("created", Flag))),
+            ObjectOf(("number", WholeNumber), ("url", Text), ("created", Flag), ("submodules", UntypedList))),
         new(
             "pause",
             [
@@ -445,6 +445,8 @@ public static class WorkflowStepTypes
                 new("person", "only a person may answer, and no configuration answers beforehand"),
                 new("anotherRound", "the options that have the loop around the step go round once more, past its bound too; only with person: true"),
                 new("endsTheLoop", "the options that end the loop the step is directly in as it stands, though its until reads false: what its leftover names is what it left"),
+                new("approves", "the options that let the run change the submodules its submodules yields, where a person gives one: a run commits, pushes and opens a pull request in no submodule a person did not approve"),
+                new("submodules", "an expression yielding the submodules approves is of, as a plan's check answers them; the question ends with each and the repository it is") { Reading = KeyReading.Expression },
                 new("questions", "an expression yielding a list of questions to show under the step's own") { Reading = KeyReading.Expression },
                 new("preAnswer", "answers the person gave beforehand with the run's input") { Keys = PreAnswerKeys },
             ],

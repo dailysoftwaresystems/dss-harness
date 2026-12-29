@@ -1134,6 +1134,39 @@ public sealed class ProcessRunnerTests
         Assert.Equal("applied", result.TrimmedOutput);
     }
 
+    /// <summary>
+    /// What a session of Windows' ssh server left this process to tell its streams by reaches no child: Windows' own ssh would take it for its own there, and never
+    /// end. The value is one such a session left.
+    /// </summary>
+    [Fact]
+    public async Task WhatAnSshSessionLeftOfItsStreams_ReachesNoChild_AndSshEndsThere()
+    {
+        Environment.SetEnvironmentVariable(ProcessRunner.HandedStreamsVariable, "AAAAAAICAgA=");
+
+        try
+        {
+            var child = await CreateRunner().RunAsync(TestHost.ChildRequest("print-env", ProcessRunner.HandedStreamsVariable), TestContext.Current.CancellationToken);
+            Assert.Equal("<unset>", child.TrimmedOutput);
+            Assert.DoesNotContain(ProcessRunner.HandedStreamsVariable, ProcessRunner.Sees(new Dictionary<string, string?>()).Keys);
+
+            var ssh = Path.Combine(Environment.SystemDirectory, "OpenSSH", "ssh.exe");
+
+            if (File.Exists(ssh))
+            {
+                // It reads no configuration, looks no name up and connects to nothing. One that took what was left for its own would never end: it is ended then, and the row red.
+                using var stop = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
+                stop.CancelAfter(TestBound.Hang.Span);
+                var said = await CreateRunner().RunAsync(new ProcessRequest { FileName = ssh, Arguments = ["-F", "none", "-G", "--", "forge.example"], StandardInput = string.Empty }, stop.Token);
+                Assert.Equal(0, said.ExitCode);
+                Assert.Contains("hostname forge.example", said.StandardOutput, StringComparison.Ordinal);
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(ProcessRunner.HandedStreamsVariable, null);
+        }
+    }
+
     [Fact]
     public async Task RunAsync_RemovesAnInheritedVariable_WhenGivenNull()
     {
@@ -1620,7 +1653,9 @@ public sealed class ProcessRunnerTests
         // A child that watches for the end of its input learns from it that this process has gone, which
         // only means something if the input stays open while this process is still there.
         var result = await CreateRunner().RunAsync(
-            TestHost.ChildRequest("read-line-then-watch", "1500") with
+            // The end that is to come is waited for however late this process closes the input: only what is to stay open is
+            // watched for a time.
+            TestHost.ChildRequest("read-line-then-watch", hold ? "1500" : "-1") with
             {
                 StandardInput = "request\n",
                 HoldStandardInputOpen = hold,
@@ -1642,7 +1677,7 @@ public sealed class ProcessRunnerTests
     public async Task RunAsync_WritesABeatOnAnInputHeldOpen_UntilTheChildExits_AndNoneOnOneThatIsNot(bool hold)
     {
         var result = await CreateRunner().RunAsync(
-            TestHost.ChildRequest("read-lines-for", hold ? ["1500", "still here"] : ["1500"]) with
+            TestHost.ChildRequest("read-lines-for", ["1500", hold ? "still here" : "request"]) with
             {
                 StandardInput = "request\n",
                 HoldStandardInputOpen = hold,
@@ -1686,7 +1721,8 @@ public sealed class ProcessRunnerTests
         written.Write("two");
 
         var result = await CreateRunner().RunAsync(
-            TestHost.ChildRequest("read-lines-for", ["1500", .. hold && beats ? ["still here"] : Array.Empty<string>()]) with
+            // The child goes on until the last of what is to come has: a busy machine may write it after any time given.
+            TestHost.ChildRequest("read-lines-for", ["1500", hold ? "three" : "request", .. hold && beats ? ["still here"] : Array.Empty<string>()]) with
             {
                 StandardInput = "request\n",
                 HoldStandardInputOpen = hold,

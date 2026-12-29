@@ -271,6 +271,77 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>
+    /// For the <c>.git</c> file of a linked worktree of the tree's own repository, whose record stands and names it back, the
+    /// mirror holds an empty git directory of the tool's own, made once and never carried back; for one whose record is gone, or
+    /// names another place, none, judged again at each sync.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void TheGitFileOfAWorktreeInsideTheTree_IsStoodInForByAnEmptyGitDirectory()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux() || OperatingSystem.IsMacOS(), Why);
+
+        using var temp = new TempDirectory();
+        var (tree, _) = Scene(temp);
+        var record = Path.Combine(tree, ".git", "worktrees", "wt");
+        Write(temp, ".git/HEAD", "ref: refs/heads/main\n");
+        Write(temp, ".git/config", "[core]\n\tbare = false\n");
+        Write(temp, ".git/worktrees/wt/HEAD", "ref: refs/heads/wt\n");
+        Write(temp, ".git/worktrees/wt/gitdir", Path.Combine(tree, "wt", ".git") + "\n");
+        Write(temp, "wt/.git", $"gitdir: {record}\n");
+        Write(temp, "wt/a.txt", "a");
+        var outer = temp.Combine("outer");
+        Directory.CreateDirectory(outer);
+        var place = Path.Combine(outer, "dssharness-mirror");
+
+        using var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), []), tree, Path.Combine(tree, ".git"), place, gitMirrored: true);
+        var standIn = Path.Combine(mirror.Path, "wt", ".git");
+
+        void Syncs(params string[] held)
+        {
+            mirror.SyncGit(Token);
+            mirror.Sync(Token);
+            mirror.StandIn(held.ToHashSet(StringComparer.Ordinal));
+        }
+
+        Syncs();
+        Assert.Equal(["wt"], mirror.WorktreesInside);
+        Assert.Equal(["HEAD", "objects", "refs"], Directory.EnumerateFileSystemEntries(standIn).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal("ref: refs/heads/dssharness-none\n", File.ReadAllText(Path.Combine(standIn, "HEAD")));
+        Assert.Contains(("wt/.git", OthersOut), Sorted(mirror.LeftOut));
+        Assert.Contains(("wt", OthersOut), Sorted(mirror.LeftOutNamed));
+
+        var made = Identity(standIn, "HEAD");
+        var baseline = mirror.Listed(Token);
+        Syncs();
+        Assert.Equal(made, Identity(standIn, "HEAD"));
+        File.WriteAllText(Path.Combine(standIn, "index"), "written");
+        File.Delete(Path.Combine(standIn, "HEAD"));
+        Assert.Empty(mirror.SyncBack(baseline));
+        Directory.Delete(standIn, recursive: true);
+        Assert.Empty(mirror.SyncBack(baseline));
+        Assert.Equal($"gitdir: {record}\n", File.ReadAllText(Path.Combine(tree, "wt", ".git")));
+
+        Syncs();
+        Assert.True(Directory.Exists(standIn));
+        Syncs("wt");
+        Assert.False(Path.Exists(standIn));
+
+        File.WriteAllText(Path.Combine(record, "gitdir"), Path.Combine(tree, "elsewhere", ".git") + "\n");
+        Syncs();
+        Assert.False(Path.Exists(standIn));
+
+        File.WriteAllText(Path.Combine(record, "gitdir"), Path.Combine(tree, "wt", ".git") + "\n");
+        Syncs();
+        Assert.True(Directory.Exists(standIn));
+
+        Directory.Delete(record, recursive: true);
+        Syncs();
+        Assert.False(Path.Exists(standIn));
+        Assert.True(File.Exists(Path.Combine(mirror.Path, "wt", "a.txt")));
+    }
+
+    /// <summary>
     /// The tree's git directory is mirrored beside the mirror's work tree by the walk the tree is (<see cref="TreeMirror.SyncGit"/>):
     /// each object and each regular file git writes only through its lock and a rename - <c>HEAD</c>, a ref, the configuration -
     /// by its inode, told regular once linked, the rest by its bytes; a pipe at a name git opens - a ref, the packed refs,
@@ -2307,6 +2378,78 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>
+    /// A directory another process removes while a sync's walk is below it - as a run drops an agent's graph records while a
+    /// git is asked over the main checkout - never fails the sync: the walk goes on from the nearest directory that stands,
+    /// every other directory listed once, and the mirror holds the tree as it then stands - the directory gone, or gone with
+    /// the one it was in, a file or another directory in its place. One that goes at every turn is left out and said, so the
+    /// sync ends, and the next one takes it. Red where the walk ends at a directory gone (HeldDirectory.Walked):
+    /// HeldAboveGoneException, and a review's agent was not created.
+    /// </summary>
+    [Theory]
+    [InlineData("gone", 1)]
+    [InlineData("gone with its parent", 1)]
+    [InlineData("a file", 1)]
+    [InlineData("a directory", 1)]
+    [InlineData("a directory", 50)]
+    public void ADirectoryThatGoesWhileASyncIsBelowIt_NeverFailsTheSync_AndTheMirrorIsTheTreeAsItStands(string becomes, int times)
+    {
+        using var temp = new TempDirectory();
+        var (tree, place) = Scene(temp);
+        Write(temp, "a/keep.txt", "k");
+        Write(temp, "a/b/y.txt", "y");
+        Write(temp, "a/b/c/x.txt", "x");
+        Write(temp, "a/z/w.txt", "w");
+        Write(temp, "z/v.txt", "v");
+        var going = Path.Combine(tree, "a", "b");
+        var made = 0;
+
+        var native = new GoneWhileBelowNative(
+            going,
+            () =>
+            {
+                Directory.Delete(becomes == "gone with its parent" ? Path.Combine(tree, "a") : going, recursive: true);
+
+                if (becomes == "a file")
+                {
+                    File.WriteAllText(going, "a file now");
+                }
+                else if (becomes == "a directory")
+                {
+                    Write(temp, $"a/b/c/new{++made}.txt", "n");
+                }
+            },
+            times);
+
+        using var mirror = Hold(tree, place, native: native);
+        mirror.Sync(Token);
+
+        // Entered again once, whatever goes then.
+        Assert.Equal(Math.Min(times, 2), native.Done);
+        Assert.Equal(
+            times == 1 ? [] : [("a/b", $"a directory that could not be entered: '{going}', which a walk below it was to come back to, is gone")],
+            Sorted(mirror.LeftOut));
+        Assert.Equal([.. Tree().Where(file => times == 1 || !file.StartsWith("a/b/", StringComparison.Ordinal))], Mirror(place));
+
+        // No directory that stands is walked twice for one that went.
+        foreach (var stands in new[] { tree, Path.Combine(tree, "z") })
+        {
+            Assert.Single(native.Listed, path => path == stands);
+        }
+
+        Assert.True(native.Listed.Count(path => path == Path.Combine(tree, "a")) == 1);
+        Assert.True(native.Listed.Count(path => path == Path.Combine(tree, "a", "z")) <= 1);
+
+        // As the tree stands, whole, where nothing goes: what was left out is taken by the next sync.
+        using var still = Hold(tree, place);
+        still.Sync(Token);
+
+        Assert.Empty(still.LeftOut);
+        Assert.Equal(Tree(), Mirror(place));
+
+        string[] Tree() => [.. Files(tree).Where(file => !file.StartsWith(".git/", StringComparison.Ordinal))];
+    }
+
+    /// <summary>
     /// A sync takes again what changed and removes what the tree no longer holds, and keeps what stands without linking it
     /// again; a directory found at the times the last sync found it at is not walked into. So a sync costs as what changed,
     /// not as the tree.
@@ -2446,10 +2589,13 @@ public sealed class TreeMirrorTests
         Assert.Equal(new IndexCopy(mirror.IndexPath, Fresh: false), mirror.TakeIndex());
         Assert.False(File.Exists(mirror.IndexPath));
 
-        // Made: fresh, the tree's bytes, beside the work tree and not in it.
+        // Made: fresh, the tree's bytes, beside the work tree and not in it, and of the index's own time, to what the tool reads of one: a tenth of a microsecond, the rest cut off.
+        var written = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc).AddTicks(1234567);
         File.WriteAllBytes(index, [1, 2, 3]);
+        File.SetLastWriteTimeUtc(index, written);
         mirror.SyncGit(Token);
         Assert.Equal(new IndexCopy(mirror.IndexPath, Fresh: true), mirror.TakeIndex());
+        Assert.Equal(File.GetLastWriteTimeUtc(index), File.GetLastWriteTimeUtc(mirror.IndexPath));
         Assert.Equal(new byte[] { 1, 2, 3 }, File.ReadAllBytes(mirror.IndexPath));
         Assert.Equal(Path.Combine(place, "index"), mirror.IndexPath);
         Assert.Equal(["a.txt"], Mirror(place));
@@ -4137,7 +4283,7 @@ public sealed class TreeMirrorTests
     }
 
     /// <summary>A file system whose held directories act through <paramref name="native"/>: the way a walk of hidden places opens what it reads, counted.</summary>
-    private sealed class HeldBy(IFileSystem inner, IHeldNative native) : PassThroughFileSystem(inner)
+    internal sealed class HeldBy(IFileSystem inner, IHeldNative native) : PassThroughFileSystem(inner)
     {
         public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
             => HeldDirectory.Hold(native, anchor, directory, make, asked);

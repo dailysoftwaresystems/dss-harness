@@ -421,6 +421,9 @@ public sealed class ClaudeCodeClient(
         private readonly Dictionary<string, CancellationTokenSource> _serving = new(StringComparer.Ordinal);
         private readonly List<Task> _calling = [];
         private readonly Dictionary<string, (string? File, bool Ran, GraphPageAsk? GraphPage)> _servedFiles = new(StringComparer.Ordinal);
+
+        /// <summary>The answers given to the schema that Claude Code has not yet said it took, by their calls' ids.</summary>
+        private readonly Dictionary<string, JsonNode?> _structured = new(StringComparer.Ordinal);
         private readonly AgentToolServer _server = new(runtime);
 
         // The tool runtime the server serves through, which keeps what each call a stop ended left (TakeStopLeft).
@@ -532,7 +535,7 @@ public sealed class ClaudeCodeClient(
 
         // The handoff asked in the turn under way as the conversation is nearly full, the id of the last question written, and
         // whether one was taken.
-        private readonly AgentFullHandoff _full = new(run.Fill, run.Handoff.MaxAnswers);
+        private readonly AgentFullHandoff _full = new(run.Fill, run.Handoff.MaxAnswers, run.Output);
         private string? _fullQuestion;
         private bool _fullTaken;
 
@@ -972,6 +975,13 @@ public sealed class ClaudeCodeClient(
                 case ClaudeLine.RateLimit limit:
                     return OnRateLimit(limit);
 
+                case ClaudeLine.HookStarted hook:
+                    // A program of neither the engine's nor Claude Code's, which no isolation of the engine's holds. Claude Code
+                    // says none of the events that tell of a session's end, its compaction or a notification.
+                    Record(hook.Node);
+                    run.RanAHook?.Invoke();
+                    return null;
+
                 case ClaudeLine.Retry retry:
                     await Emit(new WaitingToRetry(Masked(retry.Cause), retry.Attempt, retry.Of, retry.Delay, client._clock.GetUtcNow() + retry.Delay)).ConfigureAwait(false);
                     return null;
@@ -1124,6 +1134,11 @@ public sealed class ClaudeCodeClient(
             {
                 if (!_calls.Remove(result.CallId, out var call))
                 {
+                    if (_structured.Remove(result.CallId, out var written) && !result.Ok && await SchemaRefusedAsync(written, result.Content).ConfigureAwait(false) is { } handed)
+                    {
+                        return handed;
+                    }
+
                     continue;
                 }
 
@@ -1294,6 +1309,11 @@ public sealed class ClaudeCodeClient(
             {
                 await StartedAsync(call.Id, call.Tool).ConfigureAwait(false);
                 _calls[call.Id] = (call.Tool, Masked(call.Input?.ToText(ClaudeLine.Written) ?? "{}"), call.Input, _calls.TryGetValue(call.Id, out var known) ? known.Started : client._clock.GetTimestamp());
+            }
+
+            foreach (var given in assistant.Calls.Where(call => call.Tool == ClaudeCodeTools.StructuredOutput))
+            {
+                _structured[given.Id] = given.Input;
             }
 
             var calls = assistant.Calls.Where(call => call.Tool != ClaudeCodeTools.StructuredOutput).ToList();
@@ -1494,6 +1514,9 @@ public sealed class ClaudeCodeClient(
                 _servedFiles[served.Call.CallId!] = (result.File, result.Ran, result.GraphPage);
             }
 
+            // The answer is weighed as it is made: where it leaves the conversation nearly full, or had no room and was held back, the
+            // question is written before it is given, and is taken with it.
+            await AskWhereNearlyFullAsync().ConfigureAwait(false);
             Control(McpAnswer(served.RequestId, served.Reply));
 
             // A call Claude Code cancelled, the launch going on: the reply that says what its stop left is one Claude Code
@@ -1745,6 +1768,7 @@ public sealed class ClaudeCodeClient(
                 case "start":
                     await AnswerCutAsync().ConfigureAwait(false);
                     (_answerUsed, _requestAtWork) = (Said(piece, null), true);
+                    run.Fill?.AnswerBegan();
                     break;
 
                 case "stop":
@@ -1774,8 +1798,8 @@ public sealed class ClaudeCodeClient(
 
         /// <summary>
         /// Asks the agent whose conversation is nearly full for its handoff (<see cref="AgentContextFill.NearlyFull"/>), once,
-        /// after an answer that made calls: written while they run, the question is taken with their answers, and nothing is
-        /// cut. An answer that made none is the turn's last, and the run ends on it.
+        /// after an answer that made calls, and again as each of them is answered: written before the last of their answers is given,
+        /// the question is taken with them, and nothing is cut. An answer that made none is the turn's last, and the run ends on it.
         /// </summary>
         private async Task AskWhereNearlyFullAsync()
         {
@@ -1786,10 +1810,10 @@ public sealed class ClaudeCodeClient(
             }
         }
 
-        /// <summary>Writes the question a nearly full conversation is handed off by (<see cref="AgentHandoffSignal.FullPrompt"/>).</summary>
+        /// <summary>Writes the question a nearly full conversation is handed off by (<see cref="AgentHandoffSignal.FullQuestion"/>).</summary>
         private async Task AskFullAsync()
         {
-            await SayAsync(AgentHandoffSignal.FullPrompt, AgentMessageKind.HandoffQuestion).ConfigureAwait(false);
+            await SayAsync(_full.Question, AgentMessageKind.HandoffQuestion).ConfigureAwait(false);
             _fullQuestion = _pending[^1];
         }
 
@@ -1816,6 +1840,31 @@ public sealed class ClaudeCodeClient(
             }
 
             return new LaunchOutcome(AgentEndings.ContextHandedOff(answer, none, _full.Why!, run.Mask), KillNow: _pending.Count > 0);
+        }
+
+        /// <summary>
+        /// Claude Code refused an answer by its schema: told as it was written, for nothing else of the run says it. One given
+        /// after the question for a handoff, a nearly full conversation's or a pause's, that wants nothing but an output
+        /// (<see cref="StructuredOutputGate.IsHandoff"/>), is the handoff, and ends the run on it: a handoff has none. Null where the agent
+        /// goes on and answers again.
+        /// </summary>
+        /// <param name="written">What the agent gave.</param>
+        /// <param name="why">What Claude Code said of it.</param>
+        private async Task<LaunchOutcome?> SchemaRefusedAsync(JsonNode? written, string why)
+        {
+            await Emit(new Notice(Masked($"Claude Code did not take the answer given to the schema: {why.TrimEnd('.')}. It was: {written?.ToText(AgentEnvelope.Written) ?? "nothing"}"))).ConfigureAwait(false);
+
+            var paused = _handing == Handing.Asking;
+
+            if (!(paused || (_handing == Handing.No && _full.Answering)) || _gate?.IsHandoff(written) != true)
+            {
+                return null;
+            }
+
+            var answer = AgentHandoffSignal.AnswerOf(written, null);
+            var ended = paused ? AgentEndings.HandedOff(answer, null, run.Mask) : AgentEndings.ContextHandedOff(answer, null, _full.Why!, run.Mask);
+
+            return new LaunchOutcome(ended with { Handoff = ended.Handoff! with { FromRefused = true } }, KillNow: true);
         }
 
         /// <summary>Tells what the answer being written used as far as it said, that more was used than that, where one is.</summary>
@@ -2195,7 +2244,7 @@ public sealed class ClaudeCodeClient(
         {
             _handing = Handing.Asking;
             _handoffAnswers++;
-            var question = AgentHandoffSignal.Question(_lead);
+            var question = AgentHandoffSignal.Question(_lead, run.Output);
             await SayAsync(question, AgentMessageKind.HandoffQuestion).ConfigureAwait(false);
 
             return null;

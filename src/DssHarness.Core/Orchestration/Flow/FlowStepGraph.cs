@@ -376,7 +376,8 @@ public sealed class FlowStepGraph : IDisposable
                     mask: mask,
                     pack: () => served.Pack?.Paged,
                     changes: () => served.told,
-                    map: page => store.MapPage(layout, reads, mapPages, page));
+                    map: page => store.MapPage(layout, reads, mapPages, page),
+                    charsetsOf: () => graph.CharsetsOf(request));
 
                 served.support = new AgentGraphSupport(
                     tool,

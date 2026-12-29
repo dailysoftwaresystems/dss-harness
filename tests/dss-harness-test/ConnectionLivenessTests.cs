@@ -54,10 +54,8 @@ public sealed class ConnectionLivenessTests
 
         Assert.Equal((HttpStatusCode.OK, true), (answered.StatusCode, server.Pinged));
 
-        server.Pinged = false;
-
+        // The body came, so a ping came in its silence too: the server sends neither before it was pinged (SilentAsync).
         Assert.Equal("late", await answered.Content.ReadAsStringAsync(Token).WaitAsync(Bound, Token));
-        Assert.True(server.Pinged);
     }
 
     /// <summary>
@@ -212,6 +210,7 @@ public sealed class ConnectionLivenessTests
         private readonly TimeSpan? _answersAfter;
         private readonly Task _serving;
         private volatile bool _pinged;
+        private volatile TaskCompletionSource _ping = Awaited();
 
         public Http2Server(bool answersPings, TimeSpan? answersAfter)
         {
@@ -220,12 +219,8 @@ public sealed class ConnectionLivenessTests
             _serving = Task.Run(ServeAsync);
         }
 
-        /// <summary>Whether a ping of the client's came, since the test last said none had.</summary>
-        public bool Pinged
-        {
-            get => _pinged;
-            set => _pinged = value;
-        }
+        /// <summary>Whether a ping of the client's came.</summary>
+        public bool Pinged => _pinged;
 
         /// <summary>A request of the server, over HTTP/2 from its first byte.</summary>
         public HttpRequestMessage Asked()
@@ -269,6 +264,7 @@ public sealed class ConnectionLivenessTests
                             break;
                         case PingFrame when (head[4] & Acknowledged) == 0:
                             _pinged = true;
+                            _ping.TrySetResult();
 
                             if (_answersPings)
                             {
@@ -296,11 +292,22 @@ public sealed class ConnectionLivenessTests
             const byte StreamEnded = 0x1;
             const byte HeadersEnded = 0x4;
 
-            await Task.Delay(after, _ends.Token);
+            await SilentAsync(after);
             await FrameAsync(stream, HeadersFrame, HeadersEnded, id, [0x88]);
-            await Task.Delay(after, _ends.Token);
+            await SilentAsync(after);
             await FrameAsync(stream, DataFrame, StreamEnded, id, "late"u8.ToArray());
         }
+
+        /// <summary>Says nothing of the answer for <paramref name="after"/>, and on until the client has pinged within it, however late its machine lets it.</summary>
+        private async Task SilentAsync(TimeSpan after)
+        {
+            var ping = _ping = Awaited();
+
+            await Task.Delay(after, _ends.Token);
+            await ping.Task.WaitAsync(_ends.Token);
+        }
+
+        private static TaskCompletionSource Awaited() => new(TaskCreationOptions.RunContinuationsAsynchronously);
 
         private async Task FrameAsync(NetworkStream stream, byte type, byte flags, byte id, byte[] payload)
         {

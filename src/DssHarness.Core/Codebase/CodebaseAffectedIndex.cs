@@ -475,6 +475,28 @@ internal sealed class CodebaseAffectedIndex
         }
     }
 
+    /// <summary>The projects of a kind that builds its files that stand at or above the file at <paramref name="path"/>, by id, the nearest first, whether or not their code holds it.</summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators.</param>
+    public IEnumerable<string> ProjectsAbove(string path)
+    {
+        var readers = ReadersOf(path);
+
+        for (var folder = CodeGraphIds.DirectoryOf(path); ; folder = CodeGraphIds.DirectoryOf(folder))
+        {
+            Work.Step();
+
+            foreach (var id in (_projects.Value.GetValueOrDefault(folder) ?? []).Where(id => Builds(readers, LanguageOf(id))))
+            {
+                yield return id;
+            }
+
+            if (folder.Length == 0)
+            {
+                yield break;
+            }
+        }
+    }
+
     /// <summary>
     /// Whether a project of <paramref name="kind"/> builds a file read by <paramref name="readers"/> by standing above it
     /// (<see cref="ICodeGraphExtractor.BuiltBy"/>): one of a language its kind builds, and one read as data or by none.

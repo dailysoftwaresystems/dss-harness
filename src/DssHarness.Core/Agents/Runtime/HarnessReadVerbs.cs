@@ -237,7 +237,9 @@ public static class HarnessReadVerbs
         ("fix-line-endings", WritesTheTree),
         (WorkflowExportService.CommandName, "it writes a file"),
         (CodebaseGraphQueryService.CommandName, "the graph tool answers it"),
+        (FollowSubmodulesService.CommandName, "it commits and pushes, with the person's own credential"),
         ("check-ci-legs", "it reaches GitHub with the person's own credential, and a run's ci-read and ci-wait steps read CI"),
+        (Ci.CiFailuresService.CommandName, "it reaches GitHub with the person's own credential, and a run's ci-read and ci-wait steps read CI"),
     ];
 
     /// <summary>

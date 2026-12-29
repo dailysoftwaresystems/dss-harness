@@ -307,7 +307,7 @@ public sealed class KeptResults(IFileSystem fileSystem, string stepDirectory, Ke
         {
             var bytes = Encoding.UTF8.GetBytes(text);
             _fileSystem.CreateDirectory(Path.GetDirectoryName(file)!);
-            _fileSystem.WriteAtomic(file, stream => stream.Write(bytes), CancellationToken.None);
+            _fileSystem.WriteOnDisk(file, stream => stream.Write(bytes), CancellationToken.None);
         }
 
         return id;
@@ -343,7 +343,7 @@ public sealed class KeptResults(IFileSystem fileSystem, string stepDirectory, Ke
 
             var bytes = Encoding.UTF8.GetBytes(text);
             _fileSystem.CreateDirectory(Path.GetDirectoryName(file)!);
-            _fileSystem.WriteAtomic(file, stream => stream.Write(bytes), CancellationToken.None);
+            _fileSystem.WriteOnDisk(file, stream => stream.Write(bytes), CancellationToken.None);
             return;
         }
 
@@ -360,7 +360,7 @@ public sealed class KeptResults(IFileSystem fileSystem, string stepDirectory, Ke
         void Copy(string from, string to)
         {
             using var read = _fileSystem.OpenRead(from);
-            _fileSystem.WriteAtomic(to, read.CopyTo, CancellationToken.None);
+            _fileSystem.WriteOnDisk(to, read.CopyTo, CancellationToken.None);
         }
 
         bool MayBeLookedAt(string path)

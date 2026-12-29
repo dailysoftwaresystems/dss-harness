@@ -27,6 +27,10 @@
          repository metadata. -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
 
+    <!-- The compiler's documentation files stay out of the package: only an editor of code that references an assembly reads
+         them, nobody references a tool's, and they are an eighth of what every install downloads. -->
+    <PublishDocumentationFiles>false</PublishDocumentationFiles>
+
     <!-- Package metadata. This is published publicly, so what nuget.org shows is
          the package's whole first impression. -->
     <Authors>Daily Software Systems</Authors>

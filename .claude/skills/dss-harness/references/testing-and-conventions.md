@@ -1,7 +1,7 @@
 # Testing discipline and coding conventions
 
 ## Contents
-- 1. Before a push: the whole suite, on Windows and on Linux
+- 1. Before a push: the tests the change reaches, on Windows and on Linux
 - 2. Strict tests — the rules
 - 3. Test infrastructure
 - 4. Platform limits and build tools
@@ -9,15 +9,17 @@
 - 6. Coding conventions
 - 7. Don't
 
-## 1. Before a push: the whole suite, on Windows and on Linux
+## 1. Before a push: the tests the change reaches, on Windows and on Linux
 
 CI runs every test on Linux, Windows and macOS, each on x86_64 and arm64. A change that passes the tests that look
-related, or the whole suite on one system, still breaks CI when it touches something tests fake: a file system that
+related, or on one system alone, still breaks CI when it touches something tests fake: a file system that
 folds case, a git client, a platform answer. So before every push:
 
-1. Build and run the **whole** suite on the system you work on — see [repo-map.md](repo-map.md) §5.
-2. Run the **whole** suite on Linux too (WSL from Windows), with `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS=1`, after the
-   first run finishes, not beside it.
+1. Build, and run the classes the change reaches on the system you work on: the graph names them
+   ([working-method.md](working-method.md) §1), with `ArchitectureTests` and `HelpTests` always among them. How to run
+   them: [repo-map.md](repo-map.md) §5.
+2. Run the same classes on Linux too (WSL from Windows), with `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS=1`, after the first
+   run finishes, not beside it. The whole suite is CI's; push again only once CI has ended and is read.
 3. When a change touches a helper that tests fake, find every double of it (`git grep -n "override" tests`, and the
    doubles named in §3) and make each answer the new question on every platform.
 
@@ -62,7 +64,7 @@ All in [`tests/dss-harness-test`](../../../../tests/dss-harness-test):
 | `OrchestrationKit`, `SyncKit`, `AdmissionKit`, `ActionKit` | Ready-made scenes for those areas |
 | `ManualClock`, `JumpingClock`, `SteppingClock`, `TimerClock`, `LateTimers`, `ClockWatch` | `TimeProvider` doubles; `TimerClock`'s timers fire only when the test moves it past them - every wait, or only the waits it is told to hold, the rest on the system's timer - so a test passes a bound (a handoff turn's, a drain's, a retry's) once it is armed and never waits it out, and `AdvanceAsync` returns once what the move fired has run; `LateTimers` moves only when told and its timers never fire, so a test shows what the clock alone decides; a test whose verdict hangs on time steps one of these to where it asserts, never sleeping or waiting the machine's time; `ClockWatch` tells a test the wall clock stepped, and real-build tests skip on it |
 | `TestThread`, `SmallStack` | The one way a test runs work on a thread of its own - a stack of a size it chooses, a holder another thread must find holding, a watcher: what the work throws is thrown again on the thread that joins it, so a row that fails fails alone and never ends the test process; `SmallStack.Run` is one of a megabyte's stack |
-| `StepStarts`, `StepStarts.Gate`, `RunWait` | The way a flow row waits on its run: a runner that holds the run's starts (`IHoldsStepStarts`, wired to the engine by `TestAdvice.Looks`) gives a wait for a start (`WaitAsync`), a record (`Written`), either of two (`EitherAsync`) or anything else the run gives (`Until`, `Ended`) as a `RunWait` - its engine alone gives a session's end so (`coordinator.EndsAsync(token)`, or `coordinator.Ends(session)` of one the row began) and an offer's weighing (`coordinator.Weighed(offer)`, which fails at once where no session is under way) - which, awaited, fails with no clock, naming what never came, once the run goes quiet without it or the session it waited in ends. Three conditions, or it ends only by the test's token: a session is under way or still to come; the row awaits nothing else meanwhile, a session begun or driven among it, save with a bound; and every call kept from ending waits on a `Gate`'s `Hand` (handed the call's token where it hears one), until its step is asked for its handoff (`AskedAsync`, or `Gate.HandAsync` for either) or on a `RunWait` - never on a source of the row's own, the asking bare or an endless `Task.Delay` (`StepStartsTests` reads the sources of such rows for each) - on a clock that passes by itself or that the test alone moves (`TimerClock`). A flow of the test beside its own that acts on the run - moves its clock, opens a hand - goes through `Beside`; never compose waits by `Task.WhenAny`. A row's other waits keep a bound |
+| `StepStarts`, `StepStarts.Gate`, `RunWait` | The way a flow row waits on its run: a runner that holds the run's starts (`IHoldsStepStarts`, wired to the engine by `TestAdvice.Looks`) gives a wait for a start (`WaitAsync`), a record (`Written`), either of two (`EitherAsync`) or anything else the run gives (`Until`, `Ended`) as a `RunWait` - its engine alone gives a session's end so (`coordinator.EndsAsync(token)`, or `coordinator.Ends(session)` of one the row began) and an offer's weighing (`coordinator.Weighed(offer)`, which fails at once where no session is under way) - which, awaited, fails with no clock, naming what never came, once the run goes quiet without it or the session it waited in ends. Three conditions, or it ends only by the test's token: a session is under way or still to come; the row awaits nothing else meanwhile, a session begun or driven among it, save with a bound; and every call kept from ending waits on a `Gate`'s `Hand` (handed the call's token where it hears one), until its step is asked for its handoff (`AskedAsync`, or `Gate.HandAsync` for either) or on a `RunWait` - never on a source of the row's own, the asking bare or an endless `Task.Delay` (`StepStartsTests` reads the sources of such rows for each) - on a clock that passes by itself or that the test alone moves (`TimerClock`). A flow of the test beside its own that acts on the run - moves its clock, opens a hand - goes through `Beside`; never compose waits by `Task.WhenAny`. A row's other waits keep a bound. A session waited for so that does not end done writes each step that failed, with its error, and each open question into the test's output (`FlowSessionEnds.Said`), shown where the test fails |
 | `Must` | `Must.Hold(holds, $"...")`: an assertion a test makes again and again - at every change of a run, at each entry of a long list - whose text is made only where it fails; `Assert.True` makes it at each look |
 | `PathAssert`, `Prose`, `TestLinks`, `HeapWatch` | Path equality across platforms, prose matching and the repository's documents, links where the system allows them, memory measured |
 | `WorkflowFiles` | The embedded workflows, read as lines, jobs and steps — see [release-and-ci.md](release-and-ci.md) §7 |

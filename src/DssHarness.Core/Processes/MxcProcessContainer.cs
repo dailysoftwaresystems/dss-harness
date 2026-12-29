@@ -58,7 +58,7 @@ public sealed class MxcProcessContainer(string version, (string Program, IReadOn
     public const string AnchorReadAlone =
         "every directory above a guarded place whose own directory is written is read alone - nothing is made or removed "
         + "directly inside it - for MXC meets a place by its path and refuses no rename alone: git makes no lock file in a "
-        + ".git, or a linked worktree's directory under it, that holds a sealed place, so git add, commit, fetch and push - and a run's commit and push steps - fail there";
+        + ".git, or a linked worktree's directory under it, that holds a sealed place, so git add, commit, fetch and push fail there";
 
     /// <summary>
     /// What MXC writes of each start to Windows event tracing, which nothing turns off, as help says it - the README and the
@@ -105,6 +105,29 @@ public sealed class MxcProcessContainer(string version, (string Program, IReadOn
 
     /// <summary>MXC gives every container a temporary directory of its own, removed with it.</summary>
     public bool OwnTemp => true;
+
+    /// <inheritdoc/>
+    public IReadOnlyDictionary<string, string> Settings => DotnetInContainer.Settings;
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> ArgumentsOf(string program, IReadOnlyList<string> arguments) => DotnetInContainer.Arguments(program, arguments);
+
+    /// <summary>What Windows ends a program with whose library did not start (<see cref="Platform.WindowsContainerHost.LibraryNotStarted"/>), as the programs that start one write it.</summary>
+    private static readonly string[] NotStarted = [Platform.WindowsContainerHost.LibraryNotStarted, "-1073741502", "3221225794"];
+
+    /// <inheritdoc/>
+    public string? Unstarted(int exitCode, IEnumerable<string> lines)
+    {
+        ArgumentNullException.ThrowIfNull(lines);
+
+        const string Why = "Windows' container is why: it loads each program at a new address, where a program of Git Bash's, bash and sh among them, does not start (0xC0000142). "
+            + "A step that starts none, by cmd, PowerShell, node or dotnet, runs in it; WSL 2, where bubblewrap isolates, runs them all";
+
+        return exitCode == unchecked((int)0xC0000142) ? $"its program could not start: {Why}"
+            : lines.FirstOrDefault(line => NotStarted.Any(code => line.Contains(code, StringComparison.OrdinalIgnoreCase))) is { } said
+            ? $"a program it started could not start, as it says in '{said.Trim()}': {Why}"
+            : null;
+    }
 
     /// <inheritdoc/>
     public IsolatedCommand Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)
@@ -190,12 +213,12 @@ public sealed class MxcProcessContainer(string version, (string Program, IReadOn
     /// <summary>
     /// What the container grants of the files: every fixed drive to read, each writable root to write, each place written
     /// by nobody to read, each hidden place denied - and every anchor whose own directory may be written, granted to read
-    /// alone with each entry it holds granted again as the profile has it, so its name is never moved and nothing is made
-    /// or removed directly inside it. Each list in the order its places came, each place once.
+    /// alone with each entry it holds that is itself a file or a directory granted again as the profile has it, so its name is
+    /// never moved and nothing is made or removed directly inside it. Each list in the order its places came, each place once.
     /// </summary>
     /// <param name="places">The profile's places.</param>
     /// <param name="drives">Every fixed drive's root.</param>
-    /// <param name="entries">Every entry a directory holds, by its whole path.</param>
+    /// <param name="entries">Every entry a directory holds that is itself a file or a directory, by its whole path (<see cref="ContainerGrants.Entries"/>).</param>
     public static FilesystemPolicy Files(ContainedPlaces places, IReadOnlyList<string> drives, Func<string, IEnumerable<string>> entries)
     {
         ArgumentNullException.ThrowIfNull(places);

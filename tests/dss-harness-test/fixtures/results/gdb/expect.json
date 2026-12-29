@@ -5,6 +5,7 @@
   "root": "/home/runner/work/app/app",
   "tree": ["crash.c", "abort.cpp"],
   "crashed": 2,
+  "saidTo": 24,
   "first": null,
   "failures": [
     "crashed SIGSEGV: Segmentation fault",

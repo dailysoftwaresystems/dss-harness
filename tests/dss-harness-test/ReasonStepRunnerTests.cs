@@ -4829,7 +4829,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         Assert.True(asked.KeepsStanding);
         Assert.Contains(
             $"the task{NL}{NL}Where your work stood, as you kept it at iteration 1:{NL}- Done: the parser{NL}- Left: the printer{NL}- Next: print one line{NL}{NL}"
-                + $"The files your work has changed so far, as its tree says:{NL}two.cs{NL}{NL}",
+                + $"The files your work has changed so far, as its tree says; view one again here before you edit it:{NL}two.cs{NL}{NL}",
             asked.Compaction!.Record,
             StringComparison.Ordinal);
     }
@@ -4870,7 +4870,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
             new SessionStarted("claude-api", "claude-opus-5-5", "sha", [], [], HandedConversation: false),
             new ToolCallStarted("c1", AgentTools.ViewFile, AgentToolRunner.Harness),
             new ToolCallFinished("c1", true, TimeSpan.Zero, """{"path":"a.txt"}""", "alpha"),
-            new ContextFill(900, 1000, 60),
+            new ContextFill(900, 1000),
             new RunFinished(AgentRunStatus.ContextHandedOff),
         ]);
         agents.Answer = _ => AgentEndings.ContextHandedOff("Done: a.", null, "nearly full", new Masking());
@@ -4898,7 +4898,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
             File.WriteAllText(Path.Combine(step.RecordDirectory!, "stream.jsonl"), "no event\n");
             return Task.CompletedTask;
         };
-        agents.Says.AddRange([new SessionStarted("claude-api", "claude-opus-5-5", "sha", [], [], HandedConversation: false), new ContextFill(900, 1000, 60), new RunFinished(AgentRunStatus.ContextHandedOff)]);
+        agents.Says.AddRange([new SessionStarted("claude-api", "claude-opus-5-5", "sha", [], [], HandedConversation: false), new ContextFill(900, 1000), new RunFinished(AgentRunStatus.ContextHandedOff)]);
         agents.Answer = _ => AgentEndings.ContextHandedOff("Done: a. Left: b.", null, "nearly full", new Masking());
 
         var full = await Runner(kit, agents).RunAsync(Run(kit, agent: "reader"), Token);
@@ -7143,6 +7143,60 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         Assert.DoesNotContain("submodules are empty", asked.RunContext, StringComparison.Ordinal);
         Assert.DoesNotContain(library, asked.Ground!.ReadRoots);
         Assert.DoesNotContain(kit.Main, asked.Ground.ReadRoots);
+    }
+
+    /// <summary>
+    /// A step whose writes name a path in a submodule has that one written by its agent, and its record says so before the agent starts, so a fold takes what it changes there: kept by a later step
+    /// that names no path of it. One no path names stays refused.
+    /// </summary>
+    [Fact]
+    public async Task AStepWhoseWritesNameASubmodule_HasItsAgentChangeThatOneAlone_AndTheRecordSaysSo()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+
+        foreach (var name in new[] { "lib", "other" })
+        {
+            await AgentFoldTests.MakeSubmoduleAsync(kit, Path.Combine(kit.Main, name), "int one;\n", committed: true);
+        }
+
+        OrchestrationKit.Write(kit.Main, ".gitmodules", "[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib.git\n[submodule \"other\"]\n\tpath = other\n\turl = ../other.git\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "names them", Token);
+        await kit.GitAsync(kit.Main, "submodule", "absorbgitdirs");
+        var tree = await kit.CreateAgentAsync("builder");
+        var run = Run(kit, agent: "builder");
+        run = run with { Step = run.Step with { Access = "write", Writes = new FlowList(["lib/src/**", "own.c"], Expression: null) } };
+
+        IReadOnlyList<string>? asItStarted = null;
+        agents.Works = _ =>
+        {
+            asItStarted = kit.Record("builder").Mends;
+            return Task.CompletedTask;
+        };
+
+        // No person approved it: asked of before anything of the step begins, and nothing is said to be its agent's to change.
+        var unasked = await Runner(kit, agents).RunAsync(run, Token);
+        Assert.Equal((FlowQuestions.Submodule, "yes, no, abort"), (unasked.Asked!.Kind, string.Join(", ", unasked.Asked.Options)));
+        Assert.EndsWith(
+            " is to change a submodule no person approved that this run changes: 'lib', which is of no remote. With yes, each gets a branch and a pull request of its own there. "
+                + "The title and the commit messages go there as they are written; nothing else there names this repository.",
+            unasked.Asked.Problem,
+            StringComparison.Ordinal);
+        Assert.Equal(["yes"], unasked.Asked.Approves!.Answers);
+        Assert.Equal([new FlowSubmodule("lib", null)], unasked.Asked.Approves.Submodules);
+        Assert.Equal((null, null), (asItStarted, kit.Record("builder").Mends));
+
+        run = run with { Approved = unasked.Asked.Approves.Submodules };
+        Assert.True((await Runner(kit, agents).RunAsync(run, Token)).Passed);
+
+        Assert.Equal(["lib"], asItStarted);
+        var ground = agents.Asked[^1].Ground!;
+        Assert.Equal([Path.Combine(tree, "lib")], ground.MendedSubmodules);
+        Assert.Equal([Path.Combine(tree, "other")], ground.Submodules);
+
+        run = run with { Instance = "again", Step = run.Step with { Writes = new FlowList(["own.c"], Expression: null) } };
+        Assert.True((await Runner(kit, agents).RunAsync(run, Token)).Passed);
+        Assert.Equal(["lib"], kit.Record("builder").Mends);
     }
 
     /// <summary>

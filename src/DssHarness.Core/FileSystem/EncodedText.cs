@@ -17,6 +17,9 @@ public enum TextEncoding
 
     /// <summary>UTF-16, big-endian, opening with its mark.</summary>
     Utf16Big,
+
+    /// <summary>Another character set, which its tree's builds name (<see cref="CharacterSet"/>), which writes it back too.</summary>
+    Other,
 }
 
 /// <summary>
@@ -78,6 +81,44 @@ public sealed record EncodedText(string Text, TextEncoding Encoding)
             : EncodedTextReading.Unread(binary: false, NotUtf8Why(problem));
     }
 
+    /// <summary>The character set it was read in, by its name, where its encoding is <see cref="TextEncoding.Other"/>; null of every other.</summary>
+    public string? Set { get; init; }
+
+    /// <summary>The bytes it was read from, where its encoding is <see cref="TextEncoding.Other"/>: what is not changed of it is written back as these; null of every other.</summary>
+    internal byte[]? Found { get; init; }
+
+    /// <summary><paramref name="text"/> as the bytes of this file, in the encoding it was found in: of <see cref="TextEncoding.Other"/> by its character set (<see cref="CharacterSet.Write"/>), which may say why it is not written.</summary>
+    /// <param name="text">The text it is to hold.</param>
+    public (byte[]? Bytes, string? Why) Written(string text)
+        => Encoding == TextEncoding.Other ? CharacterSet.Of(Set!).Write(this, text) : (Encode(text), null);
+
+    /// <summary>What <paramref name="bytes"/>, a file's whole content, read as (<see cref="Read(ReadOnlySpan{byte})"/>), those that are neither UTF-8 nor UTF-16 by its mark in the character set <paramref name="said"/> gives, asked of these alone.</summary>
+    /// <param name="bytes">The file's bytes.</param>
+    /// <param name="said">What the tree's builds say of the character set; null, or giving null, where nothing says one.</param>
+    public static EncodedTextReading Read(ReadOnlySpan<byte> bytes, Func<CharacterSet?>? said)
+        => Read(bytes) is var reading && MayBeOfASet(reading) && said?.Invoke() is { } set ? set.Read(bytes, reading.Why!) : reading;
+
+    /// <summary>
+    /// What <paramref name="bytes"/>, a file's whole content, or none of a new one, read as to a writer that puts <paramref name="given"/> into it: as <see cref="Read(ReadOnlySpan{byte}, Func{CharacterSet})"/> reads
+    /// them, but for a file of ASCII alone that is given a character beyond it, which nothing in it says the encoding of: it is of the set its tree's builds name, for its compiler reads it in that, UTF-8 where they
+    /// name none, and is not written where they name several.
+    /// </summary>
+    /// <param name="bytes">The file's bytes.</param>
+    /// <param name="given">The text put into it.</param>
+    /// <param name="said">What the tree's builds say of the character set; null, or giving null, where nothing says one.</param>
+    internal static EncodedTextReading ReadFor(ReadOnlySpan<byte> bytes, string given, Func<CharacterSet?>? said)
+    {
+        ArgumentNullException.ThrowIfNull(given);
+        var reading = Read(bytes, said);
+
+        return !reading.IsRead || !Ascii.IsValid(bytes) || Ascii.IsValid(given) || said?.Invoke() is not { IsUnnamed: false } set ? reading
+            : set.Name is { } name ? EncodedTextReading.Of(new EncodedText(reading.Text.Text, TextEncoding.Other) { Set = name, Found = bytes.ToArray() })
+            : EncodedTextReading.Unread(binary: false, set.Refuses(given));
+    }
+
+    /// <summary>Whether <paramref name="reading"/> is of bytes another character set may tell: none that read, none of a binary file, none that begin with UTF-16's mark.</summary>
+    internal static bool MayBeOfASet(EncodedTextReading reading) => !reading.IsRead && !reading.Binary && reading.Why != NotUtf16Why;
+
     /// <summary>
     /// Why a file that is neither UTF-16 by its mark nor UTF-8 is not read, from why its bytes spell no UTF-8
     /// (<see cref="Utf8Text.NotUtf8"/>): the one wording, for a file read whole and for one streamed.
@@ -90,7 +131,7 @@ public sealed record EncodedText(string Text, TextEncoding Encoding)
         return $"it {problem}, and is not UTF-16 by its mark either";
     }
 
-    /// <summary><paramref name="text"/> as the bytes of a file in this text's encoding, its mark first where it was found with one.</summary>
+    /// <summary><paramref name="text"/> as the bytes of a file in this text's encoding, its mark first where it was found with one; none of another character set, whose bytes <see cref="Written"/> gives.</summary>
     /// <param name="text">The text to write.</param>
     public byte[] Encode(string text)
     {

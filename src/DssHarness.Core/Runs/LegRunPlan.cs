@@ -102,6 +102,9 @@ public sealed record PlacedLeg(
 
     private readonly HostId? _named;
 
+    /// <summary>Each try made of a host asked for this leg before it was placed whose connection was lost, as <see cref="LegPlacement.Outages"/> says.</summary>
+    public IReadOnlyList<HostOutage> Outages { get; init; } = [];
+
     /// <summary>
     /// What the leg's build still needs on its host, as it was placed there: what its admission claims of the room on
     /// that machine; <see langword="null"/> where nothing says, or the command does not build the leg.
@@ -236,12 +239,20 @@ public sealed record PlacedLeg(
         Host: Named.ToString(),
         RunId: runId)
     {
+        ConfigDirectory = ConfigDirectory,
+
         // The leg's own item by the name the machine that placed it knows its host by: to the distribution itself, it is
         // this machine.
         InWsl = Named.Kind == HostKind.Wsl,
         Distribution = Named.Kind == HostKind.Wsl ? Distributions.GetValueOrDefault(Named.Name) : null,
         Distributions = Distributions,
     };
+
+    /// <summary>
+    /// The directory the leg's build system names for its configuration (<see cref="VariantKey.ConfigDirectory"/>), as it was
+    /// placed: what its lines' <c>{configDir}</c> is filled with; <see langword="null"/> where nothing names one.
+    /// </summary>
+    public string? ConfigDirectory { get; init; }
 
     /// <summary>
     /// Each WSL item the configuration declares, by its name, with the distribution it names as read where the leg was
@@ -449,12 +460,13 @@ public static class LegRunPlan
                     Leg = placement.Leg.Name,
                     Verdict = placement.Verdict,
                     Detail = placement.Reason ?? "no host can run it",
+                    Outages = placement.Outages,
                 });
 
                 continue;
             }
 
-            placed.Add(Place(context, placement.Leg, placement.Host, report.Here, report.LocalTrees, report.CopyOnHosts, platform.PathComparison) with { Need = placement.Need });
+            placed.Add(Place(context, placement.Leg, placement.Host, report.Here, report.LocalTrees, report.CopyOnHosts, platform.PathComparison) with { Need = placement.Need, Outages = placement.Outages });
         }
 
         RefuseSharedBuildDirectories(placed, platform);
@@ -463,6 +475,27 @@ public static class LegRunPlan
 
         skipped = notRun;
         return placed;
+    }
+
+    /// <summary>
+    /// Keeps in <paramref name="ledger"/> each try made of a host that was lost as it was asked before any leg's work there
+    /// (<see cref="PlacedLeg.Outages"/>), for the line and the records of each of <paramref name="placed"/>. A leg that was not placed
+    /// has them on the line it was given.
+    /// </summary>
+    /// <param name="ledger">The ledger the legs are recorded in.</param>
+    /// <param name="placed">The legs placed.</param>
+    public static void KeepAsked(LegLedger ledger, IReadOnlyList<PlacedLeg> placed)
+    {
+        ArgumentNullException.ThrowIfNull(ledger);
+        ArgumentNullException.ThrowIfNull(placed);
+
+        foreach (var leg in placed)
+        {
+            foreach (var outage in leg.Outages)
+            {
+                ledger.Outage(leg.Name, outage);
+            }
+        }
     }
 
     /// <summary>
@@ -476,7 +509,9 @@ public static class LegRunPlan
     /// <remarks>
     /// A leg turned away by a defect in this tool keeps that defect's exit code even though nothing
     /// ran: "no selected leg can run" and nothing else would send the reader to the hosts. Where not one leg was selected,
-    /// none is declared, which is said as <c>legs</c> says it (<see cref="LegSelection.NoneDeclared"/>).
+    /// none is declared, which is said as <c>legs</c> says it (<see cref="LegSelection.NoneDeclared"/>). A leg whose host was
+    /// left lost under what it was asked (<see cref="HostOutages.LeftLost"/>) leaves the run incomplete, as one lost under its
+    /// work does: running it again may well take it.
     /// </remarks>
     public static CommandOutcome NothingRuns(IReadOnlyList<LegEntry> skipped, int unavailable = LegsExit.Unavailable)
     {
@@ -485,7 +520,7 @@ public static class LegRunPlan
         var worst = Verdicts.Describe(Verdicts.Worst(skipped.Select(entry => entry.Verdict)));
 
         return CommandOutcome.Failed(
-            worst.IsFailure ? worst.ExitCode : unavailable,
+            worst.IsFailure ? worst.ExitCode : skipped.Any(entry => HostOutages.LeftLost(entry.Outages)) ? HarnessExit.Incomplete : unavailable,
             skipped.Count == 0 ? LegSelection.NoneDeclared : "no selected leg can run",
             [.. skipped.Select(entry => $"{entry.Leg}: {Verdicts.Display(entry.Verdict)}: {entry.Detail}")]);
     }
@@ -530,6 +565,7 @@ public static class LegRunPlan
             Named = named,
             LocalCopy = tree.LocalCopy,
             KeptIn = tree.KeptIn,
+            ConfigDirectory = variant.ConfigDirectory(config, project),
             Distributions = context.HostItems.Distributions(config.WslDistros),
         };
     }

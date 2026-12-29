@@ -365,7 +365,7 @@ internal static class TestApplications
 
                 if (at == 0 && lines.Count > 0)
                 {
-                    tests.Files.WriteAllTextAtomic(run.Given, string.Concat(lines.Prepend(given).Select(line => line + "\n")), CancellationToken.None);
+                    tests.Write(run.Given, string.Concat(lines.Prepend(given).Select(line => line + "\n")), CancellationToken.None);
                     file = ["@" + run.Given];
                 }
 

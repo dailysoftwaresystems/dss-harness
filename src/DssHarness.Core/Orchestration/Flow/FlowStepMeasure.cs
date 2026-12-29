@@ -370,6 +370,13 @@ public sealed record FlowStepMeasure(
                 ? entry.Question == question
                 : entry is { Outcome: null, IsRunning: true } && raisedAt >= entry.Runs![^1].StartedAt && !Attempts!.Any(each => each.Question == question));
 
+    /// <summary>
+    /// This measure with what attempt <paramref name="attempt"/> spends from now on owed (<see cref="FlowStepAttempt.SpendOwed"/>):
+    /// its runner did not end within the drain's bound of its stop, and may outlive the session, which alone is told its turns.
+    /// </summary>
+    /// <param name="attempt">The attempt, which has an entry.</param>
+    public FlowStepMeasure SpendStillOwed(int attempt) => With(attempt, static entry => entry with { SpendOwed = true });
+
     /// <summary>This measure with attempt <paramref name="attempt"/>'s spend owed no more (<see cref="FlowStepAttempt.SpendOwed"/>), its entry given what its stream says of it.</summary>
     /// <param name="attempt">The attempt.</param>
     /// <param name="accounted">Gives the entry its account.</param>
@@ -1176,7 +1183,9 @@ public sealed record FlowStepConversation(long? Tokens = null, long? Context = n
 /// first error there. Null where its output holds no red entry, or the step took none of it.
 /// </param>
 /// <param name="SpendOwed">
-/// True where its question was on the disk and its record never said what it spent, for the process ended between the two:
+/// True where its question was on the disk and its record never said what it spent, for the process ended between the two, or
+/// where its runner did not end within the drain's bound of its stop, until that runner answers, for a session that ends
+/// meanwhile is told no turn after it:
 /// what it spent past <paramref name="Reports"/> is charged from its stored stream at the next session's start, which takes
 /// this back - kept in the record until then, whatever the question is answered meanwhile. Null otherwise.
 /// </param>

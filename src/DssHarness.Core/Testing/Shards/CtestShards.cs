@@ -91,6 +91,9 @@ public sealed partial class CtestShards : ITestShardStrategy
     internal const string NamesNothing = "its command names by its path no program CMake makes and no file of the tree";
 
     /// <inheritdoc/>
+    public bool FailsWith(int? code) => code == 8;
+
+    /// <inheritdoc/>
     public string Runner => Ctest.Program;
 
     /// <inheritdoc/>
@@ -156,7 +159,7 @@ public sealed partial class CtestShards : ITestShardStrategy
         return new TestListing(UnitsOf(listed), [version.ToString(), .. unknown.Select(name => $"{Unknown}{name}")])
         {
             Programs = programs,
-            Started = tests.ForSelection ? await StartedOtherwiseAsync(tests, listed, await StartedOfAsync(tests, listed, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false) : StartedPrograms.None,
+            Started = tests.ForSelection ? await StartedOtherwiseAsync(tests, listed, await StartedOfAsync(tests, listed, cancellationToken).ConfigureAwait(false), isListed: true, cancellationToken).ConfigureAwait(false) : StartedPrograms.None,
         };
 
         static HarnessException Unlisted(string why)
@@ -1143,7 +1146,7 @@ public sealed partial class CtestShards : ITestShardStrategy
         {
             var run = next();
 
-            tests.Files.WriteAllTextAtomic(run.Given, string.Concat(units.Select(unit => unit.Name + "\n")), CancellationToken.None);
+            tests.Write(run.Given, string.Concat(units.Select(unit => unit.Name + "\n")), CancellationToken.None);
 
             return [Reported(tests, run.With(FileOption, run.Given))];
         }

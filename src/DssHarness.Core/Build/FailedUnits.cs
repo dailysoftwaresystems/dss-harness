@@ -80,6 +80,15 @@ public sealed record FailedUnits(
     }
 
     /// <summary>
+    /// <paramref name="units"/> where a leg's line has something to say of them: not where they were not read and what the build
+    /// printed digested to an error or a failure, for the errors beneath the line name each place that failed.
+    /// </summary>
+    /// <param name="units">The units the leg's build failed to build; null where it failed none.</param>
+    /// <param name="digest">What the phase that failed printed, digested; null where nothing was read of it.</param>
+    internal static FailedUnits? SaidBeside(FailedUnits? units, Results.ResultDigest? digest)
+        => units is { Unread: not null } && digest is { HoldsAProblem: true } ? null : units;
+
+    /// <summary>
     /// Why which units failed is not known, as a clause says it: <see cref="Unread"/> where the output was not read, and -
     /// where it was read and named no unit that failed - that none was found in a line read for them, which is never that
     /// none failed; <see langword="null"/> where units were read.

@@ -407,7 +407,7 @@ internal sealed class DirectoryClaims(IFileSystem fileSystem, IHarnessOutput out
     /// </summary>
     private LogOwner? Read(string file)
     {
-        if (MachineWideFile.Read<LogOwner>(_fileSystem, file, Unreadable(file), _terms.Unreadable) is not { } owner)
+        if (MachineWideFile.ReadHolds<LogOwner>(_fileSystem, file, Unreadable(file), _terms.Unreadable) is not { } owner)
         {
             return null;
         }

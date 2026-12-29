@@ -1386,6 +1386,8 @@ public sealed class ChildSessionsTests
 
         public string? StampOf(int processId) => real.StampOf(processId);
 
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => real.SeesInside(system, processId, out ids);
+
         public bool IsSame(int processId, string stamp) => real.IsSame(processId, stamp);
     }
 
@@ -2188,6 +2190,38 @@ public sealed class ChildSessionsTests
     }
 
     /// <summary>
+    /// A record made inside an isolation, whose owner has gone, is a sweep's from outside: its leader, running still, is ended by the id it has here, never by the one the record names, and
+    /// its record removed; one whose leader has gone too names nothing that is left, and is removed with nothing ended. From inside another isolation both are left.
+    /// </summary>
+    [Fact]
+    public async Task ARecordMadeInsideAnIsolation_IsSweptFromOutside_ByTheIdItsLeaderHasHere()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "nothing there records or ends a session.");
+
+        using var temp = new TempDirectory();
+        var orchestrator = new OrchestratorLayout("o1", temp.Combine("o1"));
+        var platform = new HostPlatform();
+        var (run, leader) = await SleeperAsync(Token);
+        ProcessIdentity Seen(string? own, params int[] here) => new(platform, view: new ProcessIdentityTests.View(own, here));
+        var inside = new PlacedBy(Seen("7"), NoProcess, "a start");
+        var running = orchestrator.StepDirectory("s1");
+        var gone = orchestrator.StepDirectory("s2");
+
+        Records(inside, TextWriter.Null).For(running).Placed(2, started: Seen(null).StampOf(leader.Id), TestHost.AssemblyProgram, group: false);
+        Records(inside, TextWriter.Null).For(gone).Placed(3, started: "a start", TestHost.AssemblyProgram, group: false);
+
+        Assert.Empty((await Records(Seen("8"), TextWriter.Null).SweepAsync(orchestrator, SweepCommand).WaitAsync(LongBound, Token)).Ended);
+        Assert.True(File.Exists(OrchestratorLayout.ChildFile(gone, 3)));
+
+        var swept = await Records(Seen(null, leader.Id), TextWriter.Null).SweepAsync(orchestrator, SweepCommand).WaitAsync(LongBound, Token);
+
+        Assert.Equal(leader.Id, Assert.Single(swept.Ended).Session);
+        Assert.False(File.Exists(OrchestratorLayout.ChildFile(running, 2)));
+        Assert.False(File.Exists(OrchestratorLayout.ChildFile(gone, 3)));
+        _ = await Record.ExceptionAsync(() => run.WaitAsync(LongBound, Token));
+    }
+
+    /// <summary>
     /// A command may sweep more than once - an answer handed to a live engine, and again at the claim of the session it
     /// becomes where that engine left the answer untaken - and says
     /// each thing its sweeps say of a record once: two sweeps of one operation over records each finds as before - one whose
@@ -2341,6 +2375,64 @@ public sealed class ChildSessionsTests
     /// <summary>The runner that starts contained children through the tool the build makes.</summary>
     private static ProcessRunner ContainingRunner()
         => new(new HostPlatform(), FilePermissionsFactory.Create(), CliRunner.CliProgram);
+
+    /// <summary>
+    /// What a Windows job says its members took at once is theirs together, and not its largest member's alone. Red where the
+    /// peak of one process is read for the job's.
+    /// </summary>
+    [Fact]
+    public async Task ThePeakOfAWindowsJob_IsItsMembersTogether_NotItsLargestAlone()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "the jobs of Windows.");
+
+        // A runtime of its own is megabytes: what is less has not begun yet.
+        const long Least = 1 << 20;
+
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        using var mine = new ChildrenMemory();
+
+        // A second handle to the one job of that name.
+        using var job = Containment.CountingJob(mine.Job()!);
+        Task<ProcessResult>[] runs;
+
+        using (ChildrenMemory.Enter(mine))
+        {
+            runs =
+            [
+                ContainingRunner().RunAsync(Sleeper("300000") with { Bound = true }, stop.Token),
+                ContainingRunner().RunAsync(Sleeper("300000") with { Bound = true }, stop.Token),
+            ];
+        }
+
+        try
+        {
+            await TestWaits.UntilAsync(() => Held().Count(bytes => bytes >= Least) >= 2, Token, Task.WhenAny(runs).Unwrap(), () => $"held {string.Join(", ", Held())}");
+
+            var held = Held();
+            var peak = Containment.PeakOf(job);
+
+            Assert.True(peak >= held.Sum() / 10 * 9, $"a peak of {peak} bytes, of members that hold {string.Join(", ", held)}");
+        }
+        finally
+        {
+            await stop.CancelAsync();
+            _ = await Record.ExceptionAsync(() => Task.WhenAll(runs));
+        }
+
+        IReadOnlyList<long> Held() => [.. Containment.Members(job).Select(id =>
+        {
+            try
+            {
+                using var process = Process.GetProcessById(id);
+                return process.PrivateMemorySize64;
+            }
+            catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or Win32Exception)
+            {
+                // Ended since it was listed: it holds nothing.
+                return 0L;
+            }
+        })];
+    }
 
     /// <summary>
     /// What the children an operation starts take is counted while they run, on every system, and kept once they have gone;
@@ -2618,6 +2710,8 @@ public sealed class ChildSessionsTests
         public bool IsAlive(int processId, string? stamp) => real.IsAlive(processId, stamp);
 
         public string? StampOf(int processId) => laterStart ? "a-later-start" : real.StampOf(processId);
+
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => real.SeesInside(system, processId, out ids);
 
         public bool IsSame(int processId, string stamp) => real.IsSame(processId, stamp);
     }

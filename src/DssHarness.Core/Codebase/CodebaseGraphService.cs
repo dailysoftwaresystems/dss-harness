@@ -96,6 +96,14 @@ public interface ICodebaseGraphService
     Task<CodebaseGraphChecked> CheckAsync(CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// What says the character set of each file of the request's tree, by its path relative to the tree with forward separators, there or not, where its bytes do not say it themselves: what the tree's builds name for its language
+    /// (<see cref="ICodeGraphResolver.CharsetOf"/>), as they stand when the first is asked - the one rule a sync reads such a file by, for one who reads or writes the file beside the graph. What is given serves one call, whose builds are read once
+    /// whatever files it asks of; null of a file where no build says one of its language. It starts no toolchain and writes nothing.
+    /// </summary>
+    /// <param name="request">The tree.</param>
+    Func<string, Func<CharacterSet?>?> CharsetsOf(CodebaseGraphSync request);
+
+    /// <summary>
     /// Removes the view of <paramref name="agent"/>'s worktree from the run's graph, where it has one: the agent is gone. What
     /// each resolver keeps of the view is taken out while its place is held across the machine's processes, as a bind of it
     /// holds it (<see cref="Orchestration.OrchestrationStore.HoldGraphResolvedAsync"/>): another process's bind of a place of
@@ -1212,6 +1220,21 @@ public sealed class CodebaseGraphService(
             && from.Entries.TryGetValue(path, out var entry) && entry is { Extract: { } name, Blob: { } blob, Language: { } language } && entry.State != CodeFileStates.Generated
             && _extractors.Find(language) is { } reader
             && _store.HoldsGraphExtract(run.GraphExtractFile(name), new CodeGraphStoredExtract(CodeGraphManifest.CurrentSchema, language, reader.Version, blob, path, entry.Lines ?? 1, extract) { Settings = entry.Settings });
+
+    /// <summary>The files <paramref name="lookups"/>, those of <paramref name="tree"/>, hold under one of <paramref name="keys"/> (<see cref="ILinkKept.Holding"/>); null where a part of them does not read, which is said.</summary>
+    private HashSet<string>? SayingOf(OrchestratorLayout run, Tree tree, GraphLookupsKept lookups, IReadOnlyCollection<uint> keys)
+    {
+        try
+        {
+            var kept = new LinkKeptFile(LinkKeptFile.Open(lookups));
+            return Work.Each(keys).SelectMany(kept.Holding).ToHashSet(StringComparer.Ordinal);
+        }
+        catch (InvalidDataException ex)
+        {
+            LookupsUnread(run, tree, lookups, ex.Message);
+            return null;
+        }
+    }
 
     /// <summary>What a change moved of the link a tree's lookups are of.</summary>
     /// <param name="Patch">What it moved.</param>
@@ -2755,7 +2778,7 @@ public sealed class CodebaseGraphService(
             _shape = request.Shape;
             _versions = [.. service._extractors.All.Select(extractor => new CodeGraphExtractorVersion(extractor.Language, extractor.Version))];
             _never = NeverListed(request.WorktreesRoot);
-            _readings = new CodeGraphReadings(service._resolvers.All, _tree);
+            _readings = new CodeGraphReadings(service._resolvers.All, _tree, resolver => ResolvedPlace(_run, _view, resolver), service.MainOf(_tree, request.Repository));
         }
 
         /// <summary>Why the tree's record does not read, where <see cref="Current"/> found it there and not reading; null otherwise.</summary>
@@ -4556,7 +4579,13 @@ public sealed class CodebaseGraphService(
                 return true;
             }
 
-            var key = resolved ? null : read;
+            // Of a file read in a character set, the one its builds name now: every other is what its bytes alone say.
+            if (entry.Charset is { } charset && _readings.CharsetOf([reader.Language])?.Invoke()?.Name != charset)
+            {
+                return true;
+            }
+
+            var key = resolved ? null : CodeGraphReadings.KeyIn(read, entry.Charset);
             return (reader.Takes.Count > 0 || key is not null)
                 && (settings.UntoldFor(path, reader.Takes) is not null || CodeGraphReadings.Digest(settings.For(path, reader.Takes).Digest, [], key) != CodeGraphReadings.Read(entry.Settings));
         }
@@ -4609,7 +4638,7 @@ public sealed class CodebaseGraphService(
                     return (new CodeGraphFileEntry(blob, CodeFileStates.Unreadable, 0) { Why = "it was gone when it was read" }, null, null);
                 }
 
-                decoded = await CodeFileText.DecodeAsync(_service._fileSystem, absolute, standing.Length, token).ConfigureAwait(false);
+                decoded = await CodeFileText.DecodeAsync(_service._fileSystem, absolute, standing.Length, token, _service.CharsetOf(_readings, path, _shape)).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
             {
@@ -4929,7 +4958,7 @@ public sealed class CodebaseGraphService(
                     var bytes = _service._fileSystem.ReadAllBytes(Absolute(path));
 
                     if (StandsAsSeen(path, seen)
-                        && _service.Read(path, blob, CodeFileText.Decode(bytes), bytes.LongLength, _shape, seen.Written, Settings, _readings).Stored is { } stored)
+                        && _service.Read(path, blob, CodeFileText.Decode(bytes, _service.CharsetOf(_readings, path, _shape)), bytes.LongLength, _shape, seen.Written, Settings, _readings).Stored is { } stored)
                     {
                         Keep(name, stored);
                         _owed.TryRemove(path, out _);
@@ -5245,6 +5274,7 @@ public sealed class CodebaseGraphService(
                     : _view != BaseView ? FromBase(_run, resolver)
                     : _bound is { Entries: not null, Run: { } from } && !ReferenceEquals(from, _run) ? new(ResolvedPlace(from, BaseView, resolver), Stays: false)
                     : null,
+                Main = _service.MainOf(_tree, _request.Repository),
             };
 
             return changed is null ? tree : tree.Following(resolver.Languages, changed, entries.From, entries.LinkedSince?.DigestFor(resolver.Languages));
@@ -5705,7 +5735,7 @@ public sealed class CodebaseGraphService(
             [.. paths.Where(path => held.TryGetValue(path, out var at) && at.Blob is not null).Select(path => (path, held[path].Blob!))],
             request.Shape,
             SettingsOf(request, cancellationToken),
-            new CodeGraphReadings(_resolvers.All, tree),
+            ReadingsOf(request, tree, cancellationToken),
             await UnitsOfAsync(request.Run, read.View, tree, read.Files, read.Extract, paths.ToHashSet(StringComparer.Ordinal), paths.Where(path => !read.Files.ContainsKey(path)).ToHashSet(StringComparer.Ordinal), request.Shape, cancellationToken, read.LinkedFiles?.Invoke()).ConfigureAwait(false),
             cancellationToken).ConfigureAwait(false);
         var nodes = new List<CodeChangedNode>();
@@ -5721,7 +5751,7 @@ public sealed class CodebaseGraphService(
             if (read.Files.TryGetValue(path, out var entry))
             {
                 var now = string.Equals(entry.State, CodeFileStates.Generated, StringComparison.Ordinal) ? null : read.Extract(path);
-                var lines = now is null ? null : await LinesNowAsync(Path.Combine(tree, path.Replace('/', Path.DirectorySeparatorChar)), path, cancellationToken).ConfigureAwait(false);
+                var lines = now is null ? null : await LinesNowAsync(Path.Combine(tree, path.Replace('/', Path.DirectorySeparatorChar)), entry.Charset, cancellationToken).ConfigureAwait(false);
 
                 if (now is null || lines is null)
                 {
@@ -5772,7 +5802,7 @@ public sealed class CodebaseGraphService(
         // made of them are the tree's own.
         var settings = SettingsOf(request, cancellationToken);
         var units = await UnitsOfAsync(request, listed, files.Where(file => file.After is CodeFileSide.None).Select(file => file.Path).ToHashSet(StringComparer.Ordinal), cancellationToken).ConfigureAwait(false);
-        var readings = new CodeGraphReadings(_resolvers.All, request.Tree);
+        var readings = ReadingsOf(request, request.Tree, cancellationToken);
         var blobs = await BlobSidesAsync(
             request.Repository.MainCheckoutRoot,
             [.. files.Where(file => listed.Contains(file.Path)).SelectMany(file => new[] { file.Before, file.After, file.Other }.OfType<CodeFileSide.Blob>().Distinct().Select(blob => (file.Path, blob.Id)))],
@@ -5814,7 +5844,7 @@ public sealed class CodebaseGraphService(
         async Task<SideRead> ExtractedSideAsync(string path, CodeFileSide side)
         {
             await ReadyAsync(readings, [path], request.Shape, cancellationToken).ConfigureAwait(false);
-            return await FileSideAsync(side, (decoded, length, digest) => Extracted(path, decoded, length, digest), cancellationToken).ConfigureAwait(false);
+            return await FileSideAsync(side, (decoded, length, digest) => Extracted(path, decoded, length, digest), cancellationToken, CharsetOf(readings, path, request.Shape)).ConfigureAwait(false);
         }
 
         SideRead Extracted(string path, CodeFileDecoding decoded, long length, string digest)
@@ -5878,7 +5908,7 @@ public sealed class CodebaseGraphService(
         {
             await ReadyAsync(readings, [path], request.Shape, cancellationToken).ConfigureAwait(false);
             var file = Path.Combine(request.Worktree?.Path ?? request.Repository.MainCheckoutRoot, path.Replace('/', Path.DirectorySeparatorChar));
-            return await DecodedAsync(file, digest: null, (decoded, length) => Extracted(path, decoded, length, FileContentHash.OfText(path)), cancellationToken).ConfigureAwait(false);
+            return await DecodedAsync(file, digest: null, (decoded, length) => Extracted(path, decoded, length, FileContentHash.OfText(path)), cancellationToken, CharsetOf(readings, path, request.Shape)).ConfigureAwait(false);
         }
 
         var (was, why, tests) = await BeforeAsync(request, were, are, files.Where(file => file.Runs).Select(file => file.Path).ToHashSet(StringComparer.Ordinal), StandingAsync, units, cancellationToken).ConfigureAwait(false);
@@ -6035,8 +6065,8 @@ public sealed class CodebaseGraphService(
                     var tree = await WholeHeldAsync(graph, request, cancellationToken).ConfigureAwait(false);
                     var held = Followed(request.Run, tree, request.Shape.KeyNaming)
                         ?? await LinkedTreeAsync(request.Run, tree.Name, tree.Path, tree.Entries, tree.Base, request.AgentsWork, cancellationToken, request.Shape.KeyNaming, tree.Manifest, tree.View).ConfigureAwait(false);
-                    var now = await WithAsync(held, are, request.Shape.KeyNaming, request.Run, cancellationToken).ConfigureAwait(false);
-                    var then = await WithAsync(held, were, request.Shape.KeyNaming, request.Run, cancellationToken).ConfigureAwait(false);
+                    var now = await WithAsync(held, are, request.Shape.KeyNaming, request.Run, request.Repository, cancellationToken).ConfigureAwait(false);
+                    var then = await WithAsync(held, were, request.Shape.KeyNaming, request.Run, request.Repository, cancellationToken).ConfigureAwait(false);
                     using var before = ReadOf(request.Run, then, EmptyExtracts, request.Shape.Languages, request.Shape.Claims, request.AgentsWork, cancellationToken);
                     using var after = ReadOf(request.Run, now, EmptyExtracts, request.Shape.Languages, request.Shape.Claims, request.AgentsWork, cancellationToken);
 
@@ -6110,7 +6140,7 @@ public sealed class CodebaseGraphService(
     /// the sync of <paramref name="tree"/> kept - each that holds another text than the tree's, and each other whose binding one of
     /// them moves -, so a view of a side holds what the compiler binds, as the tree's does, never a name.
     /// </remarks>
-    private async Task<Tree> WithAsync(Tree tree, IReadOnlyDictionary<string, SideRead> sides, IReadOnlyList<string>? keyNaming, OrchestratorLayout run, CancellationToken cancellationToken)
+    private async Task<Tree> WithAsync(Tree tree, IReadOnlyDictionary<string, SideRead> sides, IReadOnlyList<string>? keyNaming, OrchestratorLayout run, HarnessLayout repository, CancellationToken cancellationToken)
     {
         var moved = new Dictionary<string, SideRead>(StringComparer.Ordinal);
 
@@ -6157,12 +6187,13 @@ public sealed class CodebaseGraphService(
                 .ToDictionary(side => side.Key, side => side.Value.Bound, StringComparer.Ordinal);
             var place = ResolvedPlace(run, tree.Name, resolver);
             var version = new CodeGraphVersion(
-                new CodeGraphTree(tree.Path, place, tree.Entries) { LinkedFiles = tree.LinkedFiles, MadeFrom = tree.Name != BaseView ? FromBase(run, resolver) : null },
+                new CodeGraphTree(tree.Path, place, tree.Entries) { LinkedFiles = tree.LinkedFiles, MadeFrom = tree.Name != BaseView ? FromBase(run, resolver) : null, Main = MainOf(tree.Path, repository) },
                 new CodeGraphTree(tree.Path, place, entries),
                 texts,
                 path => files.GetValueOrDefault(path)?.Extract)
             {
                 Was = path => tree.Files!.GetValueOrDefault(path)?.Extract,
+                Saying = tree is { Linked: null, Lookups: { Unread: false } lookups } ? keys => SayingOf(run, tree, lookups, keys) : null,
             };
 
             IReadOnlyDictionary<string, FileExtract> bound;
@@ -6366,6 +6397,10 @@ public sealed class CodebaseGraphService(
     /// <summary>Where <paramref name="resolver"/> keeps what it asked of the main checkout of <paramref name="run"/>, which each view of an agent's tree is made over (<see cref="CodeGraphTree.MadeFrom"/>).</summary>
     private static CodeGraphMadeFrom FromBase(OrchestratorLayout run, ICodeGraphResolver resolver) => new(ResolvedPlace(run, BaseView, resolver), Stays: true);
 
+    /// <summary>The main checkout's root, where <paramref name="tree"/> is another worktree of it (<see cref="CodeGraphTree.Main"/>); null of its own.</summary>
+    private string? MainOf(string tree, HarnessLayout repository)
+        => PathCase.Nearest(_fileSystem, tree).Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(tree)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(repository.MainCheckoutRoot))) ? null : repository.MainCheckoutRoot;
+
     /// <summary>No resolver failed: a telling of a tree's generators where no resolver bound it this sync (<see cref="GeneratingAsync"/>).</summary>
     private static readonly IReadOnlySet<string> NoneUnbound = new HashSet<string>(StringComparer.Ordinal);
 
@@ -6486,7 +6521,7 @@ public sealed class CodebaseGraphService(
     /// One of those whose extract none of the records holds that reads (<see cref="ReadExtract"/>), and one that may give
     /// settings the records hold as given to no implementation (<see cref="UntoldGiver"/>), as the sync that linked the tree
     /// holds it, is untold (<see cref="CodeGraphSettings.Untold"/>), never taken as giving none: a file it governs is read as
-    /// one whose settings are not known (<see cref="Read(string, string, CodeText, long, CodebaseGraphShape, DateTime?, CodeGraphSettings, CodeGraphReadings, SideUnits?, bool)"/>).
+    /// one whose settings are not known (<see cref="Read(string, string, CodeText, string?, long, CodebaseGraphShape, DateTime?, CodeGraphSettings, CodeGraphReadings, SideUnits?, bool)"/>).
     /// </summary>
     private CodeGraphSettings SettingsOf(CodebaseGraphSync request, CancellationToken cancellationToken)
     {
@@ -6578,7 +6613,7 @@ public sealed class CodebaseGraphService(
                         continue;
                     }
 
-                    var decoded = CodeFileText.Decode(bytes);
+                    var decoded = CodeFileText.Decode(bytes, CharsetOf(readings, path, shape));
                     sides[(path, blob)] = SideOf(Read(path, blob, decoded, bytes.Length, shape, written: null, settings, readings, units), decoded, FileContentHash.Of(bytes));
                 }
             },
@@ -6647,7 +6682,7 @@ public sealed class CodebaseGraphService(
     /// The file that holds <paramref name="side"/>, one held by a file, as <paramref name="read"/> reads it once decoded,
     /// given its size and its digest too; not read where there is none (<see cref="DecodedAsync"/>).
     /// </summary>
-    private async Task<SideRead> FileSideAsync(CodeFileSide side, Func<CodeFileDecoding, long, string, SideRead> read, CancellationToken cancellationToken)
+    private async Task<SideRead> FileSideAsync(CodeFileSide side, Func<CodeFileDecoding, long, string, SideRead> read, CancellationToken cancellationToken, Func<CharacterSet?>? said = null)
     {
         var (digest, (file, why)) = side switch
         {
@@ -6658,7 +6693,7 @@ public sealed class CodebaseGraphService(
 
         return file is null
             ? new SideRead(Held: true) { Why = why }
-            : await DecodedAsync(file, digest, (decoded, length) => read(decoded, length, digest), cancellationToken).ConfigureAwait(false);
+            : await DecodedAsync(file, digest, (decoded, length) => read(decoded, length, digest), cancellationToken, said).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -6666,7 +6701,7 @@ public sealed class CodebaseGraphService(
     /// where it is gone, cannot be read, or no longer holds the content <paramref name="digest"/> names where that is given,
     /// which is asked once it was read, so what was read is that content.
     /// </summary>
-    private async Task<SideRead> DecodedAsync(string file, string? digest, Func<CodeFileDecoding, long, SideRead> read, CancellationToken cancellationToken)
+    private async Task<SideRead> DecodedAsync(string file, string? digest, Func<CodeFileDecoding, long, SideRead> read, CancellationToken cancellationToken, Func<CharacterSet?>? said = null)
     {
         try
         {
@@ -6677,7 +6712,7 @@ public sealed class CodebaseGraphService(
 
             SideRead side;
 
-            using (var decoded = await CodeFileText.DecodeAsync(_fileSystem, file, standing.Length, cancellationToken).ConfigureAwait(false))
+            using (var decoded = await CodeFileText.DecodeAsync(_fileSystem, file, standing.Length, cancellationToken, said).ConfigureAwait(false))
             {
                 side = read(decoded, standing.Length);
             }
@@ -6801,7 +6836,7 @@ public sealed class CodebaseGraphService(
     }
 
     /// <summary>The lines of the file at <paramref name="absolute"/> as an extract numbers them, read streamed; null where it is gone, cannot be read now, or does not decode.</summary>
-    private async Task<IReadOnlyList<string>?> LinesNowAsync(string absolute, string path, CancellationToken cancellationToken)
+    private async Task<IReadOnlyList<string>?> LinesNowAsync(string absolute, string? charset, CancellationToken cancellationToken)
     {
         try
         {
@@ -6811,7 +6846,7 @@ public sealed class CodebaseGraphService(
             }
 
             // The lines are kept past the text, which lets go of what it reads once it is disposed: the comparison holds them.
-            using var decoded = await CodeFileText.DecodeAsync(_fileSystem, absolute, standing.Length, cancellationToken).ConfigureAwait(false);
+            using var decoded = await CodeFileText.DecodeAsync(_fileSystem, absolute, standing.Length, cancellationToken, CharacterSet.Asked(charset)).ConfigureAwait(false);
             return decoded.IsRead ? [.. decoded.Text.Lines] : null;
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
@@ -6830,7 +6865,7 @@ public sealed class CodebaseGraphService(
     /// </summary>
     /// <param name="path">The file's path, relative to the tree with forward separators.</param>
     /// <param name="blob">The id git gives the bytes.</param>
-    /// <param name="decoded">What the bytes are to the graph (<see cref="CodeFileText.Decode"/>, <see cref="CodeFileText.DecodeAsync(FileSystem.IFileSystem, string, long, CancellationToken)"/>).</param>
+    /// <param name="decoded">What the bytes are to the graph (<see cref="CodeFileText.Decode"/>, <see cref="CodeFileText.DecodeAsync(FileSystem.IFileSystem, string, long, CancellationToken, Func{CharacterSet?}?)"/>).</param>
     /// <param name="length">How many bytes they are.</param>
     /// <param name="shape">What the workflow's <c>codebaseGraph</c> says: the languages it uses, and whether generated code is kept out.</param>
     /// <param name="written">When the file was written, which its entry records; null for a blob.</param>
@@ -6850,7 +6885,7 @@ public sealed class CodebaseGraphService(
 
         try
         {
-            return Read(path, blob, decoded.Text, length, shape, written, settings, readings, units, leave);
+            return Read(path, blob, decoded.Text, decoded.Charset, length, shape, written, settings, readings, units, leave);
         }
         catch (CodeTextChangedException)
         {
@@ -6870,7 +6905,7 @@ public sealed class CodebaseGraphService(
     /// (<see cref="CodeGraphReadings.Of"/>), whose key its extract's name and its entry hold; one whose reading cannot be had is
     /// not read, with why, and tried again.
     /// </summary>
-    private FileRead Read(string path, string blob, CodeText text, long length, CodebaseGraphShape shape, DateTime? written, CodeGraphSettings settings, CodeGraphReadings readings, SideUnits? units, bool leave)
+    private FileRead Read(string path, string blob, CodeText text, string? charset, long length, CodebaseGraphShape shape, DateTime? written, CodeGraphSettings settings, CodeGraphReadings readings, SideUnits? units, bool leave)
     {
         var route = _extractors.Route(path, text, shape.Claims);
         var lines = text.Lines;
@@ -6916,7 +6951,7 @@ public sealed class CodebaseGraphService(
         // one a sync keeps, which reads alone, and a view that holds no extract of the side - one kept out as generated code -
         // finds none by its name (CodebaseGraphRead.Extract). What its units see is no part of it: nothing reads a side's
         // name but that look-up, which misses whatever they see.
-        var digest = CodeGraphReadings.Digest(given.Digest, under.Lines, key);
+        var digest = CodeGraphReadings.Digest(given.Digest, under.Lines, CodeGraphReadings.KeyIn(key, charset));
 
         if (leave && !reader.MayBeGenerated(path, text) && _resolvers.Of(extractor.Language) is { ReadsEach: true })
         {
@@ -6970,6 +7005,7 @@ public sealed class CodebaseGraphService(
             Extract = CodeGraphIds.ExtractName(blob, path, extractor.Language, extractor.Version, digest),
             Settings = digest,
             App = reader.AppOf(path, text),
+            Charset = charset,
         };
     }
 
@@ -6981,6 +7017,22 @@ public sealed class CodebaseGraphService(
         => readings.ReadyAsync(
             paths.SelectMany(path => _extractors.ClaimantsOf(path, shape.Claims).Select(claimant => (claimant.Extractor, path)).Append((_extractors.Fallback, path))),
             cancellationToken);
+
+    /// <inheritdoc/>
+    public Func<string, Func<CharacterSet?>?> CharsetsOf(CodebaseGraphSync request)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        var readings = new CodeGraphReadings(_resolvers.All, request.Tree, resolver => ResolvedPlace(request.Run, request.Agent ?? BaseView, resolver), MainOf(request.Tree, request.Repository), isKept: false);
+        return path => CharsetOf(readings, path, request.Shape);
+    }
+
+    /// <summary>What says the character set of the file at <paramref name="path"/>, asked only where its bytes are neither UTF-8 nor UTF-16 (<see cref="CodeGraphReadings.CharsetOf"/>).</summary>
+    private Func<CharacterSet?>? CharsetOf(CodeGraphReadings readings, string path, CodebaseGraphShape shape)
+        => readings.CharsetOf(_extractors.ClaimantsOf(path, shape.Claims).Select(claimant => claimant.Extractor.Language));
+
+    /// <summary>What the files of <paramref name="tree"/> are read with, as the view <paramref name="request"/> reads keeps it.</summary>
+    private CodeGraphReadings ReadingsOf(CodebaseGraphSync request, string tree, CancellationToken cancellationToken)
+        => new(_resolvers.All, tree, ViewOf(request.Run, request.Agent, cancellationToken) is { } view ? resolver => ResolvedPlace(request.Run, view.Name, resolver) : null, MainOf(tree, request.Repository));
 
     /// <summary>What reading a file's bytes made: its entry, its extract where one was made, whether the bytes decided the entry, and its lines where it decoded.</summary>
     private sealed record FileRead(CodeGraphFileEntry Entry, CodeGraphStoredExtract? Stored, bool Settled, IReadOnlyList<string>? Lines)

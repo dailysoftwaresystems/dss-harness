@@ -267,7 +267,7 @@ public sealed class TypeScriptCompilerTests : IDisposable
         var found = new TypeScriptCompilers(_files, TestHost.System, new HostPlatform().Processor).Find(_tree.Path, "src");
         Assert.Null(found.Missing);
         Assert.StartsWith(major + ".", found.Compiler!.Version, StringComparison.Ordinal);
-        return await TypeScriptServer.StartAsync(harness.ProcessRunner, _files, found.Compiler, _tree.Path, ResolverChildren.Environment(null, new Dictionary<string, string>()), Assert.Fail, Token);
+        return await TypeScriptServer.StartAsync(harness.ProcessRunner, _files, found.Compiler, _tree.Path, ResolverChildren.NodeEnvironment(null), Assert.Fail, Token);
     }
 
     /// <summary>The file system, its temporary folder the one named.</summary>

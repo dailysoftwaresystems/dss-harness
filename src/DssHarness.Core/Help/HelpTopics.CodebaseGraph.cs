@@ -276,7 +276,7 @@ public static partial class HelpTopics
             + $"{CodeFileStates.TooLarge}, unread for its size, says so once at its next sync, which reads it; one that is neither UTF-8 nor UTF-16 by its mark, is named "
             + "in no UTF-8 or by no path relative to the tree that every machine reads alike - a drive, a leading slash or "
             + "backslash, a part empty, '.' or '..' - went or changed while it was read, could not be read, or that a content test or its implementation "
-            + $"failed on is {CodeFileStates.Unreadable}, with why - an implementation's defect among them, and a C or C++ source of another character set, though its build names it, so that a change of one runs every test; a link, or a path one lies "
+            + $"failed on is {CodeFileStates.Unreadable}, with why - an implementation's defect among them -, but for a C or C++ source, which is read in the one character set its tree's builds name (/source-charset:, -finput-charset=), or the main checkout's while a worktree has none of its own and that one is configured from the same files: where they name none or several it is unreadable, and a change of it runs every test, and an edit of one read so is written back in it, the lines not changed byte for byte as they were, or refused, naming the line, the letter the set does not hold and the set; a link, or a path one lies "
             + "along - a directory junction among them, whether or not a file is where it leads - is listed and not followed; a "
             + "submodule is listed and not entered. "
             + "Generated code is kept, its file's entry naming why it is generated, or - under generated: exclude - listed with its "

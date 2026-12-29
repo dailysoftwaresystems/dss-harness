@@ -79,7 +79,7 @@ internal static class ShardReports
                 try
                 {
                     // Never through a link: what is read is what the run wrote in its own directory.
-                    if (ResultFiles.ReadTests(() => UnfollowedFiles.OpenRead(files, run.Results, report), Named) is { } problem)
+                    if (ResultFiles.ReadTests(() => UnfollowedFiles.OpenRead(files, run.Root, report), Named) is { } problem)
                     {
                         unread ??= $"its report '{PathContainment.Forward(Path.GetRelativePath(run.Results, report))}' could not be read whole: {problem}";
                     }
@@ -109,10 +109,11 @@ internal static class ShardReports
     /// <see cref="Read"/> reads one: never through a link in its place.
     /// </summary>
     /// <param name="files">The file system it is on.</param>
+    /// <param name="root">The directory above it that no work of the leg's writes (<see cref="SplitTests.Root"/>).</param>
     /// <param name="path">The report, whole; <see langword="null"/> where the run names no one file.</param>
     /// <param name="read">Reads it.</param>
     /// <exception cref="HarnessException">It could not be looked at or read (<see cref="Unread"/>).</exception>
-    internal static string? SaysOfItsRun(IFileSystem files, string? path, Action<Stream> read)
+    internal static string? SaysOfItsRun(IFileSystem files, string root, string? path, Action<Stream> read)
     {
         ArgumentNullException.ThrowIfNull(files);
         ArgumentNullException.ThrowIfNull(read);
@@ -124,7 +125,7 @@ internal static class ShardReports
 
         try
         {
-            using var stream = UnfollowedFiles.OpenRead(files, Path.GetDirectoryName(path)!, path);
+            using var stream = UnfollowedFiles.OpenRead(files, root, path);
 
             read(stream);
 

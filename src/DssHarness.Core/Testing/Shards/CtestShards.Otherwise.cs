@@ -19,7 +19,12 @@ public sealed partial class CtestShards
     /// command or properties are not what they were or that was none, held against what ctest lists of the build as it was configured before the change, and each that needs a fixture one of those sets
     /// up. An entry its framework asked the program for, once built, is none ctest listed before: its program and what its framework's code writes for it say of it.
     /// </summary>
-    private static async Task<StartedPrograms> StartedOtherwiseAsync(SplitTests tests, IReadOnlyList<CtestTest> listed, StartedPrograms started, CancellationToken cancellationToken)
+    /// <param name="tests">The leg's tests, built.</param>
+    /// <param name="listed">The entries.</param>
+    /// <param name="started">What they start.</param>
+    /// <param name="isListed">Whether ctest lists them, and so listed those of the build before; else each is the one it was.</param>
+    /// <param name="cancellationToken">Stops the build's answer.</param>
+    private static async Task<StartedPrograms> StartedOtherwiseAsync(SplitTests tests, IReadOnlyList<CtestTest> listed, StartedPrograms started, bool isListed, CancellationToken cancellationToken)
     {
         if (tests.Changed is not { } changed)
         {
@@ -37,12 +42,12 @@ public sealed partial class CtestShards
         // None of the changes is one its build is made by.
         if (changes.Files.Count + changes.Taken.Count + changes.Programs.Count == 0)
         {
-            return started;
+            return changes.NotRead is { } unread ? started with { Otherwise = new((string?)null) { NotRead = unread } } : started;
         }
 
         var build = tests.BuildDirectory!;
 
-        if (changes.Files.Count == 0)
+        if (changes.Files.Count == 0 || !isListed)
         {
             return MadeOtherwise(tests, listed, started, changes, ways, build, null);
         }
@@ -332,6 +337,53 @@ public sealed partial class CtestShards
         }
     }
 
+    /// <summary>
+    /// <paramref name="listing"/>, of a leg whose tests are a program's own (<see cref="IOwnOptions"/>) that its build makes, with what the change makes otherwise of that program by more than a compile of a
+    /// changed file, as that build says it: then each of its units, for the build says which program is otherwise and not which of its tests. What the changes of its code alone reach is the graph's to tell.
+    /// </summary>
+    /// <param name="tests">The leg's tests, built.</param>
+    /// <param name="listing">What the program listed.</param>
+    /// <param name="cancellationToken">Stops the build's answer.</param>
+    internal static async Task<TestListing> OfItsBuildAsync(SplitTests tests, TestListing listing, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<CtestTest> one = [new CtestTest(string.Empty, [SpeltPath.Whole(tests.Command.Program, tests.Start) ?? tests.Command.Program, .. tests.Command.Arguments], [])];
+        var started = await StartedOtherwiseAsync(tests, one, await StartedOfAsync(tests, one, cancellationToken).ConfigureAwait(false), isListed: false, cancellationToken).ConfigureAwait(false);
+
+        if (started.Otherwise is { } otherwise && otherwise.Units.TryGetValue(string.Empty, out var way))
+        {
+            // One way for all of them, which ends in the program and not in one of its units.
+            var runs = (way.Changes, (IReadOnlyList<AffectedStep>)[.. way.Path.SkipLast(1)]);
+            started = started with { Otherwise = otherwise with { Units = listing.Units.Select(unit => unit.Name).Distinct(StringComparer.Ordinal).ToDictionary(name => name, _ => runs, StringComparer.Ordinal) } };
+        }
+
+        return listing with { Started = started };
+    }
+
+    /// <summary>The units of <paramref name="listing"/> that its build says are of a program made otherwise (<see cref="OfItsBuildAsync"/>), and what it does not tell; none where it was not asked.</summary>
+    /// <param name="listing">What the program listed.</param>
+    /// <param name="answer">What the changes reach.</param>
+    internal static ProgramsReached ReachedByItsBuild(TestListing listing, AffectedAnswer answer)
+    {
+        ArgumentNullException.ThrowIfNull(listing);
+        ArgumentNullException.ThrowIfNull(answer);
+
+        if (listing.Started.Otherwise is not { } otherwise)
+        {
+            return ProgramsReached.None;
+        }
+
+        if (otherwise.Whole is { } whole)
+        {
+            return ProgramsReached.None with { Whole = whole };
+        }
+
+        var units = new List<UnitReached>();
+        var said = new List<AffectedDoubt>();
+        BuiltOtherwise(listing, answer, otherwise, units, said);
+
+        return new ProgramsReached(units, said);
+    }
+
     /// <summary>Takes each unit <paramref name="otherwise"/> names, by each change that may say how the build is made, and says what of the build no unit is known to read, or that nothing is otherwise.</summary>
     private static void BuiltOtherwise(TestListing listing, AffectedAnswer answer, StartedOtherwise otherwise, List<UnitReached> units, List<AffectedDoubt> said)
     {
@@ -343,6 +395,11 @@ public sealed partial class CtestShards
             {
                 units.Add(new UnitReached(unit, reached.Changes, reached.Path));
             }
+        }
+
+        if (otherwise.NotRead is { } notRead)
+        {
+            Say(string.Empty, notRead);
         }
 
         if (otherwise.Unread.Count > 0)

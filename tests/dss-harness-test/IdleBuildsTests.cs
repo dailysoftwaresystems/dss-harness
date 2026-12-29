@@ -752,6 +752,8 @@ public sealed class IdleBuildsTests
 
         public string? StampOf(int processId) => processId == real.CurrentId ? real.StampOf(processId) : null;
 
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => real.SeesInside(system, processId, out ids);
+
         public bool IsSame(int processId, string stamp) => processId == real.CurrentId && real.IsSame(processId, stamp);
     }
 
@@ -776,6 +778,8 @@ public sealed class IdleBuildsTests
                 : processId == id && (recorded is null || string.Equals(recorded, stamp, StringComparison.Ordinal));
 
         public string? StampOf(int processId) => processId == id ? stamp : processId == real.CurrentId ? real.StampOf(processId) : null;
+
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => real.SeesInside(system, processId, out ids);
 
         public bool IsSame(int processId, string recorded)
             => processId == id ? string.Equals(recorded, stamp, StringComparison.Ordinal) : processId == real.CurrentId && real.IsSame(processId, recorded);

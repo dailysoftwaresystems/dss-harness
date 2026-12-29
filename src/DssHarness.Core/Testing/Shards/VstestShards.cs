@@ -288,12 +288,12 @@ public sealed class VstestShards : ITestShardStrategy
     {
         var answer = await AskAsync("--ListFullyQualifiedTests", $"--ListTestsTargetPath:{written}").ConfigureAwait(false);
 
-        if (answer.ExitCode != 0 || !tests.Files.IsFileOrUnlooked(written))
+        if (answer.ExitCode != 0 || !tests.Wrote(written))
         {
             throw Unlisted($"dotnet vstest could not name the tests of '{assembly.File}': {answer.Said}");
         }
 
-        IReadOnlyList<string> names = [.. LineEnds.Lines(tests.Files.ReadAllText(written)).Where(line => line.Length > 0).Distinct(StringComparer.Ordinal)];
+        IReadOnlyList<string> names = [.. LineEnds.Lines(tests.ReadText(written)).Where(line => line.Length > 0).Distinct(StringComparer.Ordinal)];
 
         if (names.Count > 0)
         {

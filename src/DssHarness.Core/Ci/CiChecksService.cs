@@ -51,6 +51,18 @@ public sealed record CiChecksRequest(string Commit, string Command)
     public bool Once { get; init; }
 
     /// <summary>
+    /// Whether whoever asks keeps the log and the annotations of a job, by the forge's id, already: a job that ended says the same
+    /// for ever, so neither is read of the forge again, and its red check comes with neither. Asked of red jobs alone, of several at once.
+    /// </summary>
+    public Func<long, bool> Kept { get; init; } = _ => false;
+
+    /// <summary>A workflow run whoever asks has read and classified already, never read again; null for none.</summary>
+    public CiRunReport? Classified { get; init; }
+
+    /// <summary>The one workflow run whose jobs are counted, by the forge's id; null for every check of the commit.</summary>
+    public long? Run { get; init; }
+
+    /// <summary>
     /// Whether <paramref name="name"/> is one of the checks <see cref="Ignore"/> leaves out: equal to one of its names,
     /// ordinally, or matching one written with <c>*</c>, which stands for any run of characters, none among them.
     /// </summary>
@@ -183,6 +195,9 @@ public sealed class CiChecksService(
     IHarnessOutput output,
     TimeProvider clock) : ICiChecksService
 {
+    /// <summary>How many red checks are read of the forge at once: each read is a program that waits for an answer, so a page of them costs about one's time.</summary>
+    private const int ReadTogether = 8;
+
     public async Task<CiChecksReading> WaitAsync(string startDirectory, CiChecksRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -203,7 +218,7 @@ public sealed class CiChecksService(
             // A red check is red whatever the others come to: the step that mends it need not wait for them.
             if (checks.Any(check => check.State == CiCheckState.Red))
             {
-                return new CiChecksReading(request.Commit, CiChecksFound.Red, checks, await RedAsync(startDirectory, root, checks, request.ReadTimeLimit, cancellationToken).ConfigureAwait(false));
+                return new CiChecksReading(request.Commit, CiChecksFound.Red, checks, await RedAsync(startDirectory, root, checks, request, cancellationToken).ConfigureAwait(false));
             }
 
             if (checks.Count == 0)
@@ -395,8 +410,8 @@ public sealed class CiChecksService(
                 status.Description)),
         ];
 
-        // A check ignored by name is not counted at all: it decides nothing, and is not said.
-        return [.. read.Where(check => !request.Ignores(check.Name))];
+        // A check ignored by name, or of another run than the one asked for, is not counted at all: it decides nothing, and is not said.
+        return [.. read.Where(check => !request.Ignores(check.Name) && (request.Run is null || check.RunId == request.Run))];
     }
 
     /// <summary>
@@ -409,23 +424,52 @@ public sealed class CiChecksService(
         string startDirectory,
         string root,
         IReadOnlyList<CiCheck> checks,
-        TimeSpan? readTimeLimit,
+        CiChecksRequest request,
         CancellationToken cancellationToken)
     {
-        var runs = new Dictionary<long, (CiRunReport? Report, string? Unread)>();
-        var red = new List<CiRedCheck>();
+        var readTimeLimit = request.ReadTimeLimit;
+        var checksRed = checks.Where(check => check.State == CiCheckState.Red).ToList();
+        var red = new CiRedCheck[checksRed.Count];
+        var together = new ParallelOptions { MaxDegreeOfParallelism = ReadTogether, CancellationToken = cancellationToken };
 
-        foreach (var check in checks.Where(check => check.State == CiCheckState.Red))
+        // Each run once, beside the checks that are its jobs, for neither needs what the other reads.
+        var runs = checksRed.Where(check => check.JobId is not null).Select(check => check.RunId).OfType<long>().Distinct().ToDictionary(run => run, ClassifiedAsync);
+
+        // Each check's own reads beside the others', each a wait for the forge, the answer in the checks' order.
+        await Parallel.ForEachAsync(Enumerable.Range(0, red.Length), together, async (at, token) => red[at] = await OneAsync(checksRed[at], token).ConfigureAwait(false)).ConfigureAwait(false);
+
+        return red;
+
+        async Task<(CiRunReport? Report, string? Unread)> ClassifiedAsync(long runId)
+        {
+            if (request.Classified is { } read && read.Run.Id == runId)
+            {
+                return (read, null);
+            }
+
+            try
+            {
+                return (await legs.ClassifyRunAsync(startDirectory, runId, readTimeLimit, cancellationToken).ConfigureAwait(false), null);
+            }
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex))
+            {
+                return (null, $"Its run could not be read or classified: {ReportText.Sentence(ex.Message)}");
+            }
+        }
+
+        async Task<CiRedCheck> OneAsync(CiCheck check, CancellationToken token)
         {
             IReadOnlyList<CiAnnotation> annotations = [];
             string? annotationsUnread = null;
 
             // Read only where the forge counts any: a check run that holds none is not asked.
-            if (check.CheckRunId is { } checkRunId && check.Annotations > 0)
+            var kept = check.JobId is { } held && request.Kept(held);
+
+            if (check.CheckRunId is { } checkRunId && check.Annotations > 0 && !kept)
             {
                 try
                 {
-                    annotations = await jobSource.Within(readTimeLimit).ReadAnnotationsAsync(root, checkRunId, check.Annotations, cancellationToken).ConfigureAwait(false);
+                    annotations = await jobSource.Within(readTimeLimit).ReadAnnotationsAsync(root, checkRunId, check.Annotations, token).ConfigureAwait(false);
                 }
                 catch (HarnessException ex) when (KnownCauses.Answerable(ex))
                 {
@@ -435,25 +479,10 @@ public sealed class CiChecksService(
 
             if (check.RunId is not { } runId || check.JobId is not { } jobId)
             {
-                red.Add(new CiRedCheck(check, null, null, null, null, false, null, annotationsUnread) { Annotations = annotations });
-                continue;
+                return new CiRedCheck(check, null, null, null, null, false, null, annotationsUnread) { Annotations = annotations };
             }
 
-            if (!runs.TryGetValue(runId, out var classified))
-            {
-                try
-                {
-                    classified = (await legs.ClassifyRunAsync(startDirectory, runId, readTimeLimit, cancellationToken).ConfigureAwait(false), null);
-                }
-                catch (HarnessException ex) when (KnownCauses.Answerable(ex))
-                {
-                    classified = (null, $"Its run could not be read or classified: {ReportText.Sentence(ex.Message)}");
-                }
-
-                runs[runId] = classified;
-            }
-
-            var (report, unread) = classified;
+            var (report, unread) = await runs[runId].ConfigureAwait(false);
             unread = annotationsUnread is null ? unread : unread is null ? annotationsUnread : $"{unread} {annotationsUnread}";
             var job = report?.Run.Jobs.FirstOrDefault(job => job.Id == jobId)
                 ?? report?.Run.Jobs.FirstOrDefault(job => string.Equals(job.Name, check.Name, StringComparison.Ordinal));
@@ -462,14 +491,14 @@ public sealed class CiChecksService(
 
             try
             {
-                log = await jobSource.Within(readTimeLimit).ReadJobLogAsync(root, jobId, cancellationToken).ConfigureAwait(false);
+                log = kept ? null : await jobSource.Within(readTimeLimit).ReadJobLogAsync(root, jobId, token).ConfigureAwait(false);
             }
             catch (HarnessException ex) when (KnownCauses.Answerable(ex))
             {
                 unread = unread is null ? ReportText.Sentence(ex.Message) : $"{unread} {ReportText.Sentence(ex.Message)}";
             }
 
-            red.Add(new CiRedCheck(
+            return new CiRedCheck(
                 check,
                 job?.Name ?? check.Name,
                 report?.Workflow,
@@ -480,9 +509,7 @@ public sealed class CiChecksService(
                 unread)
             {
                 Annotations = annotations,
-            });
+            };
         }
-
-        return red;
     }
 }

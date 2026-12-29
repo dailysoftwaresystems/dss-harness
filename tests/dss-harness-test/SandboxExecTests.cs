@@ -154,6 +154,9 @@ public sealed class SandboxExecTests
                 (allow file-read* (subpath (param "REOPENED_0")))
                 (deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal (param "ANCHOR_0"))))
                 (deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal (param "ANCHOR_1"))))
+                (deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal (param "ANCHOR_2"))))
+                (deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal (param "ANCHOR_3"))))
+                (deny file-write-unlink (require-all (vnode-type DIRECTORY) (literal (param "ANCHOR_4"))))
                 (allow network-outbound (remote unix-socket (literal (param "SOCKET_0"))))
                 (deny system-fcntl (fcntl-command 80 110))
 
@@ -169,8 +172,11 @@ public sealed class SandboxExecTests
                 "-DHIDDEN_1=/private/var/home/.claude",
                 "-DHIDDEN_2=/private/var/r/.worktrees/a1/.env",
                 "-DREOPENED_0=/private/var/home/.claude/shell-snapshots",
-                "-DANCHOR_0=/private/var/r/.git/worktrees",
-                "-DANCHOR_1=/private/var/r/.git/worktrees/a1",
+                "-DANCHOR_0=/private/var/r/.git",
+                "-DANCHOR_1=/private/var/t/x",
+                "-DANCHOR_2=/private/var/r/.worktrees/a1",
+                "-DANCHOR_3=/private/var/r/.git/worktrees",
+                "-DANCHOR_4=/private/var/r/.git/worktrees/a1",
                 "-DSOCKET_0=/private/var/run/agent.sock",
                 "--", "/usr/bin/env", "TMPDIR=/private/var/t/x", "npm_config_cache=/private/var/c/npm", "/usr/bin/git", "add", "a.txt",
             ],

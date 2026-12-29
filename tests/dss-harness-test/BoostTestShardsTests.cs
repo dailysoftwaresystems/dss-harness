@@ -455,7 +455,7 @@ public sealed class BoostTestShardsTests : IDisposable, IListsItsFixture<BoostTe
         var report = _temp.WriteFile("red.xml", was.Length == 0 ? whole : whole.Replace(was, now, StringComparison.Ordinal));
 
         Assert.Contains(was, whole, StringComparison.Ordinal);
-        Assert.Equal(beyond, await new BoostTestShards().BeyondAsync(Shards.Ended(exitCode) with { Reported = reported, Report = report }, TestContext.Current.CancellationToken));
+        Assert.Equal(beyond, await new BoostTestShards().BeyondAsync(Shards.Ended(exitCode).Reporting(_temp.Path, report, reported), TestContext.Current.CancellationToken));
     }
 
     /// <summary>How help says Boost.Test tells it, whole.</summary>

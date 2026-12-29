@@ -99,7 +99,8 @@ public static partial class CSharpBinder
     /// <param name="together">How many files are read or bound at once: as many as a sync reads where null (<see cref="CodebaseGraphService.ReadTogether"/>). What the bind gives is the same whatever it is.</param>
     /// <param name="read">Called once every file is read and its declarations added, before any reference is bound: what has the other compilers' shares add theirs; nothing where null.</param>
     /// <param name="taken">Given each file as it is bound, by several threads at once: true where it takes the extract, which the bind then holds no more and answers not. Null where the bind answers every one.</param>
-    internal static CompilerBound Bind(IReadOnlyList<CSharpCompiled> compiled, string root, HashSet<string> repository, CSharpAssemblies assemblies, IReadOnlySet<string>? only = null, CompilerKnown? known = null, CompilerIds? shared = null, Action? read = null, IReadOnlySet<string>? files = null, CancellationToken cancellationToken = default, int? together = null, Func<string, FileExtract, bool>? taken = null)
+    /// <param name="made">Given each semantic model the binder makes, those a file is read and bound by among them, and each text one is bound of, with the file's tree, as each is made, by several threads at once: what a test holds the bind to letting go of. Nothing where null.</param>
+    internal static CompilerBound Bind(IReadOnlyList<CSharpCompiled> compiled, string root, HashSet<string> repository, CSharpAssemblies assemblies, IReadOnlySet<string>? only = null, CompilerKnown? known = null, CompilerIds? shared = null, Action? read = null, IReadOnlySet<string>? files = null, CancellationToken cancellationToken = default, int? together = null, Func<string, FileExtract, bool>? taken = null, Action<SyntaxTree, object>? made = null)
     {
         ArgumentNullException.ThrowIfNull(compiled);
         ArgumentException.ThrowIfNullOrEmpty(root);
@@ -117,7 +118,7 @@ public static partial class CSharpBinder
         var fixturing = new CSharpInheritedAttributes(CSharpLibraries.FixtureAttributes);
         var bases = new CSharpBases([.. compiled.Select(build => build.Compilation?.Assembly).OfType<IAssemblySymbol>()]);
         var attributes = new CSharpAttributeClasses();
-        var models = new TreeModels(compiled);
+        var models = new TreeModels(compiled, made);
         var arguments = new CSharpFixtureArguments(models.Of, bases);
         var sourced = new CSharpSourced(compiled, root, repository, assemblies.Paths);
         var razors = new ConcurrentDictionary<(string Path, string Unit), Lazy<CSharpRazorFile>>();
@@ -339,7 +340,7 @@ public static partial class CSharpBinder
                 {
                     Work.Step();
 
-                    if ((model ??= compilation.GetSemanticModel(tree)).GetDeclaredSymbol(syntax) is INamedTypeSymbol type)
+                    if ((model ??= ModelOf(compilation, tree, made)).GetDeclaredSymbol(syntax) is INamedTypeSymbol type)
                     {
                         yield return type;
                     }
@@ -355,10 +356,10 @@ public static partial class CSharpBinder
             foreach (var file in builds)
             {
                 Work.Step();
-                var text = CodeText.Of(file.Tree.GetText().ToString());
-                var made = BoundOf(file, text);
-                made = joined is null ? made : Joined(joined, made);
-                joined = made with { Extract = made.Extract.WithDigests(file.Razor?.Source.Text ?? text) };
+                var text = TextOf(file.Tree);
+                var its = BoundOf(file, text);
+                its = joined is null ? its : Joined(joined, its);
+                joined = its with { Extract = its.Extract.WithDigests(file.Razor?.Source.Text ?? text) };
             }
 
             return joined!;
@@ -370,16 +371,16 @@ public static partial class CSharpBinder
             var each = new Read(file.Path, Extracted(file.Path, file.Build, file.Tree, file.Partly, text, sites), sites, file.Without, null);
             Declare(file.Path, DeclaredIn(file, sites));
             var binding = new Binding(each, text, root, sourced, assemblies, declared, collections, sources, once[file.Compilation], across);
-            var made = new Made(binding.Bound(file.Razor?.Set ?? [], parameters), binding.Sites());
+            var bound = new Made(binding.Bound(file.Razor?.Set ?? [], parameters), binding.Sites());
 
             if (file.Razor is { } razor)
             {
-                var (extract, at) = RazorOf(file, sites).Placed(razor, made.Extract, [.. made.Sites.Select(site => site?.Start)], RazorOf(file, sites).Folded(sites.Declarations), ImportsOf(file));
-                made = new Made(extract, [.. at.Select(place => place is { } there ? new MadeAt(there, 0, 0) : (MadeAt?)null)]);
+                var (extract, at) = RazorOf(file, sites).Placed(razor, bound.Extract, [.. bound.Sites.Select(site => site?.Start)], RazorOf(file, sites).Folded(sites.Declarations), ImportsOf(file));
+                bound = new Made(extract, [.. at.Select(place => place is { } there ? new MadeAt(there, 0, 0) : (MadeAt?)null)]);
             }
 
             sites.LetGo();
-            return made;
+            return bound;
         }
 
         // What the file's reading declares, each by where the file writes it: of a Razor file, what its generator wrote is
@@ -432,7 +433,7 @@ public static partial class CSharpBinder
         {
             Work.Step();
             var name = NameOf(root, source.Tree.FilePath, assemblies.Paths);
-            var text = CodeText.Of(source.Tree.GetText().ToString());
+            var text = TextOf(source.Tree);
             var sites = Sites(source.Compilation, source.Tree);
             var said = new OwnCode();
             var each = new Read(name, CSharpExtractor.Read(new CodeFileInput(name, text), source.Tree.GetCompilationUnitRoot(), sites), sites, source.Without, said);
@@ -441,7 +442,15 @@ public static partial class CSharpBinder
             return said;
         }
 
-        CSharpReadSites Sites(Compilation compilation, SyntaxTree tree) => new(compilation.GetSemanticModel(tree), inheriting, fixturing, bases, arguments, units);
+        CSharpReadSites Sites(Compilation compilation, SyntaxTree tree) => new(ModelOf(compilation, tree, made), inheriting, fixturing, bases, arguments, units);
+
+        // The text of a file as it is bound, made of its tree's nodes and let go with its binding.
+        CodeText TextOf(SyntaxTree tree)
+        {
+            var text = CodeText.Of(tree.GetText().ToString());
+            made?.Invoke(tree, text);
+            return text;
+        }
 
         // Holds the id of each declaration a reading of the file at that path told, by where it begins.
         void Declare(string path, IEnumerable<(int At, string Id)> told)
@@ -585,7 +594,13 @@ public static partial class CSharpBinder
             && model.GetSymbolInfo(call) is { Symbol: IMethodSymbol { MethodKind: MethodKind.Ordinary or MethodKind.ReducedExtension or MethodKind.LocalFunction } method } called
             && method.Name == name.Identifier.ValueText
             ? called
-            : model.GetSymbolInfo(site);
+            : model.GetSymbolInfo(site) is var info && info.Symbol is null && info.CandidateSymbols.IsEmpty && whole is ExpressionSyntax written && IsOfABound(whole)
+                ? model.GetSpeculativeSymbolInfo(whole.SpanStart, written, SpeculativeBindingOption.BindAsExpression)
+            : info;
+
+        // A compiler answers of no name in the bound of a field's buffer (fixed byte data[Size]), though it binds each: asked of the same words there, it does.
+        static bool IsOfABound(SyntaxNode name)
+            => name.Ancestors().TakeWhile(around => around is not StatementSyntax and not MemberDeclarationSyntax).Any(around => around is BracketedArgumentListSyntax { Parent: VariableDeclaratorSyntax });
     }
 
     /// <summary>
@@ -893,13 +908,21 @@ public static partial class CSharpBinder
         public static SyntaxKey Of(SyntaxNode syntax) => new(syntax.SyntaxTree, MadeAt.Of(syntax));
     }
 
+    /// <summary>A semantic model of <paramref name="tree"/>, given to <paramref name="made"/> as it is made: each the binder makes itself is made here.</summary>
+    private static SemanticModel ModelOf(Compilation compilation, SyntaxTree tree, Action<SyntaxTree, object>? made)
+    {
+        var model = compilation.GetSemanticModel(tree);
+        made?.Invoke(tree, model);
+        return model;
+    }
+
     /// <summary>
     /// The semantic model of each tree a compilation of the bind holds, by the tree, made once of the first compilation that
     /// holds it: what a constructor of another project's compilation gives a test framework's attribute is read by
     /// (<see cref="CSharpFixtureArguments"/>). Which compilation holds each tree is listed once, when a model
     /// is first asked: a bind that reads no such code lists none.
     /// </summary>
-    private sealed class TreeModels(IReadOnlyList<CSharpCompiled> compiled)
+    private sealed class TreeModels(IReadOnlyList<CSharpCompiled> compiled, Action<SyntaxTree, object>? made)
     {
         private readonly Dictionary<SyntaxTree, SemanticModel> _models = [];
         private Dictionary<SyntaxTree, Compilation>? _holders;
@@ -907,7 +930,7 @@ public static partial class CSharpBinder
         /// <summary>The model of <paramref name="tree"/> its compilation makes; null where no compilation of the bind holds it.</summary>
         public SemanticModel? Of(SyntaxTree tree)
             => _models.TryGetValue(tree, out var model) ? model
-                : (_holders ??= Holders(compiled)).TryGetValue(tree, out var holder) ? _models[tree] = holder.GetSemanticModel(tree)
+                : (_holders ??= Holders(compiled)).TryGetValue(tree, out var holder) ? _models[tree] = ModelOf(holder, tree, made)
                 : null;
 
         private static Dictionary<SyntaxTree, Compilation> Holders(IReadOnlyList<CSharpCompiled> compiled)
@@ -1187,6 +1210,13 @@ public static partial class CSharpBinder
     {
         /// <summary>Each tree's path from the root, once asked; null for one below no root.</summary>
         private readonly Dictionary<SyntaxTree, string?> _paths = [];
+
+        /// <summary>
+        /// The nodes that declare each local function asked of (<see cref="DeclaredBy"/>). Only the code of the file that writes one names it, and the
+        /// symbol of one written in a lambda holds the model that lambda is bound by, with all the compiler bound of the file: kept for the compilation
+        /// (<see cref="CompilationReads"/>), it would hold that until the bind ends.
+        /// </summary>
+        private readonly Dictionary<ISymbol, IReadOnlyList<string>> _locals = new(SymbolEqualityComparer.Default);
 
         /// <summary>The nodes of each declaration of another compiler's asked of, and whether it is its type's (<see cref="NodesAcross"/>).</summary>
         private readonly Dictionary<ISymbol, (IReadOnlyList<string> Nodes, bool ItsTypes)> _across = new(SymbolEqualityComparer.Default);
@@ -3762,9 +3792,15 @@ public static partial class CSharpBinder
         /// a type of many parts, its parts are gone through once, and each reference costs the nodes it names. A member the
         /// compiler makes is declared by no syntax of its own: the syntax the compiler says declares it - a positional record's,
         /// a delegate's - declares the type that makes it, which is found as its holder's (<see cref="TargetsOf"/>): none here.
+        /// A local function's are kept by this binding alone (<see cref="_locals"/>).
         /// </summary>
         private IReadOnlyList<string> DeclaredBy(ISymbol at)
         {
+            if (at is IMethodSymbol { MethodKind: MethodKind.LocalFunction })
+            {
+                return _locals.TryGetValue(at, out var known) ? known : _locals[at] = Told(at);
+            }
+
             return once.Declares(at, Told);
 
             IReadOnlyList<string> Told(ISymbol at)

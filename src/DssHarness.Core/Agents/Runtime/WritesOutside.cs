@@ -16,7 +16,8 @@ namespace DssHarness.Core.Agents.Runtime;
 /// The look before is written into the step's directory before the program starts, with the bytes of each file that already
 /// differed from the commit - what a catch-up brought - so what a program changed is put back though the engine was killed
 /// between: as the step starts again (<see cref="AgainAsync"/>). A file another program holds is tried again a moment later,
-/// before the step's next program and once more as the step ends. git's own compare tells what changed, so a file git ignores is not
+/// before the step's next program and once more as the step ends. A submodule the step's work changes is looked at and put back
+/// file by file as the worktree is (<see cref="TreeGit"/>). git's own compare tells what changed, so a file git ignores is not
 /// seen, and nothing outside the worktree is looked at.
 /// </remarks>
 public sealed class WritesOutside
@@ -27,7 +28,7 @@ public sealed class WritesOutside
     private static readonly IReadOnlyList<TimeSpan> Waits = [TimeSpan.FromMilliseconds(300), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(3)];
 
     private readonly IFileSystem _fileSystem;
-    private readonly IGitClient _git;
+    private readonly TreeGit _git;
     private readonly TimeProvider _clock;
     private readonly string _tree;
     private readonly string _directory;
@@ -48,7 +49,7 @@ public sealed class WritesOutside
         ArgumentNullException.ThrowIfNull(policy);
 
         _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
-        _git = git ?? throw new ArgumentNullException(nameof(git));
+        _git = new TreeGit(git ?? throw new ArgumentNullException(nameof(git)), start.Mended);
         _clock = clock ?? throw new ArgumentNullException(nameof(clock));
         _tree = start.Worktree;
         _directory = Path.Combine(stepDirectory, OrchestratorLayout.StepOutsideDirectoryName);
@@ -388,7 +389,7 @@ public sealed class WritesOutside
         {
             if (committed.Where(name => held[name] is { Blob: null, Commit: null }).ToList() is { Count: > 0 } staged)
             {
-                _ = await _git.RunAsync(_tree, ["--literal-pathspecs", "reset", "--quiet", commit, "--", .. staged], cancellationToken: cancellationToken).ConfigureAwait(false);
+                await _git.ResetAsync(_tree, commit, staged, cancellationToken).ConfigureAwait(false);
 
                 foreach (var name in staged)
                 {

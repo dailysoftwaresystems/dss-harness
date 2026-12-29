@@ -117,6 +117,53 @@ public sealed class CSharpAppsTests
     }
 
     /// <summary>
+    /// An app that refers to another is built by the directives of that one and of each file that one includes, by its name or by a wildcard: one that changes there has both asked again, and one the SDK does not take leaves both bound to nothing.
+    /// Their code asks neither. Red where the app's key holds nothing of what the other includes: it stays bound as before.
+    /// </summary>
+    [Fact]
+    public async Task ADirectiveOfAFileAReferredAppIncludes_IsOneOfTheBuildThatRefersToIt()
+    {
+        const string Names = "#:property Marked=1\n\npublic static class Names;\n";
+        const string More = "#:property Marked2=1\n\npublic static class More;\n";
+        using var tree = await CodebaseGraphTree.CreateAsync();
+        var asked = ApartFrom(tree);
+        await PlacedAsync(tree, 11);
+        tree.Write("tools/caller.cs", "#:ref ../others/helping.cs\n#:property PublishAot=false\n\nConsole.WriteLine(Helping.Of());\n");
+        tree.Write("others/helping.cs", "#:include Names.cs\n#:include more/*.cs\n#:property OutputType=Library\n#:property PublishAot=false\n\npublic static class Helping\n{\n    public static int Of() => 2;\n}\n");
+        tree.Write("others/Names.cs", Names);
+        tree.Write("others/more/More.cs", More);
+        await CommittedAsync(tree);
+
+        using (var read = (await tree.ReadOnlyAsync())!)
+        {
+            Assert.Null(read.Extract("tools/caller.cs")!.Unbound);
+        }
+
+        await tree.SyncAsync();
+
+        Assert.Equal((false, false), await AskedOnAsync("others/Names.cs", Names + "// more\n"));
+        Assert.Equal((true, true), await AskedOnAsync("others/Names.cs", Names.Replace("Marked=1", "Marked=2", StringComparison.Ordinal)));
+        Assert.Equal((true, true), await AskedOnAsync("others/more/More.cs", More.Replace("Marked2=1", "Marked2=2", StringComparison.Ordinal)));
+
+        await AskedOnAsync("others/Names.cs", "#:bogus it\n" + Names);
+
+        using (var read = (await tree.ReadOnlyAsync())!)
+        {
+            Assert.StartsWith("its project 'tools/caller.cs' is not compiled: the SDK builds no project of it: Names.cs(1): ", read.Extract("tools/caller.cs")!.Unbound, StringComparison.Ordinal);
+        }
+
+        // Whether the app and the one it refers to were asked of after a file was written.
+        async Task<(bool Caller, bool Helping)> AskedOnAsync(string path, string text)
+        {
+            asked.Taken();
+            tree.Write(path, text);
+            await tree.SyncAsync();
+            var taken = asked.Taken();
+            return (taken.Contains("caller.cs"), taken.Contains("helping.cs"));
+        }
+    }
+
+    /// <summary>
     /// Ten folders with such an app each are bound, and one program of a folder's own stands at a time, whatever their number: the next folder's is started once the last one's ended. Red where each stands until the tree is bound, MSBuild loaded in
     /// as many processes as the tree has folders with an app.
     /// </summary>

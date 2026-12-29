@@ -36,7 +36,7 @@ internal sealed record AdvisorTestGround(FlowLegToolsGround Legs, string? Commit
 
 /// <summary>
 /// The tests an advisor may run: <c>list_tests</c> and <c>measure</c>, which answer once it asked for a tree to test in
-/// (<c>request_test_tree</c>). For a commit it reads, that tree is a worktree of the commit of this asking's own
+/// (<c>request_test_tree</c>). For a commit it reads, that tree is a repository of its own at the commit of this asking's own
 /// (<see cref="KeptCopy"/>), taken away as the asking ends; for a tree that may hold changes in no commit, the legs' own local copy
 /// of that tree. The room on the disk either takes is claimed first (<see cref="AgentTreeRooms"/>): where there is none, the call
 /// waits - its asking holds no seat of the run's, its model is asked nothing meanwhile, no time limit of it counts the wait, and its question says
@@ -198,7 +198,7 @@ internal sealed class AdvisorTests : IAsyncDisposable
 
             try
             {
-                var (claim, held) = await RoomAsync(tree, commit, "the worktree the advisor tests in", cancellationToken).ConfigureAwait(false);
+                var (claim, held) = await RoomAsync(tree, commit, "the copy the advisor tests in", cancellationToken).ConfigureAwait(false);
                 waited = held;
 
                 using (claim)
@@ -277,36 +277,32 @@ internal sealed class AdvisorTests : IAsyncDisposable
         }
 
         var began = _clock.GetTimestamp();
-        IReadOnlyList<string>? holders = null;
 
         using (_at.Held.Begin())
         {
-            try
-            {
-                while (lacks is not null)
-                {
-                    claim.Dispose();
+            // The asking's own end ends it, whatever holds the room: its question stays open.
+            using var waits = new RoomWait(_clock, Said, othersAtWork: null);
 
-                    if (holders is null || !holders.SequenceEqual(lacks.Holders, StringComparer.Ordinal))
-                    {
-                        holders = lacks.Holders;
-                        // Who holds it is told to the person alone: a question's words are read by models too.
-                        var wait = FlowWaits.Disk(lacks);
-                        _at.Waits?.Invoke($"the advisor waits to run tests, for {FlowWaits.ForAModel(wait)}");
-                        _warn($"the advisor of '{_at.Run}' waits to run tests, for {wait}");
-                    }
-
-                    await Task.Delay(RoomFloorWatch.Every, _clock, cancellationToken).ConfigureAwait(false);
-                    (lacks, claim) = room.Take();
-                }
-            }
-            finally
+            while (lacks is not null)
             {
-                _at.Waits?.Invoke(null);
+                claim.Dispose();
+                _ = await waits.AgainAsync(lacks, cancellationToken).ConfigureAwait(false);
+                (lacks, claim) = room.Take();
             }
         }
 
         return (claim, _clock.GetElapsedTime(began));
+
+        // Who holds it is told to the person alone: a question's words are read by models too.
+        void Said(string? wait)
+        {
+            _at.Waits?.Invoke(wait is null ? null : $"the advisor waits to run tests, for {FlowWaits.ForAModel(wait)}");
+
+            if (wait is not null)
+            {
+                _warn($"the advisor of '{_at.Run}' waits to run tests, for {wait}");
+            }
+        }
     }
 
     /// <summary>The claim where no room is asked for.</summary>

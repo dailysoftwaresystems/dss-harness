@@ -3338,7 +3338,6 @@ public sealed partial class FlowCoordinatorTests
                 dependsOn: [holding]
             """);
         var cancel = TestContext.Current.CancellationToken;
-        var bound = TimeSpan.FromSeconds(30);
         var runner = new FakeRunner();
         var gate = runner.Hold("gate");
         var clock = new TimerClock();
@@ -3363,12 +3362,12 @@ public sealed partial class FlowCoordinatorTests
 
             // The question recommended, then the step's time limit passed and, its runner running on, the drain's bound.
             await advised;
-            await clock.WaitingAsync().WaitAsync(bound, cancel);
+            await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
             clock.Advance(TimeSpan.FromMinutes(1));
-            await clock.WaitingAsync().WaitAsync(bound, cancel);
+            await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
             clock.Advance(PointOfNoReturn.SafePauseDrain);
 
-            var end = await session.WaitAsync(bound, cancel);
+            var end = await session.WaitAsync(TestBound.Hang, cancel);
 
             // The session went on with the answer, to the run's end, the question it settled closed.
             Assert.Equal(FlowRunStatus.Done, end.Status);
@@ -3379,7 +3378,7 @@ public sealed partial class FlowCoordinatorTests
             Assert.Equal(["gate", "after"], runner.Started);
 
             // And the answer was weighed and taken by the session it reached - never handed back for another to weigh.
-            var weighed = await (await offered.Task.WaitAsync(bound, cancel)).WaitAsync(bound, cancel);
+            var weighed = await (await offered.Task.WaitAsync(TestBound.Hang, cancel)).WaitAsync(TestBound.Hang, cancel);
 
             Assert.Equal((FlowHandedOver.Taken, (string?)null), (weighed.How, weighed.Problem));
         }
@@ -5601,10 +5600,7 @@ public sealed partial class FlowCoordinatorTests
         var runner = new FakeRunner().On("first", Answer).OnAsync("second", async run =>
         {
             // It asks once the first has, so there is a question to wait on.
-            while (coordinator!.Questions.Count == 0)
-            {
-                await Task.Delay(5, TestContext.Current.CancellationToken);
-            }
+            await TestWaits.UntilAsync(() => coordinator!.Questions.Count > 0, TestContext.Current.CancellationToken);
 
             return Answer(run);
         });
@@ -5654,7 +5650,7 @@ public sealed partial class FlowCoordinatorTests
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal(["notes"], runner.Started);
-        Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", out _));
+        coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go");
 
         end = await coordinator.EndsAsync(cancel);
 

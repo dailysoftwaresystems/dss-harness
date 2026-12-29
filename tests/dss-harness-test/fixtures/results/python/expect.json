@@ -5,6 +5,7 @@
   "root": "/home/runner/work/app/app",
   "tree": ["py_chain.py", "py_cause.py", "py_assert.py", "py_module.py"],
   "crashed": 4,
+  "saidTo": 50,
   "first": null,
   "failures": [
     "crashed FileNotFoundError: [Errno 2] No such file or directory: '/no/such/dir/state.json'",

@@ -6,6 +6,7 @@
   "workingDirectory": "D:\\a\\app\\app\\dart",
   "tree": ["dart/bin/broken.dart", "dart/lib/store.dart"],
   "errors": 2,
+  "saidTo": 8,
   "first": {
     "tool": "dart",
     "code": null,

@@ -33,7 +33,7 @@ them.
 
 | File | Holds |
 |---|---|
-| `Program.cs` | Registers every command and runs the parser |
+| `Program.cs`, `RootCommands.cs` | Runs the parser over the root command; `RootCommands` lists every command by name and makes the one that is asked for |
 | `CommandRunner.cs` | `Wire(...)`, `CommandContext` (`Get<T>()`, `Directory`, `Json`): an adapter from the parse to a session (`SessionOptions`) of the core's host |
 | `ConsoleHost.cs` | The host every command runs through, over the core's registrations with the console's prompt |
 | `GlobalOptions.cs` | `-v`, `-C/--directory`, `--no-prompt`, added to a command by `AddTo` |
@@ -51,7 +51,7 @@ them.
 | `Agents` | The agents' clients and what they share: the policy (`Policy/AgentPolicy`, `AgentPolicyGround`), the claude-code client (`ClaudeCode/ClaudeCodeClient`, `ClaudeLaunch`), the harness's own tools, which the API clients give their agents and the claude-code client takes the web's from (`Runtime/AgentToolRuntime`, its table `AgentTools`, its paths `ConfinedPaths`), the MCP server of tools (`Runtime/AgentToolServer`, over any `IServedTools`; `Runtime/AgentToolStdio` carries it over standard input and output), the loop the API clients share (`Loop/ToolLoop` over `IChatProvider`), the claude-api client (`ClaudeApi/ClaudeApiClient`) and the glm client (`ZaiApi/ZaiApiClient`), what their wires share (`Http/ApiConnection`, `ApiBody`, `ApiAnswers`), the envelope every client asks for where a step names an output and the gate that reads it (`AgentEnvelope`, `StructuredOutputGate`), the records every client's calls leave (`AgentCallRecords`), the environment every child of an agent has (`AgentChildEnvironment`), and the stored stream (`AgentRunner`) |
 | `Anchors` | Anchor registry rows, balance and citations (`IAnchorRegistryService`, `AnchorBalanceService`, `AnchorCitationService`) |
 | `Build` | Build adapters and CMake/Ninja inspection (`BuildService`, `BuildDirectoryGuard`, `CMakeToolchainReader`) |
-| `Ci` | `check-ci-legs` and a `ci-wait` step's wait for a commit's checks (`CiLegsService`, `CiChecksService`), each read of the forge through `GhCiJobSource` |
+| `Ci` | `check-ci-legs`, `read-ci-failures` and a `ci-wait` step's wait for a commit's checks (`CiLegsService`, `CiFailuresService`, `CiChecksService`), a red job's log and digest (`CiRedKept`, `CiDigest`), each read of the forge through `GhCiJobSource` |
 | `Codebase` | A run's codebase graph: the one contract and its registry (`ICodeGraphExtractor`, `CodeGraphExtractors`), the extract model (`FileExtract`), the one linker (`CodeGraphLinker`, which links again only what a change could have changed, and makes the keys' and the files' joins whole: `CodeFileJoin`, its sets of files `CodeFileSet`), the tests that changes affect (`CodebaseAffected`, over the places and the index beside it), the sync of the main checkout and of each agent's view, by a listing or by paths, the check an answer makes of its files, and their records (`CodebaseGraphService`; the records' shapes in `CodebaseGraphRecords.cs`, `CodeGraphManifest` and `CodeGraphView` among them), a checkout's own graph with no run (`CheckoutGraph`, asked by `CodebaseGraphQueryService` and served by `CodebaseGraphServer`); each implementation in `Languages/`, which nothing else names, with what several share - the structural scanner in `Languages/Scanning/`; the lexers and the lexical layer they stand on in `Lexing/` (`JsLexer`, `ScannedText`, `ScanLiteral`, `UnicodeNames`), one owner of each language's lexical rules, which a reader outside the graph may name; a path's text (`PathText`), an address's (`FileAddress`, `FileLinks`, `MarkupAddresses`), what a project says of files (`ProjectFiles`) |
 | `Commands` | Services for commands with no domain folder (`InitService`, `VerifyGitService`) |
 | `Configuration` | `config.json`: model, load, validation, key lists (`HarnessConfig`, `HarnessConfigValidator`, `ConfigKeys`, `DefaultConfigFactory`), and one value of the file changed, with every other byte as it was (`ConfigText`) |
@@ -146,7 +146,7 @@ dotnet build DssHarness.slnx
 - **Some classes are slow** — they create real repositories, worktrees, host copies, orchestrators, runner runs, or
   start the CLI (`Worktree*`, `HostCopiesTests`, `OrchestratorServiceTests`, `RunnerRunServiceTests`,
   `CliEndToEndTests`, `CheckMutationsEndToEndTests`, `GitClientTests`). While iterating, pin them to the methods you
-  touched; the whole suite still runs before a push.
+  touched.
 - Tests that build real CMake projects need `cmake`, `ninja` and a C and C++ compiler on `PATH` (and Visual Studio's C++
   build tools on Windows). Missing, they skip naming what is missing; with `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS=1`, as
   CI sets it, they fail instead ([`BuildTools.cs`](../../../../tests/dss-harness-test/BuildTools.cs)). Those that run

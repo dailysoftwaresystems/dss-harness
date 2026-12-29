@@ -1,0 +1,1 @@
+{"nodes":[{"id":"cpp:mxx()","kind":"member","name":"mxx","qualified":"mxx","start":2,"end":2,"signature":"export int mxx()","subKind":"function","bodyStart":2,"modifiers":[],"minArity":0,"maxArity":0}],"scopes":[],"imports":[],"addressRoots":[],"references":[],"dynamic":[]}

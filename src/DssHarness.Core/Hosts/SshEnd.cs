@@ -14,8 +14,14 @@ public enum SshCause
     /// <summary>It refused the key the host showed: the host answered, and would show the same key however long it was waited for.</summary>
     KeyRefused,
 
-    /// <summary>The host whose key was taken refused the login, and would refuse it again.</summary>
+    /// <summary>
+    /// The host whose key was taken refused the login, in whatever words speak of authentication, and would refuse it again - and
+    /// may shut out whoever goes on asking.
+    /// </summary>
     LoginRefused,
+
+    /// <summary>It and the host agreed on no way to speak - a key exchange, a cipher, a kind of key - and would agree on none again.</summary>
+    NotAgreed,
 
     /// <summary>It could not read its own configuration, so it connected to nothing, and would not however long a host was waited for.</summary>
     ConfigurationUnread,
@@ -73,10 +79,37 @@ public sealed record SshEnd(SshCause Cause, string Line)
         (SshCause.NeverConnected, LinearRegex.Compile(@"^ssh(?:\.exe)?: connect to host (?<host>\S+) port (?<port>\S+): ")),
         (SshCause.NeverConnected, LinearRegex.Compile("^(?:banner exchange: Connection to UNKNOWN port -1: |" + Regex.Escape(BannerTimedOut) + "$)")),
         (SshCause.KeyRefused, LinearRegex.Compile(@"^Host key verification failed\.$")),
+        (SshCause.NotAgreed, LinearRegex.Compile(@"^Unable to negotiate with (?<host>\S+) port (?<port>\S+): ")),
         (SshCause.LoginRefused, LinearRegex.Compile(@"^(?<user>.+)@(?<host>[^\s@]+): Permission denied \(")),
+        (SshCause.LoginRefused, LinearRegex.Compile(
+            @"^Received disconnect from (?<host>\S+)(?: port (?<port>\S+):|: )(?:(?:14|15): |(?:[0-46-9]|[0-9]{2,}): .*[Aa]uthenticat)")),
         (SshCause.ConfigurationUnread, LinearRegex.Compile(
             @"^(?:(?:\S.* line [0-9]+: )?Bad configuration option: |\S.*: terminating, [0-9]+ bad configuration options$|Bad owner or permissions on )")),
     ];
+
+    /// <summary>
+    /// What ssh says last of a connection it had and lost, by the start of its line: closed or reset by the host, broken as it was
+    /// read or written, silent past its keep-alives, given up, gone with the connection it shared, or ended by the host's own disconnect or by a signal to ssh here.
+    /// </summary>
+    private static readonly IReadOnlyList<Regex> Losses =
+    [
+        LinearRegex.Compile(@"^Connection to (?<host>\S+) closed by remote host\.$"),
+        LinearRegex.Compile(@"^Connection (?:closed|reset) by (?<host>\S+) port (?<port>\S+)$"),
+        LinearRegex.Compile(@"^Connection to (?<host>\S+) port (?<port>\S+) timed out$"),
+        LinearRegex.Compile(@"^(?:(?:[a-z0-9_]+|banner exchange): )+Connection to (?<host>\S+) port (?<port>\S+): "),
+        LinearRegex.Compile(@"^Disconnected from (?<host>\S+) port (?<port>\S+)$"),
+        LinearRegex.Compile(@"^Received disconnect from (?<host>\S+)(?: port (?<port>\S+):|: )[0-9]+: "),
+        LinearRegex.Compile(@"^Read from remote host (?<host>\S+): "),
+        LinearRegex.Compile(@"^Timeout, server (?<host>\S+) not responding\.$"),
+        LinearRegex.Compile("^(?:kex|ssh)_exchange_identification: "),
+        LinearRegex.Compile("^[a-z0-9_]+: send disconnect: "),
+        LinearRegex.Compile("^Write failed: "),
+        LinearRegex.Compile("^mux_client_[a-z_]+: read from master failed: "),
+        LinearRegex.Compile(@"^Killed by signal [0-9]+\.$"),
+    ];
+
+    /// <summary>What ssh says after a disconnect the host sent it, whose own line before it says why.</summary>
+    private static readonly Regex Disconnected = LinearRegex.Compile(@"^Disconnected from (?<host>\S+) port (?<port>\S+)$");
 
     /// <summary>What ssh says where a connection was taken and no server's banner came within its connect timeout.</summary>
     private const string BannerTimedOut = "Connection timed out during banner exchange";
@@ -101,12 +134,12 @@ public sealed record SshEnd(SshCause Cause, string Line)
     {
         ArgumentNullException.ThrowIfNull(result);
 
-        if (through?.Host.Kind != HostKind.Ssh || result.TimedOut || result.ExitCode != HostProbes.SshFailed)
+        if (through is null || !EndedByItsCode(result, through))
         {
             return null;
         }
 
-        var lines = LineSplitter.LinesOf(result.StandardError).Select(line => line.Trim()).Where(line => line.Length > 0).ToList();
+        var lines = LinesOf(result);
         var last = lines.Count - 1;
         var jumped = false;
 
@@ -133,6 +166,12 @@ public sealed record SshEnd(SshCause Cause, string Line)
             }
         }
 
+        // The host's disconnect is said by the line before it, which is ssh's own as it is.
+        if (last > 0 && Disconnected.Match(lines[last]) is { Success: true } disconnected && (jumped || WentWhere(disconnected, through)))
+        {
+            last--;
+        }
+
         if (last < 0)
         {
             return null;
@@ -149,9 +188,46 @@ public sealed record SshEnd(SshCause Cause, string Line)
         return null;
     }
 
+    /// <summary>
+    /// Whether ssh says, as its last word, that it lost the connection the call <paramref name="result"/> came of was made over.
+    /// Its code alone does not say so: a program on the host that ends by that code, or that a signal ended there, gives it too, and
+    /// then the last words are that program's, or there are none.
+    /// </summary>
+    /// <param name="result">What the call produced.</param>
+    /// <param name="through">The connection it was made over.</param>
+    /// <remarks>
+    /// Of a call through a jump host or a command (<see cref="HostConnection.Resolved"/> unset) the line may name any host: the
+    /// jump's own ssh says its end on the same stream.
+    /// </remarks>
+    public static bool SaysItLost(ProcessResult result, HostConnection through)
+    {
+        ArgumentNullException.ThrowIfNull(result);
+        ArgumentNullException.ThrowIfNull(through);
+
+        return EndedByItsCode(result, through)
+            && LinesOf(result) is [.., var last]
+            && Losses.Any(says => says.Match(last) is { Success: true } said && (through.Resolved is null || WentWhere(said, through)));
+    }
+
+    /// <summary>Whether <paramref name="result"/> is an ssh call over <paramref name="through"/> that ended by the code ssh ends itself with.</summary>
+    private static bool EndedByItsCode(ProcessResult result, HostConnection through)
+        => through.Host.Kind == HostKind.Ssh && !result.TimedOut && result.ExitCode == HostProbes.SshFailed;
+
+    /// <summary>What <paramref name="result"/>'s last call said on its standard error, line by line, the empty ones left out.</summary>
+    private static List<string> LinesOf(ProcessResult result)
+        => [.. LineSplitter.LinesOf(result.StandardError).Select(line => line.Trim()).Where(line => line.Length > 0)];
+
+    /// <summary>
+    /// What ssh names a host by where the connection has no far end to name as it writes the line: one that is a pipe to a jump host's
+    /// ssh, and any that the host has just reset, whose address the system no longer gives.
+    /// </summary>
+    private const string NoFarEnd = "UNKNOWN";
+
     /// <summary>Whether what <paramref name="said"/> names of where ssh went, if anything, is where <paramref name="through"/> goes.</summary>
     private static bool WentWhere(Match said, HostConnection through)
-        => (!said.Groups["host"].Success || HostProbes.Dials(through, said.Groups["host"].Value))
+        => (!said.Groups["host"].Success
+                || HostProbes.Dials(through, said.Groups["host"].Value)
+                || said.Groups["host"].Value == NoFarEnd)
             && (!said.Groups["port"].Success || IsPortOf(through, said.Groups["port"].Value))
             && (!said.Groups["user"].Success || said.Groups["user"].Value == through.User);
 

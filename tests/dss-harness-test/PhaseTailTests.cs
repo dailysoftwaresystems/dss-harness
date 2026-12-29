@@ -46,6 +46,7 @@ public sealed class PhaseTailTests
             TestContext.Current.CancellationToken);
 
         Assert.Equal(printed, result.Tail);
+        Assert.Equal(1000, result.LastLinesEnd);
         Assert.Equal(printed, result.Output.Lines());
 
         var report = LedgerReport.From(

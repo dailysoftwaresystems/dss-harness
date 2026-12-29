@@ -162,6 +162,10 @@ public abstract record ClaudeLine(JsonObject Node)
     /// <param name="ErrorCode">Why it was rejected, where it says: <c>credits_required</c> for included usage spent.</param>
     public sealed record RateLimit(JsonObject Node, string Status, DateTimeOffset? ResetsAt, string? Window, string? ErrorCode) : ClaudeLine(Node);
 
+    /// <summary>A hook Claude Code runs - its start, what it says or its end - though the launch's settings turn them off: the machine's administrator's.</summary>
+    /// <param name="Node">The line.</param>
+    public sealed record HookStarted(JsonObject Node) : ClaudeLine(Node);
+
     /// <summary>Anything else the stream holds - a status, the thinking's count - which the client passes by.</summary>
     /// <param name="Node">The line.</param>
     /// <param name="Type">Its type.</param>
@@ -244,6 +248,7 @@ public abstract record ClaudeLine(JsonObject Node)
                 TextOf(node["claude_code_version"]),
                 [.. (node["mcp_servers"] as JsonArray ?? []).Select(server => (TextOf(server?["name"]) ?? string.Empty, TextOf(server?["status"])))]),
             ("system", "api_retry") => RetryOf(node),
+            ("system", "hook_started" or "hook_progress" or "hook_response") => new HookStarted(node),
             ("system", "permission_denied") => new Refusal(node, TextOf(node["tool_name"]), TextOf(node["tool_use_id"]), TextOf(node["message"]) ?? string.Empty),
             ("assistant", _) => AssistantOf(node),
             ("user", _) => UserOf(node),

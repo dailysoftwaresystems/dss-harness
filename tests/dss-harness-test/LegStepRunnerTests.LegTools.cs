@@ -95,7 +95,7 @@ public sealed partial class LegStepRunnerTests
 
         // With an isolation such a step's program writes its scratch alone of that tree.
         var held = TestIsolation.Under(new PassThroughMechanism());
-        using (await (await Tools(harness, legs, held).OfAsync(at with { Ground = narrowed with { StepStart = new AgentStepStart(repository.Path, []) } }, Token))!.Programs!.Isolate(Token))
+        using (await (await Tools(harness, legs, held).OfAsync(at with { Ground = narrowed with { StepStart = new AgentStepStart(repository.Path, []) } }, Token))!.Programs!.Isolate(null, Token))
         {
             Assert.Equal([AgentScratch.Of(repository.Path)], Assert.Single(held.Executions).WritableRoots);
         }

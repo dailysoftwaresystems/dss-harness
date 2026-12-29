@@ -1662,7 +1662,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
         /// <param name="client">The launch's client.</param>
         public AgentContextFill? FillFor(AgentStepRequest step, IAgentClient client)
         {
-            _fill.KeptBack = client.Capabilities.ContextKeptBack;
+            (_fill.KeptBack, _fill.AnswerRoom) = (client.Capabilities.ContextKeptBack, 0);
             return step.HandsOffFull ? _fill : null;
         }
 
@@ -1922,6 +1922,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
             Map = step.Map,
             CodebaseChanges = step.CodebaseChanges,
             Isolation = step.Isolation?.ForClaudeCode,
+            RanAHook = step.Isolation?.RanAHook,
             Credential = step.Credential,
             Program = step.Program,
             ProgramVersion = step.ProgramVersion,
@@ -1978,6 +1979,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
             OwnFrom = step.OwnFrom,
             Ground = step.Ground,
             Isolation = step.Isolation?.ForClaudeCode,
+            RanAHook = step.Isolation?.RanAHook,
             Credential = credential,
             Program = step.Program,
             ProgramVersion = step.ProgramVersion,

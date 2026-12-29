@@ -2742,6 +2742,43 @@ public sealed partial class CSharpResolverKeysTests
     }
 
     /// <summary>
+    /// A version whose file shows another thing than the tree's reads the last binding of the files that may be bound to it, and of no other its projects compile, where what is kept beside
+    /// the extracts says which those are (<see cref="CodeGraphVersion.Saying"/>); where nothing does, of every file. It binds the same files either way: one that writes no name of what moved among them, bound to it
+    /// by a loop. Red where each file is read to know that it is not.
+    /// </summary>
+    [Fact]
+    public async Task AVersionThatShowsAnotherThing_ReadsOnlyTheFilesThatMayBeBoundToIt()
+    {
+        using var temp = new TempDirectory();
+        const string lib = "namespace Lib;\npublic class Rows\n{\n    public System.Collections.Generic.List<int>.Enumerator GetEnumerator() => default;\n}\n";
+        string[] apart = [.. Enumerable.Range(0, 5).Select(at => $"Lib/Apart{at}.cs")];
+        using var tree = new Tree(temp, [Project("Lib", lib, shared: ["Lib/Has.cs", "Lib/Loops.cs", .. apart])]);
+
+        tree.Edit("Lib/Has.cs", "namespace Lib;\npublic static class Has\n{\n    public static Rows All() => null!;\n}\n");
+        tree.Edit("Lib/Loops.cs", "namespace Lib;\npublic static class Loops\n{\n    public static void Go() { foreach (var one in Has.All()) { } }\n}\n");
+
+        for (var at = 0; at < apart.Length; at++)
+        {
+            tree.Edit(apart[at], $"namespace Lib;\npublic static class Apart{at}\n{{\n    public static int One() => 1;\n}}\n");
+        }
+
+        await tree.BindAsync();
+        var newer = lib.Replace("<int>", "<long>", StringComparison.Ordinal);
+        var every = await tree.VersionAsync(("Lib/Lib.cs", newer));
+
+        Assert.Contains("Lib/Loops.cs", every.Keys);
+        Assert.DoesNotContain(apart[0], every.Keys);
+        Assert.Subset(tree.HeldAsked.ToHashSet(StringComparer.Ordinal), apart.ToHashSet(StringComparer.Ordinal));
+
+        tree.HeldAsked.Clear();
+        tree.Saying = tree.HeldSaying;
+        var some = await tree.VersionAsync(("Lib/Lib.cs", newer));
+
+        Assert.Equal(every.Keys.Order(StringComparer.Ordinal), some.Keys.Order(StringComparer.Ordinal));
+        Assert.Empty(tree.HeldAsked.Intersect(apart, StringComparer.Ordinal));
+    }
+
+    /// <summary>
     /// A project's generators are given nothing of what its compilation is made without - a project it references that is
     /// not compiled, an assembly its compiler command line names that is not there - as its build's compiler would refuse
     /// either: their run fails on neither, and what they wrote may not be what its build's generators write, so the project's
@@ -5095,15 +5132,27 @@ public sealed partial class CSharpResolverKeysTests
 
             return CodeGraphResolvers.BindVersionAsync(
                 Resolver,
-                new CodeGraphVersion(tree, tree with { Entries = side, LinkedFiles = null }, texts.ToDictionary(text => text.Path, text => (CodeGraphSideText)new CodeGraphSideText.Whole(text.Text), StringComparer.Ordinal), Held) { Was = path => _held.GetValueOrDefault(path) },
+                new CodeGraphVersion(tree, tree with { Entries = side, LinkedFiles = null }, texts.ToDictionary(text => text.Path, text => (CodeGraphSideText)new CodeGraphSideText.Whole(text.Text), StringComparer.Ordinal), Held) { Was = path => _held.GetValueOrDefault(path), Saying = Saying },
                 TestContext.Current.CancellationToken);
 
             FileExtract? Held(string path)
             {
-                HeldAsked.Add(path);
+                // Asked by several threads at once.
+                lock (HeldAsked)
+                {
+                    HeldAsked.Add(path);
+                }
+
                 return _held.GetValueOrDefault(path) ?? Project(path);
             }
         }
+
+        /// <summary>Tells a bind of a version which files' extracts say what it asks (<see cref="CodeGraphVersion.Saying"/>), as a graph's lookups do; null where nothing does.</summary>
+        public Func<IReadOnlyCollection<uint>, IReadOnlySet<string>?>? Saying { get; set; }
+
+        /// <summary>The files held whose extract says one of <paramref name="keys"/>.</summary>
+        public HashSet<string> HeldSaying(IReadOnlyCollection<uint> keys)
+            => _held.Where(file => ExtractBoundTo.Of(file.Value).Any(said => keys.Contains(LinkKeyHash.Bound(said.Kind, said.Text)))).Select(file => file.Key).ToHashSet(StringComparer.Ordinal);
 
         /// <summary>Each file whose extract a bind of a version asked the graph for, in order, however often: a read of its record, in a graph not held.</summary>
         public List<string> HeldAsked { get; } = [];

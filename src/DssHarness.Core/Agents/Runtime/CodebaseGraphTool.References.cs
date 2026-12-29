@@ -98,9 +98,11 @@ public sealed partial class CodebaseGraphTool
             new($"{of}{ReportText.Counted(count, "reference")} in {ReportText.Counted(files.Count, "file")}{kept.Said}: {string.Join(", ", places)}", Lines: 0),
         };
 
+        var charsets = CharsetsNow();
+
         foreach (var (path, made) in files)
         {
-            var (lines, _, _) = await ReadLinesAsync(path, cancellationToken).ConfigureAwait(false);
+            var (lines, _, _) = await ReadLinesAsync(path, cancellationToken, charsets).ConfigureAwait(false);
             var printed = ReportText.Printable(path);
             var block = CodeGraphIds.FileId(path);
             entries.Add(new(printed, GoesOn: printed, Node: block));

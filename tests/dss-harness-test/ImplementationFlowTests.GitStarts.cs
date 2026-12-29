@@ -9,11 +9,13 @@ public sealed partial class ImplementationFlowTests
     /// <summary>How many times a whole run of the shipped flow starts git.</summary>
     public sealed class GitStarts
     {
-        /// <summary>How many times a whole run of one item starts git, at most, the deletion of the read-only agents its done end finds among them.</summary>
-        private const int OfOneItem = 215;
+        /// <summary>How many times a whole run of one item starts git, at most, the deletion of the read-only agents its done end finds among them. As many as
+        /// on a system that tells the cases of a name apart: git writes nothing of case into a repository's configuration there, so whether it ignores case is asked of git at each
+        /// need. Where git writes that it does, as on Windows, that is asked once a tree, and 185 are started.</summary>
+        private const int OfOneItem = 190;
 
-        /// <summary>How many times each item more starts git, at most: its agent's tree and its reviewers', its folds and its commit.</summary>
-        private const int OfEachMore = 110;
+        /// <summary>How many times each item more starts git, at most: its agent's tree and its reviewers', its folds and its commit. As <see cref="OfOneItem"/>; 88 on Windows.</summary>
+        private const int OfEachMore = 94;
 
         /// <summary>
         /// A whole run of the shipped flow - each item built in its agent's tree, folded, committed, reviewed and its trees
@@ -27,8 +29,7 @@ public sealed partial class ImplementationFlowTests
             var (one, answered) = await CountedAsync(1);
             var (three, answeredOfThree) = await CountedAsync(3);
 
-            Assert.True(one.Count <= OfOneItem, $"a run of one item started git {Said(one, answered)}");
-            Assert.True(three.Count - one.Count <= 2 * OfEachMore, $"a run of one item started git {Said(one, answered)}\na run of three started it {Said(three, answeredOfThree)}");
+            Assert.True(one.Count <= OfOneItem && three.Count - one.Count <= 2 * OfEachMore, $"a run of one item started git {Said(one, answered)}\na run of three started it {Said(three, answeredOfThree)}");
 
             // No tree of the run has a scratch as its agent starts, so none is asked what git tracks there.
             Assert.DoesNotContain(three, git => git.Arguments.Contains(".temp"));

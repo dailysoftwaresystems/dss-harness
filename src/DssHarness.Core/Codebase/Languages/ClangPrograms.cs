@@ -14,6 +14,9 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <param name="units">The units asked of clang, by their keys.</param>
 internal sealed class ClangPrograms(CMakeToolchainReader toolchains, IFileSystem files, IReadOnlyDictionary<string, ClangUnitAsked> units)
 {
+    /// <summary>Where a whole path of a build is read, as its units are (<see cref="ClangCompile.At"/>).</summary>
+    internal Func<string, string> At { get; init; } = path => path;
+
     private readonly Dictionary<string, Build?> _builds = new(StringComparer.Ordinal);
 
     /// <summary>
@@ -45,7 +48,7 @@ internal sealed class ClangPrograms(CMakeToolchainReader toolchains, IFileSystem
         {
             try
             {
-                build = toolchains.Programs(directory, null) is { Why: null } said ? new Build(said, PathCase.In(files, directory)) : null;
+                build = toolchains.Programs(directory, null) is { Why: null } said ? new Build(said, PathCase.In(files, directory), At) : null;
             }
             catch (UntoldPathException)
             {
@@ -69,12 +72,13 @@ internal sealed class ClangPrograms(CMakeToolchainReader toolchains, IFileSystem
         private readonly HashSet<CMakeLibrary> _linked;
         private readonly HashSet<string> _opened;
         private readonly StringComparer _paths;
+        private readonly Func<string, string> _at;
 
-        internal Build(CMakePrograms said, StringComparer paths)
+        internal Build(CMakePrograms said, StringComparer paths, Func<string, string> at)
         {
-            _paths = paths;
-            _programs = Work.Each(said.Made).SelectMany(program => program.Sources.Select(source => (source, program))).ToLookup(one => one.source, one => one.program, paths);
-            _libraries = Work.Each(said.Libraries).SelectMany(library => library.Sources.Select(source => (source, library))).ToLookup(one => one.source, one => one.library, paths);
+            (_paths, _at) = (paths, at);
+            _programs = Work.Each(said.Made).SelectMany(program => program.Sources.Select(source => (source: at(source), program))).ToLookup(one => one.source, one => one.program, paths);
+            _libraries = Work.Each(said.Libraries).SelectMany(library => library.Sources.Select(source => (source: at(source), library))).ToLookup(one => one.source, one => one.library, paths);
             _programsOf = Work.Each(said.Made).SelectMany(program => program.Links.Concat(program.Unnamed).Select(library => (library, program))).ToLookup(one => one.library, one => one.program, Same);
             _librariesOf = Work.Each(said.Libraries).SelectMany(library => library.Links.Concat(library.Unnamed).Select(linked => (linked, library))).ToLookup(one => one.linked, one => one.library, Same);
 
@@ -99,12 +103,12 @@ internal sealed class ClangPrograms(CMakeToolchainReader toolchains, IFileSystem
 
             var programs = of.SelectMany(source => _programs[source]).Concat(holding.SelectMany(library => _programsOf[library])).ToHashSet<CMakeProgram>(ReferenceEqualityComparer.Instance);
 
-            return programs.SelectMany(program => program.Sources).Concat(SourcesOf(programs.SelectMany(program => program.Links.Concat(program.Unnamed)))).Concat(_opened).ToHashSet(_paths);
+            return programs.SelectMany(program => program.Sources).Select(_at).Concat(SourcesOf(programs.SelectMany(program => program.Links.Concat(program.Unnamed)))).Concat(_opened).ToHashSet(_paths);
         }
 
         /// <summary>The sources of <paramref name="libraries"/> and of all they link, at any remove.</summary>
-        private static IEnumerable<string> SourcesOf(IEnumerable<CMakeLibrary> libraries)
-            => Reached(libraries).SelectMany(library => library.Sources);
+        private IEnumerable<string> SourcesOf(IEnumerable<CMakeLibrary> libraries)
+            => Reached(libraries).SelectMany(library => library.Sources).Select(_at);
 
         private static IEnumerable<CMakeLibrary> Reached(IEnumerable<CMakeLibrary> libraries)
             => Walk.Visit(libraries, library => library, library => library.Links.Concat(library.Unnamed), comparer: Same);

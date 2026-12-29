@@ -35,11 +35,11 @@ public sealed record RerunView(string Copy, IReadOnlyList<string> TakenOut, IRea
 /// </summary>
 /// <remarks>
 /// <para>
-/// The copy is a detached worktree of the commit the tree stands on, in the run's temp (<see cref="OrchestratorLayout.RerunCopy"/>),
+/// The copy is a repository of its own at the commit the tree stands on, borrowing the main checkout's objects as an agent's tree does, in the run's temp (<see cref="OrchestratorLayout.RerunCopy"/>),
 /// made by the one owner of such copies (<see cref="IWorktreeService.CreateCopyAsync"/>) under the main tree's lock - its
-/// making writes into the repository's git directory, as a fold's commit does (<see cref="KeptCopy"/>) - moved to the commit in place where it
+/// making writes into the main checkout's git directory, as a fold's commit does (<see cref="KeptCopy"/>) - moved to the commit in place where it
 /// stands on another (<see cref="IWorktreeService.MoveCopyAsync"/>), what its builds left kept, and made again only where
-/// it cannot be moved, saying why, or git no longer records it. It is kept between views and moves, so the builds of the
+/// it cannot be moved, saying why, or is there no longer. It is kept between views and moves, so the builds of the
 /// legs run in it stay incremental, and taken away with its agent (<see cref="TakeAwayAsync(OrchestratorLayout, HarnessContext, string?, CancellationToken)"/>) or with the run.
 /// </para>
 /// <para>
@@ -108,11 +108,12 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
     /// <param name="without">What each item changed itself, its sides among it.</param>
     /// <param name="rules">The repository's rules of an anchor id, which an anchor registry's rows are taken out by.</param>
     /// <param name="cancellationToken">Stops the making, the reads and the writes between paths.</param>
+    /// <param name="room">The room on the disk the copy takes, asked where one is made and waited for where it is short; null where none is asked for.</param>
     /// <exception cref="HarnessException">
     /// The copy could not be made - by the code its making answered, a place the walk could not see past that stopped it
     /// part way (13) kept as the cause - or git could not list what differs from the commit.
     /// </exception>
-    public async Task<RerunView> ViewAsync(OrchestratorLayout layout, string main, string tree, string? agent, string commit, IReadOnlyList<ItemOwnChanges> without, AnchorIdRules rules, CancellationToken cancellationToken)
+    public async Task<RerunView> ViewAsync(OrchestratorLayout layout, string main, string tree, string? agent, string commit, IReadOnlyList<ItemOwnChanges> without, AnchorIdRules rules, CancellationToken cancellationToken, StepCopyRoom? room = null)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentException.ThrowIfNullOrWhiteSpace(main);
@@ -122,7 +123,11 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
         ArgumentNullException.ThrowIfNull(rules);
 
         var copy = layout.RerunCopy(agent);
-        await _copies.StandAsync(main, copy, commit, cancellationToken).ConfigureAwait(false);
+
+        using (var waits = room?.Waits())
+        {
+            await _copies.StandAsync(main, copy, commit, cancellationToken, room is null ? null : token => room.ClaimAsync(copy, commit, "the copy red tests are run again in", token), waits).ConfigureAwait(false);
+        }
 
         var untaken = new List<RerunUntaken>();
         var doubts = without.SelectMany(item => item.Doubts).ToList();
@@ -400,7 +405,7 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
     /// asked once the main tree's lock is let go, and of no host while the copy itself is left here.
     /// </summary>
     /// <param name="layout">The run's layout.</param>
-    /// <param name="context">The repository, whose main checkout the copy is a worktree of.</param>
+    /// <param name="context">The repository, whose main checkout's objects the copy borrows.</param>
     /// <param name="agent">The agent whose tree's copy it is; null for the main tree's.</param>
     /// <param name="cancellationToken">The step's stop, which ends the wait for the main tree's lock, and the asking of hosts.</param>
     /// <exception cref="OperationCanceledException">As the other says.</exception>
@@ -480,9 +485,12 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
     /// </summary>
     private async Task WriteAsync(string copy, string commit, IReadOnlyList<(string Path, ViewFile? Holds)> wanted, IReadOnlyList<string> back, List<RerunUntaken> untaken, CancellationToken cancellationToken)
     {
+        // A submodule that is not in the copy is asked nothing: git there would answer of the copy itself.
+        var repositories = new TreeGit(git, [.. (await FoldLedger.SubmodulesOfAsync(git, fileSystem, copy, back, commit, cancellationToken).ConfigureAwait(false))
+            .Where(submodule => fileSystem.StandsAtNameOrUnlooked(Path.Combine(copy, submodule, GitFile.Name)))]);
         var entries = back.Count == 0
             ? new Dictionary<string, GitEntry>(StringComparer.Ordinal)
-            : await git.ListEntriesAtAsync(copy, commit, back, cancellationToken).ConfigureAwait(false);
+            : await repositories.ListEntriesAtAsync(copy, commit, back, cancellationToken).ConfigureAwait(false);
         var checkedOut = back.Where(path => entries.TryGetValue(path, out var entry) && entry.IsBlob).ToList();
 
         foreach (var path in wanted.Where(one => one.Holds is null).Select(one => one.Path).Concat(back.Except(checkedOut, StringComparer.Ordinal)))
@@ -494,7 +502,7 @@ public sealed class RerunTree(IWorktreeService worktrees, IGitClient git, IFileS
         {
             try
             {
-                await git.CheckOutAtAsync(copy, commit, checkedOut, cancellationToken).ConfigureAwait(false);
+                await repositories.CheckOutAtAsync(copy, commit, checkedOut, cancellationToken).ConfigureAwait(false);
             }
             catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
             {

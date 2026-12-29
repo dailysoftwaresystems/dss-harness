@@ -128,7 +128,9 @@ public static partial class HelpTopics
             builder,
             "A build, a test, a step or an agent the harness starts in a worktree finds that worktree's repository or none: GIT_CEILING_DIRECTORIES tells git "
             + "to look no further than the worktrees root, and a GIT_DIR, GIT_INDEX_FILE or another variable of your shell that names a repository is not handed on, while the settings you "
-            + $"give git by GIT_CONFIG_COUNT are. A command typed in a worktree that lost its .git is refused ({HarnessExit.Refused}), wherever git lists the worktree, never run on the main checkout.");
+            + "give git by GIT_CONFIG_COUNT are. A tool that has Node keep its compiled code, as TypeScript's and npm do, keeps none there: Node keeps it in "
+            + "the machine's temporary folder by each file's path, and a worktree's paths never come back - set NODE_COMPILE_CACHE for the leg or the runner to have it kept in a folder of yours. "
+            + $"A command typed in a worktree that lost its .git is refused ({HarnessExit.Refused}), wherever git lists the worktree, never run on the main checkout.");
         builder.AppendLine();
         builder.AppendLine("delete-worktree removes a worktree, everything under it, and git's record of it.");
         builder.AppendLine($"Without --force it checks first, and deletes nothing and exits {HarnessExit.Refused} when the");

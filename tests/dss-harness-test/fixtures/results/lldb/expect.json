@@ -5,6 +5,7 @@
   "root": "/home/runner/work/app/app",
   "tree": ["crash.c"],
   "crashed": 1,
+  "saidTo": 22,
   "first": null,
   "failures": [
     "crashed SIGSEGV: invalid address (fault address: 0x0)"

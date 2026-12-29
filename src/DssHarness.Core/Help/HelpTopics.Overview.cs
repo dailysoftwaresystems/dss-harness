@@ -66,10 +66,7 @@ public static partial class HelpTopics
         builder.AppendLine();
         builder.AppendLine("Topics");
 
-        foreach (var topic in Topics)
-        {
-            builder.AppendLine($"  {ToolPackage.Command} help {topic.Name,-19}{topic.Summary}");
-        }
+        AppendColumns(builder, [.. Topics.Select(topic => ($"  {ToolPackage.Command} help {topic.Name}", topic.Summary))]);
         builder.AppendLine();
         builder.AppendLine($"Use '{ToolPackage.Command} <command> --help' for a command's own options.");
 
@@ -108,6 +105,7 @@ public static partial class HelpTopics
         builder.AppendLine();
         builder.AppendLine("  legs, sync");
         builder.AppendLine($"    {LegsExit.Unavailable,3}  a leg named with --legs cannot run, or no selected leg can");
+        builder.AppendLine($"    {HarnessExit.Incomplete,3}  so, and an ssh host of such a leg was lost as it was asked: run it again");
         builder.AppendLine($"    {HarnessExit.InternalError,3}  whether a leg can run was never established, through a defect in this tool");
         builder.AppendLine();
         builder.AppendLine("  install-missing-tools");
@@ -116,7 +114,13 @@ public static partial class HelpTopics
         builder.AppendLine("  check-ci-legs");
         builder.AppendLine($"    {CiExit.LegRed,3}  a leg is red");
         builder.AppendLine($"    {CiExit.MatrixDidNotRun,3}  the matrix did not run, which is never read as every leg passing");
-        builder.AppendLine($"    {HarnessExit.Incomplete,3}  a read of the forge did not answer in time: run it again");
+        builder.AppendLine($"    {HarnessExit.Incomplete,3}  no leg is red, and one is still to end or ended neither green nor red; or a read of the forge");
+        builder.AppendLine("       did not answer in time: run it again");
+        builder.AppendLine();
+        builder.AppendLine($"  {CiFailuresService.CommandName}");
+        builder.AppendLine($"    {CiExit.LegRed,3}  a check of the commit is red, whatever others are still to end");
+        builder.AppendLine($"    {CiExit.MatrixDidNotRun,3}  the forge lists no check of the commit, which is never read as every check passing");
+        builder.AppendLine($"    {HarnessExit.Incomplete,3}  none is red, and one is still to end or ended neither green nor red: run it again");
         builder.AppendLine();
         builder.AppendLine("  build, test, run, check-mutations");
         builder.AppendLine($"    {LegExit.Contended,3}  contended: wait for the other run");
@@ -126,7 +130,8 @@ public static partial class HelpTopics
         builder.AppendLine("         filesystem it names, or raise the machine's limits ('help admission')");
         builder.AppendLine();
         builder.AppendLine("  build, test, run, clean");
-        builder.AppendLine($"    {LegsExit.Unavailable,3}  no selected leg can run, and no failure turned one away");
+        builder.AppendLine($"    {LegsExit.Unavailable,3}  no selected leg can run, no failure turned one away and no ssh host was lost");
+        builder.AppendLine($"         as it was asked, which is {HarnessExit.Incomplete}: run it again");
         builder.AppendLine();
         builder.AppendLine("  check-mutations");
         builder.AppendLine($"    {LegExit.Violated,3}  violated: fix the arm's declaration, or the code it guards");

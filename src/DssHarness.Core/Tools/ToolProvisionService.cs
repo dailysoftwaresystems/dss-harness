@@ -145,9 +145,9 @@ public sealed class ToolProvisionService(
             return await ProvisionConnectedAsync(host, connection, opened, config, context, needed, dryRun, cancellationToken)
                 .ConfigureAwait(false);
         }
-        catch (HarnessException ex) when (KnownCauses.Answerable(ex) && HostConnector.Unreached(ex) is { } reason)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex) && (HostConnector.Unreached(ex) ?? HostOutages.UnreportedIn(ex)?.End.Cause) is { } reason)
         {
-            // Its transport stopped starting part way through: this host is named, and the others
+            // Its transport stopped starting, or its connection was lost, part way through: this host is named, and the others
             // are still provisioned.
             return Unreachable(host, reason);
         }

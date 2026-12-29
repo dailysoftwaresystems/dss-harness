@@ -30,6 +30,9 @@ internal sealed class CSharpApps(IProcessRunner runner, IFileSystem fileSystem, 
     /// <summary>The metadata by which the SDK says which app a reference a <c>#:ref</c> line writes is to.</summary>
     private const string Referred = "FileBasedProgramsFromRefDirective";
 
+    /// <summary>The metadata by which the SDK says that a <c>#:include</c> line, of the app's file or of one it includes, names a source.</summary>
+    private const string Taken = "FileBasedProgramsFromIncludeDirective";
+
     /// <summary>The property of an app's project that says where it is built, by the SDK: 11's and later, then 10's.</summary>
     private static readonly string[] Places = ["FileBasedAppArtifactsPath", "ArtifactsPath"];
 
@@ -61,6 +64,35 @@ internal sealed class CSharpApps(IProcessRunner runner, IFileSystem fileSystem, 
     /// </summary>
     public static string? DirectivesOf(CodeText text)
         => LinesOf(text) is { } lines ? FileContentHash.OfText(string.Join('\n', lines.Select(line => line.Text))) : null;
+
+    /// <summary>Whether one of <paramref name="files"/>, C# files by their full paths, is an app, read in turn up to the first; one that is not there, or cannot be read, is none.</summary>
+    public static async Task<bool> AnyAsync(IFileSystem fileSystem, IEnumerable<string> files, CancellationToken cancellationToken)
+    {
+        foreach (var file in files)
+        {
+            Work.Step();
+
+            try
+            {
+                if (fileSystem.StandingOf(file) is not { } standing)
+                {
+                    continue;
+                }
+
+                using var decoded = await CodeFileText.DecodeAsync(fileSystem, file, standing.Length, cancellationToken).ConfigureAwait(false);
+
+                if (decoded.IsRead && DirectivesOf(decoded.Text) is not null)
+                {
+                    return true;
+                }
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+            }
+        }
+
+        return false;
+    }
 
     /// <summary>Those lines, each with where it begins in the text; none of an app that begins with <c>#!</c> alone. Null of a file that is no app.</summary>
     private static IReadOnlyList<(int At, string Text)>? LinesOf(CodeText text)
@@ -224,7 +256,8 @@ internal sealed class CSharpApps(IProcessRunner runner, IFileSystem fileSystem, 
                 placed = [MSBuildResponseFiles.Set(place.Name.LocalName, place.Value)];
             }
 
-            return (new CSharpAppProject(file, path, placed.Count == 0 ? content : project.ToString(SaveOptions.DisableFormatting)), refers, placed, null);
+            var includes = project.Descendants("Compile").Where(source => source.Attribute(Taken) is not null).Select(source => source.Attribute("Include")?.Value).OfType<string>().ToList();
+            return (new CSharpAppProject(file, path, placed.Count == 0 ? content : project.ToString(SaveOptions.DisableFormatting)) { Includes = includes }, refers, placed, null);
         }
         catch (Exception ex) when (ex is JsonException or XmlException)
         {
@@ -250,7 +283,11 @@ internal sealed class CSharpApps(IProcessRunner runner, IFileSystem fileSystem, 
 /// <param name="File">The app's file, by its full path.</param>
 /// <param name="Path">The path MSBuild knows the project by, where no file stands.</param>
 /// <param name="Text">What it says.</param>
-internal sealed record CSharpAppProject(string File, string Path, string Text);
+internal sealed record CSharpAppProject(string File, string Path, string Text)
+{
+    /// <summary>Each file its <c>#:include</c> lines name, and those of each file they take in, by its full path, one with a wildcard as it is written.</summary>
+    public IReadOnlyList<string> Includes { get; init; } = [];
+}
 
 /// <summary>A file-based app as it is asked of MSBuild: its own project first, then each app's it refers to, at any remove.</summary>
 /// <param name="Projects">The projects.</param>
@@ -271,6 +308,7 @@ internal sealed record CSharpApp(IReadOnlyList<CSharpAppProject> Projects)
         return read with
         {
             Project = FileOf(read.Project),
+            Referred = [.. Projects.Skip(1).SelectMany(project => project.Includes.Prepend(project.File)).Distinct(StringComparer.Ordinal)],
             Builds = [.. read.Builds.Select(build => build with
             {
                 References = [.. build.References.Select(reference => reference with { Project = reference.Project is { } of ? FileOf(of) : null })],

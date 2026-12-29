@@ -120,7 +120,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
                 "--mcp-config", Path.Combine(kit.StepDirectory, ClaudeLaunch.McpFileName),
                 "--settings", Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName),
                 "--append-system-prompt-file", Path.Combine(kit.StepDirectory, ClaudeLaunch.SystemFileName),
-                "--exclude-dynamic-system-prompt-sections",
+                "--exclude-dynamic-system-prompt-sections", "--include-hook-events",
                 "--json-schema", AgentEnvelope.Schema(new AgentOutput("o", Schema)),
                 "--add-dir", kit.WorkDirectory, "--add-dir", kit.Temp.Path,
             ],
@@ -1083,6 +1083,26 @@ public sealed class ClaudeCodeClientTests : IDisposable
 
         // What the launch said of its end, as its result's errors or else its text, is what the step's error says.
         Assert.Equal((status, error), (result.Status, result.Error));
+    }
+
+    /// <summary>
+    /// A hook Claude Code says it runs - an administrator's, which no setting of the launch's turns off - is told of the launch
+    /// before its turn ends, and a launch that says none tells nothing.
+    /// </summary>
+    [Theory]
+    [InlineData("hook_started")]
+    [InlineData("hook_progress")]
+    [InlineData("hook_response")]
+    [InlineData(null)]
+    public async Task AHookClaudeCodeSaysItRuns_IsToldOfTheLaunch(string? says)
+    {
+        using var kit = new Kit();
+        kit.Script([says is null ? new JsonObject() : new JsonObject { ["hook"] = says }]);
+        var told = 0;
+
+        await kit.Client().RunAsync(kit.Run() with { RanAHook = () => told++ }, new Sink(), Token);
+
+        Assert.Equal(says is null ? 0 : 1, told);
     }
 
     /// <summary>
@@ -3151,10 +3171,10 @@ public sealed class ClaudeCodeClientTests : IDisposable
 
         kit.Script([turn, new JsonObject { ["text"] = "never waited for" }]);
 
-        // The call's answer leaves the conversation at 60 tokens, 50 of them its own: a context of 160 has room for two such, one of 159 has not.
+        // The call's answer leaves the conversation at 60 tokens, all its context holds.
         var fill = new AgentContextFill();
-        _ = fill.Read(new UsageReported(new AgentUsage(10, 0, 0, 0, 0, 0), AgentUsage.None) { OfAnswer = true }, 159);
-        var sink = new Sink(@event => _ = fill.Read(@event is SessionStarted ? new LaunchLeft() : @event, 159));
+        _ = fill.Read(new UsageReported(new AgentUsage(10, 0, 0, 0, 0, 0), AgentUsage.None) { OfAnswer = true }, 60);
+        var sink = new Sink(@event => _ = fill.Read(@event is SessionStarted ? new LaunchLeft() : @event, 60));
 
         var result = await kit.Client().RunAsync(kit.Run() with { Fill = fill }, sink, Token).WaitAsync(TestBound.Hang, Token);
 
@@ -3185,6 +3205,79 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
+    /// A conversation with room after the agent's answer, and none for what its call was answered: the answer is held back, and the
+    /// question written before what stands for it is given, so the turn under way takes both. Red where the look is taken
+    /// after the agent's answers alone, and Claude Code sends the next request on past the context.
+    /// </summary>
+    [Fact]
+    public async Task ACallsAnswerWithNoRoom_IsHeldBack_AndTheHandoffIsAskedWithIt()
+    {
+        using var kit = new Kit();
+        File.WriteAllText(Path.Combine(kit.Worktree, "a.txt"), new string('a', 8000));
+        kit.Script(
+        [
+            new JsonObject
+            {
+                ["saysUsage"] = true,
+                ["calls"] = new JsonArray(new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" }, ["thenTakes"] = true }),
+                ["text"] = "left: a.txt",
+            },
+        ]);
+        var fill = new AgentContextFill();
+        var sink = new Sink(@event => _ = fill.Read(@event, 3000));
+
+        var result = await kit.Client().RunAsync(kit.Run() with { Fill = fill }, sink, Token).WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal((AgentRunStatus.ContextHandedOff, "left: a.txt"), (result.Status, result.Handoff?.Answer));
+        Assert.StartsWith("[held back unseen: view_file did what it was asked", Assert.Single(sink.Of<ToolCallFinished>()).Result, StringComparison.Ordinal);
+        Assert.EndsWith(", with an answer held back that had no room", Assert.Single(sink.Of<HandoffAsked>()).Why, StringComparison.Ordinal);
+        Assert.DoesNotContain(new string('a', 1000), File.ReadAllText(kit.RecordFile), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A handoff Claude Code refuses by the step's schema is taken from its notes, and no answer is paid for to write it again:
+    /// what was refused is told in the stream, and the record says where the handoff was taken from. A refused answer of a
+    /// conversation that was not asked, one that holds an output, and one whose notes say nothing, are told alone, and the agent answers again. Red
+    /// where a refused handoff is asked for again, where an answer in part is taken for one, or where nothing says what was refused.
+    /// </summary>
+    /// <param name="how">Whether the handoff's <c>output</c> is left out or <c>null</c>, or the refused answer is <c>unasked</c>, a <c>part</c> of the step's, or <c>empty</c>.</param>
+    /// <param name="refused">The answer refused.</param>
+    [Theory]
+    [InlineData("left out", """{"notes":"done: a; left: b","assumptions":[]}""")]
+    [InlineData("null", """{"notes":"done: a; left: b","output":null,"assumptions":[]}""")]
+    [InlineData("unasked", """{"notes":"done: a; left: b","assumptions":[]}""")]
+    [InlineData("part", """{"notes":"done: a; left: b","output":{},"assumptions":[]}""")]
+    [InlineData("empty", """{"notes":" ","assumptions":[]}""")]
+    public async Task AHandoffTheSchemaRefuses_IsTakenFromItsNotes(string how, string refused)
+    {
+        var (asked, taken) = (how != "unasked", how is "left out" or "null");
+        using var kit = new Kit();
+        kit.Script(
+        [
+            new JsonObject
+            {
+                ["saysUsage"] = true,
+                ["calls"] = new JsonArray(new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" }, ["thenTakes"] = asked }),
+                ["refusedAnswers"] = new JsonArray(JsonNode.Parse(refused)),
+                ["answer"] = JsonNode.Parse(asked ? """{"notes":"given again","output":null,"assumptions":[]}""" : """{"notes":"done","output":{"answer":"x"},"assumptions":[]}"""),
+            },
+        ]);
+        var fill = new AgentContextFill();
+        _ = fill.Read(new UsageReported(new AgentUsage(10, 0, 0, 0, 0, 0), AgentUsage.None) { OfAnswer = true }, 60);
+        var sink = new Sink(@event => _ = fill.Read(@event is SessionStarted ? new LaunchLeft() : @event, asked ? 60 : 1_000_000));
+
+        var result = await kit.Client().RunAsync(kit.Run(new AgentOutput("o", Schema)) with { Fill = fill }, sink, Token).WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal(
+            asked ? (AgentRunStatus.ContextHandedOff, taken ? "done: a; left: b" : "given again") : (AgentRunStatus.Completed, null),
+            (result.Status, result.Handoff?.Answer));
+        Assert.Equal(asked ? [taken] : [], sink.Of<HandoffAnswered>().Select(answered => answered.FromRefused));
+        Assert.Contains(
+            $"Claude Code did not take the answer given to the schema: Output does not match required schema: root: must have required property 'output'. It was: {refused}",
+            sink.Of<Notice>().Select(notice => notice.Text));
+    }
+
+    /// <summary>
     /// The turn that takes the question of a nearly full conversation after the step's answer was sent back takes the repair
     /// too: an answer of it that reads is the step's, put right, and one that does not is the handoff. Red where the question
     /// alone says which it is, and the work done is done again.
@@ -3207,12 +3300,13 @@ public sealed class ClaudeCodeClientTests : IDisposable
             new JsonObject { ["waitForMessage"] = true, ["answer"] = Envelopes.Of(new JsonObject { [mended ? "answer" : "left"] = "b" }) },
         ]);
         var fill = new AgentContextFill();
-        _ = fill.Read(new UsageReported(new AgentUsage(10, 0, 0, 0, 0, 0), AgentUsage.None) { OfAnswer = true }, 159);
-        var sink = new Sink(@event => _ = fill.Read(@event is SessionStarted ? new LaunchLeft() : @event, 159));
+        _ = fill.Read(new UsageReported(new AgentUsage(10, 0, 0, 0, 0, 0), AgentUsage.None) { OfAnswer = true }, 60);
+        var sink = new Sink(@event => _ = fill.Read(@event is SessionStarted ? new LaunchLeft() : @event, 60));
 
         var result = await kit.Client().RunAsync(kit.Run(new AgentOutput("o", Schema)) with { Fill = fill }, sink, Token).WaitAsync(TestBound.Hang, Token);
 
         Assert.Equal([AgentMessageKind.FirstPrompt, AgentMessageKind.HandoffQuestion, AgentMessageKind.Repair], sink.Of<MessageSent>().Select(sent => sent.Which));
+        Assert.EndsWith(AgentHandoffSignal.HowHeld, sink.Of<MessageSent>().ElementAt(1).Text, StringComparison.Ordinal);
         Assert.Equal(
             mended ? (AgentRunStatus.Completed, """{"answer":"b"}""") : (AgentRunStatus.ContextHandedOff, null),
             (result.Status, result.StructuredOutput));

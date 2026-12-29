@@ -488,7 +488,11 @@ public static partial class HelpTopics
             + "macOS, and on Linux where inotify cannot be called directly - where .NET's watcher stands in, and the process "
             + "says so once - a tree is one watch of its root, all the way down, and what it hears counts only where it names "
             + "an input or a directory above one. Where events come faster than the system's buffer or queue holds them, "
-            + "every input is looked at again against how the work found it, and one that no longer stands so counts. "
+            + "every input is looked at again as the work ends against how the work found it, and one that no longer stands so counts. "
+            + "One that was touched meanwhile and stands as it did - its change time alone another, as a file moved aside and "
+            + "back or put back with its old time keeps - or a directory above it that was, leaves the leg unmeasured, naming it, "
+            + "and none touched leaves it as it was. On macOS, whose watch can hear nothing without saying so, what it told "
+            + "nothing of is looked at so after every run. "
             + "A directory that holds inputs, or lies above some, going, arriving or "
             + "changing its name counts every input in or below it, under both names of a rename, though it be back when the "
             + "work ends; one merely written to counts none. A leg whose inputs cannot be watched at all runs none of its "
@@ -791,7 +795,8 @@ public static partial class HelpTopics
         builder.AppendLine("of its own there, as it is here: its HEAD at the commit it is at here, as much of its");
         builder.AppendLine("history as the tree's own is given, its index holding its files but those it ignores. One");
         builder.AppendLine("the tree no longer has goes with its repository where a sync made that; one no sync made");
-        builder.AppendLine("there is refused, naming it, with nothing deleted. A repository in the tree no index");
+        builder.AppendLine("there is refused, naming it, with nothing deleted. A linked worktree of the tree's own");
+        builder.AppendLine("repository kept in it is left behind, and named. Any other in the tree that no index");
         builder.AppendLine("records crosses with every commit behind its HEAD and every tag, whatever history says,");
         builder.AppendLine("and git there finds it untracked, as here; a shallow one crosses as shallow, and one");
         builder.AppendLine("cloned with a filter that lacks some of its history with HEAD's commit alone, said so.");

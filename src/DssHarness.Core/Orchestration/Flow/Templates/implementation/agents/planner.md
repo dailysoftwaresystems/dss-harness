@@ -40,6 +40,9 @@ You plan a piece of work so that several agents can build it side by side and it
    Builders at work side by side can list one another's items and send one another a note: the engine gives them the
    tools, so an item's instructions say what to tell the other, and how it is sent is not yours to look up.
    Where two items would each need the same new helper, one item owns it and the plan says which.
+   Code in a git submodule is changed by an item that owns a path spelling the submodule's own directory
+   (`libs/parser/src/**`), as any file is: the run commits it in that repository, on a branch of its own with a pull
+   request of its own. A pattern that names no submodule (`**/*.c`) changes none.
 9. Size each item to one builder's cycle: as much work as one agent builds whole in a single sitting, with its tests -
    never more than that. An item too small to fill a builder is merged only with work it shares a file or a class
    with, or needs the result of: parts that share no file and no class, and need nothing of each other, are items of

@@ -311,6 +311,32 @@ public sealed class DartResolverTests
     }
 
     /// <summary>
+    /// The values Dart gives an enum are a constant of the enum's, whatever the analyzer names it by: a test that reads them is chosen where one is put in, taken out or moved, and one that
+    /// names a value alone is not.
+    /// </summary>
+    [Fact]
+    public async Task AnEnumsValues_IsAMemberOfItsOwn_WhichReadsEachValue_AndIsReadByNoneThatNamesOneAlone()
+    {
+        using var tree = new DartTree(null, (Lib, "enum Color { red, green }\n"), ("test/color_test.dart", """
+            import 'package:shop/shapes.dart' as s;
+            import 'package:test/test.dart' as t;
+            void main() {
+              t.test('all', () => s.Color.values.length);
+              t.test('red', () => s.Color.red.index);
+            }
+            """));
+
+        await tree.BindAsync();
+        var affecting = tree.Affecting();
+
+        Assert.Contains("uses dart:lib/shapes.dart.Color.values", DartTree.Links(tree["test/color_test.dart"], "dart:test/color_test.dart.main.'all'"));
+        Assert.Equal(["dart:test/color_test.dart.main.'all'"], TestsOf("dart:lib/shapes.dart.Color.values"));
+        Assert.Equal(["dart:test/color_test.dart.main.'all'", "dart:test/color_test.dart.main.'red'"], TestsOf("dart:lib/shapes.dart.Color.red"));
+
+        IEnumerable<string> TestsOf(string changed) => affecting.Affected(Lib, changed).Tests.Select(test => test.Id).Where(id => id.EndsWith('\'')).Order(StringComparer.Ordinal);
+    }
+
+    /// <summary>
     /// A member another type's answers is a dispatch to it, though the class that brings them together declares none: an
     /// interface's by the one its base declares, and its base's by its last mixin's - never by one a later mixin hides, nor by a
     /// private one of another library.

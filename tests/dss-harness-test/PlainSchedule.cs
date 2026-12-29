@@ -869,9 +869,41 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
             : step is { CheckedIn: { } by, Verdict: null } && run.At(by) is { Left: true, Verdicts: null } visit ? [FlowWaits.CheckedIn(visit.Spelling)]
             : run.WaitsForTheDisagreements(step) && run.DisagreementsOpenAnew is { Count: > 0 } asked ? [.. asked.Select(FlowWaits.Answer)]
             : HeldByAFix(scope) is { Count: > 0 } fixes ? fixes
+            : HeldByAFoldPartWay(step) is { } fold ? [FlowWaits.RestOfFold(fold.Spelling)]
             : run.WaitsForTheDisk(step) is { } shortOf ? [shortOf]
             : run.NeedsASeat(step) ? [FlowWaits.OpenAgents]
             : [];
+    }
+
+    /// <summary>
+    /// The fold's step <paramref name="step"/> waits for: one that takes the main tree as it stands waits for the first fold a
+    /// session before was cut off in, until its step has ended - while that runs, or waits for an answer, or nothing holds it, or what
+    /// its failure raised is at work. An agent's making that hands it nothing takes none, and neither the steps of such folds nor
+    /// those that put one's failure right wait for one.
+    /// </summary>
+    private FlowInstance? HeldByAFoldPartWay(FlowInstance step)
+    {
+        if (run.FoldsPartWay is not { Count: > 0 } parts
+            || step is { Step: { Type: "create-agent", Empty: true } }
+            || parts.Contains(step, ReferenceEqualityComparer.Instance)
+            || Raising(step).Any(raised => parts.Any(fold => ReferenceEquals(raised.Place, fold.Place) && ReferenceEquals(raised.DeclaredScope, fold.DeclaredScope)))
+            || !run.ClaimsOf(step).Any(claim => claim.Tree == FlowClaims.Main))
+        {
+            return null;
+        }
+
+        return parts.FirstOrDefault(fold => (fold.State is FlowInstanceState.Failed && run.Kept.RaisedBy(fold).Any(raised => raised.State is FlowInstanceState.NotStarted or FlowInstanceState.Running or FlowInstanceState.Paused))
+            || fold.State is not (FlowInstanceState.Done or FlowInstanceState.Skipped or FlowInstanceState.Failed or FlowInstanceState.NotRun)
+            && (fold.State is FlowInstanceState.Running || HoldOf(fold) is var holds && (holds.Count == 0 || (fold.WaitingQuestion is not null && !AreOfItsClass(holds)))));
+
+        // The steps whose endings raised the groups a step stands in.
+        static IEnumerable<FlowInstance> Raising(FlowInstance at)
+            => Around(at.DeclaredScope).Select(scope => (scope.OwnGroupInstance ?? scope.LoopOf)?.RaisedBy).OfType<FlowInstance>();
+
+        // The run's own words, which hold a step whatever it waits for itself.
+        bool AreOfItsClass(IReadOnlyList<string> holds)
+            => holds is [FlowWaits.Resume or FlowWaits.Always or FlowWaits.IssueWork or FlowWaits.Stop]
+                || (run.HeldPlanner is { } planner && holds is [var word] && word == FlowWaits.Hold(planner.Spelling));
     }
 
     /// <summary>The step a planning step raised by an update goes on with, as what it waits on, until that one has ended - one in flight, or that the schedule is still to draw; null for every other step.</summary>

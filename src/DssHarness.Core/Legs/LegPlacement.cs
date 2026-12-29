@@ -28,6 +28,15 @@ public sealed record LegPlacement(SelectedLeg Leg, HostReport? Host, string? Rea
     public LegVerdict Verdict { get; init; } = LegVerdict.SkippedUnavailable;
 
     /// <summary>
+    /// Each try made of a host asked for this leg whose connection was lost under what it was asked
+    /// (<see cref="HostReport.Outages"/>), host by host in the order they were asked; empty where none was lost.
+    /// </summary>
+    public IReadOnlyList<HostOutage> Outages { get; init; } = [];
+
+    /// <summary>Whether the leg does not run with a host of its left lost (<see cref="HostOutages.LeftLost"/>): whether that one takes it is not known.</summary>
+    public bool LeftLost => !Runnable && HostOutages.LeftLost(Outages);
+
+    /// <summary>
     /// What the leg's build still needs where it was placed, where something says; <see langword="null"/> where nothing
     /// does, or the command does not build the leg.
     /// </summary>
@@ -132,6 +141,7 @@ public sealed record LegPlacement(SelectedLeg Leg, HostReport? Host, string? Rea
         ArgumentNullException.ThrowIfNull(reports);
 
         var reasons = new List<string>();
+        var outages = new List<HostOutage>();
 
         foreach (var candidate in Candidates(config, selected.Leg, here is not null))
         {
@@ -139,6 +149,8 @@ public sealed record LegPlacement(SelectedLeg Leg, HostReport? Host, string? Rea
             {
                 continue;
             }
+
+            outages.AddRange(report.Outages);
 
             var at = here is null ? $"{candidate}: " : string.Empty;
 
@@ -160,11 +172,11 @@ public sealed record LegPlacement(SelectedLeg Leg, HostReport? Host, string? Rea
                     FloorRemedy(config, selected.Name, selected.Leg, report.Os));
 
             return refused is { } missing
-                ? new LegPlacement(selected, null, at + missing.Reason) { Verdict = missing.Verdict }
-                : new LegPlacement(selected, report, null);
+                ? new LegPlacement(selected, null, at + missing.Reason) { Verdict = missing.Verdict, Outages = outages }
+                : new LegPlacement(selected, report, null) { Outages = outages };
         }
 
-        return new LegPlacement(selected, null, reasons.Count == 0 ? "no host was measured for it" : ReportText.Apart(reasons));
+        return new LegPlacement(selected, null, reasons.Count == 0 ? "no host was measured for it" : ReportText.Apart(reasons)) { Outages = outages };
     }
 
     /// <summary>

@@ -76,6 +76,8 @@ public sealed class FlowServiceTests
             }
         }
 
+        TestStands.KeepRunsOf(harness, temp.Path);
+
         return (new Repository(harness, temp), new SteppedRunner());
     }
 
@@ -256,6 +258,88 @@ public sealed class FlowServiceTests
         runner.On("replan", FlowStepResult.Ended(passed: true, 0, output: new JsonObject { ["items"] = new JsonArray("one"), ["scope"] = new JsonArray() }));
         runner.On("planupdate", FlowStepResult.Ended(passed: true, 0, output: new JsonObject { ["items"] = new JsonArray("two"), ["scope"] = new JsonArray() }));
         runner.On("itemcheck", FlowStepResult.Ended(passed: true, 0, output: new JsonObject { ["items"] = new JsonArray("one") }));
+    }
+
+    /// <summary>
+    /// A run taken up whose ledger says a fold of it was cut off as it wrote - the main tree holds one of its two files -
+    /// folds again before any other step that takes the main tree, a commit declared before it among them. Red where the
+    /// service hands its engine no such fold, or one by a name its engine does not know it by: the commit goes first, and takes
+    /// the part for the whole.
+    /// </summary>
+    /// <param name="cutOff">Whether a fold was cut off.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARunTakenUpAfterAFoldCutOff_FoldsAgainBeforeAnyStepThatTakesTheMainTree(bool cutOff)
+    {
+        var (repository, runner) = await RepositoryAsync(
+            """
+            name: flow
+            steps:
+              - name: made
+                type: create-agent
+                agent: worker
+              - name: gate
+                type: pause
+                question: go on?
+                options: [go]
+                dependsOn: [made]
+              - name: saved
+                type: commit
+                message: what the folds left
+                dependsOn: [gate]
+              - name: fold
+                type: fold
+                of: made
+                dependsOn: [made]
+            """,
+            files: new Dictionary<string, string> { ["agents/worker.md"] = "---\nname: worker\ndescription: works\n---\nYou work.\n" });
+        using var disposed = repository;
+        var service = Service(repository.Harness, runner);
+        runner.On("fold", FlowStepResult.Standing(new FlowDryRun(RequestStanding.NeedsConsent, [ConsentKind.FoldNewRows], [new FlowNamed(ConsentKind.FoldNewRows, ["row 12"])], [], "1 new row")));
+        _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+        var run = RunOf(repository);
+        var store = repository.Harness.OrchestrationStore;
+
+        if (cutOff)
+        {
+            var flow = store.ReadFlow(run)!;
+            var ledger = new FoldLedger(store, repository.Harness.FileSystem, TimeProvider.System);
+            var id = await ledger.IntendAsync(
+                run,
+                repository.Path,
+                flow.Steps.Single(step => step.Step == "fold").Instance,
+                1,
+                "fold",
+                "worker",
+                new AgentPlanned([], [], [], [], null) { Written = ["file.txt", "other.txt"] },
+                FlowOwnChanges.None,
+                FlowInstanceTree.Of(flow),
+                Token);
+            await OrchestrationKit.WritingAsync(ledger, run, repository.Path, id);
+            await File.WriteAllTextAsync(Path.Combine(repository.Path, "file.txt"), "content\nfolded\n", Token);
+        }
+
+        // The gate answered, the commit alone is free to go; and once the fold is let go on, it goes before the commit.
+        await AnsweredAsync("pause", "go");
+        Assert.Equal(cutOff ? ["made", "fold"] : ["made", "fold", "saved"], runner.Started);
+
+        runner.On("fold", FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        await AnsweredAsync("foldNewRows", "allow");
+        Assert.Equal(cutOff ? ["made", "fold", "fold", "saved"] : ["made", "fold", "saved", "fold"], runner.Started);
+
+        async Task AnsweredAsync(string kind, string answer)
+            => _ = await service.AnswerAsync(
+                repository.Path,
+                "r1",
+                answer,
+                store.ReadSpeltQuestions(run)!.Open.Single(asked => asked.Kind == kind).Id,
+                text: null,
+                textFile: null,
+                again: false,
+                json: false,
+                cancellationToken: Token).WaitAsync(Bound, Token);
     }
 
     /// <summary>Drives the paused run of <paramref name="service"/> on by answering every pause it reaches, one answer a session, until it is done.</summary>
@@ -1429,6 +1513,8 @@ public sealed class FlowServiceTests
 
         public string? StampOf(int processId) => real.StampOf(processId);
 
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => real.SeesInside(system, processId, out ids);
+
         public bool IsSame(int processId, string stamp)
         {
             if (processId == Engine && GoesWhenEnded)
@@ -1850,6 +1936,16 @@ public sealed class FlowServiceTests
 
     /// <summary>What a session's process meets where a test makes it end, as a crash would end it: nothing of the session catches it.</summary>
     private sealed class Crashed() : Exception("the process ended here");
+
+    /// <summary>
+    /// Waits until the run's state says it pauses by its poller's own pause, for what the poller met: a row that then lets a step
+    /// end knows that nothing after it starts. The poller says what it met first and asks for the pause next, so its warning tells
+    /// nothing of the pause: a step let end at the warning ends before the pause, or after it, by the machine's load.
+    /// </summary>
+    /// <param name="repository">The run's repository.</param>
+    /// <param name="run">The run.</param>
+    private static Task PausedByThePollerAsync(Repository repository, OrchestratorLayout run)
+        => TestWaits.UntilAsync(() => repository.Harness.OrchestrationStore.ReadSpeltFlow(run)?.Pause?.Cause == FlowPauseRequest.Poller, Token);
 
     /// <summary>An output that keeps every warning it is given, says when the first comes, and passes everything on.</summary>
     internal sealed class Warned(IHarnessOutput inner, Action<string>? also = null) : IHarnessOutput
@@ -12147,6 +12243,27 @@ public sealed class FlowServiceTests
         }
 
         /// <summary>
+        /// A wait of a row over a run that meets its bound says the run with it: where it stands, each step's state, the last of
+        /// its events and what of this process's children lives, for the machine it did not end on is seldom at hand.
+        /// </summary>
+        [Fact]
+        public async Task AWaitThatMeetsItsBound_SaysHowTheRunsStand()
+        {
+            var (repository, service, runner) = await ServiceAsync();
+            using var disposed = repository;
+
+            Script(runner);
+            _ = await service.RunAsync(repository.Path, Workflow, run: null, inputs: null, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+            var never = new TaskCompletionSource();
+
+            var ended = await Assert.ThrowsAsync<TimeoutException>(() => never.Task.WaitAsync(TestBound.Of(TimeSpan.FromMilliseconds(1)), Token));
+
+            Assert.Contains($"run 'r1': {nameof(FlowRunStatus.Done)}; one {nameof(FlowInstanceState.Done)}, two {nameof(FlowInstanceState.Done)}\n{{", ended.Message, StringComparison.Ordinal);
+            Assert.Contains("processes this one started that run: ", ended.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("not told", ended.Message, StringComparison.Ordinal);
+        }
+
+        /// <summary>
         /// A pause whose wait looks at the run's owner in the very moment that goes is answered that its engine has gone, never that how
         /// the run stands could not be read: its next look would have told it so. Red where Windows' denial of a file being deleted is
         /// taken for one the command cannot read.
@@ -18191,7 +18308,7 @@ public sealed class FlowServiceTests
             files.Breaks(run.InboxFile);
             repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
 
-            await warned.First.WaitAsync(Bound, Token);
+            await PausedByThePollerAsync(repository, run);
             files.Mends(run.InboxFile);
             _ = release.TrySetResult();
 
@@ -18232,7 +18349,7 @@ public sealed class FlowServiceTests
             var untold = files.Untold(run.InboxFile);
             repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
 
-            await warned.First.WaitAsync(Bound, Token);
+            await PausedByThePollerAsync(repository, run);
             files.Mends(run.InboxFile);
             _ = release.TrySetResult();
 
@@ -18270,7 +18387,7 @@ public sealed class FlowServiceTests
             var carried = files.RaisesOnRead(run.InboxFile, KnownCauses.Refusal(new UntoldPathException(run.InboxFile, run.Directory, UntoldPast.Why)));
             repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
 
-            await warned.First.WaitAsync(Bound, Token);
+            await PausedByThePollerAsync(repository, run);
             files.Mends(run.InboxFile);
             _ = release.TrySetResult();
 
@@ -18307,7 +18424,7 @@ public sealed class FlowServiceTests
             var untold = files.Untold(run.InboxFile);
             repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
 
-            await warned.First.WaitAsync(Bound, Token);
+            await PausedByThePollerAsync(repository, run);
             var broke = files.BreaksWrites(run.FlowFile);
             files.Mends(run.InboxFile);
             _ = release.TrySetResult();
@@ -18341,7 +18458,7 @@ public sealed class FlowServiceTests
             var untold = files.Untold(run.InboxFile);
             repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
 
-            await warned.First.WaitAsync(Bound, Token);
+            await PausedByThePollerAsync(repository, run);
             _ = release.TrySetResult();
 
             var outcome = await driving.WaitAsync(Bound, Token);
@@ -19600,7 +19717,7 @@ public sealed class FlowServiceTests
             var polled = files.Untold(run.InboxFile);
             repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
 
-            await warned.First.WaitAsync(Bound, Token);
+            await PausedByThePollerAsync(repository, run);
             files.Mends(run.InboxFile);
             _ = release.TrySetResult();
 
@@ -19697,7 +19814,7 @@ public sealed class FlowServiceTests
             files.Breaks(run.InboxFile);
             repository.Harness.FileSystem.WriteAllTextAtomic(run.InboxFile, "{}", TestContext.Current.CancellationToken);
 
-            await warned.First.WaitAsync(Bound, Token);
+            await PausedByThePollerAsync(repository, run);
             files.Mends(run.InboxFile);
             _ = release.TrySetResult();
 

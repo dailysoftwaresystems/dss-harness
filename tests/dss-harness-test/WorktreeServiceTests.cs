@@ -3212,6 +3212,29 @@ public sealed class WorktreeServiceTests
     }
 
     /// <summary>
+    /// A directory another process removes while the walk for hosts' copies is below it holds none, and never ends the walk: a
+    /// copy elsewhere in the tree is found all the same. Red where the walk ends at a directory gone
+    /// (LocalSyncTransport.HostCopiesWalked): the tree could not be looked in.
+    /// </summary>
+    [Fact]
+    public async Task ADirectoryThatGoesWhileTheWalkForHostCopiesIsBelowIt_IsPassedOver()
+    {
+        using var temp = new TempDirectory();
+        var harness = await PrepareCommittedAsync(temp);
+        var tree = Directory.CreateDirectory(Path.Combine(temp.Path, "walked")).FullName;
+        var going = Path.Combine(tree, "a", "b");
+        Directory.CreateDirectory(Path.Combine(going, "c"));
+        Directory.CreateDirectory(Path.Combine(tree, "z"));
+        var native = new GoneWhileBelowNative(going, () => Directory.Delete(going, recursive: true));
+
+        Assert.Empty(harness.Local(new TreeMirrorTests.HeldBy(harness.FileSystem, native)).HostCopiesIn(tree, TestContext.Current.CancellationToken));
+
+        Assert.Equal(1, native.Done);
+        Assert.Single(native.Listed, path => path == Path.Combine(tree, "z"));
+        Assert.Single(native.Listed, path => path == Path.Combine(tree, "a"));
+    }
+
+    /// <summary>
     /// A tree that is not there - a worktree gone already, whose deletion still asks what is kept in it - holds no host's copy:
     /// the walk for them finds none, measured or removed alike, as a slot that is not there keeps none; while a file at the
     /// tree's place, which is no tree, is refused naming it, in the code of a file failure the harness met. Red where the walk

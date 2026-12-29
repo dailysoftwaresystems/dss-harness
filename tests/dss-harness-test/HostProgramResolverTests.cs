@@ -2,6 +2,7 @@ using NSubstitute;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Tests;
 
@@ -145,16 +146,17 @@ public sealed class HostProgramResolverTests
         Assert.Equal(ProgramFound.Nowhere, connection.Located("ninja")?.Found);
     }
 
+    /// <summary>
+    /// ssh's own 255 means ssh itself failed - here the connection was closed - so the host never answered, which says nothing about
+    /// what is installed: the search ends as a host lost, asked nothing more, and never as a program missing or not known.
+    /// </summary>
     [Fact]
-    public async Task AHostThatDidNotAnswer_IsReportedAsUnreadable_SoNoRefusalClaimsTheToolIsMissing()
+    public async Task AHostLostUnderTheSearch_EndsIt_SoNoRefusalClaimsTheToolIsMissing()
     {
-        // ssh's own 255 means ssh itself failed - here the connection was closed - so the host never
-        // answered, which says nothing about what is installed.
-        var commands = new ScriptedHostCommands((_, _) => HostResults.Failed(255, "Connection closed by remote host"));
+        var commands = new ScriptedHostCommands((_, _) => HostResults.Failed(255, "Connection to host.invalid closed by remote host."));
 
-        var connection = await Resolve(commands, SshHost, ["dotnet"]);
-
-        Assert.Equal(ProgramFound.Unreadable, connection.Located("dotnet")?.Found);
+        await AssertLostAsync(commands, ["dotnet"]);
+        Assert.Single(commands.Calls);
     }
 
     [Fact]
@@ -466,46 +468,39 @@ public sealed class HostProgramResolverTests
     }
 
     /// <summary>
-    /// A listing the host never answered - ssh's own 255 - looked nowhere, so a program not on the
-    /// PATH is not known either way rather than missing.
+    /// A listing the host never answered - ssh's own 255 - looked nowhere: the host was lost, and a program not on the
+    /// PATH is not said missing.
     /// </summary>
     [Fact]
-    public async Task AListingTheHostNeverAnswered_LeavesTheProgramUnknown_NotMissing()
+    public async Task AListingTheHostNeverAnswered_IsTheHostLost_NeverTheProgramMissing()
     {
         var commands = new ScriptedHostCommands((_, command) => command.Program switch
         {
             "command" or "where" => HostResults.Failed(1, string.Empty),
             "pwd" => HostResults.Ok(Home + "\n"),
-            "ls" => HostResults.Failed(HostProbes.SshFailed, "Connection closed by remote host"),
+            "ls" => HostResults.Failed(HostProbes.SshFailed, "Connection to host.invalid closed by remote host."),
             _ => throw HostResults.Unexpected(command),
         });
 
-        var located = (await Resolve(commands, SshHost, ["cmake"])).Located("cmake");
-
-        Assert.Equal(ProgramFound.Unreadable, located?.Found);
-        Assert.Equal("the host did not answer when asked where 'cmake' is", located?.WhyUnestablished());
+        await AssertLostAsync(commands, ["cmake"]);
     }
 
     /// <summary>
     /// A home directory the host never said, because it did not answer, is no reason of the
-    /// search's own: that is the host not answering, which running again may change - never "its
+    /// search's own: that is the host lost, which asking again may change - never "its
     /// home directory could not be read".
     /// </summary>
     [Fact]
-    public async Task AHomeTheHostNeverAnsweredFor_IsTheHostNotAnswering_NotAHomeThatCouldNotBeRead()
+    public async Task AHomeTheHostNeverAnsweredFor_IsTheHostLost_NotAHomeThatCouldNotBeRead()
     {
         var commands = new ScriptedHostCommands((_, command) => command.Program switch
         {
             "command" or "where" => HostResults.Failed(1, string.Empty),
-            "pwd" => HostResults.Failed(HostProbes.SshFailed, "Connection closed by remote host"),
+            "pwd" => HostResults.Failed(HostProbes.SshFailed, "Connection to host.invalid closed by remote host."),
             _ => throw HostResults.Unexpected(command),
         });
 
-        var located = (await Resolve(commands, SshHost, ["dotnet"], ["~/.dotnet", "/usr/local/bin"])).Located("dotnet");
-
-        Assert.Equal(ProgramFound.Unreadable, located?.Found);
-        Assert.Null(located?.Reason);
-        Assert.Equal("the host did not answer when asked where 'dotnet' is", located?.WhyUnestablished());
+        await AssertLostAsync(commands, ["dotnet"], ["~/.dotnet", "/usr/local/bin"]);
     }
 
     /// <summary>
@@ -631,6 +626,28 @@ public sealed class HostProgramResolverTests
             .Order(StringComparer.Ordinal);
 
         return HostResults.Ok(string.Join('\n', present) + "\n");
+    }
+
+    /// <summary>
+    /// ssh's code with no word of ssh's that it lost the connection is the lookup's own end there, a signal's among them: the program is
+    /// not known either way, and nobody is told the host was lost.
+    /// </summary>
+    [Fact]
+    public async Task ALookupThatEndedByItself_WithSshsCode_LeavesTheProgramUnknown()
+    {
+        var connection = await Resolve(new ScriptedHostCommands((_, _) => HostResults.Failed(255, "Killed")), SshHost, ["dotnet"]);
+
+        Assert.Equal(ProgramFound.Unreadable, connection.Located("dotnet")?.Found);
+    }
+
+    /// <summary>Asserts that a search over ssh ended as the host lost under it, with ssh's words.</summary>
+    private static async Task AssertLostAsync(ScriptedHostCommands commands, string[] wanted, IReadOnlyList<string>? directories = null)
+    {
+        var raised = await Assert.ThrowsAsync<HarnessException>(() => Resolve(commands, SshHost, wanted, directories));
+
+        Assert.Equal(
+            new HostCallEnd.Lost($"the connection to {SshHost.Host} ended before it answered (exit 255): Connection to host.invalid closed by remote host", Unreached: false),
+            HostOutages.UnreportedIn(raised)?.End);
     }
 
     private static Task<HostConnection> Resolve(

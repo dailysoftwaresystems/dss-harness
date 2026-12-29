@@ -264,6 +264,119 @@ public sealed class FlowSolutionsTests
     }
 
     /// <summary>
+    /// What a person approves is each submodule the approval's question showed, with its repository, and no other: a step that is to change another asks of it, one question
+    /// for each that waits on the same, and each step is told what was approved, over a resume too. Their no fails the steps, exit 13, and nothing is approved.
+    /// </summary>
+    [Theory]
+    [InlineData("yes", false)]
+    [InlineData("yes", true)]
+    [InlineData("no", false)]
+    public async Task ASubmoduleNobodyApproved_IsAskedOf_Once_AndEachStepIsToldWhatWasApproved(string answer, bool resumed)
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: check
+                type: orient
+              - name: approval
+                type: pause
+                person: true
+                dependsOn: [check]
+                question: 'Build it?'
+                options: [approve, revise]
+                approves: [approve]
+                submodules: 'check.submodules'
+              - name: first
+                type: orient
+                dependsOn: [approval]
+              - name: second
+                type: orient
+                dependsOn: [approval]
+            """);
+        var harness = new HarnessFactory();
+        var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "r1");
+        FlowRunRecords Records() => new(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition));
+        FlowSubmodule lib = new("lib", "forge.example/team/lib"), other = new("other", "forge.example/team/other");
+        var told = new System.Collections.Concurrent.ConcurrentQueue<string>();
+
+        FlowStepResult Changes(FlowStepRun run)
+        {
+            told.Enqueue($"{run.Spelling}: {string.Join(", ", run.Approved.Select(one => one.Path))}");
+
+            return run.Approved.Contains(other) ? Done
+                : new() { Asked = new FlowQuestion("submodule", FlowQuestions.Submodule, run.Instance, "it is to change other", FlowQuestions.OptionsOf(FlowQuestions.Submodule, run.Step)) { Approves = new(["yes"], [other]) }, Passed = false, Exit = HarnessExit.Refused };
+        }
+
+        var runner = new Runner()
+            .As("check", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: System.Text.Json.Nodes.JsonNode.Parse("""{"submodules":[{"path":"lib","repository":"forge.example/team/lib"}]}""")))
+            .As("first", Changes)
+            .As("second", Changes);
+        FlowCoordinator coordinator;
+
+        using (var records = Records())
+        {
+            coordinator = Coordinator(definition, runner, records: records);
+            var approval = await AskedAsync(coordinator);
+            Assert.Equal(
+                "Build it?\nBeside this repository it changes a submodule, which gets a branch and a pull request of its own: 'lib', which is forge.example/team/lib. "
+                    + "The title and the commit messages go there as they are written; nothing else there names this repository.",
+                approval.Problem);
+            Assert.True(coordinator.TryAnswer(approval.Id, "approve", null, out var problem), problem);
+            var asked = await AskedAsync(coordinator);
+            Assert.Equal((FlowQuestions.Submodule, "yes, no, abort"), (asked.Kind, string.Join(", ", asked.Options)));
+            Assert.Equal(["first: lib", "second: lib"], told.Order(StringComparer.Ordinal));
+
+            if (!resumed)
+            {
+                await AnsweredAsync(asked);
+            }
+        }
+
+        if (resumed)
+        {
+            using var again = Records();
+            coordinator = Coordinator(definition, runner, records: again, resume: new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!));
+            await AnsweredAsync(coordinator.OpenQuestions.Single());
+        }
+
+        async Task AnsweredAsync(FlowQuestion asked)
+        {
+            told.Clear();
+            Assert.True(coordinator.TryAnswer(asked.Id, answer, null, out var problem), problem);
+            var end = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+
+            if (answer == "yes")
+            {
+                Assert.True(end.Status == FlowRunStatus.Done, end.Summary);
+                Assert.Equal(["first: lib, other", "second: lib, other"], told.Order(StringComparer.Ordinal));
+                return;
+            }
+
+            Assert.Empty(told);
+            Assert.All(["first", "second"], step => Assert.Equal(
+                (FlowInstanceState.Failed, HarnessExit.Refused, $"a person answered that this run is not to change submodule 'other', which is forge.example/team/other, whose files '{step}' is to write"),
+                (coordinator.Instances[step].State, coordinator.Instances[step].Exit!.Value, coordinator.Instances[step].Error)));
+        }
+    }
+
+    /// <summary>A person's answer approves, as it stands now; one the run's input or its configuration gave approves nothing, for nobody was shown the repository.</summary>
+    [Fact]
+    public void OnlyAPersonsAnswerApprovesASubmodule()
+    {
+        static FlowQuestion Asked(string answer, string by)
+        {
+            var asked = new FlowQuestion("q1", "pause", "approval", "Build it?", ["approve", "revise"]) { Approves = new(["approve"], [new("lib", "forge.example/team/lib")]), State = "answered" };
+            asked.Give(new FlowAnswerEntry(answer, null, by, null));
+            return FlowQuestion.FromEntry(asked.ToEntry());
+        }
+
+        Assert.Equal([new FlowSubmodule("lib", "forge.example/team/lib")], FlowApproves.By([Asked("approve", "person")]));
+        Assert.Empty(FlowApproves.By([Asked("approve", "input"), Asked("approve", "configuration"), Asked("revise", "person")]));
+        Assert.Empty(FlowApproves.By([new FlowQuestion("q1", "pause", "approval", "Build it?", ["approve"]) { Approves = new(["approve"], [new("lib", null)]) }]));
+    }
+
+    /// <summary>
     /// An answer of a pause step that gives another round (<c>anotherRound</c>) has the loop around it go round once more, past
     /// its bound and with no question of the bound, though the workflow answers that one accept - one round for the question,
     /// counted back by the session that takes the run up, before the answer is carried out or after; and an answer that gives
@@ -326,10 +439,7 @@ public sealed class FlowSolutionsTests
                 if (resumed == "after")
                 {
                     // The answer is carried out, and the round it gave not made: what follows it is at work as the session ends.
-                    while (coordinator.Instances.GetValueOrDefault("rounds#1.way")?.State != FlowInstanceState.Running)
-                    {
-                        await Task.Delay(5, Token);
-                    }
+                    await TestWaits.UntilAsync(() => coordinator.Instances.GetValueOrDefault("rounds#1.way")?.State == FlowInstanceState.Running, Token, beside: session);
 
                     coordinator.RequestPause("interrupt", all: true);
                 }

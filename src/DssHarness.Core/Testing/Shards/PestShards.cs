@@ -179,6 +179,9 @@ public sealed class PestShards : ITestShardStrategy
     private const string Again = "with which it runs a test more than once, and its report would name it more often than it was listed";
 
     /// <inheritdoc/>
+    public bool FailsWith(int? code) => code is 1 or 2;
+
+    /// <inheritdoc/>
     public string Runner => "Pest";
 
     /// <inheritdoc/>
@@ -220,11 +223,11 @@ public sealed class PestShards : ITestShardStrategy
         var words = Options.Read(start.Own);
         var list = Path.Combine(tests.Results, ListName);
 
-        tests.Files.DeleteFile(list);
+        tests.Delete(list);
 
         var answer = await tests.Ask(start.Giving(tests.Command, words.With([$"{List}={list}"], null, Report, Log)), cancellationToken).ConfigureAwait(false);
 
-        if (answer.ExitCode != 0 || !tests.Files.IsFileOrUnlooked(list))
+        if (answer.ExitCode != 0 || !tests.Wrote(list))
         {
             throw Unlisted($"did not list its tests as XML: {answer.Said}");
         }
@@ -235,7 +238,7 @@ public sealed class PestShards : ITestShardStrategy
 
         try
         {
-            using var text = new StreamReader(tests.Files.OpenRead(list), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            using var text = new StreamReader(tests.OpenRead(list), Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
             using var reader = JUnitReport.ReaderOf(text);
 
             if (JUnitReport.RootOf(reader) is not "testSuite" and var root)
@@ -260,7 +263,7 @@ public sealed class PestShards : ITestShardStrategy
         }
         catch (XmlException ex)
         {
-            problem = JUnitReport.Unread(ex, () => new StreamReader(tests.Files.OpenRead(list), Encoding.UTF8, detectEncodingFromByteOrderMarks: true));
+            problem = JUnitReport.Unread(ex, () => new StreamReader(tests.OpenRead(list), Encoding.UTF8, detectEncodingFromByteOrderMarks: true));
         }
 
         if (problem is not null)

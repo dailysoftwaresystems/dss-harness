@@ -31,10 +31,16 @@ internal static class Containment
     /// </summary>
     /// <param name="job">The job named, if one was.</param>
     /// <param name="group">Whether the group alone was asked for.</param>
-    public static string? Refusal(string? job, bool group)
+    /// <param name="ignoring">Whether ignoring an interruption alone was asked for.</param>
+    public static string? Refusal(string? job, bool group, bool ignoring)
     {
         if (OperatingSystem.IsWindows())
         {
+            if (ignoring)
+            {
+                return $"contain-exec was asked for '{ContainExec.IgnoringOption}', which only Linux and macOS have: on Windows a child has a console of its own, which no interruption typed at another reaches.";
+            }
+
             return job is null && !group
                 ? $"contain-exec was asked for full containment with no '{ContainExec.JobOption}': on Windows that is a job object, named by the process runner that made it."
                 : null;
@@ -53,6 +59,7 @@ internal static class Containment
     /// <param name="job">The Windows job object to join, for full containment there.</param>
     /// <param name="counted">The Windows job object the program is counted in, joined after <paramref name="job"/>; none for none.</param>
     /// <param name="group">Whether the group alone is asked for, apart from the terminal within the session.</param>
+    /// <param name="ignoring">Whether the program ignores an interruption, in its starter's session and group, on Linux and macOS.</param>
     /// <param name="scope">Whether the program is become inside Landlock's scope of abstract sockets and signals (<see cref="Landlock.Scope"/>), on Linux.</param>
     /// <param name="utf8">Whether the program's console, which is this process's own, is made UTF-8, on Windows.</param>
     /// <param name="diagnostics">The value the program has of <see cref="ContainExec.DiagnosticsVariable"/>, on Linux and macOS; <see langword="null"/> for none.</param>
@@ -65,10 +72,10 @@ internal static class Containment
     /// become. <see cref="ContainExec.Failed"/> where the step failed, the failure said on the channel.
     /// </returns>
     /// <exception cref="ContainExec.StartUnsaidException">How far it got could not be said on the channel; no program of the step's runs.</exception>
-    public static int Place(string? job, string? counted, bool group, bool scope, bool utf8, string? diagnostics, string program, IReadOnlyList<string> arguments, ContainExec.StartStatus status, TextWriter error)
+    public static int Place(string? job, string? counted, bool group, bool ignoring, bool scope, bool utf8, string? diagnostics, string program, IReadOnlyList<string> arguments, ContainExec.StartStatus status, TextWriter error)
         => OperatingSystem.IsWindows()
             ? PlaceOnWindows(job, counted, utf8, program, arguments, status, error)
-            : PlaceOnPosix(group, scope, diagnostics, program, arguments, status);
+            : PlaceOnPosix(group, ignoring, scope, diagnostics, program, arguments, status);
 
     /// <summary>
     /// Becomes <paramref name="program"/> under this process's id, on Linux and macOS, Landlock's scope entered first where
@@ -1657,17 +1664,19 @@ internal static class Containment
         => _ = Windows.TerminateJobObject(job, exitCode: unchecked((uint)-1));
 
     /// <summary>
-    /// The Linux and macOS half of the step: a session and group of its own, or the group alone,
+    /// The Linux and macOS half of the step: a session and group of its own, the group alone, or neither, an interruption ignored,
     /// then Landlock's scope where it is asked, then the program become under the same process id - tried again while the
     /// file is busy, as any start is - and the failure said where it could not be.
     /// </summary>
-    private static int PlaceOnPosix(bool group, bool scope, string? diagnostics, string program, IReadOnlyList<string> arguments, ContainExec.StartStatus status)
+    private static int PlaceOnPosix(bool group, bool ignoring, bool scope, string? diagnostics, string program, IReadOnlyList<string> arguments, ContainExec.StartStatus status)
     {
         var calls = Posix.Calls();
 
-        if (group ? calls.JoinGroup() != 0 : calls.StartSession() == -1)
+        if (ignoring ? !calls.IgnoreInterruption() : group ? calls.JoinGroup() != 0 : calls.StartSession() == -1)
         {
-            status.Failed(group ? ContainExec.Stage.Group : ContainExec.Stage.Session, Marshal.GetLastPInvokeError());
+            status.Failed(
+                ignoring ? ContainExec.Stage.Ignoring : group ? ContainExec.Stage.Group : ContainExec.Stage.Session,
+                Marshal.GetLastPInvokeError());
             return ContainExec.Failed;
         }
 
@@ -1916,6 +1925,9 @@ internal static class Containment
     /// <summary>How the C library is reached, bound once: the session, group, signal, environment and exec calls.</summary>
     private sealed class Posix
     {
+        /// <summary>The signal a terminal sends its foreground group where an interruption is typed.</summary>
+        public const int Interruption = 2;
+
         /// <summary>The signal that asks a process to end.</summary>
         public const int AskToEnd = 15;
 
@@ -1988,6 +2000,7 @@ internal static class Containment
         private readonly StartSessionFunction _startSession;
         private readonly JoinGroupFunction _joinGroup;
         private readonly SignalFunction _signal;
+        private readonly ActionFunction _onSignal;
         private readonly BecomeFunction _become;
         private readonly IdOfFunction _sessionOf;
         private readonly IdOfFunction _groupOf;
@@ -2002,6 +2015,7 @@ internal static class Containment
             _startSession = Bound<StartSessionFunction>(library, "setsid");
             _joinGroup = Bound<JoinGroupFunction>(library, "setpgid");
             _signal = Bound<SignalFunction>(library, "kill");
+            _onSignal = Bound<ActionFunction>(library, "signal");
             // Not execvp: given a file with no interpreter line, that runs it under /bin/sh where a
             // start made any other way fails, and the program is always a whole path by now.
             _become = Bound<BecomeFunction>(library, "execv");
@@ -2028,12 +2042,15 @@ internal static class Containment
         private delegate int SignalFunction(int process, int signal);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl, SetLastError = true)]
+        private delegate nint ActionFunction(int signal, nint action);
+
+        [UnmanagedFunctionPointer(CallingConvention.Cdecl, SetLastError = true)]
         private delegate int BecomeFunction([MarshalAs(UnmanagedType.LPUTF8Str)] string program, IntPtr arguments);
 
         [UnmanagedFunctionPointer(CallingConvention.Cdecl, SetLastError = true)]
         private delegate int IdOfFunction(int process);
 
-        /// <summary>The calls, bound; on any Linux or macOS there is a C library holding all eight.</summary>
+        /// <summary>The calls, bound; on any Linux or macOS there is a C library holding every one.</summary>
         public static Posix Calls()
         {
             if (_bound is { } bound)
@@ -2062,6 +2079,12 @@ internal static class Containment
 
         /// <summary>The group of its own; 0 where it was made.</summary>
         public int JoinGroup() => _joinGroup(0, 0);
+
+        /// <summary>
+        /// Has this process ignore an interruption, and so the program it becomes and every process that starts, each of which
+        /// is handed what is ignored: <c>signal</c> with <c>SIG_IGN</c>, 1; whether it does, -1 being its refusal.
+        /// </summary>
+        public bool IgnoreInterruption() => _onSignal(Interruption, 1) != -1;
 
         /// <summary>Signals a whole group (by negating its leader's id), as the C library's <c>kill</c> does; -1 where nothing could be signalled.</summary>
         public int SignalGroup(int groupId, int signal) => _signal(-groupId, signal);
@@ -2529,8 +2552,8 @@ internal static class Containment
             public IoCounters Counted;
             public nuint ProcessMemoryLimit;
             public nuint JobMemoryLimit;
-            public nuint JobMemoryPeak;
             public nuint ProcessMemoryPeak;
+            public nuint JobMemoryPeak;
         }
 
         /// <summary>What a job object counts of the input and output of its members.</summary>

@@ -5,6 +5,7 @@
   "root": "D:\\a\\app\\app",
   "tree": ["net/Crash/Program.cs"],
   "crashed": 1,
+  "saidTo": 10,
   "first": null,
   "failures": [
     "crashed System.InvalidOperationException: The store could not be loaded."

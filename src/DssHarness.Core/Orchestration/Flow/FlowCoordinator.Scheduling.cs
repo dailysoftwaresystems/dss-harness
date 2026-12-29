@@ -466,6 +466,9 @@ public sealed partial class FlowCoordinator
         /// <summary>What <paramref name="step"/> waits on where it makes a worktree and the disk was read short of room for one; null where it does not, or was not.</summary>
         public string? WaitsForTheDisk(FlowInstance step) => run._diskShort is { } shortOf && run.MakesATree(step) ? shortOf : null;
 
+        /// <summary>The steps whose folds a session before this one was cut off in, in the order they were intended, each by the visit that stands now.</summary>
+        public IReadOnlyList<FlowInstance> FoldsPartWay => [.. run._foldsPartWay.Select(run.StandingVisitOf).OfType<FlowInstance>()];
+
         /// <summary>The steps whose agent is open.</summary>
         public IReadOnlyCollection<FlowInstance> AgentsOpen => run._agentsOpen.Values;
 

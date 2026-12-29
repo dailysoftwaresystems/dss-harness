@@ -979,7 +979,7 @@ public static class TextPages
     /// <summary>
     /// The refusal of a file's bytes that read as no text: binary, or no text <see cref="EncodedText"/>'s rule reads - the
     /// file, absolute, and <paramref name="said"/> after it (<see cref="TextUnread"/>), and whether it is binary and
-    /// why, in the rule's words, in its data, for a whole text's reading to answer as <see cref="EncodedText.Read"/> does.
+    /// why, in the rule's words, in its data, for a whole text's reading to answer as <see cref="EncodedText.Read(ReadOnlySpan{byte})"/> does.
     /// </summary>
     /// <param name="path">The file, absolute.</param>
     /// <param name="said">What is said after the file.</param>
@@ -995,7 +995,7 @@ public static class TextPages
 
     /// <summary>
     /// What <paramref name="refusal"/>, a refusal of a file's bytes as no text (<see cref="NotText"/>), says of them, as
-    /// <see cref="EncodedText.Read"/> says it - binary, or no text the rule reads, and why; <see langword="null"/> where it
+    /// <see cref="EncodedText.Read(ReadOnlySpan{byte})"/> says it - binary, or no text the rule reads, and why; <see langword="null"/> where it
     /// is no such refusal.
     /// </summary>
     /// <param name="refusal">What a streamed reading of the file threw.</param>

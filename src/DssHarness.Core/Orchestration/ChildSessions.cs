@@ -431,12 +431,12 @@ public sealed class ChildSessions(IFileSystem fileSystem, IProcessIdentity ident
 
         foreach (var (file, end) in found)
         {
-            if (Read(file, command) is not { } record)
+            if (Read(file, command) is not { } recorded)
             {
                 continue;
             }
 
-            var fate = FateOf(record);
+            var (fate, record) = FateOf(recorded);
 
             // A session or a group whose owner runs is its owner's to end, and one whose owner nothing here can ask after
             // is left with it (FateOf).
@@ -798,13 +798,30 @@ public sealed class ChildSessions(IFileSystem fileSystem, IProcessIdentity ident
         Gone,
     }
 
-    /// <summary>What a sweep does with <paramref name="record"/>, decided before it acts.</summary>
+    /// <summary>
+    /// What a sweep does with <paramref name="record"/>, decided before it acts, and the record by the ids of this system. One made inside an isolation names its leader by the id it
+    /// has there, so its session or group is ended by the leader's id here, never by that one, which is another's here; its leader gone, no id of it is left to end by, and what it led ends
+    /// with the isolation.
+    /// </summary>
     /// <param name="record">A record that reads.</param>
-    private Fate FateOf(ChildSessionRecord record)
-        => !_identity.IsHere(record.Owner) ? Fate.Elsewhere
-            : _identity.Stands(record.Owner) ? Fate.Owners
-            : _identity.IsSame(record.Session, record.Started) || !_identity.IsAlive(record.Session, stamp: null) ? Fate.Ended
-            : Fate.Gone;
+    private (Fate Fate, ChildSessionRecord Record) FateOf(ChildSessionRecord record)
+    {
+        var owner = _identity.Find(record.Owner);
+
+        if (!owner.Known || owner.Id is not null)
+        {
+            return (owner.Known ? Fate.Owners : Fate.Elsewhere, record);
+        }
+
+        if (!_identity.IsHere(record.Owner))
+        {
+            return _identity.Find(record.Owner.Machine, record.Session, record.Started, record.Owner.System).Id is { } here
+                ? (Fate.Ended, record with { Session = here })
+                : (Fate.Gone, record);
+        }
+
+        return (_identity.IsSame(record.Session, record.Started) || !_identity.IsAlive(record.Session, stamp: null) ? Fate.Ended : Fate.Gone, record);
+    }
 
     /// <summary>
     /// Each record of the orchestrator's steps a sweep of it (<see cref="SweepAsync(OrchestratorLayout, string)"/>) would
@@ -835,13 +852,15 @@ public sealed class ChildSessions(IFileSystem fileSystem, IProcessIdentity ident
                     continue;
                 }
 
-                switch (FateOf(record!))
+                var (fate, here) = FateOf(record!);
+
+                switch (fate)
                 {
                     case Fate.Elsewhere:
                         left.Add(new LeftChildRecord(file, $"names its owner as {_identity.Name(record!.Owner)}, which cannot be asked from here whether it still runs"));
                         break;
 
-                    case Fate.Ended when _left.Unended(record!.Session, record.Group) is { } unended:
+                    case Fate.Ended when _left.Unended(here.Session, here.Group) is { } unended:
                         left.Add(new LeftChildRecord(file, $"names what its owner, gone since, left running, and {unended}"));
                         break;
                 }

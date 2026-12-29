@@ -312,31 +312,66 @@ internal sealed class OwnContents(
     }
 
     /// <summary>
-    /// Keeps what the agent's base holds at each path of <paramref name="own"/> told from it, by path: each file as the main
-    /// checkout would check it out - all of them asked of git at once, which says of each it cannot write why, so that one
-    /// costs no other its side - and each link's target as git stores it.
+    /// What the agent's base holds at each path of <paramref name="own"/> that lies in a submodule, by path: a file of what git holds there, for no reader of the main
+    /// repository's blobs finds it; or why there is none. No other path is answered.
+    /// </summary>
+    /// <param name="own">The paths, as they were weighed.</param>
+    /// <param name="cancellationToken">Stops git, the reading and the writing.</param>
+    public async Task<IReadOnlyDictionary<string, CodeFileSide>> CommittedInSubmodulesAsync(IEnumerable<AgentOwnPath> own, CancellationToken cancellationToken)
+    {
+        var committed = own.Where(path => path.Before is TwoChangeAncestor.Committed).ToList();
+        var tree = new TreeGit(git, await FoldLedger.SubmodulesOfAsync(git, fileSystem, main, [.. committed.Select(path => path.Path)], null, cancellationToken).ConfigureAwait(false));
+
+        return tree.Mended.Count == 0
+            ? new Dictionary<string, CodeFileSide>()
+            : (await KeepCommittedAsync([.. committed.Where(path => tree.RepositoryOf(path.Path) is not null)], cancellationToken).ConfigureAwait(false))
+                .ToDictionary(kept => kept.Key, kept => kept.Value.Side is { } side ? (CodeFileSide)new CodeFileSide.Bytes(FileOf(side.Digest), side.Digest) : new CodeFileSide.Unread(kept.Value.Why!), StringComparer.Ordinal);
+    }
+
+    /// <summary>
+    /// Keeps what the agent's base holds at each path of <paramref name="own"/> told from it, by path, each asked of the repository it lies in
+    /// (<see cref="KeepCommittedAsync(string, Func{string, string}, IReadOnlyList{AgentOwnPath}, Dictionary{string, Kept}, CancellationToken)"/>).
     /// </summary>
     private async Task<IReadOnlyDictionary<string, Kept>> KeepCommittedAsync(IReadOnlyList<AgentOwnPath> own, CancellationToken cancellationToken)
     {
         var kept = new Dictionary<string, Kept>(StringComparer.Ordinal);
-        var committed = own.Where(path => path.Before is TwoChangeAncestor.Committed).Select(path => (path.Path, Entry: (TwoChangeAncestor.Committed)path.Before!)).ToList();
-        var files = committed.Where(one => !one.Entry.Link).ToList();
-        var links = committed.Where(one => one.Entry.Link).ToList();
+        var committed = own.Where(path => path.Before is TwoChangeAncestor.Committed).ToList();
+        var tree = new TreeGit(git, await FoldLedger.SubmodulesOfAsync(git, fileSystem, main, [.. committed.Select(path => path.Path)], null, cancellationToken).ConfigureAwait(false));
+
+        foreach (var there in committed.GroupBy(path => tree.PlaceOf(main, path.Path).Directory, StringComparer.Ordinal))
+        {
+            await KeepCommittedAsync(there.Key, path => tree.PlaceOf(main, path).Path, [.. there], kept, cancellationToken).ConfigureAwait(false);
+        }
+
+        return kept;
+    }
+
+    /// <summary>
+    /// Adds to <paramref name="kept"/> what the agent's base holds at each path of <paramref name="committed"/>, all of the repository at <paramref name="repository"/>,
+    /// which names each as <paramref name="named"/> says: each file as the main
+    /// checkout would check it out - all of them asked of git at once, which says of each it cannot write why, so that one
+    /// costs no other its side - and each link's target as git stores it.
+    /// </summary>
+    private async Task KeepCommittedAsync(string repository, Func<string, string> named, IReadOnlyList<AgentOwnPath> committed, Dictionary<string, Kept> kept, CancellationToken cancellationToken)
+    {
+        var entries = committed.Select(path => (path.Path, Entry: (TwoChangeAncestor.Committed)path.Before!)).ToList();
+        var files = entries.Where(one => !one.Entry.Link).ToList();
+        var links = entries.Where(one => one.Entry.Link).ToList();
 
         if (files.Count > 0)
         {
             try
             {
                 _ = await git.CheckedOutTogetherAsync(
-                    main,
-                    [.. files.Select(one => (one.Path, one.Entry.Blob))],
+                    repository,
+                    [.. files.Select(one => (named(one.Path), one.Entry.Blob))],
                     async (written, unwritten) =>
                     {
                         foreach (var (path, entry) in files)
                         {
-                            kept[path] = unwritten.TryGetValue(path, out var why)
+                            kept[path] = unwritten.TryGetValue(named(path), out var why)
                                 ? Kept.Not(why)
-                                : await KeepWrittenAsync(In(written, path), entry.Executable, cancellationToken).ConfigureAwait(false);
+                                : await KeepWrittenAsync(In(written, named(path)), entry.Executable, cancellationToken).ConfigureAwait(false);
                         }
 
                         return true;
@@ -354,7 +389,7 @@ internal sealed class OwnContents(
 
         if (links.Count > 0)
         {
-            var targets = await git.ReadBlobsAsync(main, [.. links.Select(one => one.Entry.Blob)], cancellationToken).ConfigureAwait(false);
+            var targets = await git.ReadBlobsAsync(repository, [.. links.Select(one => one.Entry.Blob)], cancellationToken).ConfigureAwait(false);
 
             foreach (var ((path, entry), target) in links.Zip(targets))
             {
@@ -363,8 +398,6 @@ internal sealed class OwnContents(
                     : await KeepBytesAsync(target, executable: false, link: true, cancellationToken).ConfigureAwait(false);
             }
         }
-
-        return kept;
     }
 
     /// <summary>Keeps what both trees share as <paramref name="held"/>, wherever it is found (<see cref="SharedAsync"/>).</summary>

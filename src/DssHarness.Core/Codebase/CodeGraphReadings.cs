@@ -84,8 +84,29 @@ public sealed record CodeGraphReading
 /// </summary>
 /// <param name="resolvers">The resolvers of the graph.</param>
 /// <param name="root">The tree's root, where its toolchain is asked.</param>
-public sealed class CodeGraphReadings(IReadOnlyList<ICodeGraphResolver> resolvers, string root)
+/// <param name="place">Where each resolver keeps what it asks of the tree (<see cref="CodeGraphTree.Place"/>); null where nothing is kept of it, and no resolver is asked of its files' character set.</param>
+/// <param name="main">The main checkout's root (<see cref="CodeGraphTree.Main"/>); null where the tree is it.</param>
+/// <param name="isKept">Whether a resolver keeps there what the builds say of the character set (<see cref="ICodeGraphResolver.CharsetOf"/>).</param>
+public sealed class CodeGraphReadings(IReadOnlyList<ICodeGraphResolver> resolvers, string root, Func<ICodeGraphResolver, string>? place = null, string? main = null, bool isKept = true)
 {
+    /// <summary>What each resolver says of the character set of the tree's files (<see cref="ICodeGraphResolver.CharsetOf"/>), by its language, once asked.</summary>
+    private readonly ConcurrentDictionary<string, Lazy<CharacterSet?>> _charsets = new(StringComparer.Ordinal);
+
+    /// <summary>What says the character set of the files <paramref name="languages"/> may read (<see cref="ICodeGraphResolver.SaysCharsetsOf"/>), its resolver asked as this is, once however often; null where none says one.</summary>
+    /// <param name="languages">The languages that may read the file.</param>
+    public Func<CharacterSet?>? CharsetOf(IEnumerable<string> languages)
+    {
+        ArgumentNullException.ThrowIfNull(languages);
+        return place is not null && languages.Select(language => resolvers.FirstOrDefault(resolver => resolver.SaysCharsetsOf.Contains(language, StringComparer.Ordinal))).OfType<ICodeGraphResolver>().FirstOrDefault() is { } says
+            ? () => Charset(says) : null;
+    }
+
+    private CharacterSet? Charset(ICodeGraphResolver resolver)
+        => _charsets.GetOrAdd(resolver.Language, _ => new(() => place is { } at ? resolver.CharsetOf(root, main, at(resolver), isKept) : null)).Value;
+
+    /// <summary>The key a file read in <paramref name="charset"/> is read by, beside <paramref name="key"/>, its reading's: that alone of a file no set was asked of.</summary>
+    internal static string? KeyIn(string? key, string? charset) => charset is null ? key : $"{key}\ncharset {charset}";
+
     /// <summary>Each resolver's reading, by its language, once asked: null where it reads by the tool's own implementations.</summary>
     private readonly ConcurrentDictionary<string, Lazy<Task<CodeGraphReading?>>> _asked = new(StringComparer.Ordinal);
 
@@ -175,6 +196,11 @@ public sealed class CodeGraphReadings(IReadOnlyList<ICodeGraphResolver> resolver
             {
                 return (await Asked(resolver, cancellationToken).ConfigureAwait(false))?.Key;
             }
+
+            if (resolver.Language == language && resolver.SaysCharsetsOf.Count > 0)
+            {
+                return Charset(resolver)?.Key;
+            }
         }
 
         return null;
@@ -183,7 +209,9 @@ public sealed class CodeGraphReadings(IReadOnlyList<ICodeGraphResolver> resolver
     /// <summary>The key of each reading asked, by its resolver's language: what a tree linked by them was read with.</summary>
     public IReadOnlyDictionary<string, string> Keys()
         => _asked.Where(asked => asked.Value.Value.IsCompletedSuccessfully && asked.Value.Value.Result is not null)
-            .ToDictionary(asked => asked.Key, asked => asked.Value.Value.Result!.Key, StringComparer.Ordinal);
+            .Select(asked => (asked.Key, Said: asked.Value.Value.Result!.Key))
+            .Concat(_charsets.Where(asked => asked.Value is { IsValueCreated: true, Value: not null }).Select(asked => (asked.Key, Said: asked.Value.Value!.Key)))
+            .ToDictionary(asked => asked.Key, asked => asked.Said, StringComparer.Ordinal);
 
     /// <summary>
     /// The settings digest of an extract (<see cref="CodeGraphIds.ExtractName"/>): that of the settings it is read with

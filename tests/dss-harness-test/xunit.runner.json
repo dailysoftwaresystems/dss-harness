@@ -1,0 +1,6 @@
+{
+  "$schema": "https://xunit.net/schema/current/xunit.runner.schema.json",
+  "printMaxEnumerableLength": 0,
+  "printMaxObjectMemberCount": 0,
+  "printMaxStringLength": 0
+}

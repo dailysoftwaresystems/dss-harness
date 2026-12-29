@@ -601,8 +601,8 @@ public sealed class OrchestratorService(
             => $"{ReportText.Counted(left.Count, "record")} of a step's child's session or process group";
 
         // The copies of commits a run's steps make in its directory - a sweep's, on the bytes an item's fold landed as - are
-        // worktrees git records in the main checkout: one a run cut off before taking it away left has gone with the
-        // run's directory, and its record is taken away with it, by the one owner of a copy's removal. The orchestrator is
+        // repositories of their own whose commits a ref of the main checkout's keeps alive: one a run cut off before taking it away left has gone with the
+        // run's directory, and its ref is taken away with it - git's record of it, where an earlier version made it - by the one owner of a copy's removal. The orchestrator is
         // gone by then: a place the harness cannot look into met here is said beside its deletion, never in its stead.
         var facts = new OrchestratorDeleted(name, evidenceGoes);
         var tidied = new List<string>(outcome.Details ?? []);

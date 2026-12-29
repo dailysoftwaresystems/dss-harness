@@ -943,6 +943,44 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
         {
             Nodes = [new("cpp:same(T)", CodeNodeKinds.Member, (1, 1))],
         },
+        new("src/cart.cppm", "module;\n#include <vector>\nexport module shop.cart;\nexport import :part;\nimport <string>;\nimport shop.base;\nexport int total(int of);\nexport namespace shop { struct Cart { int size; }; }\nexport {\nint first() { return 1; }\n}\nexport template <class T> T same(T of) { return of; }\nint module = 1;\nmodule :private;\nint total(int of) { return of; }\n")
+        {
+            Nodes =
+            [
+                new("cpp:total(int)~2", CodeNodeKinds.Member, (7, 7)),
+                new("cpp:shop", CodeNodeKinds.Namespace, (8, 8)),
+                new("cpp:shop.Cart", CodeNodeKinds.Type, (8, 8)),
+                new("cpp:shop.Cart.size", CodeNodeKinds.Member, (8, 8)),
+                new("cpp:first()", CodeNodeKinds.Member, (10, 10)),
+                new("cpp:same(T)", CodeNodeKinds.Member, (12, 12)),
+                new("cpp:module", CodeNodeKinds.Member, (13, 13)),
+                new("cpp:total(int)", CodeNodeKinds.Member, (15, 15)),
+            ],
+        },
+        new("src/bodies.ixx", "export module bodies;\nexport int bodies() { return 1; }\n")
+        {
+            Nodes = [new("cpp:bodies()", CodeNodeKinds.Member, (2, 2))],
+        },
+        new("src/ccm.ccm", "export module ccm;\nexport int ccm() { return 1; }\n")
+        {
+            Nodes = [new("cpp:ccm()", CodeNodeKinds.Member, (2, 2))],
+        },
+        new("src/cxxm.cxxm", "export module cxxm;\nexport int cxxm() { return 1; }\n")
+        {
+            Nodes = [new("cpp:cxxm()", CodeNodeKinds.Member, (2, 2))],
+        },
+        new("src/plus.c++m", "export module plus;\nexport int plus() { return 1; }\n")
+        {
+            Nodes = [new("cpp:plus()", CodeNodeKinds.Member, (2, 2))],
+        },
+        new("src/mxx.mxx", "export module mxx;\nexport int mxx() { return 1; }\n")
+        {
+            Nodes = [new("cpp:mxx()", CodeNodeKinds.Member, (2, 2))],
+        },
+        new("src/mpp.mpp", "export module mpp;\nexport int mpp() { return 1; }\n")
+        {
+            Nodes = [new("cpp:mpp()", CodeNodeKinds.Member, (2, 2))],
+        },
         new("include/shapes/none.txx", "template <class T> T none(T) { return T(); }\n")
         {
             Nodes = [new("cpp:none(T)", CodeNodeKinds.Member, (1, 1))],

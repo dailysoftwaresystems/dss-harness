@@ -28,6 +28,21 @@ public sealed class TestBoundTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => never.Task.WaitAsync(TestBound.Hang, new CancellationToken(canceled: true)));
     }
 
+    /// <summary>A wait that meets its bound says what the row kept to be told of its work as it then stands, and what kept a part from being told.</summary>
+    [Fact]
+    public async Task AWaitThatMeetsItsBound_SaysWhatStandsOfTheRowsWork()
+    {
+        var steps = 1;
+        TestStands.Keep(() => $"run 'r1': step {steps}");
+        TestStands.Keep(() => throw new IOException("held"));
+        steps = 2;
+        var never = new TaskCompletionSource();
+
+        var ended = await Assert.ThrowsAsync<TimeoutException>(() => never.Task.WaitAsync(TestBound.Of(TimeSpan.FromMilliseconds(1)), TestContext.Current.CancellationToken));
+
+        Assert.EndsWith("which never came\nrun 'r1': step 2\nnot told: IOException: held", ended.Message, StringComparison.Ordinal);
+    }
+
     /// <summary>
     /// A state nothing tells of is waited for until it holds, and what is read until it is there; past the bound the wait
     /// says what never came and what stood instead, and where the work it comes of ended without it, it says that at once -

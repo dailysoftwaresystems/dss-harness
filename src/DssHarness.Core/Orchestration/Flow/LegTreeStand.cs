@@ -43,7 +43,10 @@ public sealed record LegTreeStand(string Head, IReadOnlyDictionary<string, strin
             }
 
             var working = await git.ListWorkingFilesAsync(tree, cancellationToken).ConfigureAwait(false);
-            List<string> there = [.. working.Where(file => !file.Gone).Select(file => file.Name.Text)];
+
+            // One the index marks as git's not to look at is in no status, and is what the legs ran on all the same.
+            var marked = await git.ListMarkedNamesChangedAsync(tree, cancellationToken).ConfigureAwait(false);
+            List<string> there = [.. working.Where(file => !file.Gone).Select(file => file.Name.Text).Union(marked.Select(name => name.Text), StringComparer.Ordinal)];
             var ids = await git.HashWorkingFilesAsync(tree, there, cancellationToken).ConfigureAwait(false);
             var files = working.Where(file => file.Gone).ToDictionary(file => file.Name.Text, _ => Gone, StringComparer.Ordinal);
 
@@ -78,7 +81,7 @@ public sealed record LegTreeStand(string Head, IReadOnlyDictionary<string, strin
 
         if (before is null || after is null)
         {
-            Write(NoOneTree("git could not say what the tree held as it ran"));
+            Keep(fileSystem, records, stand: null);
             return;
         }
 
@@ -105,10 +108,17 @@ public sealed record LegTreeStand(string Head, IReadOnlyDictionary<string, strin
 
         Write(before with { Left = left });
 
-        void Write(LegTreeStand stand) => fileSystem.WriteAllTextAtomic(FileIn(records), JsonSerializer.Serialize(stand, JsonStateFile.Options) + "\n", CancellationToken.None);
-
-        static LegTreeStand NoOneTree(string why) => new(string.Empty, new Dictionary<string, string>(), new Dictionary<string, LegTreeLeft>()) { Untold = why };
+        void Write(LegTreeStand stand) => Keep(fileSystem, records, stand);
     }
+
+    /// <summary>Keeps <paramref name="stand"/> in <paramref name="records"/>, for <see cref="Read"/>; where git could not say it, that it is no one tree's (<see cref="Untold"/>).</summary>
+    /// <param name="fileSystem">Keeps it.</param>
+    /// <param name="records">The directory it is kept in.</param>
+    /// <param name="stand">What the tree held; null where git could not say.</param>
+    internal static void Keep(IFileSystem fileSystem, string records, LegTreeStand? stand)
+        => fileSystem.WriteAllTextAtomic(FileIn(records), JsonSerializer.Serialize(stand ?? NoOneTree("git could not say what the tree held as it ran"), JsonStateFile.Options) + "\n", CancellationToken.None);
+
+    private static LegTreeStand NoOneTree(string why) => new(string.Empty, new Dictionary<string, string>(), new Dictionary<string, LegTreeLeft>()) { Untold = why };
 
     /// <summary>What the legs whose ledger <paramref name="records"/> keeps stood on; null where nothing was kept, or what was does not read.</summary>
     /// <param name="fileSystem">Reads it.</param>

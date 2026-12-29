@@ -266,6 +266,13 @@ public sealed record AgentRecord
     public IReadOnlyList<string>? MovingRemoved { get; init; }
 
     /// <summary>
+    /// The submodules of its worktree whose files its work may change, by their paths from the tree's root with forward separators: each that
+    /// the paths a step of it may write named (<see cref="SubmoduleMends"/>), written before that step's agent starts, so whatever weighs,
+    /// folds or records its work takes a change there as of any other file. Null where there is none: its submodules are read and built with alone.
+    /// </summary>
+    public IReadOnlyList<string>? Mends { get; init; }
+
+    /// <summary>
     /// The Claude session the agent runs as - a session's id or a subagent's - where it was given: never for an agent that
     /// only reads, which <see cref="Problem(string, string)"/> refuses.
     /// </summary>
@@ -386,6 +393,11 @@ public sealed record AgentRecord
                 return "it only reads, and records what a move of a base removed";
             }
 
+            if (Mends is not null)
+            {
+                return "it only reads, and records submodules it may change";
+            }
+
             // Nor does it record a session: deleting it looks for no transcript, so a session it named would be kept by
             // nothing.
             if (Session is { } session)
@@ -480,6 +492,11 @@ public sealed record AgentRecord
             return Moving is null
                 ? "it records what a move of its base removed, and no move of it"
                 : "it records what the move of its base removed as nothing, or with an empty name";
+        }
+
+        if (Mends is not null && (Mends.Count == 0 || Mends.Any(path => OrchestrationRules.RelativePathProblem(path, "a submodule it may change that") is not null)))
+        {
+            return "it records the submodules it may change as none, or by a path that is not one of its tree";
         }
 
         return State switch

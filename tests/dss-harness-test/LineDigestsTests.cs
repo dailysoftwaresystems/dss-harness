@@ -1,4 +1,5 @@
 using DssHarness.Core.Codebase;
+using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Tests;
@@ -48,4 +49,22 @@ public sealed class LineDigestsTests
 
         Assert.InRange(GC.GetAllocatedBytesForCurrentThread() - before, 1, (4096 * sizeof(char)) - 1);
     }
+
+    /// <summary>
+    /// However many things a file declares on one line, that line is read once to digest them all, a step for each piece of it past the first: 32 characters a name,
+    /// so each size is whole pieces. Red where each reads it again.
+    /// </summary>
+    [Fact]
+    public void HoweverManyNodesStandOnOneLine_ItIsReadOnce()
+        => LinearWork.Holds(
+            size =>
+            {
+                var text = CodeText.Of($"{{{string.Join(",", Enumerable.Range(0, size).Select(at => $"\"name{at:D7}\":{{\"held\":\"{at:D6}\"}}"))}}}");
+                var extract = new JsonExtractor().Extract(new CodeFileInput("wide.json", text));
+                Assert.True(extract.Nodes.Count >= size, $"{extract.Nodes.Count} nodes");
+
+                return () => Assert.NotNull(Assert.Single(extract.WithDigests(text).Nodes.Select(node => node.Digest).Distinct()));
+            },
+            1_024,
+            "the digests of the nodes of one line");
 }

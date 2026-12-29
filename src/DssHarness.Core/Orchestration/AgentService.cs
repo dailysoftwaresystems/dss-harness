@@ -177,6 +177,7 @@ public interface IAgentService : IUseCase
 /// <param name="local">Finds the copies hosts keep in an agent's worktree, which no fold reads as the agent's work.</param>
 /// <param name="copies">The record of which hosts hold a copy of an agent's worktree.</param>
 /// <param name="identity">How the liveness of a run's engine is told, through the run's one owner of it (<see cref="Flow.FlowRunOwner"/>): one that is live may be making the agent a folder with no record is for.</param>
+/// <param name="graph">Says the character set of a source whose bytes do not, as the tree's builds name it, for the lines of a conflict shown.</param>
 public sealed class AgentService(
     IHarnessContextLoader contextLoader,
     IGitClient gitClient,
@@ -200,7 +201,8 @@ public sealed class AgentService(
     Mutations.ArmListingReader listings,
     LocalSyncTransport local,
     HostCopyRecord copies,
-    IProcessIdentity identity) : IAgentService
+    IProcessIdentity identity,
+    Codebase.ICodebaseGraphService graph) : IAgentService
 {
     /// <summary>The command that creates an agent.</summary>
     public const string CreateCommand = "create-agent";
@@ -256,6 +258,9 @@ public sealed class AgentService(
     private readonly IProcessContext _processContext = processContext;
     private readonly Mutations.ArmListingReader _listings = listings;
     private readonly AgentFold _fold = new(gitClient, fileSystem, permissions, platform, local);
+
+    /// <summary>What weighs and moves the work of <paramref name="record"/>, each path asked of the repository it lies in (<see cref="AgentRecord.Mends"/>).</summary>
+    private AgentFold FoldOf(AgentRecord record) => record.Mends is { } mends ? new(_gitClient, _fileSystem, _permissions, _platform, local, mends) : _fold;
     private readonly AgentEvidence _evidence = new(fileSystem, platform);
 
     public Task<CommandOutcome> CreateAsync(
@@ -286,7 +291,8 @@ public sealed class AgentService(
         CancellationToken cancellationToken,
         AgentReadiedFor? readiedFor = null,
         bool byRun = false,
-        string? commit = null)
+        string? commit = null,
+        IEnumerable<string>? mends = null)
     {
         if (readsOnly && empty)
         {
@@ -562,8 +568,14 @@ public sealed class AgentService(
 
         async Task<CommandOutcome> MadeAsync()
         {
+            if (!empty && await HalfFoldAsync(context.Layout, orchestrator, mends, CreateCommand, "An agent made now", cancellationToken).ConfigureAwait(false) is { } half)
+            {
+                return GiveBack(layout, taken, half with { Message = $"{half.Message} Nothing was created." });
+            }
+
             // What it is to be handed is checked before its worktree is made: a hand-over refused leaves nothing behind -
-            // one into a submodule the worktree made from the main tree's HEAD would record among it.
+            // one into a submodule the worktree made from the main tree's HEAD would record among it. It is weighed again
+            // for the hand-over (FinishMakingAsync), so no write of the main tree waits while the worktree is made.
             var handable = empty ? Handable.None : await _fold.HandableAsync(main, Floor(context), within: null, cancellationToken).ConfigureAwait(false);
             var inSubmodules = await _fold.InSubmodulesAsync(main, [.. handable.Deletions, .. handable.Files], "HEAD", cancellationToken).ConfigureAwait(false);
 
@@ -585,8 +597,27 @@ public sealed class AgentService(
 
             subject = agent;
 
-            return await FinishMakingAsync(context, layout, taken, created, handable, empty, session).ConfigureAwait(false);
+            return await FinishMakingAsync(context, layout, taken, created, [.. handable.Deletions, .. handable.Files], empty, session, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// Why the main tree is handed to no agent now: it holds part of a fold of a run whose write ended part way, a process
+    /// killed or a write failed. Null where it holds none in part, or only of a fold of a step <paramref name="mends"/> names,
+    /// which the agent is to put right. Asked where the main tree is held whole.
+    /// </summary>
+    private async Task<CommandOutcome?> HalfFoldAsync(HarnessLayout layout, string orchestrator, IEnumerable<string>? mends, string command, string who, CancellationToken cancellationToken)
+    {
+        var half = await new Flow.FoldLedger(_store, _fileSystem, _clock).PartWayAsync(
+            _gitClient,
+            layout,
+            part => part.Run.Name == orchestrator && mends?.Contains(part.Fold.Instance, StringComparer.Ordinal) == true,
+            (run, why) => _output.Warn(command, $"whether the main tree holds part of a fold of run '{run.Name}' cannot be told: {ReportText.Sentence(why.Message)}"),
+            cancellationToken).ConfigureAwait(false);
+
+        return half is null ? null
+            : CommandOutcome.Refused(
+                $"The main tree holds part of {half.Said}. {who} would be handed that part. {half.Ends}; --empty hands an agent nothing of the main tree.") with { Cause = OutcomeCause.FoldUnfinished };
     }
 
     /// <summary>Gives back the place taken for an agent whose worktree was never made; why it could not be, beside <paramref name="outcome"/>.</summary>
@@ -618,17 +649,21 @@ public sealed class AgentService(
     }
 
     /// <summary>
-    /// What makes an agent whose worktree now exists whole: its base, its directories and its seed - never interrupted, and
-    /// never stopping part way without saying what it made, where its records are, and how to finish.
+    /// What makes an agent whose worktree now exists whole: its base, its directories and its seed - never stopping part way
+    /// without saying what it made, where its records are, and how to finish. What it is handed is weighed here, under the
+    /// main tree's lock, against the commit its worktree was made from, as a seed's is: one moment of the main tree, what it
+    /// committed since the worktree was made among it. The wait for that lock and the weighing end with
+    /// <paramref name="cancellationToken"/>, which leaves the agent unfinished and says so; the hand-over never does.
     /// </summary>
     private async Task<CommandOutcome> FinishMakingAsync(
         HarnessContext context,
         OrchestratorLayout layout,
         AgentPlace place,
         WorktreeOutcome created,
-        Handable handable,
+        IReadOnlyList<string> asked,
         bool empty,
-        string? session)
+        string? session,
+        CancellationToken cancellationToken)
     {
         var orchestrator = layout.Name;
         var agent = place.Name;
@@ -655,8 +690,26 @@ public sealed class AgentService(
             _fileSystem.CreateDirectory(place.PlansDirectory);
             _fileSystem.CreateDirectory(place.RowsDirectory);
 
-            var ledger = Ledger(layout, agent, new SeedRecord { SeededAt = _clock.GetUtcNow(), Empty = empty, Paths = [] });
-            var (handed, stopped) = await _fold.HandAsync(context.Layout.MainCheckoutRoot, created.Path, handable, ledger, held: null).ConfigureAwait(false);
+            var main = context.Layout.MainCheckoutRoot;
+            var unseeded = new SeedRecord { SeededAt = _clock.GetUtcNow(), Empty = empty, Paths = [] };
+
+            using var tree = empty ? null : await MainTreeWriteLock.TakeAsync(main, cancellationToken).ConfigureAwait(false);
+            var behind = !empty && await _gitClient.ResolveCommitAsync(main, "HEAD", cancellationToken).ConfigureAwait(false) != baseCommit;
+
+            // The commit its worktree was made from is HEAD still, all but always: what is uncommitted is all there is to hand.
+            var handable = empty ? Handable.None
+                : behind ? await _fold.MovedAsync(main, baseCommit, unseeded, Floor(context), within: null, everyUncommitted: true, cancellationToken).ConfigureAwait(false)
+                : await _fold.HandableAsync(main, Floor(context), within: null, cancellationToken).ConfigureAwait(false);
+
+            // Asked again of what no look before the making found: the main tree may have written into one since.
+            if (new[] { handable.Deletions, handable.Files }.Any(paths => paths.Except(asked, StringComparer.Ordinal).Any())
+                && await _fold.InSubmodulesAsync(created.Path, [.. handable.Deletions, .. handable.Files], commit: null, cancellationToken).ConfigureAwait(false) is { Count: > 0 } inSubmodules)
+            {
+                return InSubmodules("Making", agent, orchestrator, inSubmodules, "commit them in the main tree first", $"{what}, and was handed nothing. {Remedy(orchestrator, agent, based, seeded: false)}") with { ExitCode = HarnessExit.Incomplete };
+            }
+
+            var ledger = Ledger(layout, agent, unseeded);
+            var (handed, stopped) = await _fold.HandAsync(main, created.Path, handable, ledger, held: null).ConfigureAwait(false);
 
             // A hand-over that stopped is recorded as one, so the agent is never taken as whole with part of what it was to
             // be handed: every command that meets it says its making did not finish, until a seed finishes it.
@@ -682,6 +735,7 @@ public sealed class AgentService(
                     .. created.Submodules,
                     seed.Empty ? "handed nothing, as asked" : $"handed {ReportText.Counted(handed, "path")} of the main tree's uncommitted state",
                     .. NotHanded(handable),
+                    .. !behind ? [] : await BehindAsync(main, _store.ReadAgent(layout, agent)!).ConfigureAwait(false),
                     .. notes,
                     .. Named(),
                     $"plans {place.PlansDirectory}",
@@ -691,7 +745,7 @@ public sealed class AgentService(
                 with
             {
                 // What the making knows beyond its lines rides it: where the worktree is, what it was made from and handed.
-                Facts = new AgentCreated(orchestrator, agent, created.Path, baseCommit, empty, session),
+                Facts = new AgentCreated(orchestrator, agent, created.Path, baseCommit, empty, session) { Waited = tree?.Waited ?? TimeSpan.Zero },
             };
         }
         catch (Exception ex) when (Unfinished(ex))
@@ -701,6 +755,11 @@ public sealed class AgentService(
             return partWay.Outcome(
                 $"{what}, and making it did not finish: {ReportText.Sentence(partWay.Why)} {Remedy(orchestrator, agent, based, seeded: false)}",
                 Named());
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            _output.Warn(CreateCommand, $"{what}, and was stopped before it was handed the main tree's uncommitted state. {Remedy(orchestrator, agent, based, seeded: false)}");
+            throw;
         }
     }
 
@@ -786,13 +845,24 @@ public sealed class AgentService(
             [recordLine]));
     }
 
-    public async Task<CommandOutcome> SeedAsync(
+    public Task<CommandOutcome> SeedAsync(
         string startDirectory,
         string orchestrator,
         string agent,
         bool empty,
         bool force,
         CancellationToken cancellationToken = default)
+        => SeedAsync(startDirectory, orchestrator, agent, empty, force, mends: null, cancellationToken);
+
+    /// <summary>As the seed above, of an agent made to put the failure of the steps <paramref name="mends"/> names right (<see cref="AgentSeedRequest.Mends"/>).</summary>
+    private async Task<CommandOutcome> SeedAsync(
+        string startDirectory,
+        string orchestrator,
+        string agent,
+        bool empty,
+        bool force,
+        IEnumerable<string>? mends,
+        CancellationToken cancellationToken)
     {
         if (Shape(orchestrator, agent) is { } shape)
         {
@@ -811,7 +881,7 @@ public sealed class AgentService(
 
         try
         {
-            outcome = await SeedLiveAsync(at, empty, force, met, cancellationToken).ConfigureAwait(false);
+            outcome = await SeedLiveAsync(at, empty, force, mends, met, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (!met.Writes && KnownCauses.UnplacedOrPlace(ex) && !OrchestratorGoneException.Is(ex))
         {
@@ -822,99 +892,19 @@ public sealed class AgentService(
     }
 
     /// <summary>Seeding a live agent again, once it is found.</summary>
-    private async Task<CommandOutcome> SeedLiveAsync(AgentAt at, bool empty, bool force, HoldersMet met, CancellationToken cancellationToken)
+    private async Task<CommandOutcome> SeedLiveAsync(AgentAt at, bool empty, bool force, IEnumerable<string>? mends, HoldersMet met, CancellationToken cancellationToken)
     {
         var (context, layout, record, place, path) = (at.Context!, at.Layout!, at.Record!, at.Place!, at.Path!);
         var main = context.Layout.MainCheckoutRoot;
         var previous = _store.ReadSeed(layout, record.Name);
         var unseeded = new SeedRecord { SeededAt = _clock.GetUtcNow(), Empty = empty, Paths = [] };
-        Handable handable;
-        IReadOnlyDictionary<string, FileIdentity?> holding;
-        IReadOnlyList<string> taken = [];
 
-        // What it is handed is weighed against its base: never while a move of that base stands part way, or with its HEAD
-        // elsewhere.
-        if (record.Base is not null && await OffBaseAsync(main, record, path, cancellationToken).ConfigureAwait(false) is { } off)
+        // Refused before anything is held where it can be; what it is handed is weighed again once it holds the trees.
+        var (weighed, refused) = await WeighedAsync(cancellationToken).ConfigureAwait(false);
+
+        if (refused is not null)
         {
-            return off.Refusal;
-        }
-
-        // Every path is checked before any is copied: the main tree's uncommitted state, and every path it holds otherwise
-        // than the agent shares it - committed since its base, or moved since it was handed.
-        handable = empty
-            ? Handable.None
-            : await _fold.MovedAsync(main, record.Base!, previous ?? unseeded, Floor(context), within: null, everyUncommitted: true, cancellationToken).ConfigureAwait(false);
-
-        // Forced or not, what it is written over is what was weighed here: a file its session writes meanwhile stops it. Weighed
-        // before anything asks whose the files are, so one written after that answer is never taken for what was weighed.
-        holding = await _fold.HoldingAsync(path, [.. handable.Deletions, .. handable.Files], cancellationToken).ConfigureAwait(false);
-
-        // Asked before whose the files are: what lies in a submodule is another repository's, whoever changed it, and no answer
-        // but moving the agent's base brings it in.
-        if (await _fold.InSubmodulesAsync(path, [.. handable.Deletions, .. handable.Files], commit: null, cancellationToken).ConfigureAwait(false) is { Count: > 0 } inSubmodules)
-        {
-            return InSubmodules("Seeding", record.Name, record.Orchestrator, inSubmodules, ByRebasing, NothingWritten);
-        }
-
-        // Seeding overwrites by path, and an agent never reads again a file it believes it owns: seeded while it works,
-        // it would go on over files replaced under it. So a worktree with changes of its own is refused, unless forced, by
-        // the one rule its fold weighs them by, and so is a file of its own making in the way of what is handed that git
-        // ignores; a copy it was handed and left alone is not its own.
-        if (!empty && !force)
-        {
-            // What a fold takes is asked last, so a file written meanwhile is listed there and never said to be one no fold takes.
-            // A path to be handed that both trees hold alike loses nothing: it is handed, and recorded as shared.
-            var under = await _fold.OwnUnderAsync(main, path, record.Base!, previous ?? unseeded, handable, holding, cancellationToken).ConfigureAwait(false);
-            var foldable = await _fold.OwnWorkAsync(path, previous, Floor(context), "what the agent changed cannot be told", cancellationToken).ConfigureAwait(false);
-            var alike = await _fold.HeldAlikeAsync(main, path, foldable.Intersect(handable.Deletions.Concat(handable.Files), StringComparer.Ordinal), holding, cancellationToken).ConfigureAwait(false);
-            IReadOnlyList<string> folded = [.. foldable.Where(relative => !alike.Contains(relative))];
-
-            // Two names of one file, where the worktree finds a name in any case, are said once: by the one a fold takes.
-            IReadOnlyList<string> own = [.. folded.Union(under, PathCase.In(_fileSystem, path)).Order(StringComparer.Ordinal)];
-
-            if (own.Count > 0)
-            {
-                return CommandOutcome.Refused(
-                    $"{Agent(record)} already holds {ReportText.Counted(own.Count, "changed path")} {(previous is null ? "that may be its own" : "of its own")} - {Names.All(own)} - "
-                    + "and seeding it now would overwrite them. Seed an agent before it starts; --empty hands it nothing more, and --force seeds it anyway.",
-                    [.. await OwnLinesAsync(main, record, path, previous, own, folded, Floor(context), cancellationToken).ConfigureAwait(false)]);
-            }
-        }
-
-        // Forced or not: what it holds there is either written through, out of its worktree, or stops the hand-over.
-        if (_fold.InTheWayOfHanding(path, handable) is { Count: > 0 } inTheWay)
-        {
-            return InTheWay("Seeding", record, inTheWay);
-        }
-
-        // What it is handed over of the agent's own change, which only a fold's weighing tells whole - of a run's agent
-        // alone, and never of one whose making this finishes, which has not worked yet. Where that cannot be weighed, any
-        // of it may be the agent's own, and it is handed all the same.
-        if (handable.Count > 0 && previous is not null && MakingUnfinished(record, previous) is null && _fileSystem.IsFileOrUnlooked(layout.FlowFile))
-        {
-            taken = [.. handable.Files, .. handable.Deletions];
-
-            try
-            {
-                var weighed = await _fold.MeasureAsync(
-                    main,
-                    path,
-                    record.Base!,
-                    previous,
-                    [],
-                    TwoChangePolicy.Of(context, []),
-                    changes: null,
-                    Floor(context),
-                    cancellationToken).ConfigureAwait(false);
-
-                taken = [.. weighed.Own.Select(own => own.Path).Intersect(taken, StringComparer.Ordinal)];
-            }
-            catch (Exception ex) when (KnownCauses.Unplaced(ex))
-            {
-                // Weighed for what is recorded alone: a seed asked for nothing of it, so a failure no place made leaves
-                // it unweighed. A path whose walk met a place it could not see past - bare, or carried by a refusal - is
-                // never weighed as unweighable: it is raised, naming the place.
-            }
+            return refused;
         }
 
         // The agent's worktree is held too: a leg building in it would be building what is being replaced.
@@ -927,6 +917,28 @@ public sealed class AgentService(
 
         return await RunLockHandle.WhileHeldAsync(hold.Handles, async () =>
         {
+            // The tree's lock, for the hand-over reads what a side-task, a fold and a commit write: weighed again under it, so
+            // what is handed is one moment of the main tree, never the half of a write that was under way as it was first
+            // weighed. A seed that hands nothing reads nothing of it, and waits for nobody.
+            using var tree = empty ? null : await TreeAsync(main, met, cancellationToken).ConfigureAwait(false);
+
+            if (!empty)
+            {
+                if (await HalfFoldAsync(context.Layout, record.Orchestrator, mends, SeedCommand, "An agent seeded now", cancellationToken).ConfigureAwait(false) is { } half)
+                {
+                    return half with { Message = $"{half.Message} {NothingWritten}" };
+                }
+
+                (weighed, refused) = await WeighedAsync(cancellationToken).ConfigureAwait(false);
+
+                if (refused is not null)
+                {
+                    return refused;
+                }
+            }
+
+            var (handable, holding, taken) = weighed!;
+
             // What it was handed before stays recorded until it is handed again; handed nothing more, it keeps all of it. A
             // seed that finishes finishes a making's hand-over that stopped; one that stops again leaves it unfinished.
             var start = (previous ?? unseeded) with
@@ -948,7 +960,7 @@ public sealed class AgentService(
             try
             {
                 var ledger = Ledger(layout, record.Name, start);
-                (handed, stopped) = await _fold.HandAsync(main, path, handable, ledger, holding).ConfigureAwait(false);
+                (handed, stopped) = await FoldOf(record).HandAsync(main, path, handable, ledger, holding).ConfigureAwait(false);
                 (_, notes) = WriteSeed(layout, record.Name, ledger, handOverStopped: stopped is not null && previous?.HandOverStopped is true);
             }
             catch (Exception ex) when (Unfinished(ex))
@@ -986,9 +998,107 @@ public sealed class AgentService(
             return CommandOutcome.Ok(
                 $"seeded {Lower(Agent(record))} with {ReportText.Counted(handed, "path")}",
                 [.. NotHanded(handable), .. await BehindAsync(main, record).ConfigureAwait(false), .. notes, .. SeedRecords(place)])
-                with { Facts = new AgentSeeded(record.Orchestrator, record.Name, Empty: false, Handed: handed) };
+                with { Facts = new AgentSeeded(record.Orchestrator, record.Name, Empty: false, Handed: handed) { Waited = met.Waited } };
         }).ConfigureAwait(false);
+
+        async Task<(SeedWeighed? Weighed, CommandOutcome? Refusal)> WeighedAsync(CancellationToken stopping)
+        {
+            IReadOnlyList<string> taken = [];
+
+            // What it is handed is weighed against its base: never while a move of that base stands part way, or with its HEAD
+            // elsewhere.
+            if (record.Base is not null && await OffBaseAsync(main, record, path, stopping).ConfigureAwait(false) is { } off)
+            {
+                return (null, off.Refusal);
+            }
+
+            // Every path is checked before any is copied: the main tree's uncommitted state, and every path it holds otherwise
+            // than the agent shares it - committed since its base, or moved since it was handed.
+            var handable = empty
+                ? Handable.None
+                : await FoldOf(record).MovedAsync(main, record.Base!, previous ?? unseeded, Floor(context), within: null, everyUncommitted: true, stopping).ConfigureAwait(false);
+
+            // Forced or not, what it is written over is what was weighed here: a file its session writes meanwhile stops it. Weighed
+            // before anything asks whose the files are, so one written after that answer is never taken for what was weighed.
+            var holding = await FoldOf(record).HoldingAsync(path, [.. handable.Deletions, .. handable.Files], stopping).ConfigureAwait(false);
+
+            // Asked before whose the files are: what lies in a submodule is another repository's, whoever changed it, and no answer
+            // but moving the agent's base brings it in.
+            if (await FoldOf(record).InSubmodulesAsync(path, [.. handable.Deletions, .. handable.Files], commit: null, stopping).ConfigureAwait(false) is { Count: > 0 } inSubmodules)
+            {
+                return (null, InSubmodules("Seeding", record.Name, record.Orchestrator, inSubmodules, ByRebasing, NothingWritten));
+            }
+
+            // Seeding overwrites by path, and an agent never reads again a file it believes it owns: seeded while it works,
+            // it would go on over files replaced under it. So a worktree with changes of its own is refused, unless forced, by
+            // the one rule its fold weighs them by, and so is a file of its own making in the way of what is handed that git
+            // ignores; a copy it was handed and left alone is not its own.
+            if (!empty && !force)
+            {
+                // What a fold takes is asked last, so a file written meanwhile is listed there and never said to be one no fold takes.
+                // A path to be handed that both trees hold alike loses nothing: it is handed, and recorded as shared.
+                var under = await FoldOf(record).OwnUnderAsync(main, path, record.Base!, previous ?? unseeded, handable, holding, stopping).ConfigureAwait(false);
+                var foldable = await FoldOf(record).OwnWorkAsync(path, previous, Floor(context), "what the agent changed cannot be told", stopping).ConfigureAwait(false);
+                var alike = await FoldOf(record).HeldAlikeAsync(main, path, foldable.Intersect(handable.Deletions.Concat(handable.Files), StringComparer.Ordinal), holding, stopping).ConfigureAwait(false);
+                IReadOnlyList<string> folded = [.. foldable.Where(relative => !alike.Contains(relative))];
+
+                // Two names of one file, where the worktree finds a name in any case, are said once: by the one a fold takes.
+                IReadOnlyList<string> own = [.. folded.Union(under, PathCase.In(_fileSystem, path)).Order(StringComparer.Ordinal)];
+
+                if (own.Count > 0)
+                {
+                    return (null, CommandOutcome.Refused(
+                        $"{Agent(record)} already holds {ReportText.Counted(own.Count, "changed path")} {(previous is null ? "that may be its own" : "of its own")} - {Names.All(own)} - "
+                        + "and seeding it now would overwrite them. Seed an agent before it starts; --empty hands it nothing more, and --force seeds it anyway.",
+                        [.. await OwnLinesAsync(main, record, path, previous, own, folded, Floor(context), stopping).ConfigureAwait(false)]));
+                }
+            }
+
+            // Forced or not: what it holds there is either written through, out of its worktree, or stops the hand-over.
+            if (FoldOf(record).InTheWayOfHanding(path, handable) is { Count: > 0 } inTheWay)
+            {
+                return (null, InTheWay("Seeding", record, inTheWay));
+            }
+
+            // What it is handed over of the agent's own change, which only a fold's weighing tells whole - of a run's agent
+            // alone, and never of one whose making this finishes, which has not worked yet. Where that cannot be weighed, any
+            // of it may be the agent's own, and it is handed all the same.
+            if (handable.Count > 0 && previous is not null && MakingUnfinished(record, previous) is null && _fileSystem.IsFileOrUnlooked(layout.FlowFile))
+            {
+                taken = [.. handable.Files, .. handable.Deletions];
+
+                try
+                {
+                    var weighed = await FoldOf(record).MeasureAsync(
+                        main,
+                        path,
+                        record.Base!,
+                        previous,
+                        [],
+                        TwoChangePolicy.Of(context, []),
+                        changes: null,
+                        Floor(context),
+                        stopping).ConfigureAwait(false);
+
+                    taken = [.. weighed.Own.Select(own => own.Path).Intersect(taken, StringComparer.Ordinal)];
+                }
+                catch (Exception ex) when (KnownCauses.Unplaced(ex))
+                {
+                    // Weighed for what is recorded alone: a seed asked for nothing of it, so a failure no place made leaves
+                    // it unweighed. A path whose walk met a place it could not see past - bare, or carried by a refusal - is
+                    // never weighed as unweighable: it is raised, naming the place.
+                }
+            }
+
+            return (new SeedWeighed(handable, holding, taken), null);
+        }
     }
+
+    /// <summary>What a seed hands, as it was weighed.</summary>
+    /// <param name="Handable">What of the main tree it hands.</param>
+    /// <param name="Holding">What the agent's worktree held at each path of it, which alone is written over (<see cref="AgentFold.HoldingAsync"/>).</param>
+    /// <param name="Taken">The paths of the agent's own change it takes, for the run's ledger (<see cref="TakenByHand"/>).</param>
+    private sealed record SeedWeighed(Handable Handable, IReadOnlyDictionary<string, FileIdentity?> Holding, IReadOnlyList<string> Taken);
 
     /// <summary>
     /// What a seed refused over the agent's own work says of each path - whether the agent changed what it was handed, changed
@@ -1022,7 +1132,7 @@ public sealed class AgentService(
         var lines = own
             .Select(path =>
             {
-                var did = _fold.KindIn(worktree, path) == PathKind.None ? "deleted" : "changed";
+                var did = FoldOf(record).KindIn(worktree, path) == PathKind.None ? "deleted" : "changed";
                 var what = seed is null ? Untold
                     : shared.Contains(path) ? $"handed to it, and {did} by it since"
                     : based[path].IsNothing ? Made
@@ -1048,7 +1158,7 @@ public sealed class AgentService(
 
         // What the refresh leaves out by name is what it would be refused over, told by its own weighing: one naming any other
         // path is refused as naming none, and it leaves such a path as it is unasked.
-        var refusing = await _fold.RefusingARefreshAsync(main, worktree, record.Base!, seed, floor, cancellationToken).ConfigureAwait(false);
+        var refusing = await FoldOf(record).RefusingARefreshAsync(main, worktree, record.Base!, seed, floor, cancellationToken).ConfigureAwait(false);
         var others = new RefreshRequest { All = true, Except = [.. refusing] };
         lines.Add($"to hand it every other path and leave these as they are: {OrchestrationReports.Line(RefreshCommand, record.Orchestrator, record.Name, others.Arguments())}");
 
@@ -1274,13 +1384,13 @@ public sealed class AgentService(
             try
             {
                 var ledger = Ledger(layout, record.Name, seed);
-                await _fold.AlikeAsync(path, plan, ledger).ConfigureAwait(false);
-                (handed, stopped) = await _fold.HandAsync(main, path, plan.Handed, ledger, plan.Held).ConfigureAwait(false);
+                await FoldOf(record).AlikeAsync(path, plan, ledger).ConfigureAwait(false);
+                (handed, stopped) = await FoldOf(record).HandAsync(main, path, plan.Handed, ledger, plan.Held).ConfigureAwait(false);
 
                 // Each merge once everything else is handed: a merge stopped part way leaves the paths handed recorded.
                 if (stopped is null)
                 {
-                    (merged, stopped) = await _fold.MergeRefreshAsync(main, plan, ledger).ConfigureAwait(false);
+                    (merged, stopped) = await FoldOf(record).MergeRefreshAsync(main, plan, ledger).ConfigureAwait(false);
                 }
 
                 (_, notes) = WriteSeed(layout, record.Name, ledger);
@@ -1326,7 +1436,7 @@ public sealed class AgentService(
         // with: measured, nothing written. An --apply weighs it again under its holds and the tree's lock.
         async Task<(RefreshWeighed? Weighed, CommandOutcome? Stop)> WeighedAsync(CancellationToken token)
         {
-            var plan = await _fold.MeasureRefreshAsync(
+            var plan = await FoldOf(record).MeasureRefreshAsync(
                 main,
                 path,
                 record.Base!,
@@ -1336,7 +1446,7 @@ public sealed class AgentService(
                 except,
                 stale,
                 policy,
-                Changes(context, layout, record.Name, keeping: apply),
+                Changes(context, layout, record, keeping: apply),
                 token).ConfigureAwait(false);
 
             planned = met.Planned = PlannedOf(plan, policy);
@@ -1344,7 +1454,7 @@ public sealed class AgentService(
             var (moved, left, changed, inTheWay, alike) = (plan.Handed, plan.Left, plan.Changed, plan.InTheWay, plan.Alike);
 
             // Never silent, and never a guess: a name that leaves nothing out is the typo it usually is.
-            if (except.Where(relative => !left.Contains(relative, StringComparer.Ordinal)).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } stray)
+            if (except.Where(relative => !left.Contains(relative, StringComparer.Ordinal) && !moved.Marked.Contains(relative, StringComparer.Ordinal)).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } stray)
             {
                 return (null, RefusedInDry(CommandOutcome.Refused(
                     $"{RefreshRequest.ExceptOption} {Names.All([.. stray.Select(relative => $"'{relative}'")])} names no path to refresh{under} that "
@@ -1495,7 +1605,7 @@ public sealed class AgentService(
                     all,
                     merges,
                     alike.Count,
-                    $"{Lower(Agent(record))} holds the main tree's copy of every {(left.Count > 0 ? "other " : string.Empty)}changed path{under}",
+                    $"{Lower(Agent(record))} holds the main tree's copy of every {(left.Count + moved.Marked.Count > 0 ? "other " : string.Empty)}changed path{under}",
                     merging,
                     [.. handedLines, .. staleLines, .. mergedLines, .. alikeLines, .. leftLines, .. NotHanded(moved), .. behind]),
                 null);
@@ -1710,7 +1820,7 @@ public sealed class AgentService(
 
                 // What git writes over or removes is what was weighed under the hold: a file the agent's session wrote since
                 // stops the move here, before git writes anything.
-                await _fold.RequireTakenAsync(path, plan!).ConfigureAwait(false);
+                await FoldOf(record).RequireTakenAsync(path, plan!).ConfigureAwait(false);
 
                 // The old names of files renamed in case alone that the first checkout took out of the agent's index are
                 // recorded once its git ends, whether it wrote everything or stopped part way: run again, the move takes
@@ -1722,6 +1832,7 @@ public sealed class AgentService(
                 // before the record names the new base, so a move stopped between them is finished by the next.
                 // What goes with them is asked first, and said however the move ends: run again, it finds them gone.
                 lost = await modules.DiscardedAsync(main, path, from, to, CancellationToken.None).ConfigureAwait(false);
+                await new AgentRepositories(_gitClient, _fileSystem).CutAsThereAsync(main, path, CancellationToken.None).ConfigureAwait(false);
                 var listed = await modules.TakeOutAsync(main, path, from, to, CancellationToken.None).ConfigureAwait(false);
 
                 try
@@ -1733,7 +1844,7 @@ public sealed class AgentService(
                     stoppedAt = ExceptionDispatchInfo.Capture(ex);
                 }
 
-                if (await _fold.RemovedByTheMoveAsync(path, plan!).ConfigureAwait(false) is { Count: > 0 } removed)
+                if (await FoldOf(record).RemovedByTheMoveAsync(path, plan!).ConfigureAwait(false) is { Count: > 0 } removed)
                 {
                     _store.UpdateAgent(
                         layout,
@@ -1746,7 +1857,7 @@ public sealed class AgentService(
                 // What is written last goes where directories stood, which git removes whole with whatever was put there since.
                 if (plan!.WrittenLast.Count > 0)
                 {
-                    _fold.RequireRoom(path, plan);
+                    FoldOf(record).RequireRoom(path, plan);
                 }
 
                 await _gitClient.CheckOutAtAsync(path, to, plan.WrittenLast, CancellationToken.None).ConfigureAwait(false);
@@ -1755,7 +1866,7 @@ public sealed class AgentService(
                 // path both changed still, and merges it again to the same bytes.
                 foreach (var merge in plan.Merged)
                 {
-                    await _fold.WriteMergeAsync(merge).ConfigureAwait(false);
+                    await FoldOf(record).WriteMergeAsync(merge).ConfigureAwait(false);
                 }
 
                 await _gitClient.ResetToAsync(path, to, CancellationToken.None).ConfigureAwait(false);
@@ -1807,8 +1918,20 @@ public sealed class AgentService(
 
             try
             {
+                // A submodule's files come with the commit the new base records of it, never one by one: the move weighs the tree's own, and what the
+                // agent changed in one that moves is folded first.
+                if (await FoldOf(record).MendsAMoveLosesAsync(path, from, to, token).ConfigureAwait(false) is [_, ..] lost)
+                {
+                    return (null, CommandOutcome.Refused(
+                        $"The base of {Lower(Agent(record))} cannot move {moving}: the new base records another commit of a submodule it changed, and the move would lose its work there. Nothing was changed.",
+                        [
+                            .. lost.Select(path => $"  {path}"),
+                            $"fold it into the main tree first: {OrchestrationReports.Line(FoldCommand, record.Orchestrator, record.Name)}",
+                        ]));
+                }
+
                 measured = await _fold.MeasureRebaseAsync(
-                        path, from, to, seed, request.Settled, policy, Changes(context, layout, record.Name, keeping: false), finishing, record.MovingRemoved ?? [], token)
+                        path, from, to, seed, request.Settled, policy, Changes(context, layout, record, keeping: false), finishing, record.MovingRemoved ?? [], token)
                     .ConfigureAwait(false);
             }
             catch (Exception ex) when (TreeUnread(ex))
@@ -2103,7 +2226,7 @@ public sealed class AgentService(
                 return Dry(json, context.Layout, FoldCommand, refused, standing, typed, heldTrees);
             }
 
-            var apart = await new AgentSubmodules(_gitClient, _fileSystem).NotFoldedAsync(context.Layout.MainCheckoutRoot, path, record.Base!, cancellationToken).ConfigureAwait(false);
+            var apart = await new AgentSubmodules(_gitClient, _fileSystem).NotFoldedAsync(context.Layout.MainCheckoutRoot, path, record.Base!, cancellationToken, record.Mends).ConfigureAwait(false);
             var (tail, line) = Ending(FoldCommand, record, allowances, measured.Rows.Batch, "write them");
 
             // What a manual lane cannot prove is said where its records were judged: no stored stream holds its calls, so
@@ -2158,7 +2281,7 @@ public sealed class AgentService(
             }
 
             // What the agent changed in a submodule stays behind, and is named before anything is written.
-            var apart = await new AgentSubmodules(_gitClient, _fileSystem).NotFoldedAsync(context.Layout.MainCheckoutRoot, path, record.Base!, cancellationToken).ConfigureAwait(false);
+            var apart = await new AgentSubmodules(_gitClient, _fileSystem).NotFoldedAsync(context.Layout.MainCheckoutRoot, path, record.Base!, cancellationToken, record.Mends).ConfigureAwait(false);
 
             // Every refusal of the fold has passed: swept right before its first write (Swept).
             Swept(layout, FoldCommand);
@@ -3002,14 +3125,14 @@ public sealed class AgentService(
                 if (!discard)
                 {
                     // Nothing may be left to fold: the removal discards the worktree's uncommitted work on this measurement alone.
-                    var after = await _fold.MeasureAsync(
+                    var after = await FoldOf(record).MeasureAsync(
                         context.Layout.MainCheckoutRoot,
                         path,
                         record.Base!,
                         seed!,
                         allowances.Settled,
-                        TwoChangePolicy.Of(context, allowances.Merge),
-                        Changes(context, layout, record.Name, keeping: false),
+                        TwoChangePolicy.Of(context, allowances.Merge) with { ByRun = byRun },
+                        Changes(context, layout, record, keeping: false),
                         Floor(context),
                         CancellationToken.None).ConfigureAwait(false);
 
@@ -3057,7 +3180,7 @@ public sealed class AgentService(
                 }
 
                 lines.Add(EvidenceLine(kept, destination));
-                var holding = await _fold.HeldAsync(path, seed, [], Floor(context), CancellationToken.None).ConfigureAwait(false);
+                var holding = await FoldOf(record).HeldAsync(path, seed, [], Floor(context), CancellationToken.None).ConfigureAwait(false);
                 target = target with { Record = Close(target, stamp!, discard, kept.Kept.Count > 0 ? keeping : string.Empty, holding) };
             }
             catch (Exception ex) when (Unfinished(ex))
@@ -3179,7 +3302,7 @@ public sealed class AgentService(
 
                 try
                 {
-                    changed = await _fold
+                    changed = await FoldOf(record)
                         .ChangedSinceAsync(context.Layout.MainCheckoutRoot, path, closing, _store.ReadSeed(layout, record.Name), Floor(context), cancellationToken)
                         .ConfigureAwait(false);
                 }
@@ -3775,7 +3898,7 @@ public sealed class AgentService(
         {
             if (discard)
             {
-                discarded = await _fold.DiscardedAsync(path, seed, Floor(context), cancellationToken).ConfigureAwait(false);
+                discarded = await FoldOf(record).DiscardedAsync(path, seed, Floor(context), cancellationToken).ConfigureAwait(false);
             }
             else
             {
@@ -3820,7 +3943,7 @@ public sealed class AgentService(
         var main = context.Layout.MainCheckoutRoot;
         var verb = deleting ? "deleted" : "folded";
         var nothing = deleting ? "Nothing was written or removed." : "Nothing was written.";
-        var policy = TwoChangePolicy.Of(context, allowances.Merge);
+        var policy = TwoChangePolicy.Of(context, allowances.Merge) with { ByRun = byRun };
         FoldPlan plan;
 
         try
@@ -3828,14 +3951,14 @@ public sealed class AgentService(
             // What a search of the main tree's history finds for a seed with no kept copy is kept by a fold that goes on to
             // write - a deletion's among them, which may stop after its fold with the agent live - and never by a dry run,
             // which writes nothing.
-            plan = await _fold.MeasureAsync(
+            plan = await FoldOf(record).MeasureAsync(
                 main,
                 path,
                 record.Base!,
                 seed,
                 allowances.Settled,
                 policy,
-                ownOnly ? null : Changes(context, layout, record.Name, keeping: mode != AnchorBatchMode.Plan),
+                ownOnly ? null : Changes(context, layout, record, keeping: mode != AnchorBatchMode.Plan),
                 Floor(context),
                 cancellationToken).ConfigureAwait(false);
         }
@@ -3888,7 +4011,12 @@ public sealed class AgentService(
 
         if (plan.Refusals.Count > 0)
         {
-            what.Add($"{plan.Refusals.Count} of its paths cannot be folded");
+            // A step of a run keeps the summary alone, and what stands here is for a person to settle: it names the paths.
+            what.Add($"{plan.Refusals.Count} of its paths cannot be folded"
+                + (byRun && plan.Withheld.Count > 0
+                    ? $", {Names.All([.. plan.Withheld.Select(path => $"'{path}'")])} over an uncommitted change in the main tree where git was told not to look, which only a person hands an agent: "
+                        + $"fold it by hand with {FoldAllowances.SettledOption}, or {FoldAllowances.MergeOption} where a merge is clean"
+                    : string.Empty));
         }
 
         if (!rowsPlan.Batch.Succeeded)
@@ -4621,7 +4749,7 @@ public sealed class AgentService(
 
         try
         {
-            holding = await _fold.HoldingAsync(worktree, read.Select(path => path.Path), cancellationToken).ConfigureAwait(false);
+            holding = await FoldOf(record).HoldingAsync(worktree, read.Select(path => path.Path), cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
@@ -4699,7 +4827,7 @@ public sealed class AgentService(
 
         var main = context.Layout.MainCheckoutRoot;
         var plan = measured.Plan!;
-        var applied = await _fold.ApplyAsync(main, path, plan, writes is null ? null : writes.Wrote).ConfigureAwait(false);
+        var applied = await FoldOf(record).ApplyAsync(main, path, plan, writes is null ? null : writes.Wrote, writes is null ? null : writes.Coming).ConfigureAwait(false);
         var progress = $"after writing {applied.Written.Count} of {ReportText.Counted(plan.Written.Count, "path")}"
             + (plan.Merged.Count == 0 ? string.Empty : $", merging {applied.Merged.Count} of {plan.Merged.Count}")
             + $" and removing {applied.Deleted.Count} of {plan.Deleted.Count}"
@@ -4710,7 +4838,7 @@ public sealed class AgentService(
         try
         {
             var ledger = Ledger(layout, record.Name, seed);
-            await _fold.FoldedAsync(ledger, plan, applied, main, path).ConfigureAwait(false);
+            await FoldOf(record).FoldedAsync(ledger, plan, applied, main, path).ConfigureAwait(false);
             writes?.Sharing();
             (folded, notes) = WriteSeed(layout, record.Name, ledger);
         }
@@ -4763,7 +4891,7 @@ public sealed class AgentService(
 
         try
         {
-            batch = await _anchors.ApplyAsync(main, request, AnchorBatchMode.Apply, CancellationToken.None).ConfigureAwait(false);
+            batch = await _anchors.ApplyAsync(main, writes is null ? request : request with { Writing = writes.Coming }, AnchorBatchMode.Apply, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex) when (Unfinished(ex))
         {
@@ -5713,8 +5841,8 @@ public sealed class AgentService(
             + (kept.Linked.Count == 0 ? string.Empty : $"; {string.Join(", ", kept.Linked)} {(kept.Linked.Count == 1 ? "is a link" : "are links")}, and what a link leads to stays where it is");
 
     /// <summary>
-    /// What a hand-over leaves out, said: an untracked directory git will not look into, and a symbolic link the main tree
-    /// committed, are never handed to an agent.
+    /// What a hand-over leaves out, said: an untracked directory git will not look into, a symbolic link the main tree
+    /// committed, and a change in a file git was told not to look at, are never handed to an agent.
     /// </summary>
     private static IEnumerable<string> NotHanded(Handable handable)
         => [
@@ -5725,6 +5853,10 @@ public sealed class AgentService(
                 ? Array.Empty<string>()
                 : [$"not handed: {Names.All(handable.Links)} - a symbolic link the main tree committed, never handed as the file it leads to; rebase-agent "
                     + "brings it in as git holds it"],
+            .. handable.Marked.Count == 0
+                ? Array.Empty<string>()
+                : [$"not handed: {Names.All(handable.Marked)} - changed in the main tree where git was told not to look (assume-unchanged or skip-worktree), which is "
+                    + "taken for a person's own change; the agent keeps its copy, and rebase-agent brings in what the main tree committed"],
             .. OnMounts(handable) ?? [],
         ];
 
@@ -5829,10 +5961,17 @@ public sealed class AgentService(
     /// <summary>What measures a three-way merge of a path both trees changed, for one agent and one command.</summary>
     /// <param name="context">The repository, whose main checkout's history is read where no copy of shared bytes was kept.</param>
     /// <param name="layout">The agent's orchestrator.</param>
-    /// <param name="agent">The agent, whose kept copies are what both trees held at a shared path.</param>
+    /// <param name="record">The agent, whose kept copies are what both trees held at a shared path, and whose submodules it may change are asked in their own repository.</param>
     /// <param name="keeping">Whether bytes found in that history are kept: true of a command that goes on to write.</param>
-    private TwoChanges Changes(HarnessContext context, OrchestratorLayout layout, string agent, bool keeping)
-        => new(_gitClient, _fileSystem, _sync, Copies(layout, agent), context.Layout.MainCheckoutRoot, keeping);
+    private TwoChanges Changes(HarnessContext context, OrchestratorLayout layout, AgentRecord record, bool keeping)
+        => new(_gitClient, _fileSystem, _sync, Copies(layout, record.Name), context.Layout.MainCheckoutRoot, keeping, CharsetsOf(context, layout), record.Mends);
+
+    /// <summary>What says the character set of each file of the main checkout, by its path, where its bytes do not (<see cref="Codebase.ICodebaseGraphService.CharsetsOf"/>).</summary>
+    private Func<string, Func<CharacterSet?>?> CharsetsOf(HarnessContext context, OrchestratorLayout layout)
+    {
+        var request = new Codebase.CodebaseGraphSync(context.Layout, layout, Codebase.CodebaseGraphShape.Default, context.Config.Worktrees.Root, Rebuild: false, "a merge of two changes");
+        return graph.CharsetsOf(request);
+    }
 
     /// <summary>
     /// Writes what <paramref name="ledger"/> recorded as the agent's seed, then prunes the bytes kept beside it to what that
@@ -5983,7 +6122,8 @@ public sealed class AgentService(
                 cancellationToken,
                 request.ReadiedFor,
                 request.ByRun,
-                request.Commit).ConfigureAwait(false));
+                request.Commit,
+                request.Mends).ConfigureAwait(false));
     }
 
     /// <inheritdoc cref="IAgentService.ReadyAsync(AgentReadyRequest, CancellationToken)"/>
@@ -6233,6 +6373,8 @@ public sealed class AgentService(
         var modules = new AgentSubmodules(_gitClient, _fileSystem);
         var listed = await modules.TakeOutAsync(mainCheckoutRoot, path, from, head, CancellationToken.None).ConfigureAwait(false);
 
+        await new AgentRepositories(_gitClient, _fileSystem).CutAsThereAsync(mainCheckoutRoot, path, CancellationToken.None).ConfigureAwait(false);
+
         var checkedOut = await _gitClient.RunAsync(path, ["checkout", "--quiet", "--force", "--detach", head], cancellationToken: CancellationToken.None).ConfigureAwait(false);
 
         if (!checkedOut.Succeeded)
@@ -6292,7 +6434,7 @@ public sealed class AgentService(
         ArgumentNullException.ThrowIfNull(request);
 
         return UseCaseResult<AgentSeeded>.From(
-            await SeedAsync(request.StartDirectory, request.Orchestrator, request.Agent, request.Empty, request.Force, cancellationToken).ConfigureAwait(false));
+            await SeedAsync(request.StartDirectory, request.Orchestrator, request.Agent, request.Empty, request.Force, request.Mends, cancellationToken).ConfigureAwait(false));
     }
 
     /// <inheritdoc cref="IAgentService.RefreshAsync(RefreshAgentRequest, CancellationToken)"/>

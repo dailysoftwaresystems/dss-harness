@@ -35,6 +35,10 @@ internal static class ContainExecCommand
         {
             Description = "Start the program in a process group of its own, apart from the terminal.",
         };
+        var ignoring = new Option<bool>(ContainExec.IgnoringOption)
+        {
+            Description = "Start the program at its starter's terminal, ignoring an interruption typed there, on Linux and macOS.",
+        };
         var scope = new Option<bool>(ContainExec.ScopeOption)
         {
             Description = "Become the program inside Landlock's scope of abstract sockets and signals, on Linux.",
@@ -62,6 +66,7 @@ internal static class ContainExecCommand
         command.Options.Add(job);
         command.Options.Add(counted);
         command.Options.Add(group);
+        command.Options.Add(ignoring);
         command.Options.Add(scope);
         command.Options.Add(utf8);
         command.Options.Add(diagnostics);
@@ -88,6 +93,7 @@ internal static class ContainExecCommand
                 parseResult.GetValue(job),
                 parseResult.GetValue(counted),
                 parseResult.GetValue(group),
+                parseResult.GetValue(ignoring),
                 parseResult.GetValue(scope),
                 parseResult.GetValue(utf8),
                 parseResult.GetValue(diagnostics),

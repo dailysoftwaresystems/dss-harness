@@ -214,6 +214,11 @@ public static partial class HelpTopics
         builder.AppendLine("  {leg} {os} {processor}              which leg this is, derived rather than typed:");
         builder.AppendLine("  {toolchain} {config} {variant}      an instrument that records what it measured");
         builder.AppendLine("  {host} {runId}                      cannot then be labelled wrongly by hand");
+        builder.AppendLine($"  {{{LegPathNames.ConfigDirectory}}}                         the directory the build system names for the");
+        builder.AppendLine("                                      leg's configuration, below the build directory:");
+        builder.AppendLine("                                      a .NET build's configuration in lower case, as");
+        builder.AppendLine("                                      in {buildDir}/bin/App/{configDir}/App.dll.");
+        builder.AppendLine("                                      Refused on a leg whose build system names none");
         builder.AppendLine($"  {{{LegPathNames.Distribution}}}                      the distribution the leg's own WSL item");
         builder.AppendLine("                                      names, as wsl.exe lists it: what 'wsl.exe -d'");
         builder.AppendLine("                                      takes. Refused on a leg that runs in no WSL");
@@ -444,6 +449,14 @@ public static partial class HelpTopics
         builder.AppendLine("logTail and that phase's name as tailPhase - a host's leg among them, whose log of that phase");
         builder.AppendLine("is brought back into this run's records as the leg ends, named as logBroughtBack, so the whole");
         builder.AppendLine("of it is one read away here too. Each leg's line carries its phases with their times as phases.");
+        builder.AppendLine("In text each error and failure of what the phase printed is said once, by its id, its place and");
+        builder.AppendLine("its code, with its whole message, and those last lines only where none was found - or where the");
+        builder.AppendLine("phase was cut short, by a limit, a signal, a crash or a code its test runner does not end with");
+        builder.AppendLine("for a failed test, as cutShort says in --json: then the ones");
+        builder.AppendLine("printed after the last error. A run of one leg has no table: it ends on one line with its");
+        builder.AppendLine("verdict, the host where another machine ran it, its time, why, and its log. That it starts and");
+        builder.AppendLine("what it waits for are shown at a terminal, with --verbose, or beside --json; elsewhere a wait");
+        builder.AppendLine("is told once it has lasted a minute, and again only where what is waited for changes.");
         builder.AppendLine();
         builder.AppendLine("A leg's line in --json names each file its steps kept as keptOutputs, relative to the");
         builder.AppendLine($"tree - the path '{ToolPackage.Command} sync --pull' takes to bring it back from the host that");

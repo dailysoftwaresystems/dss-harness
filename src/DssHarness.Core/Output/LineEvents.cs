@@ -9,11 +9,12 @@ namespace DssHarness.Core.Output;
 /// <param name="Kind">Which member's line this is.</param>
 /// <param name="Command">The command the line names; <see langword="null"/> only where the member takes none, which none does.</param>
 /// <param name="Message">The message as it was given, before the home shorthand and the quoted-line exemption are applied at the rendering.</param>
-public sealed record TextLine(LineKind Kind, string Command, string Message) : RunEvent
+/// <param name="WatchedOnly">Whether only one who watches is shown it (<see cref="TextForm.WatchedOnly"/>).</param>
+public sealed record TextLine(LineKind Kind, string Command, string Message, bool WatchedOnly = false) : RunEvent
 {
     /// <inheritdoc/>
     public override IEnumerable<TextForm> TextForms()
-        => [new(Kind, Command, Message, VerboseOnly: Kind == LineKind.Detail)];
+        => [new(Kind, Command, Message, VerboseOnly: Kind == LineKind.Detail, WatchedOnly: WatchedOnly)];
 }
 
 /// <summary>

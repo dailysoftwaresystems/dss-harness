@@ -593,7 +593,7 @@ internal sealed class BuildDifference
                 return null;
             }
 
-            foreach (var name in Work.Each(symbols.Defines))
+            foreach (var name in Work.Each(symbols.Defines.Concat(symbols.Weak)))
             {
                 Into(gives, name).Add(member);
             }
@@ -687,9 +687,9 @@ internal sealed class BuildDifference
     private static bool IsArchive(NinjaEdge edge) => CMakeNinjaRule.MakesAStaticLibrary(edge);
 
     /// <summary>A static library, or a shared one a program's own names may be given to: Mach-O's and Windows' are bound as they are linked.</summary>
-    private static bool IsLibrary(string file) => Path.GetExtension(file) is ".a" or ".lib" || Path.GetFileName(file) is var name && (name.EndsWith(".so", StringComparison.Ordinal) || name.Contains(".so.", StringComparison.Ordinal));
+    private static bool IsLibrary(string file) => Path.GetExtension(file).ToLowerInvariant() is ".a" or ".lib" || Path.GetFileName(file) is var name && (name.EndsWith(".so", StringComparison.Ordinal) || name.Contains(".so.", StringComparison.Ordinal));
 
-    private static bool IsObject(string file) => Path.GetExtension(file) is ".o" or ".obj";
+    private static bool IsObject(string file) => Path.GetExtension(file).ToLowerInvariant() is ".o" or ".obj";
 
     /// <summary>The library <paramref name="edge"/> makes, whole.</summary>
     private string? Of(NinjaEdge edge) => edge.Outputs.Count > 0 ? _whole(edge.Outputs[0]) : null;

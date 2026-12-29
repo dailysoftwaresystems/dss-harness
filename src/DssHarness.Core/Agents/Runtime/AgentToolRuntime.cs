@@ -178,7 +178,13 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
     private readonly bool _ownsRecords;
     private readonly IReadOnlyDictionary<string, AgentToolDefinition> _tools;
     private readonly IReadOnlyDictionary<string, JsonNode> _schemas;
-    private readonly ConcurrentDictionary<string, string> _viewed;
+    private readonly ViewedFiles _viewed;
+
+    /// <summary>How each file stood that was read through and is of no other character set, so it is viewed as it is while it stands so (<see cref="TurnedOf"/>).</summary>
+    private readonly ConcurrentDictionary<string, FileStanding> _readAsItIs = new(StringComparer.Ordinal);
+
+    /// <summary>The last file of another character set a view turned into UTF-8 (<see cref="TurnedOf"/>).</summary>
+    private volatile TurnedFile? _turned;
     private readonly Web.Search.WebSearchStep? _webSearch;
     private readonly AgentNativeAsk? _native;
 
@@ -242,7 +248,7 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
         Tools = tools;
         _tools = tools.ToDictionary(tool => tool.Name, StringComparer.Ordinal);
         _schemas = Tools.ToDictionary(tool => tool.Name, tool => JsonDepth.ParseNode(tool.Schema)!, StringComparer.Ordinal);
-        _viewed = new ConcurrentDictionary<string, string>(StringComparer.FromComparison(host.Platform.PathComparison));
+        _viewed = new ViewedFiles(StringComparer.FromComparison(host.Platform.PathComparison));
 
         // The step's search, where it has a source to search: its sources' endpoints held to the Web(...) rules, an index's
         // fill to the run's, its results to every rule of the web, webDomains among them; the indexes of its sitemap sources
@@ -531,6 +537,9 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
         Tally.Called();
         Answer answer;
 
+        // What a call that writes knows of its files it knows at once, whatever becomes of its answer.
+        var viewing = Alone(call) ? null : _viewed.Begin();
+
         // Every read of the graph's view the call makes - its tool's, a narrowed read's - waits on this call's stop, never
         // the stop of the call that made the view, ended by now (CodebaseGraphRead.AskedBy).
         using var asked = CodebaseGraphRead.AskedBy(cancellationToken);
@@ -588,8 +597,64 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
             }
         }
 
-        return await KeptAsync(call, answer, cancellationToken).ConfigureAwait(false);
+        return await FittedAsync(call, await KeptAsync(call, answer, cancellationToken).ConfigureAwait(false), viewing).ConfigureAwait(false);
     }
+
+    /// <summary>
+    /// The call's answer as the conversation has room for it (<see cref="AgentContextFill.Takes"/>): itself, or, where it has
+    /// none, what says so, and what gives it in the conversation the agent goes on in, whose handoff is asked with it. A view of
+    /// a file, and a page of an answer kept already, are called for again there, for nothing is lost: the file was not seen
+    /// (<see cref="ViewedFiles"/>). Any other answer is kept whole, for <c>read_result</c> to give by the call's id; one that cannot
+    /// be kept is given all the same: the context's own end is said, a lost answer is not.
+    /// </summary>
+    /// <param name="call">The call.</param>
+    /// <param name="result">Its answer.</param>
+    /// <param name="viewing">The files the call noted as shown; null where it writes.</param>
+    private async Task<AgentToolCallResult> FittedAsync(AgentToolCallRequest call, AgentToolCallResult result, ViewedFiles.Call? viewing)
+    {
+        if (_run.Fill is not { } fill)
+        {
+            viewing?.Seen();
+
+            return result;
+        }
+
+        var again = result.Ok && (viewing is { Noted: true } || call.Name == AgentTools.ReadResult);
+        var held = HeldBack(call, result, again);
+
+        if (fill.Takes(result.Text, held))
+        {
+            viewing?.Seen();
+
+            return result;
+        }
+
+        try
+        {
+            if (!again)
+            {
+                KeptResults.Of(_host.FileSystem, _run.StepDirectory).KeepAnswer(call.Id, result.Text, result.File);
+            }
+
+            return result with { Text = held };
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            await LeftAsync(ex).ConfigureAwait(false);
+            viewing?.Seen();
+
+            return result;
+        }
+    }
+
+    /// <summary>How an answer held back begins, whichever call it is of.</summary>
+    internal const string HeldBackUnseen = "[held back unseen: ";
+
+    /// <summary>What stands for an answer the conversation has no room for.</summary>
+    private static string HeldBack(AgentToolCallRequest call, AgentToolCallResult result, bool again)
+        => string.Create(
+            CultureInfo.InvariantCulture,
+            $"{HeldBackUnseen}{call.Name} {(!result.Ran ? "did not run" : result.Ok ? "did what it was asked" : "ran and did not do what it was asked")}, and its answer of {result.Text.Length:N0} characters has no room left in this conversation: ask for it no more here. In the one you go on in, {(again ? "make the same call again" : $"{AgentTools.ReadResult} with id '{call.Id}' gives it")}]");
 
     /// <summary>
     /// Whether <paramref name="call"/> stands alone in its turn - after every call before it and before every call after: a
@@ -714,7 +779,7 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
             }
 
             return AgentCallLog.Tools.Contains(call.Name)
-                ? calls.Take(call.Id, call.Name, _run.Mask.Redact(call.Input), _run.Mask.Redact(answer.Text), answer.Ok, cancellationToken)
+                ? calls.Take(call.Id, call.Name, StoredStream.MaskedJson(call.Input, _run.Mask), _run.Mask.Redact(answer.Text), answer.Ok, cancellationToken)
                 : null;
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
@@ -792,7 +857,7 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
             call.Id,
             result.Ok,
             _host.Clock.GetElapsedTime(started),
-            _run.Mask.Redact(call.Input),
+            StoredStream.MaskedJson(call.Input, _run.Mask),
             result.Text,
             result.File,
             result.Ran,
@@ -1156,7 +1221,7 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
             return new HashSet<string>(comparer);
         }
 
-        var listed = await _host.Git.ListWorkingFilesAsync(start.Worktree, [.. beneath.Select(path => path.Relative!)], cancellationToken).ConfigureAwait(false);
+        var listed = await new TreeGit(_host.Git, start.Mended).ListWorkingFilesAsync(start.Worktree, [.. beneath.Select(path => path.Relative!)], cancellationToken).ConfigureAwait(false);
         var untracked = listed.Where(file => file.Untracked && file.Name.IsUtf8).Select(file => file.Name.Text).ToHashSet(comparer);
 
         return beneath.Where(path => untracked.Contains(path.Relative!)).Select(path => path.Full).ToHashSet(comparer);

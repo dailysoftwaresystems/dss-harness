@@ -39,6 +39,8 @@ public static class GitHistoryTool
         + "status - your tree's changes: staged, changed and untracked, each by path; "
         + "refs - HEAD and every ref of the repository's, each by its full name with the short id of what it names, a tag peeled to what the tag names. "
         + $"A commit is named by {AgentCommit.Named}: no member takes git's revision grammar. "
+        + "Each of paths is a file, a directory with all beneath it, or a pattern, read as a work item's owned paths are: '*' and '?' within a name, '**' for any directories, '{a,b}', '[a-z]' and '[!x]', from the directory the path is written from, so '*.md' is that directory's own and '**/*.md' names any depth. One that takes no changed file is named at the answer's end. "
+        + "A path in a submodule is read in that submodule's own history: a commit of your repository stands there for the one it records of it, and with no path given, or one above the submodule, diff and show tell what changed in it after your repository's own change, where log and grep read your repository alone, grep naming each submodule it did not search. An answer that begins with 'not whole' names there each submodule that could not be read, with why: it tells nothing of what changed in one. "
         + "A path you give is relative to your working directory, or absolute within your roots; every path an answer gives is from the repository's root, as git names it. A file you may not read is left out of every answer and counted. "
         + AgentTools.PagedAnswer;
 
@@ -52,7 +54,7 @@ public static class GitHistoryTool
             ["from"] = AgentCommit.Schema("log, diff: the commit to read from; for diff, HEAD where to is left out too, and needed beside to."),
             ["to"] = AgentCommit.Schema("log, diff: the commit to read to; HEAD for log, your tree as it stands for diff, where it is left out."),
             ["commit"] = AgentCommit.Schema("show, file, grep, blame: the commit read; HEAD for blame where it is left out."),
-            ["paths"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "log, diff, show: the paths read alone, files or directories." },
+            ["paths"] = new JsonObject { ["type"] = "array", ["items"] = new JsonObject { ["type"] = "string" }, ["description"] = "log, diff, show: the paths read alone, each a file, a directory or a pattern ('src/**', 'src/*.{c,h}')." },
             ["path"] = Member("string", "file, blame: the file; grep: the file or the directory searched alone, the whole commit where it is left out."),
             ["format"] = new JsonObject { ["type"] = "string", ["enum"] = new JsonArray("subject", "full"), ["description"] = "log: subject (where it is left out) or full, each commit's whole message." },
             ["names_only"] = Member("boolean", "diff: each changed path and how, in place of the diff."),

@@ -12,7 +12,7 @@ public sealed class CExtractor : ICodeGraphExtractor
     public string Language => "c";
 
     /// <inheritdoc/>
-    public int Version => 8;
+    public int Version => 9;
 
     /// <inheritdoc/>
     public IReadOnlyList<string> SharesNamesWith { get; } = ["cpp"];
@@ -41,6 +41,16 @@ public sealed class CExtractor : ICodeGraphExtractor
     /// <inheritdoc/>
     public bool GivesWay(ExtractNode node) => CFamilyReading.GivesWay(node);
 
+    /// <summary>Any may be: a bound calls a function, and a field is of the type of what one gives (<c>decltype</c>).</summary>
+    /// <param name="named">A declaration.</param>
+    public bool LaysOut(ExtractNode named) => true;
+
+    /// <inheritdoc/>
+    public bool LiesBy(ExtractNode field, ExtractNode named) => CFamilyReading.LiesBy(field, named);
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> TypesWrittenIn(ExtractNode node) => CFamilyReading.TypesWrittenIn(node);
+
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
         "C (.c, and .h with no mark of C++), through a structural scanner of the tool's own: every function (one defined in the old style too, its parameters declared after their list), prototype, struct, union, enum, typedef, variable and macro with its signature, summary and body; #includes; each string literal the file holds - a prefixed one's and a raw one's too, as GCC's GNU dialects read one, a character constant none - by its value as the compiler reads its escapes, its line and the node it is written in; the paths its code makes - texts side by side, a macro's name among them, __FILE__ and the dirname of it, what realpath gives, the folder opendir, scandir, ftw or nftw lists, and the pattern glob, FindFirstFile or _findfirst looks for; what an #embed takes in; and the main a program begins at, and a function an attribute has run as it is loaded or unloaded",
@@ -49,6 +59,7 @@ public sealed class CExtractor : ICodeGraphExtractor
             new CodeGraphLimit("unbound-files", "a file no build under the tree compiles, and one clang finds an error in: bound to nothing, marked with why, and where a change comes to one clang refused, every test of each file that includes it runs. One this machine could not have read - an option this tool does not know to be safe to hand clang, headers made for another clang, a clang older than " + ClangLibrary.OldestText + ", a child that gave no answer - is what its project lacks, and every test of it runs") { Signs = [CodeGraphResolverMarks.Unbound] },
             new CodeGraphLimit("partly-bound-files", "a file some compile of which clang refuses while another binds it, and each file while a build does not say how it compiles its own: bound as those that are read bind it, marked with why") { Signs = [CodeGraphResolverMarks.PartlyBound] },
             new CodeGraphLimit("macro-uses", "a macro that may be used where nothing says: one a header outside the graph names, as a system's or a package's reads what a tree defines for it, and one whose name a macro may join of words (LEVEL_##name): marked at its line, linked to the uses that are told, and a change of it chooses every test of what includes its file, as one of a macro no compile uses does") { Signs = [CodeGraphResolverMarks.UsesUntold] },
+            new CodeGraphLimit("character-sets", "a file that is neither UTF-8 nor UTF-16 by its mark is read in the one character set the builds of its tree name (/source-charset:, -finput-charset=), and not read where none is named, or several, which it says; one that is UTF-8 though its build names another is read as UTF-8, marked at its first line, for what is not ASCII in it may be other characters to the build") { Signs = [CodeGraphResolverMarks.OtherCharset] },
             new CodeGraphLimit("unplaced-declarations", "a name clang binds to a declaration the structural scanner made no node of - one a macro writes among them: not linked, marked at its line naming the file") { Signs = [CodeGraphResolverMarks.Unplaced] },
             new CodeGraphLimit("dependent-names", "a call through a value - a function pointer, a member that holds one, an element: not linked, marked at its line") { Signs = [ClangMarks.Dependent] },
             ("undeclared-builtins", "a call of a function of the compiler's own that a runtime may define itself (__clear_cache), in a source that sees no declaration of it: it leads out of the repository, unmarked, where another file defines it too"),

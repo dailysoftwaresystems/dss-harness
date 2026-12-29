@@ -47,10 +47,17 @@ public static class IsolateExec
         }
 
         MxcProcess process;
+        using var grants = new ContainerGrants(places.Writable);
 
         try
         {
-            var request = MxcProcessContainer.Request(places, program, arguments, Environment.CurrentDirectory, Variables(variables), Drives(), Entries);
+            var request = MxcProcessContainer.Request(places, program, arguments, Environment.CurrentDirectory, Variables(variables), Drives(), grants.Entries);
+
+            if (grants.Led() is { } led)
+            {
+                error.WriteLine($"{MxcProcessContainer.CommandName} did not start '{program}': {led}.");
+                return ContainExec.Failed;
+            }
 
             // Asks MXC for none of its optional telemetry. It does not stop the Required events MXC writes of every start
             // to Windows event tracing, which no setting stops: they are said (MxcProcessContainer.EventsWritten).
@@ -69,7 +76,30 @@ public static class IsolateExec
 
         using (process)
         {
-            return await new Handing(process, program, error)
+            var handing = new Handing(process, program, error);
+            var same = false;
+
+            // MXC took each grant by its path as it made the container: one that is no longer the place granted leaves the program no result.
+            try
+            {
+                if (grants.Led() is { } since)
+                {
+                    error.WriteLine($"{MxcProcessContainer.CommandName} ended '{program}' as it started, and it has no result: {since}.");
+                    return ContainExec.Failed;
+                }
+
+                same = true;
+                grants.Dispose();
+            }
+            finally
+            {
+                if (!same)
+                {
+                    handing.End();
+                }
+            }
+
+            return await handing
                 .ToTheEndAsync(Console.OpenStandardInput(), Console.OpenStandardOutput(), Console.OpenStandardError(), cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -247,7 +277,7 @@ public static class IsolateExec
         }
 
         /// <summary>Ends the program, whose result is none; one that cannot be ended is said, and no longer waited for.</summary>
-        private void End()
+        internal void End()
         {
             try
             {
@@ -302,18 +332,5 @@ public static class IsolateExec
             .Prepend(system ?? string.Empty)
             .Where(root => root.Length > 0)
             .Distinct(StringComparer.OrdinalIgnoreCase)];
-    }
-
-    /// <summary>Every entry <paramref name="directory"/> holds, by its whole path; none where it cannot be listed.</summary>
-    private static IEnumerable<string> Entries(string directory)
-    {
-        try
-        {
-            return Directory.Exists(directory) ? [.. Directory.EnumerateFileSystemEntries(directory)] : [];
-        }
-        catch (Exception ex) when (KnownCauses.FileFailure(ex))
-        {
-            return [];
-        }
     }
 }

@@ -92,6 +92,7 @@ public sealed partial class FlowCoordinator
         GatesTurned(_classes, classes);
         _classes = classes;
         HoldTurned();
+        ReadTheFoldsPartWay(holds);
         Stand();
         Ask();
 

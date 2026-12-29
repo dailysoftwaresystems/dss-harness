@@ -183,6 +183,13 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     /// </summary>
     internal const string PathVariable = "PATH";
 
+    /// <summary>
+    /// The variable Windows' OpenSSH tells a child of its own by which of the streams it hands over is what. A session of its server leaves it to every program
+    /// started there, and the next ssh.exe takes it for its own: it reads its streams as what they are not, and never ends. So no child of this process is
+    /// given it, whichever it is - git and the forge's tool start ssh themselves.
+    /// </summary>
+    internal const string HandedStreamsVariable = "c28fc6f98a2c44abbbd89d6a3037d0d9_POSIX_FD_STATE";
+
     public async Task<ProcessResult> RunAsync(
         ProcessRequest request,
         CancellationToken cancellationToken = default)
@@ -253,7 +260,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         };
 
         // What this process was handed goes first, and what the request gives on purpose stands.
-        Give(startInfo.Environment, steering.Select(name => new KeyValuePair<string, string?>(name, null)));
+        Give(startInfo.Environment, steering.Append(HandedStreamsVariable).Select(name => new KeyValuePair<string, string?>(name, null)));
         Give(startInfo.Environment, request.Environment);
 
         if (ChildrenTold.Current is { } told)
@@ -266,6 +273,13 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         {
             GitCeilings.Give(startInfo.Environment, ceiling.Root);
         }
+
+        if (request.InTree is { } tree && GitCeilings.AboveATree(tree) is { } above)
+        {
+            GitCeilings.Give(startInfo.Environment, above);
+        }
+
+        NodeCompiledCode.Give(startInfo.Environment, over is not null, request.WorkingDirectory);
 
         PutAround(startInfo.Environment, request.ProgramDirectories);
 
@@ -311,7 +325,7 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         var apart = request.ApartFromTerminal || scoped is not null;
 
         // Through this tool's own step where a container is asked for: every contained child, on Windows
-        // a bound one, and on Linux and macOS a child apart from the terminal. On Windows a child apart
+        // a bound one, and on Linux and macOS a child apart from the terminal, or one that ignores what is typed there. On Windows a child apart
         // from the terminal starts as any other: started with no window, it has a console of its own,
         // which an interruption typed at this process's console never reaches. On Linux and macOS a
         // bound child under no scope starts as any other: nothing there ends a child with the process
@@ -320,7 +334,8 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         // too: the step shares the child's console, and makes it so before the child starts.
         var bound = request.Bound && !request.Contained && windows;
         var utf8 = request.Utf8Console && windows;
-        var throughStep = request.Contained || (apart && !windows) || bound || utf8 || request.Isolation is not null;
+        var ignoring = request.IgnoresInterruption && !windows && !request.Contained && !apart && request.Isolation is null;
+        var throughStep = request.Contained || (apart && !windows) || ignoring || bound || utf8 || request.Isolation is not null;
         var self = throughStep ? Self() : default;
 
         // A child that leads a group of the step's making, on Linux and macOS: stopped by its group as well as its tree,
@@ -335,11 +350,13 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             throw StartFailure(request.FileName, resolved, new Win32Exception(ErrorFileNotFound), request.WorkingDirectory);
         }
 
+        var given = request.Isolation?.Mechanism.ArgumentsOf(resolved, request.Arguments) ?? request.Arguments;
+
         // What isolates a child may give it a console of its own, which nothing outside can change: the step that makes it
         // UTF-8 stands inside, and starts the program there.
         (string Program, IReadOnlyList<string> Arguments) inside = utf8 && request.Isolation is not null
-            ? (self.Program, [.. self.Leading, ContainExec.CommandName, ContainExec.Utf8Option, ContainExec.Separator, resolved, .. request.Arguments])
-            : (resolved, request.Arguments);
+            ? (self.Program, [.. self.Leading, ContainExec.CommandName, ContainExec.Utf8Option, ContainExec.Separator, resolved, .. given])
+            : (resolved, given);
 
         // An isolated child is started by the mechanism the step becomes in its place, the program and its arguments handed
         // to it whole: the step's own placing stands as for any child it starts, and the program starts inside.
@@ -406,7 +423,11 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
                 startInfo.ArgumentList.Add(counting);
             }
 
-            if (!request.Contained && !bound)
+            if (ignoring)
+            {
+                startInfo.ArgumentList.Add(ContainExec.IgnoringOption);
+            }
+            else if (!request.Contained && !bound)
             {
                 startInfo.ArgumentList.Add(ContainExec.GroupOption);
             }
@@ -1519,6 +1540,8 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
 
         var sees = new ProcessStartInfo().Environment;
 
+        // As the start takes it away, before what is given on purpose.
+        _ = sees.Remove(HandedStreamsVariable);
         Give(sees, environment);
 
         return sees;

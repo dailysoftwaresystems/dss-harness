@@ -389,8 +389,8 @@ public static class CodeGraphContract
     /// <summary>
     /// Each fixture's extract is the one stored under <paramref name="directory"/> for its implementation and version,
     /// whatever line endings the stored file was checked out with; one is written where none is and <paramref name="store"/>
-    /// says so; the version's folder holds no extract of a fixture the implementation no longer gives; and no extract is
-    /// stored for a later version of it - a raise of its version taken back, while what the raise stored stands, fails, so
+    /// says so, and each that is missing or differs is named at once; the version's folder holds no extract of a fixture the
+    /// implementation no longer gives; and no extract is stored for a later version of it - a raise of its version taken back, while what the raise stored stands, fails, so
     /// each implementation's version is held by what it stored; nor for an earlier one, which those of the new version replace.
     /// </summary>
     /// <param name="extractor">The implementation.</param>
@@ -412,6 +412,7 @@ public static class CodeGraphContract
 
         var version = Path.Combine(versions, $"v{extractor.Version}");
         var named = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var (missing, changed) = (new List<string>(), new List<string>());
 
         foreach (var fixture in fixtures)
         {
@@ -423,17 +424,21 @@ public static class CodeGraphContract
             {
                 if (!store)
                 {
-                    Assert.Fail($"no extract of {fixture.Path} is stored for '{extractor.Language}' at version {extractor.Version}, at {file}: set {StoreVariable}=1 and run the tests again to write it, read it, and commit it");
+                    missing.Add($"no extract of {fixture.Path} is stored for '{extractor.Language}' at version {extractor.Version}, at {file}: set {StoreVariable}=1 and run the tests again to write it, read it, and commit it");
+                    continue;
                 }
 
                 Directory.CreateDirectory(version);
                 File.WriteAllText(file, answer);
             }
 
-            Assert.True(
-                File.ReadAllText(file).Replace("\r\n", "\n", StringComparison.Ordinal) == answer,
-                $"'{extractor.Language}' answers for {fixture.Path} what is not stored for version {extractor.Version} at {file}: what it answers changed, so its version is raised and its extracts stored again");
+            if (File.ReadAllText(file).Replace("\r\n", "\n", StringComparison.Ordinal) != answer)
+            {
+                changed.Add($"'{extractor.Language}' answers for {fixture.Path} what is not stored for version {extractor.Version} at {file}: what it answers changed, so its version is raised and its extracts stored again");
+            }
         }
+
+        Assert.True(missing.Count + changed.Count == 0, string.Join('\n', [.. missing, .. changed]));
 
         var orphans = (Directory.Exists(version) ? Directory.EnumerateFiles(version, "*.json") : []).Select(Path.GetFileName).Where(name => !named.Contains(name!)).ToList();
         Assert.True(orphans.Count == 0, $"'{extractor.Language}' version {extractor.Version} has extracts stored for no fixture it gives, in {version}: {string.Join(", ", orphans)}; remove them");

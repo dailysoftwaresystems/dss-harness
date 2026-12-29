@@ -162,7 +162,7 @@ public sealed partial class AgentToolRuntime
         }
 
         // Decided before the program is judged, for what it writes is among the places an agent's work can write.
-        using var held = await programs.Isolate(cancellationToken).ConfigureAwait(false);
+        using var held = await programs.Isolate(call.Program, cancellationToken).ConfigureAwait(false);
         var environment = AgentChildEnvironment.Of(_host.Environment().Keys, _run.Withheld, _run.Child.KeepEnvironment);
         var sees = ProcessRunner.Sees(environment);
         string? Variable(string name) => sees.TryGetValue(name, out var value) ? value : null;

@@ -454,6 +454,47 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
+    /// The tries made of a host whose connection was lost as it was asked before any leg's work are on the line of the leg placed there, and
+    /// in its records, once it answered; a leg placed elsewhere has none.
+    /// </summary>
+    [Fact]
+    public async Task AHostLostAsItWasAsked_AndAnsweringAgain_HasItsTriesOnTheLineOfTheLegPlacedThere()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var run = RunId.New();
+        HostOutage[] tried =
+        [
+            new(HostOutageStage.Ask, 1, null, LostCause, HostOutageCame.Lost),
+            new(HostOutageStage.Ask, 2, 5, null, HostOutageCame.StartedAgain),
+        ];
+        var inspector = new RecordingInspector(host => new HostReport
+        {
+            Host = host,
+            Os = host.Kind == HostKind.Local ? harness.Platform.PlatformKey : "linux",
+            Processor = host.Kind == HostKind.Local ? harness.Platform.Processor : "arm64",
+            Session = host.Kind == HostKind.Local ? null : Session(host),
+            Outages = host.Kind == HostKind.Local ? [] : tried,
+        });
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            inspector,
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
+            sync: SyncKit.ServiceDouble(),
+            hosts: Passing("arm", _ => Task.CompletedTask),
+            transports: FreshCopiesHolding(new CopyReading(run.Value, null, 0)),
+            runId: run);
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.Equal(tried, Outages(outcome, "arm"));
+        Assert.Empty(Outages(outcome, "native"));
+        Assert.Equal(tried.Select(LedgerReport.OutageJson), File.ReadAllLines(new LegRecords(RunDirectoryOf(outcome, json: true), "arm").Outages));
+    }
+
+    /// <summary>
     /// A sync whose ssh host was lost under it is recorded on every leg that works in that copy - each its own record of
     /// every try, the one wait said once for them all - and each runs once the copy is made.
     /// </summary>
@@ -539,7 +580,7 @@ public sealed partial class LegRunServiceTests
             runId: run,
             clock: clock);
 
-        var record = new LegRecords(RunDirectoryOf(outcome, json: false), "arm").Outages;
+        var record = new LegRecords(RunDirectoryOf(outcome, json: false, temp.Path), "arm").Outages;
         var lost = $"lost the host once (sync started-again), its tries in '{record}'";
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
@@ -584,7 +625,7 @@ public sealed partial class LegRunServiceTests
             cancellationToken: stop.Token,
             clock: clock);
 
-        var record = new LegRecords(RunDirectoryOf(outcome, json), "arm").Outages;
+        var record = new LegRecords(RunDirectoryOf(outcome, json, temp.Path), "arm").Outages;
 
         Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
         Assert.Equal(
@@ -1798,11 +1839,35 @@ public sealed partial class LegRunServiceTests
             new LegRunRequest(tree, null, Json: json) { Workload = LegWorkload.Copy },
             tree: tree);
 
-        var directory = RunDirectoryOf(outcome, json);
+        var directory = RunDirectoryOf(outcome, json, temp.Path);
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.StartsWith(Path.Combine(tree, ".harness-config", "runs") + Path.DirectorySeparatorChar, directory, StringComparison.Ordinal);
         Assert.True(Directory.Exists(directory), $"the run named '{directory}', which it never made");
+    }
+
+    /// <summary>
+    /// The records of a run are named from the tree's top where the command was typed there, and whole where it was typed in a
+    /// directory since removed, which cannot be read: the run ends as it would anywhere else.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARunsRecords_AreNamedWhole_WhereTheDirectoryItWasTypedInIsGone(bool stands)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            OneLeg(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: false) { Workload = LegWorkload.Copy },
+            process: stands ? new FixedProcessContext { Fixed = temp.Path } : new UnreadableProcessContext());
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.Contains(stands ? ", .harness-config/runs/" : $", {temp.Combine(".harness-config", "runs")}", outcome.Message, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1896,7 +1961,7 @@ public sealed partial class LegRunServiceTests
     /// <summary>
     /// The isolation of a leg whose work runs actions - its runner's, and each run check's runner's - is asked with what
     /// that work writes in the tree's configuration directory: each action's build directory for this run and this leg,
-    /// once, and nothing else of it.
+    /// once, and nothing else of it - and, on Windows, whose container does not run every program, with what the leg starts.
     /// </summary>
     [Fact]
     public async Task ALegRunningActions_AsksItsIsolationForEachActionsBuildDirectoryOfTheRun()
@@ -1916,7 +1981,7 @@ public sealed partial class LegRunServiceTests
             harness,
             OneLeg(harness),
             SshAndLocal(harness),
-            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy with { Actions = workload.Actions }, Isolation = held },
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy with { Actions = workload.Actions, Programs = ["git"] }, Isolation = held },
             work: work => new LegEntry { Leg = work.Leg.Name, Verdict = LegVerdict.Passed },
             runId: run);
 
@@ -1924,6 +1989,7 @@ public sealed partial class LegRunServiceTests
         Assert.Equal(
             [[Path.Combine(temp.Path, HarnessLayout.ActionBuildRelative("corpus", run.Value, "native")), Path.Combine(temp.Path, HarnessLayout.ActionBuildRelative("group/check", run.Value, "native"))]],
             held.Writes);
+        Assert.Equal(OperatingSystem.IsWindows() ? [new IsolatedStart("git", "the leg starts 'git'")] : [], Assert.Single(held.Starts));
     }
 
     /// <summary>
@@ -1960,12 +2026,16 @@ public sealed partial class LegRunServiceTests
         /// <summary>What each leg's work said it writes in its tree's configuration directory, as each asked.</summary>
         public List<IReadOnlyList<string>> Writes { get; } = [];
 
-        public Task<ExecutionIsolation> ForLegAsync(string legTree, IReadOnlyList<string> writes, CancellationToken cancellationToken)
+        /// <summary>What each leg's work said it starts, as each asked.</summary>
+        public List<IReadOnlyList<IsolatedStart>> Starts { get; } = [];
+
+        public Task<ExecutionIsolation> ForLegAsync(string legTree, IReadOnlyList<string> writes, IReadOnlyList<IsolatedStart> starts, CancellationToken cancellationToken)
         {
             lock (Asked)
             {
                 Asked.Add(legTree);
                 Writes.Add(writes);
+                Starts.Add(starts);
             }
 
             return Task.FromResult(answer);
@@ -2193,7 +2263,7 @@ public sealed partial class LegRunServiceTests
         // A run whose logs another owns is pointed elsewhere, never waited out as a lock is, and a refusal of the leg's
         // configuration is put right: neither tells a caller to try again.
         Assert.Equal(OutcomeCause.None, outcome.Cause);
-        Assert.StartsWith(Path.Combine(temp.Path, ".harness-config", "runs") + Path.DirectorySeparatorChar, RunDirectoryOf(outcome, json), StringComparison.Ordinal);
+        Assert.StartsWith(Path.Combine(temp.Path, ".harness-config", "runs") + Path.DirectorySeparatorChar, RunDirectoryOf(outcome, json, temp.Path), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -3399,8 +3469,8 @@ public sealed partial class LegRunServiceTests
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.Equal(
-            [!dispatched, !dispatched, !dispatched],
-            new[] { "test: starting 1 leg(s) across", "test: native: starting on", "test: native: passed" }.Select(line => said.Contains(line, StringComparison.Ordinal)));
+            [!dispatched, !dispatched],
+            new[] { "test: native: starting on", "test: native: passed" }.Select(line => said.Contains(line, StringComparison.Ordinal)));
     }
 
     /// <summary>
@@ -3973,7 +4043,7 @@ public sealed partial class LegRunServiceTests
 
     /// <summary>
     /// A heavy leg its machine took holds its slot while its work runs, gives it back as the work ends, and names on its
-    /// line how long it waited and the memory it started at - in the table and in --json.
+    /// line how long it waited and the memory it started at in --json; the text of a run of one leg taken at once says neither.
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -4010,7 +4080,9 @@ public sealed partial class LegRunServiceTests
         }
         else
         {
-            Assert.Contains(outcome.Details ?? [], line => line.Contains("admitted at once, memory 12.5% in use (12.5 of 100 by the test)", StringComparison.Ordinal));
+            // Of a run of one leg taken at once the text says nothing of it: it is no news, and the document holds it.
+            Assert.StartsWith("native passed", outcome.Message, StringComparison.Ordinal);
+            Assert.DoesNotContain("admitted", string.Join('\n', [.. outcome.Details ?? [], outcome.Message]), StringComparison.Ordinal);
         }
     }
 
@@ -7961,7 +8033,8 @@ public sealed partial class LegRunServiceTests
     };
 
     /// <summary>The run directory an outcome names, read the way its caller reads it.</summary>
-    private static string RunDirectoryOf(CommandOutcome outcome, bool json)
+    /// <remarks>The text names it, of several legs on a line of its own, of one within the line the run ends on.</remarks>
+    private static string RunDirectoryOf(CommandOutcome outcome, bool json, string root = "")
     {
         if (json)
         {
@@ -7969,8 +8042,16 @@ public sealed partial class LegRunServiceTests
             return document.RootElement.GetProperty("runDirectory").GetString()!;
         }
 
-        var logs = Assert.Single(outcome.Details ?? [], line => line.StartsWith("logs: ", StringComparison.Ordinal));
-        return logs["logs: ".Length..];
+        // A message may name a path of its own beside that line, as one that refuses a log another run owns does.
+        var named = (outcome.Details ?? []).SingleOrDefault(line => line.StartsWith("logs: ", StringComparison.Ordinal)) ?? outcome.Message;
+        Assert.Contains(".harness-config", named, StringComparison.Ordinal);
+        var words = named[named.IndexOf(".harness-config", StringComparison.Ordinal)..].Split('/', '\\');
+
+        // Whole where it is named whole, as the text of a command typed elsewhere names it, and else below the tree's top.
+        var above = named[..named.IndexOf(".harness-config", StringComparison.Ordinal)];
+        var start = above.LastIndexOf(' ') + 1;
+
+        return Path.Combine(root, above[start..], words[0], words[1], words[2]);
     }
 
     /// <summary>The real file system, except that every log path reads as owned by a run on another machine.</summary>
@@ -10323,12 +10404,12 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
-    /// A leg this machine ran names its own directory of records and the logs in it - the line said as its verdict is and
-    /// the run's closing line the same sentence - and its JSON holds them as <c>records</c> and <c>logs</c>, with no
+    /// A leg this machine ran names its own directory of records and the logs in it - once, in the run's closing lines and
+    /// from the run's directory said there, where it is the run's one leg - and its JSON holds them as <c>records</c> and <c>logs</c>, with no
     /// <c>hostRunId</c>, which a leg here has not.
     /// </summary>
     [Fact]
-    public async Task ALegThisMachineRan_NamesItsOwnRecords_InItsVerdictLineItsClosingLinesAndItsJson()
+    public async Task ALegThisMachineRan_NamesItsOwnRecords_InItsClosingLinesOnce_AndInItsJson()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -10372,18 +10453,16 @@ public sealed partial class LegRunServiceTests
 
         Assert.Equal(HarnessExit.Success, asText.ExitCode);
 
-        // The closing block's line, and the one said as the verdict is - the same sentence, prefixed as a leg's line.
-        Assert.Equal(
-            [$"logs of native: {kept[1]} (build.log, configure.log, test.log)"],
-            (asText.Details ?? []).Where(line => line.StartsWith("logs of ", StringComparison.Ordinal)).ToList(),
-            StringComparer.Ordinal);
+        // One leg's run ends on one line, which names its records once - whole, for the test stands in another directory.
+        Assert.Empty(asText.Details ?? []);
+        Assert.EndsWith($", {Path.GetDirectoryName(kept[1])}", asText.Message, StringComparison.Ordinal);
+        Assert.StartsWith("native passed", asText.Message, StringComparison.Ordinal);
 
         var lines = (harness.StandardOutput.ToString() + harness.StandardError.ToString()).Split('\n').Select(line => line.TrimEnd('\r')).ToList();
 
-        Assert.Equal(
-            [$"test: native: logs of native: {kept[0]} (build.log, configure.log, test.log)", $"test: native: logs of native: {kept[1]} (build.log, configure.log, test.log)"],
-            lines.Where(line => line.Contains("logs of native", StringComparison.Ordinal)).ToList(),
-            StringComparer.Ordinal);
+        // Said once: one leg's verdict is followed by the closing lines at once.
+        Assert.DoesNotContain(lines, line => line.Contains("native: logs of native", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, line => line.Contains(kept[0], StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -10606,6 +10685,7 @@ public sealed partial class LegRunServiceTests
         MachineSettingsFile? machineSettings = null,
         Action<LegRunResult>? reached = null,
         HostAsks? asks = null,
+        IProcessContext? process = null,
         Func<LegRunService, IHarnessContextLoader, RunId, CancellationToken, Task<LegRunResult>>? through = null,
         TimeProvider? clock = null)
     {
@@ -10646,6 +10726,7 @@ public sealed partial class LegRunServiceTests
             origin,
             setUps,
             asks: asks,
+            process: process,
             clock: clock);
 
         // What the run reached, as a use case answers it - the one the test runs it through, where it names one - and the

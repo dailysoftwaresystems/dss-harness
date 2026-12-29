@@ -172,6 +172,16 @@ internal abstract class HeldLinkWalk
     protected virtual bool HidesWhatItCannotWalk => true;
 
     /// <summary>
+    /// Told each of the two directories above where a walk ended, once the pass has checked that every place it took stands: a walk can keep it, to begin a later look there (<see cref="OnFrom"/>).
+    /// </summary>
+    /// <param name="place">The directory, with no link on the way to it.</param>
+    /// <param name="named">Where it is, as the system names it.</param>
+    /// <param name="identity">What tells it from every other.</param>
+    protected virtual void Judged(WalkedPath place, WalkedPath named, byte[] identity)
+    {
+    }
+
+    /// <summary>
     /// Where <paramref name="path"/> leads, held: from a hidden place on, as it is spelt, which is what is said of a path
     /// where nothing is, so nobody learns from it whether something is.
     /// </summary>
@@ -323,6 +333,32 @@ internal abstract class HeldLinkWalk
             var walk = new Walking(this, path, itself: false, borrowed: null, reading: true);
 
             return walk.Run(walk.Begin(IsElsewhere(path) ? path : Whole(path, null)));
+        });
+    }
+
+    /// <summary>
+    /// Where <paramref name="names"/> below <paramref name="judged"/> lead, as a walk of the whole path from its root tells it, of a directory such a walk judged before (<see cref="Judged"/>):
+    /// <paramref name="path"/>, with no link on it, named so by the system, and not hidden. The walk begins there as at a root, and it is held again by that path in the pass, as a root is
+    /// (<see cref="HoldRoot"/>), so one that stands elsewhere by then, or another there, is raised as moved. The directory is the walk's from here on.
+    /// </summary>
+    /// <param name="judged">The directory, held now, told to be the one judged.</param>
+    /// <param name="path">Its whole path.</param>
+    /// <param name="names">The names below it, parted as this system parts them.</param>
+    /// <param name="itself">Whether a link at the last is asked about itself.</param>
+    /// <param name="reading">Whether a file there is opened to be read.</param>
+    protected HeldReach OnFrom(HeldDirectory judged, string path, string names, bool itself, bool reading)
+    {
+        ArgumentNullException.ThrowIfNull(judged);
+
+        var entry = Work.Text(Path.Join(path, names));
+
+        return Walked(entry, () =>
+        {
+            var walk = new Walking(this, entry, itself, borrowed: null, reading: reading);
+
+            walk.Put(names);
+
+            return walk.Run(walk.BeginningAt(judged, path));
         });
     }
 
@@ -590,6 +626,24 @@ internal abstract class HeldLinkWalk
             return start;
         }
 
+        /// <summary>Where a walk begins at a directory judged before (<see cref="OnFrom"/>): held as a root is, by its whole path.</summary>
+        public Place BeginningAt(HeldDirectory judged, string whole)
+        {
+            var start = new Place(Placed(whole), WalkedPath.Whole(whole), Hidden: false, PathKind.Directory, judged);
+
+            try
+            {
+                Take(start.Path, judged, start.Named, whole);
+            }
+            catch
+            {
+                judged.Dispose();
+                throw;
+            }
+
+            return start;
+        }
+
         /// <summary>The root <paramref name="root"/>, made once in the walk.</summary>
         private WalkedPath Rooted(string root)
         {
@@ -677,6 +731,14 @@ internal abstract class HeldLinkWalk
                 checking = true;
                 Check();
 
+                for (var (above, each) = (at.Path.Above, 0); !hidden && above is not null && each < 2; (above, each) = (above.Above, each + 1))
+                {
+                    if (_taken.TryGetValue(above, out var stood))
+                    {
+                        walk.Judged(above, stood.Named, stood.Identity);
+                    }
+                }
+
                 var reach = new HeldReach(
                     hidden ? Work.Text(Path.Join([at.Path.Text, .. _rest.Where(one => one.Followed is null && one.Name != Above).Select(one => one.Name)])) : at.Path.Text,
                     at.Named.Text,
@@ -697,8 +759,17 @@ internal abstract class HeldLinkWalk
 
                 return reach;
             }
-            catch
+            catch (Exception ended)
             {
+                if (ended is LinkCycleException round)
+                {
+                    round.Following = [.. _following.Select(link => link.Text)];
+                }
+                else if (ended is UntoldPathException untold)
+                {
+                    untold.Following = [.. _following.Select(link => link.Text)];
+                }
+
                 opened?.Dispose();
                 Let(at.Directory);
                 Let(at.Parent);

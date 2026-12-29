@@ -23,11 +23,11 @@ public sealed class ClangResolverRegistration : ICodeGraphResolverRegistration
     public string Help
         => "C and C++ are bound by clang itself, through the library of an installed one (libclang) - LLVM's own or Visual Studio's clang on Windows, Xcode's or its "
             + "Command Line Tools' on macOS, /usr/lib/llvm-* on Linux, the newest; never one of the tree's or of the PATH -, whatever compiler builds the project: each file as each "
-            + $"build directory under the tree's {VariantKey.BuildRootName}/ compiles it, by CMake's file API or its {ClangCompiles.FileName}, with the headers of the "
+            + $"build directory under the tree's {VariantKey.BuildRootName}/ compiles it, by CMake's file API or its {ClangCompiles.FileName} - a worktree with no build yet as the main checkout's compiles it, where that is configured from the same files -, with the headers of the "
             + "Visual Studio toolset or the gcc that build uses. A name is linked to the body of what clang says it is, whatever file holds it, else to its declarations; "
             + "a call of a virtual method leads on to what overrides it. What GoogleTest or Boost.Test runs around a whole program, and a main that runs the tests, choose the tests of the programs CMake says their file is built into. A header is bound by each file that includes it. Bound to nothing, and said: a file no build "
             + "compiles, and one clang finds an error in, with its words - where a change comes to that one, every test of each file that includes it runs. A project none of whose builds "
-            + "is there, a machine without such a clang, a compile with an option this tool does not know to be safe to hand clang, headers made for a clang of another version, and a "
+            + "is there, nor one of the main checkout's that can be read for it, a machine without such a clang, a compile with an option this tool does not know to be safe to hand clang, headers made for a clang of another version, and a "
             + "file whose reading ended the process that read it: every test of the project runs, and why is said, with the clang. Clang reads as many files at once as the graph "
             + "reads any, in a process each that ends with them: a file of a large test framework took up to about 460 MB in one, so 16 at once may take 7 GB.";
 

@@ -225,6 +225,7 @@ public static class LegRoom
                     + full.Against(DiskSpace.Needs("this leg", need.Bytes, need.Source), lacking.Room.Where, beside))
                 {
                     Verdict = LegVerdict.SkippedUnavailable,
+                    Outages = placement.Outages,
                 };
 
                 continue;

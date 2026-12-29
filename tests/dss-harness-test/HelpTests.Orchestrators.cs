@@ -44,8 +44,8 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             $"commit a submodule's new commit in the main tree, and {AgentService.RebaseCommand} brings it to a live agent. {AgentService.RefreshCommand} and "
-            + $"{AgentService.SeedCommand} hand over nothing of one. An agent reads a submodule and builds with it, and does not change it: its file tools refuse a "
-            + $"write there, no fold takes one, and what a program changed there {AgentService.FoldCommand} names, file by file, and leaves; "
+            + $"{AgentService.SeedCommand} hand over nothing of one. An agent reads a submodule and builds with it, and changes one only where its work names a path in it: in any other its file tools refuse a "
+            + $"write, no fold takes one, and what a program changed there {AgentService.FoldCommand} names, file by file, and leaves; "
             + $"{AgentService.RebaseCommand} names what it discards where a submodule moves or goes.",
             help,
             StringComparison.Ordinal);
@@ -59,10 +59,20 @@ public sealed partial class HelpTests
         Assert.Contains($"DssHarness fetches no submodule. Run this in the main checkout before a run: ```bash {Brings} ```", readme, StringComparison.Ordinal);
         Assert.Contains(
             $"What a program changed there `{AgentService.FoldCommand}` names, file by file, and leaves; `{AgentService.RebaseCommand}` names what it discards where a "
-            + "submodule moves or goes. To change a submodule, commit and push in its own "
-            + "repository, then commit the new commit in the main tree.",
+            + "submodule moves or goes.",
             readme,
             StringComparison.Ordinal);
+
+        // What a run does that changes one, and what a person does after: the command that follows a squash among it.
+        Assert.Contains("A run may change any submodule its approved plan names - a work item owns a path that spells the submodule's own; **/*.c names none", help, StringComparison.Ordinal);
+        Assert.Contains("by its remote, and your answer approves those alone. Where work made later - a further round's, the recovery's, a plan update's - names another,", help, StringComparison.Ordinal);
+        Assert.Contains("an unattended run stops and asks at the first step that names one.", help, StringComparison.Ordinal);
+        Assert.Contains("**an unattended run stops and asks at the first step that names one**", readme, StringComparison.Ordinal);
+        Assert.Contains("No step commits, pushes or opens a pull request in a submodule nobody approved, or whose remote", help, StringComparison.Ordinal);
+        Assert.Contains("No step commits, pushes or opens a pull request in a submodule nobody approved, or whose remote has changed since.", readme, StringComparison.Ordinal);
+        Assert.Contains("The run merges neither. A squash or a rebase of a submodule's pull request makes its commit another one: run 'dssharness follow-submodules' then", help, StringComparison.Ordinal);
+        Assert.Contains("Merge the submodule's pull request before the main one. A merge commit keeps the commit the main branch records.", readme, StringComparison.Ordinal);
+        Assert.Contains("```json \"submodules\": { \"mayChange\": [\"libs/parser\"] } ```", readme, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -141,7 +151,8 @@ public sealed partial class HelpTests
     public void TheSeedsDocuments_SayAHostCopyInTheMainCheckout_IsNoWorkOfTheMainTrees()
     {
         Assert.Contains(
-            "An untracked directory git will not look into, a repository of its own, is named and not handed; a copy a host keeps in "
+            "An untracked directory git will not look into, a repository of its own, is named and not handed, nor is a file changed where git was told not "
+                + "to look, assume-unchanged or skip-worktree: that change is taken for a person's own, by every hand-over; a copy a host keeps in "
                 + "the main tree, where a host's repositoryPath names a directory of it, is no work of the main tree's, ignored by git or "
                 + "not, and is neither handed nor named; nor is anything on a volume mounted in the main tree, which is passed over as a link is, "
                 + "named where refresh-agent was asked for a path on it; --empty hands it nothing.",
@@ -630,7 +641,7 @@ public sealed partial class HelpTests
         Assert.StartsWith(DssHarness.Core.Orchestration.Flow.SweepStepRunner.CopyPrefix, Path.GetFileName(new OrchestratorLayout("r1", Path.GetTempPath()).SweepCopy("sweep")), StringComparison.Ordinal);
         Assert.Contains(
             $"temp/{DssHarness.Core.Orchestration.Flow.SweepStepRunner.CopyPrefix}<step-key>/ "
-                + "the copy a check-mutations step sweeps its arms on: a worktree of the commit its base names, the item's own newest where it "
+                + "the copy a check-mutations step sweeps its arms on: a repository of its own at the commit its base names, borrowing this checkout's objects as an agent's tree does, the item's own newest where it "
                 + "names the item, made as the step starts and taken away as its legs end, however they end, both under the main tree's write "
                 + "lock; one an earlier attempt of the step left - a stop, a pause or a crash - taken away as it runs again, and made again "
                 + "where it was: under the step's dotted instance id where an earlier release left it there",

@@ -279,6 +279,40 @@ public sealed class AgentFoldMergeTests
         Assert.Equal([Digest(merged)], Directory.EnumerateFiles(kit.Layout.SharedDirectory(Agent)).Select(Path.GetFileName));
     }
 
+    /// <summary>
+    /// A C++ source of the character set its builds name is folded and merged byte for byte, no part of the way reading it as UTF-8; and where its merge conflicts, the lines are shown in its letters.
+    /// </summary>
+    [Fact]
+    public async Task ASourceOfAnotherCharacterSet_IsFoldedByteForByte_AndItsConflictsAreShownInItsLetters()
+    {
+        const string Source = "src/m.cpp";
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        static byte[] Held(string text) => Encoding.Latin1.GetBytes(text);
+        Task WriteAsync(string root, string text) => File.WriteAllBytesAsync(Path.Combine(root, Source), Held(text), Token);
+        Task<byte[]> ReadAsync(string root) => File.ReadAllBytesAsync(Path.Combine(root, Source), Token);
+        Directory.CreateDirectory(Path.Combine(kit.Main, "src"));
+        await WriteAsync(kit.Main, Crlf(Text((5, "// \u00e9"))));
+        await kit.Harness.CommitAllAsync(kit.Main, "a source of windows-1252", Token);
+        var worktree = await kit.CreateAgentAsync(Agent);
+        OrchestrationKit.Write(kit.Main, "build/x/compile_commands.json", ClangTrees.CompilesOf(kit.Main, (Source, ["-finput-charset=CP1252"])));
+
+        await WriteAsync(worktree, Crlf(Text((2, "// \u00e0"), (5, "// \u00e9"))));
+        await WriteAsync(kit.Main, Crlf(Text((5, "// \u00e9"), (9, "// \u00fc"))));
+        var merged = await kit.FoldAsync(Agent, apply: true, Merging(Source));
+        Assert.True(merged.Succeeded, OrchestrationKit.Describe(merged));
+        Assert.Equal(Held(Crlf(Text((2, "// \u00e0"), (5, "// \u00e9"), (9, "// \u00fc")))), await ReadAsync(kit.Main));
+        Assert.Equal(await ReadAsync(kit.Main), await ReadAsync(worktree));
+
+        await WriteAsync(worktree, Crlf(Text((2, "// \u00e0"), (5, "// \u00e8"), (9, "// \u00fc"))));
+        await WriteAsync(kit.Main, Crlf(Text((2, "// \u00e0"), (5, "// \u00ea"), (9, "// \u00fc"))));
+        var refused = await kit.FoldAsync(Agent, apply: true, Merging(Source));
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Equal(
+            ["  <<<<<<< the main tree", "  // \u00ea", "  ||||||| what both held", "  // \u00e9", "  =======", "  // \u00e8", "  >>>>>>> the agent"],
+            refused.Details!.SkipWhile(line => !line.StartsWith("  <<<<<<<", StringComparison.Ordinal)).Take(7));
+    }
+
     [Fact]
     public async Task APathWhoseMergeConflicts_RefusesTheFold_ThoughItIsNamedToBeMerged_AndItsConflictsAreShown()
     {

@@ -18,7 +18,7 @@ public sealed class PhpExtractor : ICodeGraphExtractor
     public string Language => "php";
 
     /// <inheritdoc/>
-    public int Version => 11;
+    public int Version => 13;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".php", ".phtml");
@@ -28,6 +28,14 @@ public sealed class PhpExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public IReadOnlyList<string>? BuiltBy { get; } = ["composer"];
+
+    /// <inheritdoc/>
+    public string? FrameworkOf(string package) => package switch
+    {
+        "pestphp/pest" => CodeTestFrameworks.Pest,
+        "phpunit/phpunit" => CodeTestFrameworks.PhpUnit,
+        _ => null,
+    };
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
@@ -48,6 +56,7 @@ public sealed class PhpExtractor : ICodeGraphExtractor
             ("test-classes", "what is a test is told by PHPUnit's own rules, read from the code: a class built on PHPUnit\\Framework\\TestCase, through any classes of the tree, or, where a class it is built on is outside the tree, the class PHPUnit runs of a file its directories of tests take by default - a file named ...Test.php, and the class its name ends with; its public methods named test..., and its methods - or a trait's - marked PHPUnit's #[Test], or @test in their documentation comment, are tests. A file of another suffix a phpunit.xml names, whose class is built on one outside the tree, a test written through a helper of its own or in the description of another, and the tests of other frameworks - Codeception's Cest classes, phpspec, Behat - are not seen as tests"),
             new CodeGraphLimit("pest-datasets", "a dataset a Pest test names that no file under tests/ or test/ declares by a text of that name; one of that name is taken wherever it is declared, whatever folder Pest keeps it to") { Signs = [CodeGraphLimit.UnprovidedFixture] },
             ("pest-files", "which tests a uses or a pest call of Pest.php is for: what that file - and Helpers.php and Expectations.php beside it, in a folder named tests or test - does at its top, and what the files of its folders Helpers and Expectations do, as Pest loads them, is taken for every Pest test below that folder, each a candidate where there are several; the groups such a call gives are no tag of a test's, as those of a test file's own uses are none"),
+            ("test-order", "a static property a test file declares that a hook or a test of Pest's gives a value: what reads it after, by the order the tests run in, is not followed, so a change of the one chooses no other test by it; what a describe's own body gives one as the file is loaded is, by a reference to it as well, and with it what that value is made of. Whatever names the variable there may give it one, but what surely only reads it, so more tests may be chosen than meet another; not followed is one changed through what a call answers or an object that keeps it, nor one a function of another file changes, nor the rarer shapes docs/architecture.md lists"),
             ("framework-calls", "a method only code outside the tree calls by its name, where no attribute says so - a base class's hook (Laravel's createApplication, a command's handle or execute), an interface's of a library: nothing links a change of it to what runs it, but for PHPUnit's own (setUp and the rest), every method whose name begins with __, those of PHP's own interfaces (count, getIterator, offsetGet, jsonSerialize and the rest) in a trait or a type built on another, and a trait's method named for the trait, as Laravel calls one"),
             ("template-engines", "code a template engine compiles (Blade, Twig): read as PHP's text and code are; and <? before white space opens code, whether or not PHP's short_open_tag is on"),
         ]);

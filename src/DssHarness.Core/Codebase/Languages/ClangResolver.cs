@@ -1,3 +1,4 @@
+using System.Globalization;
 using DssHarness.Core.Build;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
@@ -32,7 +33,7 @@ internal sealed class ClangResolver(
     Func<string, CancellationToken, Task<IDisposable>> hold) : ICodeGraphResolver
 {
     /// <summary>What begins the tag of every file it answers; a change of what it makes of clang's answers changes it.</summary>
-    internal const string Tag = "clang:13:";
+    internal const string Tag = "clang:16:";
 
     /// <summary>Why no file of a tree none of whose builds is there is bound, and what to do about it.</summary>
     internal static readonly string NoBuild = $"no build of the tree says how its C and C++ files are compiled: run '{ToolPackage.Command} build --legs <leg>' in it once, naming a leg of its project, whose CMake is {Build.CMakeToolchainReader.Oldest} or later";
@@ -45,6 +46,9 @@ internal sealed class ClangResolver(
 
     /// <summary>Told of what is read and written of the units' records (<see cref="ClangRecords.Touching"/>).</summary>
     internal Action<string, string, long> Touching { get; init; } = (_, _, _) => { };
+
+    /// <summary>Told as a build that may be another checkout's was read, before it is asked whether it stands as it did: what a test makes it anew by.</summary>
+    internal Action LentRead { get; init; } = () => { };
 
     /// <inheritdoc/>
     public string Language => "cpp";
@@ -84,25 +88,27 @@ internal sealed class ClangResolver(
     private static bool IsSource(string file) => Sources.Contains(Path.GetExtension(file));
 
     // A .def alone may be a linker's, of a tree with no C.
-    private static readonly HashSet<string> Sources = CFamilyReading.CppSources.Concat(CFamilyReading.CppHeaders).Except([CFamilyReading.ListEnding]).Append(".c").Append(".h").ToHashSet(StringComparer.OrdinalIgnoreCase);
+    private static readonly HashSet<string> Sources = CFamilyReading.CppSources.Concat(CFamilyReading.CppModules).Concat(CFamilyReading.CppHeaders).Except([CFamilyReading.ListEnding]).Append(".c").Append(".h").ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     /// <inheritdoc/>
     public async Task<CodeGraphJudgement> JudgeAsync(CodeGraphTree tree, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(tree);
 
-        var (clang, units, untold) = await UnitsAsync(tree, cancellationToken).ConfigureAwait(false);
+        var (clang, units, untold, lent, builds) = await UnitsAsync(tree, cancellationToken).ConfigureAwait(false);
         var records = new ClangRecords(files, tree, Languages) { Touching = Touching };
         var before = records.Kept();
         var standing = Standing(records, units, before);
         var of = OfBefore(tree);
-        var programs = new ClangPrograms(toolchains, files, units.ToDictionary(unit => unit.Key, StringComparer.Ordinal));
-        var binding = new ClangBinding(records, standing, untold, programs) { Names = (_, _) => [] };
-        var configured = Configured(tree.Root);
+        var programs = new ClangPrograms(toolchains, files, units.ToDictionary(unit => unit.Key, StringComparer.Ordinal)) { At = lent is null ? path => path : lent.At };
+        var said = await SaidAsync(lent, records, units, standing, cancellationToken).ConfigureAwait(false);
+        var binding = new ClangBinding(records, said.Of(standing), untold, programs) { Names = (_, _) => [] };
+        var configured = Configured(builds);
 
         return new Judgement(clang, units, untold, records, before, standing, of, programs, configured)
         {
-            KeptOfAnother = standing.Count < units.Count || before.Count > units.Count || of is not { } bound || bound.Tree != tree.DigestFor(Languages) || bound.Elsewhere != Named(binding)
+            Lent = lent,
+            KeptOfAnother = standing.Count < units.Count || before.Count > units.Count || of is not { } bound || bound.Tree != tree.DigestFor(Languages) || bound.Elsewhere != Named(binding) || bound.Lent != said.Digest
                 || (bound.Configured != configured && binding.Around.Any()),
         };
     }
@@ -163,12 +169,16 @@ internal sealed class ClangResolver(
         var bound = new Dictionary<string, CodeGraphBoundFile>(StringComparer.Ordinal);
         var whole = request.Changed is null || judged.Bound is not { } last || tree.SinceDigest is not { } since || last.Tree != since || judged.Before.Values.Contains(null);
 
+        ClangLentSaid said;
+
         while (true)
         {
-            var binding = new ClangBinding(records, units, judged.Untold, judged.Programs) { Names = (path, extract) => NamesOf(tree, path, extract, null) };
-            whole |= Named(binding) != judged.Bound?.Elsewhere;
+            // Of units another checkout's build says the compile of, what that build made of other files is known once all of them are read.
+            said = await SaidAsync(judged.Lent, records, judged.Units, units, cancellationToken).ConfigureAwait(false);
+            var binding = new ClangBinding(records, said.Of(units), judged.Untold, judged.Programs) { Names = (path, extract) => NamesOf(tree, path, extract, null) };
+            whole |= Named(binding) != judged.Bound?.Elsewhere || said.Digest != judged.Bound?.Lent;
             var moved = whole ? linked
-                : binding.Moved(new(records, judged.Before.ToDictionary(unit => unit.Key, unit => unit.Value!, StringComparer.Ordinal), judged.Untold, judged.Programs) { Names = (_, _) => [] })
+                : binding.Moved(new(records, said.Of(judged.Before.ToDictionary(unit => unit.Key, unit => unit.Value!, StringComparer.Ordinal)), judged.Untold, judged.Programs) { Names = (_, _) => [] })
                     .Concat(judged.Bound?.Configured != judged.Configured ? binding.Around : []).Concat(request.Changed!).Where(linked.Contains).ToHashSet(StringComparer.Ordinal);
 
             foreach (var path in moved.Order(StringComparer.Ordinal))
@@ -205,7 +215,14 @@ internal sealed class ClangResolver(
 
         records.Write(units, judged.Before, whole, cancellationToken);
         files.CreateDirectory(tree.Place);
-        files.WriteAllTextAtomic(RecordOf(tree), $"{tree.DigestWith(Languages, bound)}\n{Named(new(records, units, judged.Untold, judged.Programs) { Names = (_, _) => [] })}\n{judged.Configured}\n", cancellationToken);
+        files.WriteAllTextAtomic(RecordOf(tree), $"{tree.DigestWith(Languages, bound)}\n{Named(new(records, said.Of(units), judged.Untold, judged.Programs) { Names = (_, _) => [] })}\n{judged.Configured}\n{said.Digest}\n", cancellationToken);
+
+        // Said once: again only where it is other builds that are read.
+        if (judged.Lent is { } lent && judged.Bound?.Lent != said.Digest)
+        {
+            request.MadeAnew(lent.Said);
+        }
+
         return bound;
     }
 
@@ -248,13 +265,22 @@ internal sealed class ClangResolver(
         }, cancellationToken).ConfigureAwait(false);
 
         var listed = await judged.Records.ReadAsListedAsync(held, cancellationToken).ConfigureAwait(false);
+        var stood = new List<(string Key, ClangUnitRecord Record)>(asked.Count);
 
         foreach (var (at, unit) in asked.Index())
         {
             var record = Lacking(judged.Records, units[unit.Key], unit, clang);
 
             // One that gave no answer may give one the next time, though nothing moved.
-            units[unit.Key] = listed[at] && !(record.Problem is not null && record.Failure == ClangFailure.Unanswered) ? judged.Records.Stood(unit, record) : record;
+            stood.Add((unit.Key, listed[at] && !(record.Problem is not null && record.Failure == ClangFailure.Unanswered) ? judged.Records.Stood(unit, record) : record));
+        }
+
+        // How another checkout's files stand was looked at after they were read: where its build was made anew meanwhile, that is not what was read.
+        var isWhole = judged.Lent?.Stands() != false;
+
+        foreach (var (key, record) in stood)
+        {
+            units[key] = isWhole ? record : record with { Stands = string.Empty };
         }
     }
 
@@ -306,8 +332,8 @@ internal sealed class ClangResolver(
 
         var tree = version.Tree;
         var linked = version.Side.Linked(Languages);
-        var (clang, units, untold) = await UnitsAsync(tree, cancellationToken).ConfigureAwait(false);
-        var programs = new ClangPrograms(toolchains, files, units.ToDictionary(unit => unit.Key, StringComparer.Ordinal));
+        var (clang, units, untold, lent, _) = await UnitsAsync(tree, cancellationToken).ConfigureAwait(false);
+        var programs = new ClangPrograms(toolchains, files, units.ToDictionary(unit => unit.Key, StringComparer.Ordinal)) { At = lent is null ? path => path : lent.At };
         var records = new ClangRecords(files, tree, Languages) { Touching = Touching };
         var before = Standing(records, units, records.Kept());
         // What a link of the tree held before is a place, not a text of the language: which file a unit read by it is not known here.
@@ -375,8 +401,9 @@ internal sealed class ClangResolver(
                 continue;
             }
 
-            var binding = new ClangBinding(records, after, untold, programs) { Names = (path, extract) => NamesOf(version.Side, path, extract, version.Texts.GetValueOrDefault(path)) };
-            var of = new ClangBinding(records, before, untold, programs) { Names = (_, _) => [] };
+            var said = await SaidAsync(lent, records, units, after, cancellationToken).ConfigureAwait(false);
+            var binding = new ClangBinding(records, said.Of(after), untold, programs) { Names = (path, extract) => NamesOf(version.Side, path, extract, version.Texts.GetValueOrDefault(path)) };
+            var of = new ClangBinding(records, said.Of(before), untold, programs) { Names = (_, _) => [] };
             var moved = binding.Elsewhere != of.Elsewhere ? linked : binding.Moved(of).Concat(version.Texts.Keys).Where(linked.Contains).ToHashSet(StringComparer.Ordinal);
 
             foreach (var path in moved.Order(StringComparer.Ordinal))
@@ -416,7 +443,7 @@ internal sealed class ClangResolver(
 
     /// <summary>Each way a build of <paramref name="tree"/> compiles a file, once, with the clang that is asked; or why none is told.</summary>
     /// <exception cref="CodeGraphLackingException">The machine has no clang with its library, or the one it has stands where agents write.</exception>
-    private async Task<(ClangInstall? Clang, IReadOnlyList<ClangUnitAsked> Units, string? Untold)> UnitsAsync(CodeGraphTree tree, CancellationToken cancellationToken)
+    private async Task<(ClangInstall? Clang, IReadOnlyList<ClangUnitAsked> Units, string? Untold, ClangLent? Lent, IReadOnlyList<string> Builds)> UnitsAsync(CodeGraphTree tree, CancellationToken cancellationToken)
     {
         if (await find(cancellationToken).ConfigureAwait(false) is not { } clang)
         {
@@ -435,11 +462,39 @@ internal sealed class ClangResolver(
         var asked = $"{Tag}\0{new CppExtractor().Version}\0{new CExtractor().Version}\0{clang.Library}\0{files.StandingOf(clang.Library)}\0{clang.Resources}";
         var units = new Dictionary<string, (ClangQuestion Question, HashSet<string> Targets)>(StringComparer.Ordinal);
         string? untold = null;
+        IReadOnlyList<string> builds = BuildsOf(tree.Root);
+        ClangLent? lent = null;
 
-        foreach (var (compile, target) in Compiles(tree.Root, why => untold ??= why))
+        if (builds.Count == 0)
+        {
+            (lent, var why, _) = ClangLent.Of(files, toolchains, system, tree);
+            untold = why is null ? null : NotLent(why);
+            builds = lent?.Directories ?? [];
+        }
+
+        IReadOnlyList<(ClangCompile Compile, string Target)> compiles;
+
+        try
+        {
+            compiles = [.. Compiles(builds, why => untold ??= why)];
+        }
+        catch (Exception ex) when (lent is not null && KnownCauses.FileFailure(ex))
+        {
+            compiles = [];
+        }
+
+        LentRead();
+
+        // Another checkout's is read whole or not at all: that one is built as it is read here, by whoever works there.
+        if (lent?.Stands() == false)
+        {
+            (compiles, builds, lent, untold) = ([], [], null, NotLent("it was made anew, or taken away, as it was read"));
+        }
+
+        foreach (var (compile, target) in compiles)
         {
             Work.Step();
-            var (question, refused) = compile.Question();
+            var (question, refused) = (lent is null ? compile : compile with { At = lent.At }).Question();
 
             // Asked as it is, with the word that leaves it unread, so the file says why.
             question ??= new ClangQuestion(compile.File, compile.Directory, compile.Cl, []) { Refused = refused };
@@ -454,25 +509,33 @@ internal sealed class ClangResolver(
             _ = unit.Targets.Add(target);
         }
 
-        return (clang, [.. units.OrderBy(unit => unit.Key, StringComparer.Ordinal).Select(unit => new ClangUnitAsked(unit.Key, unit.Value.Question, unit.Value.Targets))], untold);
+        return (clang, [.. units.OrderBy(unit => unit.Key, StringComparer.Ordinal).Select(unit => new ClangUnitAsked(unit.Key, unit.Value.Question, unit.Value.Targets))], untold, lent, builds);
     }
 
+    private static string NotLent(string why) => $"{NoBuild}; the main checkout's build is not taken for it, as {why}";
+
+    private static Task<ClangLentSaid> SaidAsync(ClangLent? lent, ClangRecords records, IReadOnlyList<ClangUnitAsked> asked, IReadOnlyDictionary<string, ClangUnitRecord> units, CancellationToken cancellationToken)
+        => lent is null ? Task.FromResult(ClangLentSaid.None) : lent.AgainstAsync(records, asked, units, cancellationToken);
+
+    /// <summary>The build directories of the tree at <paramref name="root"/>, by their paths, that say how its files are compiled.</summary>
+    private List<string> BuildsOf(string root)
+        => Path.Combine(root, VariantKey.BuildRootName) is var builds && files.IsDirectoryOrUnlooked(builds)
+            ? [.. files.EnumerateDirectories(builds).Order(StringComparer.Ordinal)
+                .Where(build => files.IsDirectoryOrUnlooked(Path.Combine(build, ".cmake", "api", "v1", "reply")) || files.IsFileOrUnlooked(Path.Combine(build, ClangCompiles.FileName)))]
+            : [];
+
     /// <summary>
-    /// Each compile of the builds the legs of the tree at <paramref name="root"/> keep (<see cref="VariantKey.BuildRootName"/>), with
+    /// Each compile of <paramref name="builds"/>, those the legs of a tree keep (<see cref="VariantKey.BuildRootName"/>), with
     /// the target it is for: by CMake's file API where it answered, else by the list the build wrote of them. The file CMake writes
     /// a precompiled header by is none, whose header each file that uses it reads; the one it writes to compile several sources
     /// together is one as any other, and each of those sources is bound in it.
     /// </summary>
-    private IEnumerable<(ClangCompile Compile, string Target)> Compiles(string root, Action<string> untold)
+    /// <param name="builds">The build directories.</param>
+    /// <param name="untold">Told why a build does not say, where one does not.</param>
+    /// <param name="reading">Told each list, there or not, and each file a list names its words in, before it is read.</param>
+    private IEnumerable<(ClangCompile Compile, string Target)> Compiles(IReadOnlyList<string> builds, Action<string> untold, Action<string>? reading = null)
     {
-        var builds = Path.Combine(root, VariantKey.BuildRootName);
-
-        if (!files.IsDirectoryOrUnlooked(builds))
-        {
-            yield break;
-        }
-
-        foreach (var build in files.EnumerateDirectories(builds).Order(StringComparer.Ordinal))
+        foreach (var build in builds)
         {
             if (files.IsDirectoryOrUnlooked(Path.Combine(build, ".cmake", "api", "v1", "reply")))
             {
@@ -493,9 +556,16 @@ internal sealed class ClangResolver(
 
             var list = Path.Combine(build, ClangCompiles.FileName);
 
+            // Told before it is looked for: one not written yet is what an answer kept of none waits for.
+            reading?.Invoke(list);
+
             if (files.IsFileOrUnlooked(list))
             {
-                var (compiles, why) = ClangCompiles.Read(files.ReadAllText(list), build, system == PlatformId.Windows, path => files.IsFileOrUnlooked(path) ? files.ReadAllText(path) : null);
+                var (compiles, why) = ClangCompiles.Read(files.ReadAllText(list), build, system == PlatformId.Windows, path =>
+                {
+                    reading?.Invoke(path);
+                    return files.IsFileOrUnlooked(path) ? files.ReadAllText(path) : null;
+                });
 
                 if (why is not null)
                 {
@@ -511,17 +581,127 @@ internal sealed class ClangResolver(
         }
     }
 
-    /// <summary>Which configure of each build of the tree at <paramref name="root"/> answered last: what each program is made of is what that one says.</summary>
-    private string Configured(string root)
-        => Path.Combine(root, VariantKey.BuildRootName) is var builds && files.IsDirectoryOrUnlooked(builds)
-            ? ClangRecords.Digest(files.EnumerateDirectories(builds).Order(StringComparer.Ordinal).Select(build => $"{build}\0{toolchains.Answered(build)}")) : string.Empty;
+    /// <inheritdoc/>
+    public IReadOnlyList<string> SaysCharsetsOf => Bound;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The one set the compiles of the tree's builds name (<see cref="ClangOptions.CharsetOf"/>). What they came to is kept beside the binding with each file it was read of, so the builds are read again only where one of
+    /// those, or which builds there are, moved - a list not written yet comes to be; never of a build that could not be read, which is why none is told, and is asked again by the next sync. A tree with no build of its
+    /// own is read as the main checkout's builds compile it, by the rule its binding is (<see cref="ClangLent"/>): what each of those was taken, or not taken, for is among what the answer was read of. Where none is
+    /// taken it is none that is told, with why, but where they too name no set: then no build does, as in a tree without any.
+    /// </remarks>
+    public CharacterSet? CharsetOf(string root, string? main, string place, bool isKept)
+    {
+        ArgumentException.ThrowIfNullOrEmpty(root);
+        ArgumentException.ThrowIfNullOrEmpty(place);
+
+        var kept = Path.Combine(place, "charset");
+
+        var before = files.IsFileOrUnlooked(kept) ? files.ReadAllText(kept).Split('\n') : [];
+        CharacterSet set;
+        string? record;
+
+        try
+        {
+            if (before is [var said, var configured, .. var read] && configured == Configured(SayingOf(root, main)) && read.All(line => line.Split('\0') is [var path, var stood] && stood == Stood(path)))
+            {
+                return said.Length > 1 && said[0] == '=' ? CharacterSet.Of(said[1..]) : CharacterSet.None(said);
+            }
+
+            (set, record) = CharsetOf(new CodeGraphTree(root, place, new Dictionary<string, CodeGraphFileEntry>()) { Main = main });
+        }
+        catch (Exception ex) when (ex is not UntoldPathException && KnownCauses.FileFailure(ex))
+        {
+            return Untold(ex.Message);
+        }
+
+        if (isKept && record is not null)
+        {
+            files.CreateDirectory(place);
+            files.WriteAllTextAtomic(kept, record, CancellationToken.None);
+        }
+
+        return set;
+    }
+
+    private static CharacterSet Untold(string why) => CharacterSet.None($"what character set its tree's builds name is not known: {why}");
+
+    /// <summary>The builds that say how the tree at <paramref name="root"/> is compiled, or may: its own, or where it has none the main checkout's, taken or not.</summary>
+    private List<string> SayingOf(string root, string? main) => BuildsOf(root) is var own && (own.Count > 0 || main is null) ? own : BuildsOf(main!);
+
+    /// <summary>What the builds of <paramref name="tree"/>, asked now, name, with what is kept of it; nothing where one does not say.</summary>
+    private (CharacterSet Set, string? Record) CharsetOf(CodeGraphTree tree)
+    {
+        var saying = SayingOf(tree.Root, tree.Main);
+        var asked = Configured(saying);
+        var named = new SortedSet<string>(StringComparer.Ordinal);
+        var from = new Dictionary<string, string>(StringComparer.Ordinal);
+        string? untold = null;
+
+        void Reads(string path) => _ = from.TryAdd(path, Stood(path));
+
+        IReadOnlyList<string> builds = BuildsOf(tree.Root);
+        var (lent, notLent, isUnread) = builds.Count > 0 ? (null, null, false) : ClangLent.Of(files, toolchains, system, tree, Reads);
+
+        // Builds of the main checkout's of which none is taken are asked too: where they name no set, the worktree has none to be written in otherwise.
+        if (builds.Count == 0 && lent is null && saying.Count > 0)
+        {
+            notLent ??= $"'{VariantKey.BuildRootName}/{Path.GetFileName(saying[0])}' does not say by which files it was configured";
+        }
+
+        foreach (var (compile, _) in Compiles(lent?.Directories ?? saying, why => untold ??= why, Reads))
+        {
+            Work.Step();
+            var (name, unknown) = ClangOptions.CharsetOf(compile.Command, compile.Cl);
+
+            if (name is not null)
+            {
+                _ = named.Add(name);
+            }
+
+            untold ??= unknown is null ? null : $"'{Path.GetFileName(compile.File)}' is compiled with '{unknown}', a character set this tool does not know";
+        }
+
+        LentRead();
+
+        // Another checkout's is read whole or not at all.
+        if (lent?.Stands() == false)
+        {
+            untold = ClangLent.Moved;
+        }
+
+        // One not taken that was made anew as it was read is told by nothing either.
+        if (notLent is not null && (Configured(saying) != asked || Work.Each(from).Any(file => Stood(file.Key) != file.Value)))
+        {
+            untold ??= ClangLent.Moved;
+        }
+
+        if (untold is not null && notLent is null)
+        {
+            return (Untold(untold), null);
+        }
+
+        var set = notLent is not null && (named.Count > 0 || untold is not null) ? CharacterSet.None($"the tree has no build that names the character set it is written in, and the main checkout's is not taken for it, as {notLent.ReplaceLineEndings(" ")}")
+            : named.Count == 1 ? CharacterSet.Of(named.Min!)
+            : CharacterSet.None(named.Count == 0 ? CharacterSet.Unnamed : $"the builds of its tree name several character sets, {string.Join(", ", named.Select(name => $"'{name}'"))}");
+        return (set, isUnread || untold is not null ? null : string.Join('\n', [set.Name is { } one ? $"={one}" : set.Untold!, asked, .. from.Select(file => $"{file.Key}\0{file.Value}")]));
+    }
+
+    // A directory a configure listed is another once a name in it is.
+    private string Stood(string path) => files.StandingOf(path) is { } stands ? string.Create(CultureInfo.InvariantCulture, $"{stands.Length} {stands.Written?.Ticks} {stands.Created?.Ticks} {stands.Link}")
+        : (files.IsDirectoryOrUnlooked(path) ? files.DirectoryLastWriteTimeUtc(path).Ticks.ToString(CultureInfo.InvariantCulture) : string.Empty);
+
+    /// <summary>Which configure of each of <paramref name="builds"/> answered last: what each program is made of is what that one says.</summary>
+    private string Configured(IReadOnlyList<string> builds)
+        => builds.Count > 0 ? ClangRecords.Digest(builds.Select(build => $"{build}\0{toolchains.Answered(build)}")) : string.Empty;
 
     /// <summary>Whether <paramref name="file"/> is what CMake compiles a precompiled header by.</summary>
     private static bool IsPrecompiled(string file) => Path.GetFileNameWithoutExtension(file) == "cmake_pch" && SpeltPath.WindowsForward(file).Contains("/CMakeFiles/", StringComparison.Ordinal);
 
-    /// <summary>The tree the last bind of the tree's place made, what it said of the files no unit reads, and which configures it read the programs of; null where none did, or one stopped.</summary>
-    private (string Tree, string Elsewhere, string Configured)? OfBefore(CodeGraphTree tree)
-        => files.IsFileOrUnlooked(RecordOf(tree)) && files.ReadAllText(RecordOf(tree)).Split('\n') is [var digest, var elsewhere, var configured, ..] ? (digest, elsewhere, configured) : null;
+    /// <summary>The tree the last bind of the tree's place made, what it said of the files no unit reads, and which configures it read the programs of, and what it took of another checkout's builds; null where none did, or one stopped.</summary>
+    private (string Tree, string Elsewhere, string Configured, string Lent)? OfBefore(CodeGraphTree tree)
+        => files.IsFileOrUnlooked(RecordOf(tree)) && files.ReadAllText(RecordOf(tree)).Split('\n') is [var digest, var elsewhere, var configured, var lent, ..] ? (digest, elsewhere, configured, lent) : null;
 
     private static string RecordOf(CodeGraphTree tree) => Path.Combine(tree.Place, "bound");
 
@@ -529,7 +709,7 @@ internal sealed class ClangResolver(
 
     /// <summary>What a judgement read, which its bind takes.</summary>
     private sealed class Judgement(
-        ClangInstall? clang, IReadOnlyList<ClangUnitAsked> units, string? untold, ClangRecords records, IReadOnlyDictionary<string, ClangUnitRecord?> before, IReadOnlyDictionary<string, ClangUnitRecord> standing, (string Tree, string Elsewhere, string Configured)? bound,
+        ClangInstall? clang, IReadOnlyList<ClangUnitAsked> units, string? untold, ClangRecords records, IReadOnlyDictionary<string, ClangUnitRecord?> before, IReadOnlyDictionary<string, ClangUnitRecord> standing, (string Tree, string Elsewhere, string Configured, string Lent)? bound,
         ClangPrograms programs, string configured)
         : CodeGraphJudgement([])
     {
@@ -547,7 +727,10 @@ internal sealed class ClangResolver(
         /// <summary>Those of the units there are whose files all stand.</summary>
         internal IReadOnlyDictionary<string, ClangUnitRecord> Standing { get; } = standing;
 
-        internal (string Tree, string Elsewhere, string Configured)? Bound { get; } = bound;
+        internal (string Tree, string Elsewhere, string Configured, string Lent)? Bound { get; } = bound;
+
+        /// <summary>The main checkout's builds, where those say how the files are compiled; null where the tree's own do, or none does.</summary>
+        internal ClangLent? Lent { get; init; }
 
         internal ClangPrograms Programs { get; } = programs;
 

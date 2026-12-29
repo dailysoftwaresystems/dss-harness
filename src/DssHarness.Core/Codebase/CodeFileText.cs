@@ -50,8 +50,9 @@ public static class CodeFileText
     /// its mark; anything else is unreadable, with why.
     /// </summary>
     /// <param name="bytes">The file's bytes.</param>
-    public static CodeFileDecoding Decode(ReadOnlySpan<byte> bytes)
-        => IsLfsPointer(bytes) ? LfsPointerDecoding : Of(EncodedText.Read(bytes));
+    /// <param name="said">What the tree's builds say of the character set of a file that is neither (<see cref="CharacterSet"/>), asked of such a one alone; null where nothing says one.</param>
+    public static CodeFileDecoding Decode(ReadOnlySpan<byte> bytes, Func<CharacterSet?>? said = null)
+        => IsLfsPointer(bytes) ? LfsPointerDecoding : Of(EncodedText.Read(bytes, said));
 
     /// <summary>
     /// What the file at <paramref name="path"/>, of <paramref name="length"/> bytes as it stood, is to the graph, by the rules
@@ -67,16 +68,17 @@ public static class CodeFileText
     /// <param name="path">The file, absolute.</param>
     /// <param name="length">Its size, as it stood before it was read.</param>
     /// <param name="cancellationToken">Stops the read.</param>
-    public static Task<CodeFileDecoding> DecodeAsync(IFileSystem fileSystem, string path, long length, CancellationToken cancellationToken)
+    /// <param name="said">What the tree's builds say of the character set of a file that is neither UTF-8 nor UTF-16, as <see cref="Decode"/> asks it.</param>
+    public static Task<CodeFileDecoding> DecodeAsync(IFileSystem fileSystem, string path, long length, CancellationToken cancellationToken, Func<CharacterSet?>? said = null)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        return DecodeAsync(() => fileSystem.OpenRead(path), path, length, cancellationToken);
+        return DecodeAsync(() => fileSystem.OpenRead(path), path, length, cancellationToken, said);
     }
 
     /// <summary>
-    /// What the file <paramref name="open"/> opens is to the graph, as <see cref="DecodeAsync(IFileSystem, string, long, CancellationToken)"/>
+    /// What the file <paramref name="open"/> opens is to the graph, as <see cref="DecodeAsync(IFileSystem, string, long, CancellationToken, Func{CharacterSet?}?)"/>
     /// reads it: every read of its bytes - the read of a short one whole, the reading through, each block read again - through
     /// a stream <paramref name="open"/> opens, for a reader that opens a file only as it decided it may be read.
     /// </summary>
@@ -84,21 +86,15 @@ public static class CodeFileText
     /// <param name="path">The file, absolute, as a refusal names it.</param>
     /// <param name="length">Its size, as it stood before it was read.</param>
     /// <param name="cancellationToken">Stops the read.</param>
-    internal static async Task<CodeFileDecoding> DecodeAsync(Func<Stream> open, string path, long length, CancellationToken cancellationToken)
+    /// <param name="said">What the tree's builds say of the character set of a file that is neither UTF-8 nor UTF-16, as <see cref="Decode"/> asks it: read in one, it is held whole.</param>
+    internal static async Task<CodeFileDecoding> DecodeAsync(Func<Stream> open, string path, long length, CancellationToken cancellationToken, Func<CharacterSet?>? said = null)
     {
         ArgumentNullException.ThrowIfNull(open);
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
         if (length < LfsPointerUnder)
         {
-            var stream = open();
-
-            await using (stream.ConfigureAwait(false))
-            {
-                using var copy = new MemoryStream();
-                await stream.CopyToAsync(copy, cancellationToken).ConfigureAwait(false);
-                return Decode(copy.ToArray());
-            }
+            return Decode(await WholeAsync().ConfigureAwait(false), said);
         }
 
         try
@@ -107,7 +103,19 @@ public static class CodeFileText
         }
         catch (InvalidDataException ex) when (Pages.TextPages.ReadingOf(ex) is { } reading)
         {
-            return Of(reading);
+            return EncodedText.MayBeOfASet(reading) && said?.Invoke() is { } set ? Of(set.Read(await WholeAsync().ConfigureAwait(false), reading.Why!)) : Of(reading);
+        }
+
+        async Task<byte[]> WholeAsync()
+        {
+            var stream = open();
+
+            await using (stream.ConfigureAwait(false))
+            {
+                using var copy = new MemoryStream();
+                await stream.CopyToAsync(copy, cancellationToken).ConfigureAwait(false);
+                return copy.ToArray();
+            }
         }
     }
 
@@ -117,7 +125,7 @@ public static class CodeFileText
     /// <summary>What a file's reading by the one rule of which encodings are read (<see cref="EncodedText"/>) is to the graph, its states named here.</summary>
     private static CodeFileDecoding Of(EncodedTextReading reading)
         => reading.IsRead
-            ? CodeFileDecoding.Read(CodeText.Of(reading.Text.Text))
+            ? CodeFileDecoding.Read(CodeText.Of(reading.Text.Text), reading.Text.Set)
             : CodeFileDecoding.Refused(reading.Binary ? CodeFileStates.Binary : CodeFileStates.Unreadable, reading.Why);
 
     /// <summary>
@@ -179,6 +187,9 @@ public sealed record CodeFileDecoding : IDisposable
     /// <summary>Why it is not read; <see langword="null"/> where it is.</summary>
     public string? Why { get; }
 
+    /// <summary>The character set it was read in, by its name, where its tree's builds name one and it is neither UTF-8 nor UTF-16; <see langword="null"/> of every other.</summary>
+    public string? Charset { get; private init; }
+
     /// <summary>Whether the file was read as text: its text there, else its state and why.</summary>
     [MemberNotNullWhen(true, nameof(Text))]
     [MemberNotNullWhen(false, nameof(State), nameof(Why))]
@@ -197,10 +208,12 @@ public sealed record CodeFileDecoding : IDisposable
     }
 
     /// <summary>A file read as <paramref name="text"/>.</summary>
-    internal static CodeFileDecoding Read(CodeText text)
+    /// <param name="text">The text.</param>
+    /// <param name="charset">The character set it was read in (<see cref="Charset"/>).</param>
+    internal static CodeFileDecoding Read(CodeText text, string? charset = null)
     {
         ArgumentNullException.ThrowIfNull(text);
-        return new(text, null, null);
+        return new(text, null, null) { Charset = charset };
     }
 
     /// <summary>A file not read, listed as <paramref name="state"/> for <paramref name="why"/>.</summary>

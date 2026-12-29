@@ -64,7 +64,7 @@ public sealed class HostOutagesTests
     [Fact]
     public void ATrysStageAndEnd_AreWrittenAsTheirWords_AndReadBackFromThemAlone()
     {
-        const string Stages = """["sync","holder-sync","run","check","bring-back"]""";
+        const string Stages = """["ask","sync","holder-sync","run","check","bring-back"]""";
         const string Ends = """["lost","started","reattached","ended-meanwhile","started-again","started-again-after-restart","gone-again","lost-again","final","spent","stopped"]""";
 
         Assert.Equal((Stages, Ends), (JsonSerializer.Serialize(Enum.GetValues<HostOutageStage>()), JsonSerializer.Serialize(Enum.GetValues<HostOutageCame>())));
@@ -74,7 +74,7 @@ public sealed class HostOutagesTests
         var stage = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<HostOutage>("""{"stage":"Run","try":1,"cause":"lost","came":"lost"}""", JsonSerializerOptions.Web));
         var came = Assert.Throws<JsonException>(() => JsonSerializer.Deserialize<HostOutage>("""{"stage":"run","try":1,"cause":"lost","came":2}""", JsonSerializerOptions.Web));
 
-        Assert.Equal(("'Run' is no stage of a try of a lost host: one of sync, holder-sync, run, check, bring-back", "$.stage"), (stage.Message, stage.Path));
+        Assert.Equal(("'Run' is no stage of a try of a lost host: one of ask, sync, holder-sync, run, check, bring-back", "$.stage"), (stage.Message, stage.Path));
         Assert.Equal(
             ("a Number is no end of a try of a lost host: one of lost, started, reattached, ended-meanwhile, started-again, started-again-after-restart, gone-again, lost-again, final, spent, stopped", "$.came"),
             (came.Message, came.Path));

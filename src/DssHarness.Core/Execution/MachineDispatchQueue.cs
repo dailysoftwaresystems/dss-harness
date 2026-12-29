@@ -1048,9 +1048,12 @@ public sealed class MachineDispatchQueue(
     {
         if (bytes > expected)
         {
-            _output.Info(
+            // For one who watches: a program that reads the run's answer has nothing to do by it.
+            _output.Publish(new TextLine(
+                LineKind.Info,
                 CommandName,
-                $"leg '{place.Entry.Leg}' took ~{DiskSpace.Size(bytes)} of the memory at most, where its runs before took ~{DiskSpace.Size(expected.Value)}: its next start is weighed by the more.");
+                $"leg '{place.Entry.Leg}' took ~{DiskSpace.Size(bytes)} of the memory at most, where its runs before took ~{DiskSpace.Size(expected.Value)}: its next start is weighed by the more.",
+                WatchedOnly: true));
         }
 
         Peaks.Record(NameOf(place), place.Entry.Tree, bytes, whole, _clock.GetUtcNow());
@@ -1104,7 +1107,7 @@ public sealed class MachineDispatchQueue(
         var standing = new HashSet<SlotEntry>(line);
         var starts = new Dictionary<SlotEntry, LegStart>();
         var path = StartsPathFor(File.Path);
-        var kept = MachineWideFile.Read<List<LegStart>>(
+        var kept = MachineWideFile.ReadHolds<List<LegStart>>(
             _fileSystem,
             path,
             ex => $"{StartsSubject} '{path}' could not be read: {ReportText.Sentence(ex.Message)} {StartsConsequence}",
@@ -1534,7 +1537,7 @@ public sealed class MachineDispatchQueue(
         /// Read only while the slots' record is held.
         /// </summary>
         public DispatchRecord Queued()
-            => MachineWideFile.Read<DispatchRecord>(
+            => MachineWideFile.ReadHolds<DispatchRecord>(
                 fileSystem,
                 QueuePath,
                 ex => ex is System.Text.Json.JsonException

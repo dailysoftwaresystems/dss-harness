@@ -1,4 +1,5 @@
 using System.Text.Json;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
 
@@ -103,6 +104,21 @@ internal sealed record BuildProof(string Project, IReadOnlyDictionary<string, st
             }
         }
     }
+
+    /// <summary>How many projects have a build said in <paramref name="buildDirectory"/>.</summary>
+    /// <param name="fileSystem">Lists them.</param>
+    /// <param name="buildDirectory">The build directory.</param>
+    internal static int CountIn(IFileSystem fileSystem, string buildDirectory)
+        => Path.Combine(buildDirectory, DirectoryName) is var directory && fileSystem.IsDirectoryOrUnlooked(directory) ? fileSystem.EnumerateFiles(directory, recursive: false).Count(file => Path.GetExtension(file) == Kind) : 0;
+
+    /// <summary>Whether each project's last build in <paramref name="buildDirectory"/> passed, and none has removed what it made since; not where nothing says so.</summary>
+    /// <param name="fileSystem">Reads them.</param>
+    /// <param name="treeRoot">The tree the build directory is below.</param>
+    /// <param name="buildDirectory">The build directory.</param>
+    internal static bool Passed(IFileSystem fileSystem, string treeRoot, string buildDirectory)
+        => Path.Combine(buildDirectory, DirectoryName) is var directory && fileSystem.IsDirectoryOrUnlooked(directory)
+            && fileSystem.EnumerateFiles(directory, recursive: false).Where(file => Path.GetExtension(file) == Kind).Select(file => Read(fileSystem, treeRoot, file)).ToList() is { Count: > 0 } proofs
+            && proofs.TrueForAll(proof => proof is { Removed: false, Verdict: { } verdict } && verdict == Verdicts.Display(LegVerdict.Passed));
 
     private static string FileOf(string buildDirectory, string project)
         => Path.Combine(buildDirectory, DirectoryName, FileContentHash.OfText(project.ToUpperInvariant())[..16] + Kind);

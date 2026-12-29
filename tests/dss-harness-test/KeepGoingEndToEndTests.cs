@@ -56,7 +56,7 @@ public sealed class KeepGoingEndToEndTests
             Assert.True(text.ExitCode == Verdicts.ExitCodeFor(LegVerdict.Failed), text.StandardError + text.StandardOutput);
             Assert.Contains(
                 "2 unit(s) failed to build; ninja went on past them and ran 2 of the 3 steps it had to run: the one it did not run needs one that failed",
-                text.StandardOutput,
+                text.StandardError,
                 StringComparison.Ordinal);
             Assert.Equal(Sources.Select(source => "  " + source), BlockBelow(text.StandardOutput, "native: 2 unit(s) failed to build").Order(StringComparer.Ordinal));
 

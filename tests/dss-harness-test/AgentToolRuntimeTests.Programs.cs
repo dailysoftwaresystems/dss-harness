@@ -272,6 +272,42 @@ public sealed partial class AgentToolRuntimeTests
     }
 
     /// <summary>
+    /// In a submodule the step's work changes, what a program changed is told file by file, as in the worktree itself: what the step may write stays unsaid, what it may not
+    /// is put back - a file git tracks there, one that was untracked as the step began - and what was made is named. Red where the worktree's own git alone is asked.
+    /// </summary>
+    [Fact]
+    public async Task WhatAProgramChangedInASubmoduleOfTheSteps_IsPutBackFileByFile()
+    {
+        using var elsewhere = new TempDirectory();
+        var lib = Directory.CreateDirectory(elsewhere.Combine("lib")).FullName;
+        await _harness.InitializeGitRepositoryAsync(lib, Token);
+        File.WriteAllText(Path.Combine(lib, "other.c"), "kept\n");
+        await _harness.CommitAllAsync(lib, "its file", Token);
+        await _harness.InitializeGitRepositoryAsync(_worktree, Token);
+        await _harness.RunGitAsync(_worktree, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib, "lib"], Token);
+        await _harness.CommitAllAsync(_worktree, "the submodule", Token);
+        Write("lib/was.o", "there before\n");
+        var ground = PolicyGrounds.Of(_worktree, [_main], [_worktree], [], [], [], writes: ["lib/src/**"]) with { MendedSubmodules = [Path.Combine(_worktree, "lib")] };
+        var start = (await AgentStepStart.OfAsync(_harness.FileSystem, _harness.GitClient, ground, _worktree, _step, _harness.Platform.PathComparison, Token))!;
+        Assert.Equal(["lib/was.o"], start.Untracked);
+        var beyond = new WritesOutside(_harness.FileSystem, _harness.GitClient, new JumpingClock(), _step, start, new AgentPolicy(_harness.FileSystem, _harness.Platform, ground with { StepStart = start }));
+
+        await beyond.LookAsync(Token);
+        Write("lib/src/gen.c", "made\n");
+        Assert.Null(await beyond.PutBackAsync());
+
+        await beyond.LookAsync(Token);
+        Write("lib/other.c", "otherwise\n");
+        File.Delete(Path.Combine(_worktree, "lib", "was.o"));
+        Write("lib/new.o", "made\n");
+        Assert.Equal(
+            "outside the paths your step writes it changed 'lib/other.c', 'lib/was.o', which are put back as before and no part of your work; "
+                + "outside the paths your step writes it made 'lib/new.o', which no fold takes: take back with delete_file or delete_directory what you need no more, all of it before your step ends",
+            await beyond.PutBackAsync());
+        Assert.Equal(("kept", "there before", "made"), (Read("lib/other.c").TrimEnd(), Read("lib/was.o").TrimEnd(), Read("lib/src/gen.c").TrimEnd()));
+    }
+
+    /// <summary>
     /// A file another program holds as an agent's program changed it is left as it is and named with why, the others put back and
     /// what was made named all the same; it is put back once it is let go: before the next program, and as the step ends or starts
     /// again. A look a kill cut off from its putting back is put back as the step starts again. Red where a checkout that fails
@@ -949,7 +985,7 @@ public sealed partial class AgentToolRuntimeTests
                         launch.Worktree,
                         writes,
                         [launch.Kit.Main, launch.Worktree],
-                        token => isolation.ForExecutionAsync(config, DssHarness.Core.Agents.Isolation.ExecutionGrounds.OfProgram(config, launch.Kit.Main, launch.Worktree, writes ? [launch.Worktree] : []), launch.Kit.Main, token),
+                        (_, token) => isolation.ForExecutionAsync(config, DssHarness.Core.Agents.Isolation.ExecutionGrounds.OfProgram(config, launch.Kit.Main, launch.Worktree, writes ? [launch.Worktree] : []), launch.Kit.Main, token),
                         permissions.IsExecutable),
                 }),
             AgentProgramCalls.ToolName,
@@ -1003,7 +1039,7 @@ public sealed partial class AgentToolRuntimeTests
                     launch.Worktree,
                     WritesTree: false,
                     [launch.Kit.Main, launch.Worktree],
-                    token => isolation.ForExecutionAsync(config, DssHarness.Core.Agents.Isolation.ExecutionGrounds.OfProgram(config, launch.Kit.Main, launch.Worktree, [scratch]), launch.Kit.Main, token),
+                    (_, token) => isolation.ForExecutionAsync(config, DssHarness.Core.Agents.Isolation.ExecutionGrounds.OfProgram(config, launch.Kit.Main, launch.Worktree, [scratch]), launch.Kit.Main, token),
                     permissions.IsExecutable)
                 {
                     WritesNamed = true,
@@ -1132,7 +1168,7 @@ public sealed partial class AgentToolRuntimeTests
                 _worktree,
                 writes,
                 [_main, _worktree],
-                token => decides.ForExecutionAsync(config, DssHarness.Core.Agents.Isolation.ExecutionGrounds.OfProgram(config, _main, _worktree, writes ? [_worktree] : []), _main, token),
+                (_, token) => decides.ForExecutionAsync(config, DssHarness.Core.Agents.Isolation.ExecutionGrounds.OfProgram(config, _main, _worktree, writes ? [_worktree] : []), _main, token),
                 permissions.IsExecutable),
         };
     }

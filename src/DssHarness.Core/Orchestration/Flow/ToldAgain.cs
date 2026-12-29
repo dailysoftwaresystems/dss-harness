@@ -91,15 +91,19 @@ internal static class ToldAgain
     /// </summary>
     private static IReadOnlyDictionary<string, string?>? WroteUnshared(OrchestrationStore store, OrchestratorLayout layout, string id)
         => Read(() => store.ReadFoldWrites(layout, id)) is { } writes && !writes.Any(write => write.Shared == true)
-            ? writes.GroupBy(write => write.Path!, StringComparer.Ordinal).ToDictionary(path => path.Key, path => path.Last().Digest, StringComparer.Ordinal)
+            ? LeftBy(writes)
             : null;
 
+    /// <summary>What <paramref name="writes"/>, of one fold, say it left at each path it wrote: null of one it removed, and nothing of what was only about to come.</summary>
+    internal static IReadOnlyDictionary<string, string?> LeftBy(IEnumerable<FlowFoldWrite> writes)
+        => writes.Where(write => write is { Path: not null, Coming: null }).GroupBy(write => write.Path!, StringComparer.Ordinal).ToDictionary(path => path.Key, path => path.Last().Digest, StringComparer.Ordinal);
+
     /// <summary>Each path the fold <paramref name="id"/> told its agent's own change of; none where its record is gone or does not read.</summary>
-    private static IReadOnlyDictionary<string, FlowOwnPath> ToldBy(OrchestrationStore store, OrchestratorLayout layout, string id)
+    internal static IReadOnlyDictionary<string, FlowOwnPath> ToldBy(OrchestrationStore store, OrchestratorLayout layout, string id)
         => (Read(() => store.ReadOwnChanges(layout, id))?.Paths ?? []).ToDictionary(path => path.Path, StringComparer.Ordinal);
 
     /// <summary>What <paramref name="read"/> reads, or null where it does not read: nothing is then said to be told again, and nothing is stopped by it.</summary>
-    private static T? Read<T>(Func<T?> read)
+    internal static T? Read<T>(Func<T?> read)
         where T : class
     {
         try
@@ -116,8 +120,8 @@ internal static class ToldAgain
 /// <summary>
 /// What the write of one fold writes down of itself as it goes (<see cref="FlowFoldWrite"/>), under the main tree's lock it
 /// is made under: what is certain of it once it is cut off. A path that cannot be written down stops nothing, for it is
-/// never taken for written; that the fold began to record what both trees hold as shared is written down always, before
-/// it does, or the fold does not.
+/// never taken for written; what a merge or a registry's rows are to leave, and that the fold began to record what both trees hold as shared, are
+/// each written down always, before it does, or the fold does not.
 /// </summary>
 /// <param name="store">Opens the log.</param>
 /// <param name="layout">The run's orchestrator.</param>
@@ -146,6 +150,16 @@ internal sealed class FoldWrites(OrchestrationStore store, OrchestratorLayout la
             _failed = true;
         }
     }
+
+    /// <summary>
+    /// Puts on the disk what a merge, or the rows of a registry, is to leave at <paramref name="path"/> in the main tree, before
+    /// it is written: once the fold is cut off, whether it was is told by it, for nothing else holds what it gives.
+    /// </summary>
+    /// <param name="path">The path, as git names it.</param>
+    /// <param name="digest">The SHA-256 of what is to stand there.</param>
+    /// <exception cref="IOException">It could not be put there: nothing is to be written there.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not write there.</exception>
+    public void Coming(string path, string digest) => Log().Append(FlowFoldWrite.LineOf(new FlowFoldWrite(path, digest, Coming: true)));
 
     /// <summary>
     /// Puts on the disk that the fold now records what both trees hold as shared, before it does: from here on nothing the

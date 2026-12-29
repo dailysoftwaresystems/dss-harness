@@ -128,6 +128,22 @@ public sealed class CheckoutAffectedTests
         Assert.DoesNotContain(asked.Ask.Answer.Doubts, doubt => doubt.Path == "src/Rate.cs");
     }
 
+    /// <summary>A changed file marked as one git need not look at, by either mark, is a change as any other is, so the test that reaches it is chosen.</summary>
+    /// <param name="mark">The mark.</param>
+    [Theory]
+    [InlineData("--assume-unchanged")]
+    [InlineData("--skip-worktree")]
+    public async Task AFileMarkedAsNotToBeLookedAt_ChoosesTheTestThatReachesIt(string mark)
+    {
+        using var tree = await ShopAsync();
+        await tree.RunGitAsync("update-index", mark, "src/Rate.cs", "src/Price.cs");
+        tree.Write("src/Rate.cs", Changed(Rate));
+
+        var asked = await AskAsync(tree, tree.Tree, "HEAD");
+
+        Assert.Equal((1, "ShopTests.ARate"), (asked.Files, Reached(asked)));
+    }
+
     /// <summary>
     /// A file renamed is one gone and one that came, and the same code: what names its declarations binds to them as it did, so
     /// nothing of the code changed and no test is chosen. Its code changed as well, the test that reaches it is, and no other.

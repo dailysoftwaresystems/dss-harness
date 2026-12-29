@@ -196,6 +196,15 @@ internal sealed class CSharpSurface
         }
     }
 
+    /// <summary>What <paramref name="root"/> shows, with every name the file writes (<see cref="Written"/>) read now and not as it is first asked, so that files are read whole side by side.</summary>
+    /// <param name="root">The file as the compiler's parser read it for one build.</param>
+    public static CSharpSurface ReadWhole(CompilationUnitSyntax root)
+    {
+        var surface = new CSharpSurface(root);
+        surface._written = surface.Writes();
+        return surface;
+    }
+
     /// <summary>Each declaration, in the file's order.</summary>
     public IReadOnlyList<Declared> Declarations => _declared;
 

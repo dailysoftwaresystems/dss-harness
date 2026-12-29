@@ -86,6 +86,13 @@ public sealed class AffectedByLeg(
     /// <param name="leg">The leg.</param>
     public bool SelectsNothing(AffectedAsk ask, HarnessConfig config, string tree, LegConfig leg) => AffectedRunners.SelectsNothing(ask, config, tree, fileSystem, leg);
 
+    /// <summary>Whether it does but for what the leg's own build may say (<see cref="AffectedRunners.AsksItsBuild(AffectedAsk, HarnessConfig, string, IFileSystem, LegConfig)"/>).</summary>
+    /// <param name="ask">The leg's ask.</param>
+    /// <param name="config">The whole configuration.</param>
+    /// <param name="tree">The tree the leg runs in.</param>
+    /// <param name="leg">The leg.</param>
+    public bool AsksItsBuild(AffectedAsk ask, HarnessConfig config, string tree, LegConfig leg) => AffectedRunners.AsksItsBuild(ask, config, tree, fileSystem, leg);
+
     /// <summary>
     /// Refuses, before anything is read, what cannot be asked beside what changed: a filter, for nothing says whether it adds
     /// tests to the choice or takes them from it; a proof of shards, which holds them to the whole command; and a host's copy

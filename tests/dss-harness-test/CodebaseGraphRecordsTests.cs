@@ -28,6 +28,50 @@ public sealed class CodebaseGraphRecordsTests
 
     private static readonly ExtractNode Node = new("toy:A", CodeNodeKinds.Type, "A", "A", 1, 3, "class A") { BodyStart = 2, Summary = "An A.", MinArity = 0, MaxArity = 1 };
 
+    /// <summary>
+    /// Each mark a node, a reference or a test's listing carries, by the property that says it: every one of them that is
+    /// written, so one added later is asked after here with no row of its own.
+    /// </summary>
+    public static TheoryData<string, string> Marks()
+    {
+        var marks = new TheoryData<string, string>();
+
+        foreach (var type in (Type[])[typeof(ExtractNode), typeof(ExtractReference), typeof(ExtractTest)])
+        {
+            foreach (var mark in type.GetProperties().Where(property => property.PropertyType == typeof(bool) && property.SetMethod is not null))
+            {
+                marks.Add(type.Name, mark.Name);
+            }
+        }
+
+        return marks;
+    }
+
+    /// <summary>A mark the stored extract does not carry is lost as the graph is kept, and with it all that goes by it: each comes back as it was written.</summary>
+    /// <param name="type">What carries it.</param>
+    /// <param name="mark">The property that says it.</param>
+    [Theory]
+    [MemberData(nameof(Marks))]
+    public void EachMark_IsReadBackFromTheStoredExtract(string type, string mark)
+    {
+        var (node, reference, test) = (Node with { }, new ExtractReference("toy:A", CodeEdgeKinds.Calls, "Go", 2), new ExtractTest([CodeTestFrameworks.XUnit]));
+        object marked = type switch { nameof(ExtractNode) => node, nameof(ExtractReference) => reference, _ => test };
+        var property = marked.GetType().GetProperty(mark)!;
+        property.SetValue(marked, true);
+        var back = JsonSerializer.Deserialize<FileExtract>(Json(new FileExtract([node with { Listed = test }]) { References = [reference] }), JsonStateFile.LineOptions)!;
+
+        Assert.Equal(true, property.GetValue(type switch { nameof(ExtractNode) => back.Nodes[0], nameof(ExtractReference) => back.References[0], _ => back.Nodes[0].Listed! }));
+    }
+
+    /// <summary>What a group does as its file is loaded comes back from the stored extract, each statement and each call.</summary>
+    [Fact]
+    public void WhatLoadingAFileDoes_IsReadBackFromTheStoredExtract()
+    {
+        IReadOnlyList<ExtractLoaded> loaded = [new ExtractLoaded("mode", "mode = 'b'"), new ExtractLoaded("set")];
+
+        Assert.Equal(loaded, JsonSerializer.Deserialize<FileExtract>(Json(new FileExtract([Node with { AtLoad = loaded }])), JsonStateFile.LineOptions)!.Nodes[0].AtLoad!);
+    }
+
     /// <summary>What a value is said to be where a test proves its class, beside the one it is declared of.</summary>
     private static readonly ExtractQualifier Proved = new(CodeQualifierKinds.Type, "Loud") { OfValue = true, Or = new ExtractQualifier(CodeQualifierKinds.Type, "Log") { OfValue = true } };
 

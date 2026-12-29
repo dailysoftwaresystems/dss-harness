@@ -103,7 +103,7 @@ public static partial class HelpTopics
             + "over through its mirror, by the pins the launch recorded, and runs no filter the configuration names. "
             + "A replace or an insert needs its file viewed "
             + "first, by its content: one that changed since is refused, nothing written, and an edit keeps the file's "
-            + "encoding (UTF-8 with or without its mark, UTF-16 by its mark), its line endings and whether it ends with a "
+            + "encoding (UTF-8 with or without its mark, UTF-16 by its mark, and of a C or C++ source the character set its tree's builds name, in which the run's graph has it viewed and searched too), its line endings and whether it ends with a "
             + "newline. "
             + ProgramsProse
             + "No tool runs a command line. The leg tools - "

@@ -423,8 +423,10 @@ public sealed partial class FlowCoordinatorTests
     /// While the loop awaits a safe pause's handoff turn - its agent deaf to the asking, then to its end - it waits on that call
     /// and on the bound of the clock the turn has, then on its drain's: a wait the run never ends fails naming both, where a clock
     /// the test alone moves holds the bound, though the loop is in none of its own waits for what the run learns; and once the
-    /// drain has passed too, the pause goes on without the runner. Red where what the loop is parked on is not said: the wait then
-    /// goes on for as long as the process lives, for the loop reads nothing until the turn is over.
+    /// drain has passed too, the pause goes on without the runner. Each bound stands on the clock before the loop says it waits by
+    /// it, for a test told of one not armed yet moves its clock past it, and it is then armed for a time nothing brings (the hang
+    /// of this row on Linux). Red where what the loop is parked on is not said: the wait then goes on for as long as the process
+    /// lives, for the loop reads nothing until the turn is over.
     /// </summary>
     [Fact]
     public async Task AWaitBesideAPausesHandoffTurnItsAgentNeverAnswers_FailsAsTheRunGoesQuiet_InTheTurnAndInItsDrain()
@@ -445,6 +447,19 @@ public sealed partial class FlowCoordinatorTests
         var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
 
         await runner.StartedAsync("think");
+
+        // What the loop says it waits on just before each bound of the pause is armed: nothing yet.
+        List<TimeSpan> armed = [];
+        List<string> told = [];
+        clock.BeforeArmed = bound =>
+        {
+            armed.Add(bound);
+
+            if (coordinator.LoopWaitsOn() is { } early)
+            {
+                told.Add($"{bound}: {string.Join(", ", early.Due)}");
+            }
+        };
         coordinator.RequestPause("command");
         Assert.Equal(Quiet, await QuietOfAsync(runner, "thnik"));
 
@@ -454,6 +469,8 @@ public sealed partial class FlowCoordinatorTests
         await clock.AdvanceAsync(DssHarness.Core.Execution.PointOfNoReturn.SafePauseDrain);
         Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
         held.Done();
+        Assert.Equal([TimeSpan.FromSeconds(180), DssHarness.Core.Execution.PointOfNoReturn.SafePauseDrain], armed);
+        Assert.Empty(told);
     }
 
     /// <summary>

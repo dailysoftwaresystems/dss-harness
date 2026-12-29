@@ -839,6 +839,7 @@ public sealed class RunnerLegs(
 
             // Each heavy step holds one of its machine's process slots, asked as every unit of the leg's work is.
             AdmitUnit = work.AdmitUnit,
+            Alone = work.Alone,
             LegEnvironment = leg.LegEnvironment,
             RunnerName = runnerName,
             Runner = runner,

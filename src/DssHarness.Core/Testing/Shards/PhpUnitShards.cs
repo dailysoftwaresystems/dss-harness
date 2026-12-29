@@ -143,6 +143,9 @@ public sealed class PhpUnitShards : ITestShardStrategy
             + "report, which holds an outcome of each test it was dealt and counts none of what a class set up or took down";
 
     /// <inheritdoc/>
+    public bool FailsWith(int? code) => code is Failed or Errored;
+
+    /// <inheritdoc/>
     public Task<string?> BeyondAsync(RedRunEnded ended, CancellationToken cancellationToken) => Task.FromResult(Beyond(ended));
 
     /// <summary>Why a run that failed, as <paramref name="ended"/> says, may have failed beyond its red tests; <see langword="null"/> where it did not (<see cref="Tells"/>).</summary>
@@ -204,7 +207,7 @@ public sealed class PhpUnitShards : ITestShardStrategy
             var said = Of(Errors) + Of(Failures);
             long reported = 0;
 
-            if (ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Report, stream => reported = Red(stream)) is { } unread)
+            if (ShardReports.SaysOfItsRun(ended.Tests.Files, ended.Tests.Root, ended.Report, stream => reported = Red(stream)) is { } unread)
             {
                 why.Add(unread);
             }
@@ -351,13 +354,13 @@ public sealed class PhpUnitShards : ITestShardStrategy
         var start = RunnerStart.OfPhpUnit(tests, tests.Command)!;
         var list = Path.Combine(tests.Results, ListName);
 
-        tests.Files.DeleteFile(list);
+        tests.Delete(list);
 
         var answer = await tests.Ask(
             start.Giving(tests.Command, Options.Read(start.Own).With([$"{List}={list}"], null, Report, Log)),
             cancellationToken).ConfigureAwait(false);
 
-        if (answer.ExitCode != 0 || !tests.Files.IsFileOrUnlooked(list))
+        if (answer.ExitCode != 0 || !tests.Wrote(list))
         {
             // The line it begins with says nothing of what went wrong.
             var said = answer with { Output = string.Join('\n', LineSplitter.LinesOf(answer.Output).Where(line => !Banner.IsMatch(line))) };
@@ -368,7 +371,7 @@ public sealed class PhpUnitShards : ITestShardStrategy
         var classes = new List<(string Name, string? File)>();
         var listed = new Dictionary<string, List<ListedTest>>(StringComparer.Ordinal);
         string? unselectable = null;
-        var problem = Read(() => new StreamReader(tests.Files.OpenRead(list), Encoding.UTF8), element =>
+        var problem = Read(() => new StreamReader(tests.OpenRead(list), Encoding.UTF8), element =>
         {
             if (element.Name.LocalName != "testClass")
             {

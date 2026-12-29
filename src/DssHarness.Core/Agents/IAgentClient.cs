@@ -350,9 +350,24 @@ public sealed class AgentHandoffSignal(TimeSpan Bound, int MaxAnswers = 3)
     /// <param name="why">Why, as that ending says it.</param>
     public static string TurnEnded(AgentRunStatus status, string? why) => $"the handoff turn ended {status}: {why}";
 
-    /// <summary>The question a handoff turn asks: what the agent is told first, where anything is, then the prompt.</summary>
+    /// <summary>
+    /// Where the handoff stands in an answer a schema holds (<see cref="AgentEnvelope"/>), which has members of its own for the task's:
+    /// said with the question, for a client that takes no answer the schema refuses asks for it again, and each is paid.
+    /// </summary>
+    public const string HowHeld =
+        "\nYour answers here are held to a schema, and the handoff is given in it: the whole of it as the text of '" + AgentEnvelope.Notes + "', '" + AgentEnvelope.Output
+        + "' null, for the task has no answer yet, and under '" + AgentEnvelope.Assumptions + "' what you assumed, an empty list where nothing. Leave none of the three out.";
+
+    /// <summary>The question a handoff turn asks: what the agent is told first, where anything is, then the prompt, and where the handoff stands in its answer.</summary>
     /// <param name="lead">What the agent is told before it is asked; null where the question stands alone.</param>
-    public static string Question(string? lead) => lead is { Length: > 0 } told ? $"{told}\n\n{Prompt}" : Prompt;
+    /// <param name="output">What the run is to produce, whose schema holds its answers; null where none does.</param>
+    public static string Question(string? lead, AgentOutput? output = null) => (lead is { Length: > 0 } told ? $"{told}\n\n{Prompt}" : Prompt) + Held(output);
+
+    /// <summary>The question an agent whose conversation is nearly full is asked: <see cref="FullPrompt"/>, and where the handoff stands in its answer.</summary>
+    /// <param name="output">What the run is to produce, whose schema holds its answers; null where none does.</param>
+    public static string FullQuestion(AgentOutput? output) => FullPrompt + Held(output);
+
+    private static string Held(AgentOutput? output) => output is null ? string.Empty : HowHeld;
 
     /// <summary>Why a run has no handoff when its agent gave none in <paramref name="answers"/> answers.</summary>
     /// <param name="answers">How many answers it gave.</param>
@@ -1468,6 +1483,12 @@ public sealed record AgentRun(
     /// mechanism; null where none was decided. An API client's launch starts no process of its own, and reads none.
     /// </summary>
     public Processes.ProcessIsolation? Isolation { get; init; }
+
+    /// <summary>
+    /// Told each time Claude Code says it runs a hook, before anything else of its stream is read
+    /// (<see cref="Agents.Isolation.LaunchIsolation.RanAHook"/>); null where nothing need be known of one.
+    /// </summary>
+    public Action? RanAHook { get; init; }
 
     /// <summary>
     /// Told once a process of the agent's that the client starts is running - the client's own report of its process's

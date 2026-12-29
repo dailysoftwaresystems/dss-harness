@@ -19,13 +19,13 @@ namespace DssHarness.Core.Agents;
 /// <see cref="WritesNamed"/>.
 /// </param>
 /// <param name="AgentPlaces">Every place an agent's work can write on this machine, but what one program's own isolation gives it: no program is found there by its name, and no script there that a shell runs is run.</param>
-/// <param name="Isolate">Decides the isolation one program runs inside, as every build and test of agents' work is decided one.</param>
+/// <param name="Isolate">Decides the isolation one program runs inside, given the program as the call names it, as every build and test of agents' work is decided one.</param>
 /// <param name="IsExecutable">Whether a file is one this machine starts.</param>
 public sealed record AgentPrograms(
     string Tree,
     bool WritesTree,
     IReadOnlyList<string> AgentPlaces,
-    Func<CancellationToken, Task<ExecutionIsolation>> Isolate,
+    Func<string?, CancellationToken, Task<ExecutionIsolation>> Isolate,
     Func<string, bool> IsExecutable)
 {
     /// <summary>Whether a file only stands in the place of a program that is not installed (<see cref="Platform.IFilePermissions.StandsIn"/>), which a refusal then names; none does where nothing says so.</summary>

@@ -55,6 +55,9 @@ internal sealed class StubCiJobSource(IReadOnlyList<CiRun> runs) : ICiJobSource
     /// <summary>Told each reading of a commit's checks as it starts, by its place in turn from 0.</summary>
     public Action<int>? Reading { get; init; }
 
+    /// <summary>Waited for by each read of a job's log before it answers, given the job's id.</summary>
+    public Func<long, Task>? LogReading { get; init; }
+
     /// <summary>How many times the checks were read.</summary>
     public int ChecksRead
     {
@@ -149,14 +152,19 @@ internal sealed class StubCiJobSource(IReadOnlyList<CiRun> runs) : ICiJobSource
         }
     }
 
-    private Task<string> ReadJobLog(TimeSpan? within, long jobId)
+    private async Task<string> ReadJobLog(TimeSpan? within, long jobId)
     {
         lock (_gate)
         {
             Limits.Add(within);
         }
 
-        return FailedLogs.TryGetValue(jobId, out var failure) ? Task.FromException<string>(failure) : Task.FromResult(Logs[jobId]);
+        if (LogReading is { } reading)
+        {
+            await reading(jobId);
+        }
+
+        return await (FailedLogs.TryGetValue(jobId, out var failure) ? Task.FromException<string>(failure) : Task.FromResult(Logs[jobId]));
     }
 
     /// <summary>The source given a limit: what it reads is the stub's, each read recorded under its limit.</summary>

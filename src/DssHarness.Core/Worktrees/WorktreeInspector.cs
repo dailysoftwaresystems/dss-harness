@@ -348,7 +348,8 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     /// The commits made in an agent's repository of its own that no ref of the main checkout's reaches, which deleting it
     /// deletes with its own store: those its HEAD and its refs reach and none of its alternates' refs does, whatever HEAD is -
     /// on a branch with no commit yet among them - and those HEAD was moved off and left standing nowhere else
-    /// (<see cref="LeftCommits"/>). Told with how many of them HEAD does not reach, asked only where there are any.
+    /// (<see cref="LeftCommits"/>). Told with how many of them HEAD does not reach, asked only where there are any; git counts none in
+    /// a repository that stands as it was made (<see cref="KeptHead"/>).
     /// </summary>
     private async Task<(int Commits, int OffHead)> CountOwnCommitsAsync(string mainCheckoutRoot, string path, string? head, CancellationToken cancellationToken)
     {
@@ -358,6 +359,13 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
         // Those left are looked for first: one made since is reached by HEAD, and is among those counted after. The other way
         // round it could be in neither.
         var left = (await new LeftCommits(_gitClient, _fileSystem).FindAsync(mainCheckoutRoot, path, head, KeptAsync, cancellationToken).ConfigureAwait(false)).Count;
+
+        // One that stands as it was made has none for git to walk to.
+        if (await KeptHead.StandsAsync(_gitClient, _fileSystem, mainCheckoutRoot, path, head, cancellationToken).ConfigureAwait(false))
+        {
+            return (left, left);
+        }
+
         var reached = await _gitClient.CountCommitsAsync(path, ["--all", "--not", "--alternate-refs"], cancellationToken).ConfigureAwait(false);
 
         if (reached > 0)

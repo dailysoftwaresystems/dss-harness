@@ -2213,7 +2213,7 @@ internal sealed class Working : IDisposable
         /// made into a list only by whoever reduces it.
         /// </summary>
         public ConversationSoFar Whole
-            => new(_takenOutAt, _count, _step, _items, _itemCount, _answers, _answerCount, _reader.First, LastSession?.SessionId, _reader.Handoff);
+            => new(_takenOutAt, _count, _step, _items, _itemCount, _answers, _answerCount, _reader.First, LastSession?.SessionId);
 
         /// <summary>
         /// Whether the conversation outgrew its model's context: the last run of the stream that worked - one that began a
@@ -2240,7 +2240,6 @@ internal sealed class Working : IDisposable
                 case RunStarted when _started:
                     _before = _last;
                     _given.Clear();
-                    _reader.NextRun();
                     return;
 
                 case RunStarted:
@@ -2373,7 +2372,6 @@ internal sealed class Working : IDisposable
     /// <param name="answerCount">How many answers the fold held.</param>
     /// <param name="first">The conversation's first message as it was sent; null where none was.</param>
     /// <param name="left">The last session the conversation names a stored conversation by; null where it names none.</param>
-    /// <param name="handoff">The handoff its agent left as its newest run ended; null where it left none.</param>
     internal sealed class ConversationSoFar(
         int[] takenOutAt,
         int count,
@@ -2383,8 +2381,7 @@ internal sealed class Working : IDisposable
         ToolCallFinished[] answers,
         int answerCount,
         string? first,
-        string? left,
-        string? handoff)
+        string? left)
     {
         /// <summary>Whether nothing streamed yet.</summary>
         public bool Empty => count == 0;
@@ -2417,7 +2414,7 @@ internal sealed class Working : IDisposable
                 answered[answers[at].Id] = answers[at];
             }
 
-            return new AgentAttemptItems(first ?? string.Empty, standing, answered) { Handoff = handoff };
+            return new AgentAttemptItems(first ?? string.Empty, standing, answered);
         }
     }
 

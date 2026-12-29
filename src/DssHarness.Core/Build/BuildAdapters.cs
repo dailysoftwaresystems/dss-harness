@@ -590,12 +590,42 @@ public sealed class CMakeAdapter : IBuildAdapter
         [
             ".c", ".cc", ".cpp", ".cxx", ".c++", ".m", ".mm", ".cu", ".cuh",
             ".h", ".hh", ".hpp", ".hxx", ".h++", ".inc", ".inl", ".ipp", ".tcc", ".tpp", ".txx", ".def",
-            ".ixx", ".cppm", ".ccm", ".cxxm",
+            ".ixx", ".cppm", ".ccm", ".cxxm", ".c++m", ".mxx", ".mpp",
             ".s", ".asm", ".rc", ".manifest",
             ".cmake", ".in", ".ninja", ".make", ".mk", ".pc",
             "CMakeLists.txt", "Makefile", "GNUmakefile", "meson.build", "conanfile.txt", "conanfile.py", "vcpkg.json",
             "CMakePresets.json", "CMakeUserPresets.json",
         ]);
+
+    /// <summary>
+    /// What <paramref name="config"/> alone has a configure of <paramref name="project"/> as <paramref name="variant"/> given, by one hash: where the project stands, its generator, its build type and cache
+    /// entries, every variable set for it, the developer environment its toolchain names, and the least version each tool is to have, for which another copy may be put before the PATH's. Two configurations that say the same of these configure alike, whatever else they say.
+    /// </summary>
+    /// <param name="config">The whole configuration.</param>
+    /// <param name="variant">The variant.</param>
+    /// <param name="project">The project.</param>
+    /// <param name="host">What the leg's host declares under <c>env</c>.</param>
+    internal static string Resolved(HarnessConfig config, VariantKey variant, ProjectConfig project, IReadOnlyDictionary<string, string> host)
+    {
+        ArgumentNullException.ThrowIfNull(config);
+        ArgumentNullException.ThrowIfNull(variant);
+        ArgumentNullException.ThrowIfNull(project);
+
+        var adapter = new CMakeAdapter();
+        var overlay = variant.Overlay(config, project);
+        var developer = config.Toolchains.GetValueOrDefault(variant.Toolchain)?.DeveloperEnvironment is { } name ? config.DeveloperEnvironments.GetValueOrDefault(name) : null;
+
+        // Each value as JSON writes it, so none runs into the next.
+        return FileContentHash.OfText(System.Text.Json.JsonSerializer.Serialize(new
+        {
+            project.Path,
+            Generator = adapter.GeneratorOf(config, variant.Toolchain),
+            Cached = adapter.Cached(config, variant, overlay.CacheVars).Select(entry => (string[])[entry.Key, entry.Value]),
+            Environment = PhaseEnvironment.Layered(host, overlay.Env).OrderBy(entry => entry.Key, EnvironmentVariables.ConfiguredNames).Select(entry => (string?[])[entry.Key, entry.Value]),
+            Tools = config.Tools.Where(tool => tool.MinVersion is not null).Select(tool => (string?[])[tool.Name, tool.MinVersion]),
+            Developer = developer is null ? null : (string?[])[developer.Kind, developer.RequiresComponent, developer.ToolsVersion],
+        }));
+    }
 
     /// <inheritdoc/>
     public string? BuildTypeOf(HarnessConfig config, string buildConfig)

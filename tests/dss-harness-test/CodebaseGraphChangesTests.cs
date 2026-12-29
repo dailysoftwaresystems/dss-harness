@@ -1,4 +1,6 @@
 using DssHarness.Core.Codebase;
+using DssHarness.Core.Commands;
+using DssHarness.Core.Configuration;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Repository;
@@ -259,6 +261,9 @@ public sealed class CodebaseGraphChangesTests
         {
             using var tree = await CodebaseGraphTree.CreateAsync(new CodebaseGraphShape([], [], null, ExcludeGenerated: false, CodebaseGraphShape.DefaultMapTokens));
             tree.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+
+            // The run keeps an extract of each file in the tree, which init's block keeps out of what git lists: nothing git names is a file of the run's.
+            tree.Exclude([.. InitService.BuildIgnoreRules(new WorktreeSettings { Root = WorktreeSettings.SeededRoot }).Select(rule => rule.Rule)]);
 
             for (var at = 0; at < size; at++)
             {

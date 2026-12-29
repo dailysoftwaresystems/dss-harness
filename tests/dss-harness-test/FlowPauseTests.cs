@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
@@ -1084,7 +1085,7 @@ public sealed class FlowPauseTests
         Assert.Equal(FlowInstanceState.Paused, coordinator.Instances["ask"].State);
         Assert.Equal("q1", coordinator.Instances["ask"].WaitingQuestion);
 
-        Assert.True(coordinator.TryAnswer("q1", "approve", out _));
+        coordinator.Takes("q1", "approve");
         runner.On("gate", FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
         end = await coordinator.EndsAsync(cancel);
@@ -1473,7 +1474,7 @@ public sealed class FlowPauseTests
         notes.Done();
 
         var asked = Assert.Single(coordinator.OpenQuestions);
-        Assert.True(coordinator.TryAnswer(asked.Id, "go", out _));
+        coordinator.Takes(asked.Id, "go");
 
         var resumed = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
@@ -1560,7 +1561,7 @@ public sealed class FlowPauseTests
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal("failure", coordinator.OpenQuestions.Single().Kind);
-        Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "retry", out _));
+        coordinator.Takes(coordinator.OpenQuestions.Single().Id, "retry");
         runner.On("gate", FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
         end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
@@ -2720,7 +2721,7 @@ public sealed class FlowPauseTests
         end = await paused.Ends(session);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
-        Assert.True(paused.TryAnswer(paused.OpenQuestions.Single().Id, "yes", out _));
+        paused.Takes(paused.OpenQuestions.Single().Id, "yes");
 
         end = await paused.EndsAsync(TestContext.Current.CancellationToken);
 
@@ -2760,7 +2761,7 @@ public sealed class FlowPauseTests
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var question = coordinator.OpenQuestions.Single();
         Assert.Equal("the run has spent 45.10 of 50.00 USD (its reserve of 10% was reached)", question.Problem);
-        Assert.True(coordinator.TryAnswer(question.Id, "yes", out _));
+        coordinator.Takes(question.Id, "yes");
 
         // Each amount is allowed once again: the same spend no longer reaches the reserve, and the run goes on.
         end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
@@ -2793,7 +2794,7 @@ public sealed class FlowPauseTests
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Contains("27.5 of 30.0 minutes", run.OpenQuestions.Single().Problem);
-        Assert.True(run.TryAnswer(run.OpenQuestions.Single().Id, "abort", out _));
+        run.Takes(run.OpenQuestions.Single().Id, "abort");
 
         end = await run.EndsAsync(TestContext.Current.CancellationToken);
 
@@ -3430,6 +3431,248 @@ public sealed class FlowPauseTests
         }
 
         thinking.Done();
+    }
+
+    /// <summary>
+    /// What an agent spends after the last record of the session that told it to end - it did not within the drain's bound of a
+    /// pause, a stop or its time limit - is charged by the session that takes the run up, from its stored stream, once: not
+    /// again by the one after. Until then its attempt says it owed, and the run's report that it may be missing. Red where such
+    /// an attempt's session is taken to have been told every turn: the run's budget never counts what came after.
+    /// </summary>
+    /// <param name="ends">What told the agent to end.</param>
+    [Theory]
+    [InlineData("pause")]
+    [InlineData("stop")]
+    [InlineData("limit")]
+    public async Task WhatAnAgentSpendsAfterItsSessionsLastRecord_IsChargedOnce_ByTheSessionThatTakesTheRunUp(string ends)
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse(Outliving("budget:\n  usd: 500\n"));
+        var (harness, layout, clock) = await OutlivedAsync(temp.Path, definition, ends);
+
+        var left = harness.OrchestrationStore.ReadSpeltFlow(layout)!;
+        Assert.Equal((10, (bool?)true), (left.Spent.Usd, Think(left).SpendOwed));
+        Assert.Contains(
+            "think attempt 1: what it spent after its stop may be missing: it is counted as its runner ends, or as the run is resumed",
+            FlowRunReport.Of(new FlowRunReportSource(layout, left, Definition: definition))["signals"]!.AsArray().Where(signal => signal!["kind"]!.GetValue<string>() == "spendOwed").Select(signal => signal!["said"]!.GetValue<string>()));
+
+        foreach (var _ in new[] { 1, 2 })
+        {
+            await TakenUpAsync(harness, layout, temp.Path, definition, clock);
+
+            var flow = harness.OrchestrationStore.ReadSpeltFlow(layout)!;
+            Assert.Equal((50, 200L, null, 2), (flow.Spent.Usd, flow.Spent.Tokens, Think(flow).SpendOwed, Think(flow).Reports));
+        }
+
+        static FlowStepAttempt Think(FlowFile flow) => flow.Steps.Single(step => step.Instance == "think").Measure!.EntryOf(1)!;
+    }
+
+    /// <summary>
+    /// What such an agent spent takes the run past its budget's reserve as if its session had counted it: the session that
+    /// takes the run up asks of the budget before it starts the step again. Red where it is not charged, or charged once the
+    /// step has started: the agent is paid for again past the reserve.
+    /// </summary>
+    [Fact]
+    public async Task WhatAnAgentSpendsAfterItsSessionsLastRecord_PastTheReserve_IsAskedOfBeforeItsStepStartsAgain()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse(Outliving("budget:\n  usd: 55\n"));
+        var (harness, layout, clock) = await OutlivedAsync(temp.Path, definition, "pause");
+        var (started, asked) = await TakenUpAsync(harness, layout, temp.Path, definition, clock);
+
+        Assert.Empty(started);
+        Assert.Equal(["runBudget"], asked);
+    }
+
+    /// <summary>
+    /// The handoff a later attempt's agent wrote stands, though the step's record says an earlier attempt, which failed, owes
+    /// what it spent: that is charged at the resume, and the agent that goes on is given the later one's words. The record is
+    /// marked by the row: in one session a later attempt waits on the tree of the agent the earlier one's runner still holds, and
+    /// that runner's answer pays what is owed. Red where any attempt that owes takes back the handoff its step holds, whose it is
+    /// not asked: the engine's own account then stands in the place of the agent's, which is lost.
+    /// </summary>
+    [Fact]
+    public async Task TheHandoffOfALaterAttempt_Stands_AsAnEarlierOneIsChargedWhatItOwes()
+    {
+        using var temp = new TempDirectory();
+        var cancel = TestContext.Current.CancellationToken;
+        var definition = Parse(Outliving("budget:\n  usd: 500\n") + "    onFailure: pause\n");
+        var clock = new TimerClock();
+        var (harness, layout, records) = Kept(temp.Path, definition, clock);
+        var second = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = new FakeRunner()
+            .Works("think", run =>
+            {
+                if (run.Attempt == 1)
+                {
+                    run.Events.Used(Turn(10));
+                    return FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, "it broke");
+                }
+
+                second.TrySetResult(run.Attempt);
+                return null;
+            })
+            .HandsOff("think", "half way through");
+
+        using (records)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
+            Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(cancel)).Status);
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "retry", null, out var refused), refused);
+
+            var session = coordinator.RunAsync(cancel);
+            Assert.Equal(2, await runner.Starts.Until(second.Task, "the second attempt never started"));
+            coordinator.RequestPause("command");
+            Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
+        }
+
+        var think = Assert.Single(harness.OrchestrationStore.ReadFlow(layout)!.Steps);
+        var file = Path.Combine(layout.InstanceDirectory(harness.FileSystem, think.Instance, think.Agent), OrchestratorLayout.StepRecordFileName);
+        var left = harness.OrchestrationStore.ReadStepRecord(file)!;
+        Assert.Equal<(string, string?, string?, string?)>(
+            (nameof(FlowInstanceState.Stopped), nameof(FlowInstanceState.Failed), nameof(FlowInstanceState.Stopped), "agent"),
+            (left.State, left.Measure!.EntryOf(1)!.Outcome, left.Measure.EntryOf(2)!.Outcome, left.Handoff?.By));
+        harness.OrchestrationStore.WriteStepRecord(file, left with { Measure = left.Measure.SpendStillOwed(1) });
+
+        var (_, _, again) = Kept(temp.Path, definition, clock);
+        var resumed = new FakeRunner();
+
+        using (again)
+        {
+            var stream = new FlowCutAttempt(new FlowStepAttempt(0, Turns: 2), [Turn(10), Turn(40)], clock.GetUtcNow()) { LaunchBeganAt = clock.GetUtcNow() };
+            var coordinator = TestAdvice.Coordinator(
+                definition,
+                resumed,
+                new RunnerFacts(),
+                clock,
+                records: again,
+                resume: new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!),
+                streamAccount: new Stored(stream));
+            Assert.Equal(FlowRunStatus.Done, (await coordinator.EndsAsync(cancel)).Status);
+        }
+
+        Assert.Equal("half way through", Assert.Single(resumed.Runs).Handoff);
+        var flow = harness.OrchestrationStore.ReadSpeltFlow(layout)!;
+        Assert.Equal((50, null), (flow.Spent.Usd, flow.Steps.Single(step => step.Instance == "think").Measure!.EntryOf(1)!.SpendOwed));
+    }
+
+    /// <summary>An agent that answers after its stop, in the session that stopped it, owes nothing: every turn was told before its answer.</summary>
+    [Fact]
+    public async Task AnAgentThatAnswersAfterItsStop_InTheSessionThatStoppedIt_OwesNothing()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse(Outliving("budget:\n  usd: 500\n") + "  - name: tidy\n    type: build\n    always: true\n");
+        var clock = new TimerClock();
+        var (harness, layout, records) = Kept(temp.Path, definition, clock);
+        var runner = new FakeRunner();
+        var thinking = runner.Hold("think", hearsTheStop: false);
+        var tidying = runner.Hold("tidy");
+
+        using (records)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
+            var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
+            await runner.StartedAsync("think");
+            coordinator.RequestPause("command");
+            await clock.WaitingAsync(TimeSpan.FromSeconds(180)).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
+            await clock.AdvanceAsync(TimeSpan.FromSeconds(180));
+            await clock.WaitingAsync(PointOfNoReturn.SafePauseDrain).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
+            await clock.AdvanceAsync(PointOfNoReturn.SafePauseDrain);
+            runner.Runs[0].Events.Used(Turn(40));
+            thinking.Done();
+            await runner.StartedAsync("tidy");
+            tidying.Done();
+            _ = await coordinator.Ends(session);
+        }
+
+        var flow = harness.OrchestrationStore.ReadSpeltFlow(layout)!;
+        Assert.Equal((40, null), (flow.Spent.Usd, flow.Steps.Single(step => step.Instance == "think").Measure!.EntryOf(1)!.SpendOwed));
+    }
+
+    /// <summary>A run of one agent, <c>think</c>, that a pause, a stop or its time limit ends, with <paramref name="more"/> of the run's own keys.</summary>
+    private static string Outliving(string more)
+        => $"name: flow\n{more}steps:\n  - name: think\n    type: reason\n    prompt: work.md\n    outputs: work.json\n    timeoutMinutes: 1\n";
+
+    /// <summary>One turn of 100 tokens that cost <paramref name="usd"/> dollars.</summary>
+    private static FlowTurnSpend Turn(double usd) => new(new DssHarness.Core.Agents.AgentUsage(100, 0, 0, 0, 0, 0), usd);
+
+    /// <summary>A session whose agent spent one turn, was told to end by <paramref name="ends"/>, and outlived it and the session.</summary>
+    private static async Task<(HarnessFactory Harness, OrchestratorLayout Layout, TimerClock Clock)> OutlivedAsync(string directory, WorkflowDefinition definition, string ends)
+    {
+        var cancel = TestContext.Current.CancellationToken;
+        var clock = new TimerClock();
+        var (harness, layout, records) = Kept(directory, definition, clock);
+        var runner = new FakeRunner();
+        _ = runner.Hold("think", hearsTheStop: false);
+
+        using (records)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records);
+            var session = coordinator.RunAsync(cancel);
+            await runner.StartedAsync("think");
+            runner.Runs[0].Events.Used(Turn(10));
+            TimeSpan[] bounds = ends switch
+            {
+                "pause" => [TimeSpan.FromSeconds(180), PointOfNoReturn.SafePauseDrain],
+                "stop" => [PointOfNoReturn.SafePauseDrain],
+                _ => [TimeSpan.FromMinutes(1), PointOfNoReturn.SafePauseDrain],
+            };
+
+            if (ends == "pause")
+            {
+                coordinator.RequestPause("command");
+            }
+            else if (ends == "stop")
+            {
+                coordinator.RequestStop();
+            }
+
+            foreach (var bound in bounds)
+            {
+                await clock.WaitingAsync(bound).WaitAsync(TestBound.Hang, cancel);
+                await clock.AdvanceAsync(bound);
+            }
+
+            _ = await coordinator.Ends(session);
+        }
+
+        return (harness, layout, clock);
+    }
+
+    /// <summary>The run taken up again, its agent's stored stream holding the turn its session counted and one of 40 dollars after it: the steps started, and the kinds of the questions open.</summary>
+    private static async Task<(IReadOnlyList<string> Started, IReadOnlyList<string> Asked)> TakenUpAsync(
+        HarnessFactory harness,
+        OrchestratorLayout layout,
+        string directory,
+        WorkflowDefinition definition,
+        TimerClock clock)
+    {
+        var (_, _, records) = Kept(directory, definition, clock);
+        var runner = new FakeRunner();
+
+        using (records)
+        {
+            var coordinator = TestAdvice.Coordinator(
+                definition,
+                runner,
+                new RunnerFacts(),
+                clock,
+                records: records,
+                resume: new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!),
+                streamAccount: new Stored(new FlowCutAttempt(new FlowStepAttempt(0, Turns: 2), [Turn(10), Turn(40)], clock.GetUtcNow())));
+            _ = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+            return ([.. runner.Started], [.. coordinator.OpenQuestions.Select(question => question.Kind)]);
+        }
+    }
+
+    /// <summary>The account of an agent's stored stream, as a row gives it.</summary>
+    private sealed class Stored(FlowCutAttempt cut) : IFlowStreamAccount
+    {
+        /// <inheritdoc/>
+        public string? Account(FlowStepRun run) => null;
+
+        /// <inheritdoc/>
+        public Task<FlowCutAttempt?> AttemptOf(FlowStepRun run, CancellationToken cancellationToken) => Task.FromResult<FlowCutAttempt?>(cut);
     }
 
     /// <summary>

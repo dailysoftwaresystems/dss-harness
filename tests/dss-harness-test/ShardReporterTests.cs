@@ -86,7 +86,7 @@ public sealed class ShardReporterTests : IDisposable
         var tests = Shards.Tests(_temp.Path, "jasmine", _ => [], new Answers((_, _) => new ShardAnswer(0, string.Empty, string.Empty)));
         var run = Shards.Next(tests)();
 
-        var written = ShardReporters.Write(tests.Files, run, name, ending);
+        var written = ShardReporters.Write(tests, run, name, ending);
 
         Assert.Equal(run.Results + ending, written);
         Assert.Equal(ShardReporters.TextOf(name), File.ReadAllText(written));

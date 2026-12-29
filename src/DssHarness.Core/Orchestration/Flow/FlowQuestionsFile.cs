@@ -245,6 +245,7 @@ public sealed record FlowAnswerRecord(
 /// <param name="Blocks">What the issue it asks about blocks, which its problem says first; null where it stops no step.</param>
 /// <param name="Withdrawn">Why it was withdrawn, where what it asked was settled another way; null otherwise.</param>
 /// <param name="Loop">The repeat, by its instance, that goes round once more where an option that says so is answered (<see cref="FlowQuestionOption.Round"/>); null where none does.</param>
+/// <param name="Approves">Which submodules an answer to it lets the run change; null for a question that lets none.</param>
 public sealed record FlowQuestionEntry(
     string Id,
     string State,
@@ -263,7 +264,8 @@ public sealed record FlowQuestionEntry(
     string? Plan = null,
     FlowBlocker? Blocks = null,
     string? Withdrawn = null,
-    string? Loop = null) : IRecordEntry
+    string? Loop = null,
+    FlowApproves? Approves = null) : IRecordEntry
 {
     /// <summary>What an answer to the question <paramref name="id"/>, withdrawn for <paramref name="why"/> (<see cref="Withdrawn"/>), is refused with: by the engine, and by the command that finds it withdrawn already.</summary>
     internal static string WithdrawnSaid(string id, string why) => $"question '{id}' was withdrawn and takes no answer: {why}";
@@ -880,6 +882,10 @@ public static class FlowAnswerDoes
         [(FlowQuestions.CompilerId, FlowQuestions.Yes)] = "take it: the compiler CMake found is written into config.json as the toolchain's compilerId, committed, and the step runs again",
         [(FlowQuestions.CompilerId, FlowQuestions.No)] = "do not take it: nothing is written, and the step runs again, which helps once CMake is given the compiler the toolchain declares",
         [(FlowQuestions.CompilerId, "retry")] = "nothing is written, and the step runs again, which helps once CMake is given the compiler the toolchain declares",
+        [(FlowQuestions.Submodule, FlowQuestions.Yes)] = "this run may change the submodule: it commits there on a branch of its own, pushes that and opens a pull request there, and the step goes on",
+        [(FlowQuestions.Submodule, FlowQuestions.No)] = "nothing is written there: the step fails, and the run goes on from that as its workflow says",
+        [(FlowQuestions.SubmoduleKept, "retry")] = "the plan is checked again, which helps once you put right what the question names",
+        [(FlowQuestions.SubmoduleKept, FlowQuestions.Without)] = "the plan is to do without it: the check gives what the question names as a problem of the plan, which is then made anew",
         [(FlowQuestions.OlderIssue, "fix")] = "this run builds, reviews and folds the solution, as a piece of work of its own; with a text, the solution the text gives",
         [(FlowQuestions.OlderIssue, FlowQuestions.Workaround)] = "this run builds, reviews and folds the workaround, not the solution; what it leaves unsolved is kept as still open",
         [(FlowQuestions.OlderIssue, FlowQuestions.Plan)] = "this run makes a plan of the fix and gives you its file, changing no code; with a text, a plan of the solution the text gives",

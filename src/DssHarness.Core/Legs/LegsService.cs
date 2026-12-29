@@ -66,6 +66,15 @@ public sealed record LegsReport(IReadOnlyList<LegPlacement> Placements, IReadOnl
     /// established, and a survey that did not ask must not read as one that looked.
     /// </remarks>
     public LegPlacement? Defect => Placements.FirstOrDefault(placement => !placement.Runnable && placement.Verdict == LegVerdict.Poisoned);
+
+    /// <summary>
+    /// What a check that did not pass (<see cref="Passed"/>) ends with, for every command that makes it: a defect's code; incomplete
+    /// where a leg's host was left lost as it was asked, since whether that one takes it was never established; else that a leg
+    /// cannot run.
+    /// </summary>
+    public int FailedExitCode => Defect is not null ? Verdicts.ExitCodeFor(LegVerdict.Poisoned)
+        : Placements.Any(placement => placement.LeftLost) ? HarnessExit.Incomplete
+        : LegsExit.Unavailable;
 }
 
 /// <summary>

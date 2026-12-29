@@ -277,6 +277,86 @@ public static class FileHolds
             givenNone);
 
     /// <summary>
+    /// Removes the directory at <paramref name="path"/>, below <paramref name="root"/>, and everything in it
+    /// (<see cref="UnfollowedFiles.DeleteDirectory"/>), once no other open of it or of an entry in it forbids that
+    /// (<see cref="OnceFree"/>): for a directory of the tool's own that no other work knows of, where a holder is a scanner or
+    /// an indexer looking at what was just made. One that work of the run may hold is not removed so: that work's own process,
+    /// left running, would be waited for without end.
+    /// </summary>
+    /// <param name="fileSystem">Removes it.</param>
+    /// <param name="root">The place's root.</param>
+    /// <param name="path">The directory; nothing where none is there.</param>
+    /// <param name="told">Told each wait, as it begins and while it lasts.</param>
+    /// <param name="clock">Times the waits.</param>
+    /// <param name="cancellationToken">The stop of the work it is removed for.</param>
+    /// <exception cref="IOException">It could not be removed for any reason but a holder; what was removed before stays removed.</exception>
+    /// <exception cref="Results.StoppedLeavingException">The stop ended the wait for a holder; what is left stands.</exception>
+    internal static void DeleteDirectory(IFileSystem fileSystem, string root, string path, Action<WaitTold> told, TimeProvider clock, CancellationToken cancellationToken)
+        => _ = OnceFree<string>(
+            $"'{path}' to be removed",
+            () =>
+            {
+                try
+                {
+                    UnfollowedFiles.DeleteDirectory(fileSystem, root, path);
+                    return new RetryTry<string>.Done(path);
+                }
+                catch (Exception refused) when (Results.KnownCauses.FileFailure(refused))
+                {
+                    if (HeldWhy(refused) is not { } why)
+                    {
+                        throw;
+                    }
+
+                    return Held<string>(why);
+                }
+            },
+            told,
+            clock,
+            cancellationToken);
+
+    /// <summary>
+    /// Moves the entry at <paramref name="source"/> to <paramref name="destination"/>, where nothing stands, both below
+    /// <paramref name="root"/> (<see cref="UnfollowedFiles.Move"/>), once no other program holds it or an entry in it
+    /// (<see cref="OnceFree"/>), by the rule every whole write is put in place by (<see cref="PhysicalFileSystem.WaitsOn"/>):
+    /// Windows moves no directory while a file in it is open. For what the tool has just made and no other work knows of, as
+    /// <see cref="DeleteDirectory"/> is.
+    /// </summary>
+    /// <param name="fileSystem">Moves it.</param>
+    /// <param name="root">The place's root.</param>
+    /// <param name="source">The entry moved.</param>
+    /// <param name="destination">Where it goes; refused where something is there.</param>
+    /// <param name="told">Told each wait, as it begins and while it lasts.</param>
+    /// <param name="clock">Times the waits.</param>
+    /// <param name="cancellationToken">The stop of the work it is moved for.</param>
+    /// <exception cref="IOException">It could not be moved for any reason but a holder, or something is at the destination.</exception>
+    /// <exception cref="Results.StoppedLeavingException">The stop ended the wait for a holder; it is not moved.</exception>
+    internal static void Move(IFileSystem fileSystem, string root, string source, string destination, Action<WaitTold> told, TimeProvider clock, CancellationToken cancellationToken)
+        => _ = OnceFree<string>(
+            $"'{source}' to be moved to '{destination}'",
+            () =>
+            {
+                try
+                {
+                    UnfollowedFiles.Move(fileSystem, root, source, destination, replace: false);
+                    return new RetryTry<string>.Done(destination);
+                }
+                catch (Exception refused) when (Results.KnownCauses.FileFailure(refused))
+                {
+                    // What stands at the destination already refuses the move for good, held or not.
+                    if (PhysicalFileSystem.WaitsOn(refused, source, destination, ofTheRename: true) is not { } cause || fileSystem.KindOf(destination) != PathKind.None)
+                    {
+                        throw;
+                    }
+
+                    return new RetryTry<string>.Passing(cause, After: null);
+                }
+            },
+            told,
+            clock,
+            cancellationToken);
+
+    /// <summary>
     /// Removes the record at <paramref name="path"/>, where one is there: the one removal of a file of this tool's own that
     /// says how work stands - who holds it, what is asked of it, what an attempt left - once no other program's open of it
     /// forbids that (<see cref="Delete"/>), for a scanner's look at it that moment is no failure of the work. Where the work's

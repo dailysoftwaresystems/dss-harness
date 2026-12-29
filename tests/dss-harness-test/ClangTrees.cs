@@ -24,11 +24,11 @@ internal static class ClangTrees
     public static bool IsCompiled(string path) => Path.GetExtension(path) is ".c" or ".cc" or ".cpp" or ".cxx";
 
     /// <summary>The resolver over <paramref name="clang"/>, its children started by <paramref name="runner"/>; <paramref name="asking"/> told each file clang is asked for; what a missing clang says is of <paramref name="system"/>, or of this machine's.</summary>
-    public static ClangResolver Resolver(ClangInstall? clang, IProcessRunner? runner = null, Action<IEnumerable<string>>? asking = null, Action<string, string, long>? touching = null, Func<IDisposable>? hold = null, PlatformId? system = null)
+    public static ClangResolver Resolver(ClangInstall? clang, IProcessRunner? runner = null, Action<IEnumerable<string>>? asking = null, Action<string, string, long>? touching = null, Func<IDisposable>? hold = null, PlatformId? system = null, Action? lentRead = null)
     {
         var files = new PhysicalFileSystem(FilePermissionsFactory.Create());
         var platform = new HostPlatform();
-        return new(ClangReadersTests.Readers(runner), _ => Task.FromResult(clang), new CMakeToolchainReader(files, platform), files, system ?? platform.Current, (_, _) => Task.FromResult(hold?.Invoke() ?? new MemoryStream())) { Asking = asking ?? (_ => { }), Touching = touching ?? ((_, _, _) => { }) };
+        return new(ClangReadersTests.Readers(runner), _ => Task.FromResult(clang), new CMakeToolchainReader(files, platform), files, system ?? platform.Current, (_, _) => Task.FromResult(hold?.Invoke() ?? new MemoryStream())) { Asking = asking ?? (_ => { }), Touching = touching ?? ((_, _, _) => { }), LentRead = lentRead ?? (() => { }) };
     }
 
     /// <summary>The list of compiles a build of the tree at <paramref name="root"/> writes, of <paramref name="files"/>, each with its options.</summary>

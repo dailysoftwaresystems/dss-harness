@@ -79,6 +79,25 @@ public sealed class RerunTreeTests : AsTheEngineRuns
     }
 
     /// <summary>
+    /// A file of the tree that is changed and marked as one git need not look at - either mark - is in the view as any other changed file is, and the marks stay as whoever set them left them.
+    /// </summary>
+    [Fact]
+    public async Task AFileMarkedAsNotToBeLookedAt_IsInTheViewAsTheTreeHoldsIt()
+    {
+        using var kit = await Kit.MakeAsync();
+        await kit.Harness.RunGitAsync(kit.Main, ["update-index", "--assume-unchanged", "a.txt"], Token);
+        await kit.Harness.RunGitAsync(kit.Main, ["update-index", "--skip-worktree", "b.txt"], Token);
+        kit.Write("a.txt", Its);
+        kit.Write("b.txt", "others'\n");
+
+        var view = await kit.ViewAsync(await kit.HeadAsync(), Kit.Without());
+
+        Assert.True(view.Whole);
+        Assert.Equal((Its, "others'\n"), (kit.InCopy("a.txt"), kit.InCopy("b.txt")));
+        Assert.Equal(["h a.txt", "S b.txt"], (await kit.Harness.RunGitAsync(kit.Main, ["ls-files", "-v", "a.txt", "b.txt"], Token)).StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    /// <summary>
     /// A copy that stands at the commit with a submodule not placed in it - the run was stopped as it was checked out - has it
     /// placed at the next view, so no test is red for its want; and nothing else of the copy is written.
     /// </summary>
@@ -97,7 +116,7 @@ public sealed class RerunTreeTests : AsTheEngineRuns
         var view = await kit.ViewAsync(commit, without, kit.Counting());
         Assert.Equal("lib\n", kit.InCopy("lib/lib.txt"));
 
-        var record = Path.Combine(kit.Main, ".git", "worktrees", Path.GetFileName(view.Copy), "modules");
+        var record = Path.Combine(view.Copy, ".git", "modules");
         kit.Harness.FileSystem.DeleteDirectory(Path.Combine(view.Copy, "lib"));
         kit.Harness.FileSystem.DeleteDirectory(record);
         Directory.CreateDirectory(Path.Combine(view.Copy, "lib"));
@@ -327,20 +346,20 @@ public sealed class RerunTreeTests : AsTheEngineRuns
 
         if (unmovable)
         {
-            File.Delete(Path.Combine(view.Copy, ".git"));
+            kit.Harness.FileSystem.DeleteDirectory(Path.Combine(view.Copy, ".git", "refs"));
         }
 
         await kit.ViewAsync(moved, Kit.Without());
 
         Assert.Equal(!unmovable, File.Exists(built));
         Assert.Equal(
-            unmovable ? new[] { "rerun: WARN - the copy red tests are run again in is made again, its builds cold: its directory holds no .git file of a worktree, so git cannot move it" } : Array.Empty<string>(),
+            unmovable ? new[] { "rerun: WARN - the copy red tests are run again in is made again, its builds cold: it stands on no commit, as one whose files were not all written" } : Array.Empty<string>(),
             kit.Harness.StandardError.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(line => line.TrimEnd('\r')).Where(line => line.Contains("WARN", StringComparison.Ordinal)));
         Assert.Equal(moved, await kit.Harness.GitClient.ResolveCommitAsync(view.Copy, "HEAD", Token));
         Assert.Equal("moved\n", kit.InCopy("e.txt"));
     }
 
-    /// <summary>Taking the copy away leaves neither it nor git's record of it, and asked again finds nothing to take.</summary>
+    /// <summary>Taking the copy away leaves neither it nor what kept its commit alive, and asked again finds nothing to take.</summary>
     [Fact]
     public async Task TakingTheCopyAway_LeavesNothing_AndAgainFindsNothing()
     {
@@ -620,11 +639,11 @@ public sealed class RerunTreeTests : AsTheEngineRuns
             return File.Exists(file) ? File.ReadAllText(file) : null;
         }
 
-        /// <summary>Every file of the main tree's copy, its .git file apart.</summary>
+        /// <summary>Every file of the main tree's copy, its git directory apart.</summary>
         public IReadOnlyList<string> CopyFiles()
         {
             var copy = Layout.RerunCopy(null);
-            return [.. Directory.EnumerateFiles(copy, "*", SearchOption.AllDirectories).Where(file => file != Path.Combine(copy, ".git"))];
+            return [.. Directory.EnumerateFiles(copy, "*", SearchOption.AllDirectories).Where(file => !file.StartsWith(Path.Combine(copy, ".git") + Path.DirectorySeparatorChar, StringComparison.Ordinal))];
         }
 
         /// <summary>Gives every file of the copy a time long past, so a write since shows.</summary>

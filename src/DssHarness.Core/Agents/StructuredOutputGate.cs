@@ -142,6 +142,27 @@ public sealed class StructuredOutputGate
     /// <param name="answer">The answer, as the client received it; null where it gave none.</param>
     public bool Reads(JsonNode? answer) => Problems(Whole(answer).Answer).Count == 0;
 
+    private const string NullOutput = "$.output: is null; answer with the output, as its schema says";
+    private const string NullAskingNothing = "$.output: is null, and the answer asks nothing; answer with the output, as its schema says, or ask the person under questions";
+
+    /// <summary>
+    /// Whether <paramref name="answer"/> is a handoff but for the word that it has no output: its output is null or left out, and
+    /// all else of it reads. One that holds any output is the step's answer in part, and one that asks the person is a question.
+    /// </summary>
+    /// <param name="answer">The answer, as the client received it.</param>
+    public bool IsHandoff(JsonNode? answer)
+    {
+        if (answer is not JsonObject given || given[AgentEnvelope.Output] is not null)
+        {
+            return false;
+        }
+
+        var said = (JsonObject)given.Copy();
+        said[AgentEnvelope.Output] = null;
+
+        return Problems(said) is [NullOutput or NullAskingNothing];
+    }
+
     /// <summary>
     /// The run's end on <paramref name="answer"/>: <see cref="AgentRunStatus.Completed"/> or
     /// <see cref="AgentRunStatus.Asked"/> where it reads - the person asked said by a <see cref="PersonAsked"/> - and
@@ -396,9 +417,7 @@ public sealed class StructuredOutputGate
             {
                 if (!asks)
                 {
-                    problems.Add(offered
-                        ? "$.output: is null, and the answer asks nothing; answer with the output, as its schema says, or ask the person under questions"
-                        : "$.output: is null; answer with the output, as its schema says");
+                    problems.Add(offered ? NullAskingNothing : NullOutput);
                 }
             }
             else if (asks)
@@ -428,12 +447,12 @@ public sealed class StructuredOutputGate
         IReadOnlyList<AgentAssumption> assumed = [.. envelope[AgentEnvelope.Assumptions]!.AsArray().Select(item => Record<AgentAssumption>(item).MaskedBy(_mask))];
 
         return ([], asks
-            ? new AgentRunResult(AgentRunStatus.Asked, FinalText: _mask.Redact(text), Notes: said)
+            ? new AgentRunResult(AgentRunStatus.Asked, FinalText: StoredStream.MaskedJson(text, _mask), Notes: said)
             {
                 Assumptions = assumed,
                 Questions = [.. questions!.Select(item => Record<AgentQuestion>(item).MaskedBy(_mask))],
             }
-            : new AgentRunResult(AgentRunStatus.Completed, FinalText: _mask.Redact(text), StructuredOutput: Masked(output!), Notes: said)
+            : new AgentRunResult(AgentRunStatus.Completed, FinalText: StoredStream.MaskedJson(text, _mask), StructuredOutput: Masked(output!), Notes: said)
             {
                 Assumptions = assumed,
             },

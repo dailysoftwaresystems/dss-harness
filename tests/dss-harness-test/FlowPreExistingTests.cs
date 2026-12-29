@@ -3401,7 +3401,7 @@ public sealed partial class FlowPreExistingTests
             Assert.Equal("built: []", Assert.Single(flow.Engine.OpenQuestions).Problem);
             _ = flow.Answer("pause", "recover.mend", "ok");
             Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
-            Assert.Equal("""built: [{"visit":"recover","triage":"triage","solution":"Parse each line once","workaround":false,"items":[]}]""", Assert.Single(flow.Engine.OpenQuestions).Problem);
+            Assert.Equal("built: [visit: recover, triage: triage, solution: Parse each line once, workaround: false, items: none]", Assert.Single(flow.Engine.OpenQuestions).Problem);
         }
 
         await ToldAfterAsync("workaround");
@@ -3470,8 +3470,8 @@ public sealed partial class FlowPreExistingTests
         Assert.Equal(
             ["built: []", before switch
             {
-                "workaround" => """built: [{"visit":"recover","triage":"triage","solution":"Skip the second parse","workaround":true,"items":[]}]""",
-                "another title" => """built: [{"visit":"recover","triage":"triage","solution":"Parse each line once","workaround":false,"items":[]}]""",
+                "workaround" => "built: [visit: recover, triage: triage, solution: Skip the second parse, workaround: true, items: none]",
+                "another title" => "built: [visit: recover, triage: triage, solution: Parse each line once, workaround: false, items: none]",
                 _ => "built: []",
             }],
             told);
@@ -3694,7 +3694,7 @@ public sealed partial class FlowPreExistingTests
             flow.Resume();
         }
 
-        Assert.Equal("joined: [].", Assert.Single(flow.Engine.OpenQuestions, question => question.Kind == "pause").Problem);
+        Assert.Equal("joined: none.", Assert.Single(flow.Engine.OpenQuestions, question => question.Kind == "pause").Problem);
         _ = flow.Answer("pause", "recover.mend", "ok");
         _ = flow.Answer(FlowQuestions.OlderIssue, "triage+3", "ignore");
         Assert.Equal(FlowRunStatus.Done, await flow.SessionAsync());
@@ -10563,7 +10563,7 @@ public sealed partial class FlowPreExistingTests
         Assert.Equal([], second.GoesOnWith);
 
         var asked = coordinator.OpenQuestions.Single(question => question.Kind == "failure");
-        Assert.True(coordinator.TryAnswer(asked.Id, "retry", out _));
+        coordinator.Takes(asked.Id, "retry");
         var end = await coordinator.EndsAsync(cancel);
 
         // The retry is the first issue's second visit: its diagnosis goes on with the first's, in that agent, and with
@@ -19081,7 +19081,7 @@ public sealed partial class FlowPreExistingTests
             Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
             Assert.Equal(("triage+3", 2), (coordinator.Instances["recover+2"].RaisedBy!.Spelling, coordinator.Instances["recover+2"].Visit));
             var failure = coordinator.OpenQuestions.Single(question => question.Kind == "failure");
-            Assert.True(coordinator.TryAnswer(failure.Id, "retry", out _));
+            coordinator.Takes(failure.Id, "retry");
 
             Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(cancel)).Status);
 

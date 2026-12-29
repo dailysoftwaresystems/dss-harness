@@ -84,6 +84,14 @@ public sealed record LegRedTest([property: JsonRequired] string Name, string? Un
 /// <remarks>Wherever it is read back - a ledger's line among them (<see cref="Execution.LedgerDocumentRed"/>) - <paramref name="Why"/> must be there, as every writer of one writes it; <paramref name="Part"/> is left out where it is null, and read so.</remarks>
 public sealed record LegRedBeyond(string? Part, [property: JsonRequired] string Why)
 {
+    /// <summary>
+    /// Whether how the part ended, or what it reported, shows that more failed than its red tests - an exit code its runner
+    /// ends with otherwise, a failure its report names outside its tests - and not only that nothing says otherwise. Written
+    /// where it is so alone, and read so.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Shown { get; init; }
+
     /// <summary>What the leg's line says of it.</summary>
     public string Describe() => $"{Part ?? "its run"} may have failed beyond the tests its reports name red: {Why}";
 }
@@ -106,6 +114,28 @@ public sealed record LegRed(IReadOnlyList<LegRedTest> Tests, string? Unknown = n
     /// test there is.
     /// </summary>
     public const string NoReport = "its tests write no report of each test that the harness reads, so which of them are red is not known";
+
+    /// <summary>
+    /// What a red leg says whose runner was to write a report and left none its results name: where it was looked for, and what stands there. Which tests are red
+    /// is not known from a report, so whatever goes by their names - who broke them, a run again of them alone - takes the leg whole.
+    /// </summary>
+    /// <param name="named">What the leg's results name.</param>
+    /// <param name="directory">The run's results directory.</param>
+    /// <param name="holds">The files in it, by their paths there; null where there is no directory.</param>
+    public static string Unwritten(IReadOnlyList<string> named, string directory, IReadOnlyList<string>? holds)
+    {
+        ArgumentNullException.ThrowIfNull(named);
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+
+        var stands = holds switch
+        {
+            null => "no directory is there",
+            [] => "nothing is there",
+            [var first, ..] => $"none of the {ReportText.Counted(holds.Count, "file")} there is one of them, '{first}' the first",
+        };
+
+        return $"its runner wrote no report its results name ({string.Join(", ", named)}) in '{directory}', where {stands}, so which of its tests are red is not known from one: what its runner printed says it alone";
+    }
 
     /// <summary>
     /// What a red read back says of why its run may have failed beyond its named tests where what wrote it does not say it was
@@ -171,11 +201,31 @@ public sealed record LegRed(IReadOnlyList<LegRedTest> Tests, string? Unknown = n
     {
         ArgumentNullException.ThrowIfNull(ended);
 
-        return !failed || !namesRed ? null
-            : strategy is null ? new LegRedBeyond(part, NoStrategy)
-            : await strategy.BeyondAsync(ended(), cancellationToken).ConfigureAwait(false) is { } why ? new LegRedBeyond(part, why)
+        if (!failed || !namesRed)
+        {
+            return null;
+        }
+
+        if (strategy is null)
+        {
+            return new LegRedBeyond(part, NoStrategy) { Shown = !FailsWith(null, ended().ExitCode) };
+        }
+
+        var how = ended();
+
+        return await strategy.BeyondAsync(how, cancellationToken).ConfigureAwait(false) is { } why
+            ? new LegRedBeyond(part, why) { Shown = strategy.ShowsMore(how) }
             : null;
     }
+
+    /// <summary>
+    /// Whether <paramref name="code"/> is one the leg's runner ends with where a test failed, as the one strategy that serves it
+    /// says (<see cref="Shards.ITestShardStrategy.FailsWith"/>); of a runner none serves, the 1 nearly every one ends with, or
+    /// the 101 Rust's does. Any other is a program that ended of something else.
+    /// </summary>
+    /// <param name="strategy">The strategy; <see langword="null"/> where none serves the runner.</param>
+    /// <param name="code">The code; <see langword="null"/> where it ended with none of its own.</param>
+    public static bool FailsWith(Shards.ITestShardStrategy? strategy, int? code) => strategy?.FailsWith(code) ?? code is 1 or 101;
 
     /// <summary>
     /// Why which of a leg's tests are red is not known whole for <paramref name="test"/>, as a clause says it: a red word of
@@ -211,7 +261,7 @@ public sealed record LegRed(IReadOnlyList<LegRedTest> Tests, string? Unknown = n
     /// <summary>
     /// The red tests of a leg's run from the reports of each part of it - each shard's, and the whole command's where its
     /// shards were held to it - in order; why which are red is not known where a part's reports could not be read whole, and
-    /// why a part may have failed beyond the tests it named: the first such reason of each.
+    /// why a part may have failed beyond the tests it named: the first such reason of each, one that is shown before one that is a doubt.
     /// </summary>
     /// <param name="parts">Each part's red tests, why they are not known whole, and why it may have failed beyond them, in the order the parts ran.</param>
     public static LegRed Of(IEnumerable<(IReadOnlyList<LegRedTest> Red, string? Unread, LegRedBeyond? Beyond)> parts)
@@ -226,7 +276,7 @@ public sealed record LegRed(IReadOnlyList<LegRedTest> Tests, string? Unknown = n
         {
             tests.AddRange(red);
             unknown ??= unread;
-            beyond ??= more;
+            beyond = beyond is null || (more is { Shown: true } && !beyond.Shown) ? more ?? beyond : beyond;
         }
 
         return new LegRed(tests, unknown) { Beyond = beyond };

@@ -130,6 +130,9 @@ public sealed record StartedOtherwise(string? Whole)
     /// <summary>Those of <see cref="Files"/> no configure read and no step takes in.</summary>
     public IReadOnlyList<string> Unasked { get; init; } = [];
 
+    /// <summary>What of the build is not read that may take in a changed source (<see cref="Build.BuildChanges.NotRead"/>).</summary>
+    public string? NotRead { get; init; }
+
     /// <summary>Whether anything of the build is otherwise.</summary>
     public bool IsOtherwise { get; init; }
 }

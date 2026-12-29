@@ -21,8 +21,9 @@ public static class GitFailure
     /// <param name="message">What was asked of git, and what it said.</param>
     /// <param name="innerException">What failed beneath it; null for git's own answer.</param>
     /// <param name="oneDirectorys">Whether it is of one directory alone (<see cref="HarnessException.OneDirectorys"/>).</param>
-    public static HarnessException Of(string message, Exception? innerException = null, bool oneDirectorys = false)
-        => new(Exit, message, innerException) { GitFailed = true, OneDirectorys = oneDirectorys };
+    /// <param name="worktreesUntold">Whether it is of the records of linked worktrees the work may write (<see cref="HarnessException.WorktreesUntold"/>).</param>
+    public static HarnessException Of(string message, Exception? innerException = null, bool oneDirectorys = false, bool worktreesUntold = false)
+        => new(Exit, message, innerException) { GitFailed = true, OneDirectorys = oneDirectorys, WorktreesUntold = worktreesUntold };
 
     /// <summary>The same failure as the answer of a use case, for one that answers rather than raises.</summary>
     /// <param name="message">What was asked of git, and what it said.</param>

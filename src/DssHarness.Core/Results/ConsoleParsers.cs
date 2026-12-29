@@ -181,7 +181,7 @@ internal sealed class DotNetTestParser : IBuiltInParser
 {
     private static readonly Regex VsFailed = LinearRegex.Compile(@"^  Failed (?<id>.+) \[(?<duration>[^\[\]]+)\]$");
 
-    private static readonly Regex VsOther = LinearRegex.Compile(@"^  (?:(?<passed>Passed)|Skipped) .+ \[[^\[\]]+\]$");
+    private static readonly Regex VsOther = LinearRegex.Compile(@"^  (?:(?<passed>Passed)|Skipped) (?<id>.+) \[[^\[\]]+\]$");
 
     private static readonly Regex VsPart = LinearRegex.Compile(@"^  (?<part>Error Message|Stack Trace|Standard Output Messages|Standard Error Messages|Debug Trace|Additional Information):$");
 
@@ -196,7 +196,25 @@ internal sealed class DotNetTestParser : IBuiltInParser
 
     private static readonly Regex MtpFailed = LinearRegex.Compile(@"^failed (?<id>.+) \((?<duration>[^()]+)\)$");
 
-    private static readonly Regex MtpOther = LinearRegex.Compile(@"^(?:(?<passed>passed)|skipped) .+ \([^()]+\)$");
+    private static readonly Regex MtpOther = LinearRegex.Compile(@"^(?:(?<passed>passed)|skipped) (?<id>.+) \([^()]+\)$");
+
+    /// <summary>What tells that a test still runs, as it runs long: Microsoft's testing platform's own, and xUnit's.</summary>
+    private static readonly Regex Slow = LinearRegex.Compile(@"^(?:\[slow\] still running after (?<for>[^:]+): (?<id>.+) \([^()]*\)|\s*\[Long Running Test\] '(?<id>.+)', Elapsed: (?<for>[\d:.]+))$");
+
+    /// <summary>The code of the note that names a test last said to be running, of a run that ended with no word of its own end.</summary>
+    internal const string RunningCode = "still-running";
+
+    /// <summary>Whether <paramref name="line"/> is the row of a test that passed or was skipped, and which of the two.</summary>
+    /// <param name="line">The line.</param>
+    /// <param name="skipped">Whether the test was skipped, whose reason stands set in under the row.</param>
+    internal static bool IsRowOf(string line, out bool skipped)
+    {
+        var row = VsOther.Match(line) is { Success: true } vs ? vs : MtpOther.Match(line);
+
+        skipped = row.Success && !row.Groups["passed"].Success;
+
+        return row.Success;
+    }
 
     private static readonly Regex MtpWrapper = LinearRegex.Compile(@"^(?:[\w.]+\.)?XunitException: (?<message>.*)$");
 
@@ -281,6 +299,10 @@ internal sealed class DotNetTestParser : IBuiltInParser
         private readonly long[] _printed = new long[3];
         private readonly long[] _said = new long[3];
 
+        /// <summary>Each test said to run long and not said to have ended since, with how long it had run and the line that last said so; and whether a run said how it ended.</summary>
+        private readonly Dictionary<string, (string For, NumberedLine Line)> _running = new(StringComparer.Ordinal);
+        private bool _summed;
+
         public LineTaken Offer(NumberedLine line, ResultSink sink)
         {
             var text = line.Text;
@@ -342,6 +364,7 @@ internal sealed class DotNetTestParser : IBuiltInParser
                 Open(line, vs, mtp: false);
                 (_summaryAfter, _failedAt) = (false, line.Number);
                 sink.Tally.Ended(vs.Groups["id"].Value, TestOutcome.Failed);
+                _running.Remove(vs.Groups["id"].Value);
                 _printed[(int)TestOutcome.Failed]++;
                 return LineTaken.Took;
             }
@@ -350,6 +373,7 @@ internal sealed class DotNetTestParser : IBuiltInParser
             {
                 Open(line, mtp, mtp: true);
                 sink.Tally.Ended(mtp.Groups["id"].Value, TestOutcome.Failed);
+                _running.Remove(mtp.Groups["id"].Value);
                 return LineTaken.Took;
             }
 
@@ -370,6 +394,7 @@ internal sealed class DotNetTestParser : IBuiltInParser
                 var came = passed ? TestOutcome.Passed : TestOutcome.Skipped;
 
                 sink.Tally.Ended(text, came);
+                _running.Remove(other.Groups["id"].Value);
 
                 if (vsOther.Success)
                 {
@@ -382,6 +407,12 @@ internal sealed class DotNetTestParser : IBuiltInParser
 
             if (Adapter.IsMatch(text))
             {
+                return LineTaken.Took;
+            }
+
+            if (Slow.Match(text) is { Success: true } slow)
+            {
+                _running[slow.Groups["id"].Value] = (slow.Groups["for"].Value, line);
                 return LineTaken.Took;
             }
 
@@ -425,7 +456,7 @@ internal sealed class DotNetTestParser : IBuiltInParser
 
             if (Summary.Match(text) is { Success: true } summary)
             {
-                _summary = true;
+                (_summary, _summed) = (true, true);
                 _ofAll = text.StartsWith(OfAll, StringComparison.Ordinal);
 
                 if (summary.Groups["cut"].Success)
@@ -448,6 +479,18 @@ internal sealed class DotNetTestParser : IBuiltInParser
         {
             Close(sink);
             _summary = false;
+
+            // A run that ended with no word of its end was ended itself: what it last said was running may be what ended it.
+            if (!_summed && sink.Exit is not 0)
+            {
+                foreach (var (id, (ran, at)) in _running.OrderBy(test => test.Value.Line.Number))
+                {
+                    sink.Add(new Diagnostic("dotnet", "note", RunningCode, $"still running after {ran}, when last said: {id}", Log: (at.Number, at.Last)));
+                }
+            }
+
+            _running.Clear();
+            _summed = false;
 
             // VSTest's applications run at once, and one that printed more than all of them summed is in no sum.
             if (_printed.Zip(_said).Any(each => each.First > each.Second))
@@ -661,6 +704,10 @@ internal sealed class GTestParser : IBuiltInParser
     private static readonly Regex Passed = LinearRegex.Compile("^" + PassedForm);
 
     private static readonly Regex Failed = LinearRegex.Compile("^" + FailedForm);
+
+    /// <summary>Whether <paramref name="line"/> is the row of a test that passed or was skipped; one that began is not, for the last of them may be where its program died.</summary>
+    /// <param name="line">The line.</param>
+    internal static bool IsRowOf(string line) => Passed.IsMatch(line);
 
     /// <summary>An end GoogleTest printed on the line the test's own output left unended.</summary>
     private static readonly Regex PassedAfter = LinearRegex.Compile("^.+" + PassedForm);
@@ -970,6 +1017,10 @@ internal sealed class GTestParser : IBuiltInParser
 internal sealed class CTestParser : IBuiltInParser
 {
     private static readonly Regex Status = LinearRegex.Compile(@"^\s*(?:(?<place>(?<ended>\d+)/(?<total>\d+)) +)?Test +#(?<number>\d+): (?<name>.+?) \.*(?:\*\*\*| +)?(?<status>[A-Za-z][^*]*?)(?:\*\*\*)?(?:[^\s*]*:)? +(?<seconds>\d+(?:\.\d+)?) sec$");
+
+    /// <summary>Whether <paramref name="line"/> is the row of a test that passed or was skipped.</summary>
+    /// <param name="line">The line.</param>
+    internal static bool IsRowOf(string line) => Status.Match(line) is { Success: true } row && row.Groups["status"].Value.Trim() is "Passed" or "Skipped";
 
     private static readonly Regex Start = LinearRegex.Compile(@"^\s*Start +(?<number>\d+): (?<name>.+)$");
 
@@ -1823,7 +1874,11 @@ internal sealed class JestParser : IBuiltInParser
 
         private void Close(ResultSink sink)
         {
-            if (_name is { } name && _said.Add($"{_file}\n{name}"))
+            if (_name is { } again && !_said.Add($"{_file}\n{again}"))
+            {
+                sink.Again(_to, again);
+            }
+            else if (_name is { } name)
             {
                 var message = ParsedText.Joined(_message);
                 var (expected, actual) = ConsoleText.ValuesOf(_message);

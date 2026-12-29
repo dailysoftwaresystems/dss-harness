@@ -1,8 +1,10 @@
+using System.Collections.Concurrent;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Agents.Isolation;
 
@@ -84,7 +86,7 @@ public sealed class HiddenPlaces(IFileSystem fileSystem, IWindowsPlaces windows,
     /// <summary>
     /// Where <paramref name="path"/> leads, held, and whether that is in a hidden place, or beyond one that the way leads
     /// through: then as it is spelt from there on, which is what is said of a path where nothing is, so nobody learns from it
-    /// whether something is. Walked afresh each time it is asked, by handles, nothing kept from one time to the next: what
+    /// whether something is. Walked afresh each time it is asked, by handles, no answer kept from one time to the next - only which directory was judged, held and told again before a walk begins there (<see cref="FromJudged"/>) -: what
     /// isolated work leaves running, and the work of another leg, can put a link on the way at any moment, and no moment is
     /// told when none can. What is asked of what is there is asked of what the walk holds, never of the path again.
     /// </summary>
@@ -104,7 +106,8 @@ public sealed class HiddenPlaces(IFileSystem fileSystem, IWindowsPlaces windows,
     /// a place the walk took moved while it was judged, or whether it did cannot be told.
     /// </exception>
     /// <exception cref="UnauthorizedAccessException">This process may not ask what the system names a place on the way.</exception>
-    internal HeldReach Reach(string path, bool itself, Action<string, string>? telling = null) => new Walk(this, fileSystem).To(path, itself, telling);
+    internal HeldReach Reach(string path, bool itself, Action<string, string>? telling = null)
+        => (telling is null ? FromJudged(path, itself, reading: false) : null) ?? new Walk(this, fileSystem).To(path, itself, telling);
 
     /// <summary>
     /// Where <paramref name="path"/> leads, as <see cref="Reach"/> walks it, and the file there opened to read before the walk
@@ -117,7 +120,64 @@ public sealed class HiddenPlaces(IFileSystem fileSystem, IWindowsPlaces windows,
     /// other cannot be read.
     /// </exception>
     /// <exception cref="UnauthorizedAccessException">As <see cref="Reach"/> raises, or this process may not read the file.</exception>
-    internal HeldReach Read(string path) => new Walk(this, fileSystem).Read(path);
+    internal HeldReach Read(string path) => FromJudged(path, itself: false, reading: true) ?? new Walk(this, fileSystem).Read(path);
+
+    /// <summary>
+    /// What tells each directory a walk judged from every other, by its path: one no link is on the way to, in no hidden place, and that the system names by that very path. Of these places alone, so for as
+    /// long as the isolation is held. It answers nothing by itself: what stands at the path is held and told again at every look (<see cref="FromJudged"/>), and no handle is kept from one to the next.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, byte[]> _judged = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The look at <paramref name="path"/> walked from the directory above the one it is in, where a walk judged that one before and the very same directory stands at its path now with no link on the way,
+    /// held by one open that follows none (<see cref="Standing"/>); null where not, and the path is walked from its root. What is on the way to it is what a walk of each name would judge as before: no link, and
+    /// the same names, of the same places. The directory the path is in and the entry itself are each walked and judged as every step is, and all of it is checked again before the look answers.
+    /// </summary>
+    private HeldReach? FromJudged(string path, bool itself, bool reading)
+    {
+        if (Path.GetDirectoryName(Path.GetDirectoryName(path)) is not { } above || !_judged.TryGetValue(above, out var judged) || !Plain(path) || Standing(above) is not { } held)
+        {
+            return null;
+        }
+
+        byte[]? identity = null;
+
+        try
+        {
+            identity = held.Identity();
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            // Not told: walked from the root, which says why.
+        }
+
+        if (identity is null || !identity.AsSpan().SequenceEqual(judged))
+        {
+            held.Dispose();
+            return null;
+        }
+
+        return new Walk(this, fileSystem).From(held, above, Path.GetRelativePath(above, path), itself, reading);
+    }
+
+    /// <summary>The directory at <paramref name="path"/>, a plain one, held by one open that follows no link on it; null where it cannot be.</summary>
+    private HeldDirectory? Standing(string path)
+    {
+        try
+        {
+            using var root = fileSystem.Hold(path[..3], path[..3], make: false);
+
+            return root.Straight(path[3..], path);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Whether <paramref name="path"/> is a whole path below a drive's root of Windows, spelt as Windows spells it: on it alone a directory is found by one open that follows no link (<see cref="IHeldNative.OpenStraight"/>).</summary>
+    private static bool Plain(string path)
+        => OperatingSystem.IsWindows() && path is [(>= 'A' and <= 'Z') or (>= 'a' and <= 'z'), ':', '\\', _, ..] && path[^1] != '\\' && string.Equals(Path.GetFullPath(path), path, StringComparison.Ordinal);
 
     /// <summary>
     /// Where the system opens <paramref name="spelt"/>, handed it as it stands, read from <paramref name="from"/> where it is
@@ -240,7 +300,26 @@ public sealed class HiddenPlaces(IFileSystem fileSystem, IWindowsPlaces windows,
         /// <summary>The root each place the walk begins at reads, by the place (<see cref="PlatformPaths.Root"/>); null where its text places none.</summary>
         private readonly Dictionary<WalkedPath, string?> _roots = [];
 
-        protected override HeldDirectory HoldRoot(string root) => fileSystem.Hold(root, root, make: false);
+        /// <summary>A look at <paramref name="names"/> below <paramref name="held"/>, judged before (<see cref="_judged"/>).</summary>
+        public HeldReach From(HeldDirectory held, string path, string names, bool itself, bool reading) => OnFrom(held, path, names, itself, reading);
+
+        /// <remarks>Kept where one open that follows no link finds it again (<see cref="Plain"/>), and only where the system names it by its path: by a short name it could come to be in another place.</remarks>
+        protected override void Judged(WalkedPath place, WalkedPath named, byte[] identity)
+        {
+            if (!OperatingSystem.IsWindows() || (places._judged.TryGetValue(place.Text, out var before) && before.AsSpan().SequenceEqual(identity)))
+            {
+                return;
+            }
+
+            if (Plain(place.Text) && string.Equals(place.Text, named.Text, StringComparison.OrdinalIgnoreCase))
+            {
+                places._judged[place.Text] = identity;
+            }
+        }
+
+        /// <remarks>A directory judged before is held as it was, by one open that follows no link (<see cref="Standing"/>): none there now is one that moved.</remarks>
+        protected override HeldDirectory HoldRoot(string root)
+            => Plain(root) ? places.Standing(root) ?? throw new IOException($"'{root}' is not where it stood, or a link is on it") : fileSystem.Hold(root, root, make: false);
 
         protected override bool IsElsewhere(string spelt) => places.IsElsewhere(spelt);
 

@@ -329,6 +329,16 @@ public sealed record FlowStepRun(
     /// </summary>
     public bool WritesItsItem { get; init; }
 
+    /// <summary>The submodules a person approved that the run changes, each with the repository the question named (<see cref="FlowApproves.By"/>): a step commits, pushes and opens a pull request in no other.</summary>
+    public IReadOnlyList<FlowSubmodule> Approved { get; init; } = [];
+
+    /// <summary>
+    /// The steps that fold whose ending raised the groups this one is a step of - a visit of the recovery, a handler - from the
+    /// nearest out, each by the instance of every visit it had: the folds it is there to put right, read as they are gone over.
+    /// Empty for a step of none.
+    /// </summary>
+    public IEnumerable<string> Mends { get; init; } = [];
+
     /// <summary>What an agent whose conversation begins anew reads of the notes this work was given before (<see cref="FlowNote.Before"/>); null where there is none.</summary>
     public string? NotesBefore { get; init; }
 
@@ -355,6 +365,12 @@ public sealed record FlowStepRun(
     /// <see cref="Instance"/> stands is asked of, and what spells it: no run of a step is made without them.
     /// </summary>
     public FlowInstanceTree Ids => Held.Items.Ids;
+
+    /// <summary>
+    /// Whether anything of the run is at work but steps that wait for room on the disk themselves, so may free some: asked by a step that waits for the room of a copy it makes
+    /// (<see cref="StepCopyRoom"/>). Null for a run made outside the engine.
+    /// </summary>
+    public Func<bool>? OthersFreeTheDisk { get; init; }
 
     /// <summary>
     /// What the run holds of its own steps, as the engine holds it, which no runner reads the run's record of its steps for.

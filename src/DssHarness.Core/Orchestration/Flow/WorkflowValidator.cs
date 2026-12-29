@@ -43,11 +43,12 @@ public static class WorkflowValidator
         "turnLimit", "truncated", "stepBudget", "contextLimit", "runBudget",
         "noChecks", "checksUnsettled", "checksPending",
         "failure", "pause", "ask", FlowQuestions.BuildOutputs, FlowQuestions.CompilerId, FlowQuestions.OlderIssue, FlowQuestions.Disagreement,
+        FlowQuestions.Submodule, FlowQuestions.SubmoduleKept,
     ];
 
     /// <summary>
     /// The answers each kind offers, which a configuration may give it beforehand; a kind absent here takes no
-    /// configured answer at all - a person's (<c>foldLostRows</c>, <c>foldOverCells</c>, <c>buildOutputs</c>, <c>compilerId</c>, <c>disagreement</c>), or one its own key
+    /// configured answer at all - a person's (<c>foldLostRows</c>, <c>foldOverCells</c>, <c>buildOutputs</c>, <c>compilerId</c>, <c>disagreement</c>, <c>submodule</c>, <c>submoduleKept</c>), or one its own key
     /// answers (<c>failure</c> by <c>onFailure</c>, <c>ask</c> by <c>ask</c>) - and <c>pause</c> offers the step's
     /// own options.
     /// </summary>
@@ -2686,6 +2687,21 @@ public static class WorkflowValidator
                 {
                     _problems.Add($"{where} is answered beforehand with '{before.Answer}', which gives another round (anotherRound); it would be given in every round it makes, and the loop would never end");
                 }
+            }
+
+            foreach (var approving in step.Approves.Where(option => !options.Contains(option)))
+            {
+                _problems.Add($"{where} says the option '{approving}' approves its submodules, and offers no such option");
+            }
+
+            if (step.Submodules is not null)
+            {
+                Expression(entry, step.Submodules, "submodules");
+            }
+
+            if (step.Submodules is null != (step.Approves.Count == 0))
+            {
+                _problems.Add($"{where} says {(step.Submodules is null ? "approves, and names no submodules" : "submodules, and no option of it approves them")}; the two go together");
             }
 
             if (step.Questions is not null)
@@ -5925,6 +5941,7 @@ public static class WorkflowValidator
             ["scope"] = ("array", "a plan update is the pieces it holds"),
             ["amend.scope"] = ("array", "a plan update is the pieces it holds"),
             ["questions"] = ("array", "the step shows each question it holds under its own"),
+            ["submodules"] = ("array", "the step's question shows each submodule it holds"),
             ["writes"] = ("array", Listed),
             ["filter"] = ("array", Listed),
             ["within"] = ("array", Listed),

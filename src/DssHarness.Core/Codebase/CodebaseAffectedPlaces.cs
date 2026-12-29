@@ -188,11 +188,23 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>It runs it with itself, though nothing calls it.</summary>
     private const string RunsIt = "runs";
 
+    /// <summary>It is a test that runs again, which a mark taken off it had silenced (<see cref="ExtractNode.Only"/>).</summary>
+    private const string Silenced = "silenced";
+
+    /// <summary>It reads a variable that loading its file leaves another value in than it did (<see cref="ExtractNode.AtLoad"/>).</summary>
+    private const string ReadsLoaded = "readsLoaded";
+
     /// <summary>It is run by it.</summary>
     private const string RunBy = "runBy";
 
     /// <summary>It is the member whose code writes it, a lambda (<see cref="ExtractNode.Anonymous"/>).</summary>
     private const string Writes = "writes";
+
+    /// <summary>It is a type a value of which lies in memory as this says, by a field of it (<see cref="ICodeGraphExtractor.LiesBy"/>).</summary>
+    private const string Lies = "lies";
+
+    /// <summary>It is a constant of an enumeration counted from one whose value this says (<see cref="ExtractNode.CountsOn"/>).</summary>
+    private const string Counts = "counts";
 
     /// <summary>It is a project whose own code, which is no node of its own, reaches it (<see cref="FileExtract.SaidEdges"/>).</summary>
     private const string Compiles = "compiles";
@@ -289,6 +301,15 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
 
     /// <summary>The lines of each file asked of whose texts may be used where nothing is told (<see cref="IsNamed"/>).</summary>
     private readonly Dictionary<string, HashSet<int>> _untold = new(StringComparer.Ordinal);
+
+    /// <summary>What lies as a type written within its declaration does, by the file and the type's name with where it stands (<see cref="WrittenWith"/>).</summary>
+    private readonly Dictionary<string, ILookup<(string Name, char By, string In), string>> _writtenWith = new(StringComparer.Ordinal);
+
+    /// <summary>Whether code may ask how a value of each type asked of lies (<see cref="ICodeGraphExtractor.IsLaidOut"/>), by any part of it.</summary>
+    private readonly Dictionary<string, bool> _laidOut = new(StringComparer.Ordinal);
+
+    /// <summary>The constants counted from each one of a file that says a value, by the file and that one's id (<see cref="CountedFrom"/>).</summary>
+    private readonly Dictionary<string, ILookup<string, string>> _countedFrom = new(StringComparer.Ordinal);
 
     /// <summary>What each file asked of includes, at any remove, itself among it, by id (<see cref="IsOfItsOwnMacro"/>).</summary>
     private readonly Dictionary<string, HashSet<string>> _includes = new(StringComparer.Ordinal);
@@ -419,6 +440,8 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         Held => $"is in {from}",
         RunsIt => $"runs {from} with it",
         RunBy => $"is run by {from}",
+        ReadsLoaded => $"reads a variable that loading the file leaves another value in, by what {from} did there or does",
+        Silenced => $"runs again: a mark to run alone, taken off {from} or what holds it, had silenced it",
         BuildsOn => $"is built on {from}",
         MayBuildOn => $"may be built on {from}, as its project files do not tell the whole of what it is built on",
         Lacks => $"is bound to nothing here, so what of it reaches {from} is not known",
@@ -428,6 +451,8 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         PastGate => $"calls what {from} answers for and makes a value of a type that declares {from}, itself or by what it runs",
         Writes => $"writes {from}, a lambda of its code",
         Compiles => $"compiles generated code that reaches {from}",
+        Lies => $"holds a field that lies in memory as {from} says",
+        Counts => $"is counted from a constant whose value {from} says",
         _ => CodebaseContextPack.Phrase(step, from),
     };
 
@@ -776,7 +801,8 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
         return Follow(id, Naming, step => (key && IsOfCode(step.To)) || RunsInitializer(id, step) ? null : MadeAs(id, step) ?? Does(step.To), OwnCodes)
             .Concat(OfAnswering(id))
             .Concat(Follow(id, Answering, step => Does(step.To)))
-            .Concat(queries.PartsOf(id).SelectMany(part => OfDeclared(id, part.Path, part.Node, own)));
+            .Concat(queries.PartsOf(id).SelectMany(part => OfDeclared(id, part.Path, part.Node, own)))
+            .Concat(OfLying(id));
 
         bool IsOfCode(string to) => CodeGraphGeneratedMember.Is(to) || queries.PartsOf(to).Any(part => _index.IsCode(part.Path));
     }
@@ -815,7 +841,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     /// <summary>
     /// What names the function or the variable of <paramref name="id"/>'s name, told once a name: by the definition each is
     /// bound to where its own file holds one, and those of no file that does; with these what is every definition's alike - what
-    /// it answers for and is built on it, but the other declarations of its name, whose own callers are those same, and what
+    /// it answers for, is built on it and lies in memory by it, but the other declarations of its name, whose own callers are those same, and what
     /// the marks of what only declares it say - so none of it is gone through once for each definition.
     /// </summary>
     private NamedBy? NamersOf(string id)
@@ -859,6 +885,7 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
                 }
             }
 
+            free.AddRange(OfLying(one));
             free.AddRange(OfAnswering(one)
                 .Concat(Follow(one, Answering, step => named.Ids.Contains(step.To, StringComparer.Ordinal) ? null : Does(step.To)))
                 .Concat(Work.Each(queries.PartsOf(one)).Where(part => part.Node.Prototype).SelectMany(part => OfDeclared(one, part.Path, part.Node, own: false))));
@@ -1135,7 +1162,81 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
     }
 
     /// <summary>What a type leads to: what makes, uses or names it, and what is built on it; with the projects it is run with, and the tests it runs.</summary>
-    private IEnumerable<GraphStep> OfType(string id) => Follow(id, Naming, step => Erased(step) ? null : Does(step.To), OwnCodes).Concat(Follow(id, Answering, step => Erased(step) ? null : Does(step.To))).Concat(OfRunning(id));
+    private IEnumerable<GraphStep> OfType(string id) => Follow(id, Naming, step => Erased(step) ? null : Does(step.To), OwnCodes).Concat(Follow(id, Answering, step => Erased(step) ? null : Does(step.To))).Concat(OfRunning(id)).Concat(OfLying(id));
+
+    /// <summary>
+    /// Each type that holds a field whose place or size <paramref name="id"/> says (<see cref="ICodeGraphExtractor.LiesBy"/>): a type it holds by value, or a constant or a macro
+    /// a bound is of. A value of it is laid out by that, so what makes, measures or holds one is reached, which names the field nowhere. And each constant of an enumeration counted
+    /// from one whose value names it, which names nothing itself. None of what no field lies by, a method's say, so the file of nothing that names one is read for this.
+    /// </summary>
+    private IEnumerable<GraphStep> OfLying(string id)
+        => queries.PartsOf(id) is [var part, ..] && ReaderOf(part.Path)?.LaysOut(part.Node) == true
+            ? _index.Sure(id, Naming).Where(step => step.Side == GraphSide.In).SelectMany(step => Work.Each(queries.PartsOf(step.To)))
+                .Where(field => TypeOf(field.Node) is { } type && IsLaidOut(type) && ReaderOf(field.Path) is { } reader && reader.LiesBy(field.Node, part.Node))
+                .Select(field => Step(Key(Type, TypeOf(field.Node)!), Lies))
+                .Concat(part.Node.Kind == CodeNodeKinds.Type ? queries.PartsOf(id).SelectMany(type => WrittenWith(type.Path, type.Node)).Where(type => type != id).Select(type => Step(Key(Type, type), Lies)) : [])
+                .Concat(_index.Sure(id, Naming).Where(step => step.Side == GraphSide.In).SelectMany(step => queries.PartsOf(step.To).SelectMany(constant => CountedFrom(constant.Path)[step.To].Select(counted => (constant.Path, Id: counted))))
+                    .Select(counted => DoesIn(counted.Path, counted.Id)).OfType<string>().Select(to => Step(to, Counts)))
+            : [];
+
+    /// <summary>Of the file at <paramref name="path"/>, by each constant of an enumeration that says a value, those after it that count from it (<see cref="ExtractNode.CountsOn"/>). Read once a file.</summary>
+    private ILookup<string, string> CountedFrom(string path)
+    {
+        if (!_countedFrom.TryGetValue(path, out var known))
+        {
+            var from = new Dictionary<string, string>(StringComparer.Ordinal);
+            var counted = new List<(string From, string Id)>();
+
+            foreach (var node in Work.Each(queries.ExtractOf(path)?.Nodes ?? []).Where(node => node is { Kind: CodeNodeKinds.Member, SubKind: "enumerator" or "constant" }))
+            {
+                var list = node.Parent?.Whole() ?? string.Empty;
+
+                if (node.CountsOn && from.TryGetValue(list, out var last))
+                {
+                    counted.Add((last, node.Id.Whole()));
+                }
+                else
+                {
+                    from[list] = node.Id.Whole();
+                }
+            }
+
+            _countedFrom[path] = known = counted.ToLookup(one => one.From, one => one.Id, StringComparer.Ordinal);
+        }
+
+        return known;
+    }
+
+    private bool IsLaidOut(string type)
+        => _laidOut.TryGetValue(type, out var known) ? known
+            : _laidOut[type] = queries.PartsOf(type).Any(part => queries.ExtractOf(part.Path) is { } file && ReaderOf(part.Path) is { } reader && reader.IsLaidOut(part.Node, file));
+
+    /// <summary>
+    /// What lies as <paramref name="type"/>, a type of the file at <paramref name="path"/>, does because it may be written there within a declaration
+    /// (<see cref="ICodeGraphExtractor.TypesWrittenIn"/>): the type whose field that is, or the other name of it. Of a type in another, what that one holds; of any other, by its name
+    /// in the file, of another name with where that stands. Read once a file.
+    /// </summary>
+    private IEnumerable<string> WrittenWith(string path, ExtractNode type)
+    {
+        const char InType = 't', Field = 'f', Alias = 'a';
+
+        if (!_writtenWith.TryGetValue(path, out var known))
+        {
+            var reader = ReaderOf(path);
+            _writtenWith[path] = known = (reader is null ? [] : Work.Each(queries.ExtractOf(path)?.Nodes ?? []))
+                .SelectMany(node => (node.Kind == CodeNodeKinds.Type ? node.Id.Whole() : TypeOf(node)) is not { } of ? []
+                    : reader!.TypesWrittenIn(node).SelectMany(name => ((char By, string In)[])
+                    [
+                        node.Kind == CodeNodeKinds.Type ? (Alias, node.Scope?.Whole() ?? string.Empty) : (Field, string.Empty),
+                        .. node.Parent is { } parent ? [(InType, parent.Whole())] : ((char, string)[])[],
+                    ], (name, at) => (Key: (name, at.By, at.In), Of: of)))
+                .ToLookup(one => one.Key, one => one.Of);
+        }
+
+        return type.Parent is { } holder ? known[(type.Name, InType, holder.Whole())] : known[(type.Name, Field, string.Empty)].Concat(known[(type.Name, Alias, type.Scope?.Whole() ?? string.Empty)]);
+    }
+
+    private ICodeGraphExtractor? ReaderOf(string path) => queries.Files.GetValueOrDefault(path)?.Language is { } language ? CodeGraphExtractors.OfThisBuild.Find(language) : null;
 
     /// <summary>
     /// What makes a value of the type <paramref name="id"/> with no constructor said (<see cref="Constructed"/>): all that makes
@@ -1434,6 +1535,14 @@ internal sealed class CodebaseAffectedPlaces(CodebaseGraphQueries queries, IRead
                 ? _index.Definitions.FilesMaking(step.To, [.. lines.Value[(step.To, step.Side, step.Kind)]], id, SimpleNameOf(id)).Select(path => DoesIn(path, step.To)).OfType<string>()
                 : [at];
     }
+
+    /// <summary>The step a change that took a mark off (<see cref="ExtractNode.Only"/>) begins with to a test the mark had silenced.</summary>
+    /// <param name="test">The test, by id.</param>
+    internal static GraphStep OfSilenced(string test) => Step(Key(Declaration, test), Silenced);
+
+    /// <summary>The step a change of what loading a file does (<see cref="ExtractNode.AtLoad"/>) begins with to what reads a variable it leaves another value in.</summary>
+    /// <param name="reader">What reads it, by id.</param>
+    internal static GraphStep OfReading(string reader) => Step(Key(Declaration, reader), ReadsLoaded);
 
     private static GraphStep Step(string to, string kind) => new(to, GraphSide.In, kind, CodeConfidences.Exact);
 

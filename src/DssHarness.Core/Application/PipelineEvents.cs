@@ -10,14 +10,24 @@ public sealed record CommandBegan(string Command) : RunEvent;
 
 /// <summary>
 /// The run an operation began, named in its first line before anything could refuse it: the line
-/// <see cref="RunLine.TryRead"/> reads back, spelled by the one owner of that spelling.
+/// <see cref="RunLine.TryRead"/> reads back, spelled by the one owner of that spelling. Shown to one who watches, and beside a
+/// document; a program that reads the output is told later (<see cref="RunNaming"/>).
 /// </summary>
 /// <param name="Command">The command the operation runs as.</param>
 /// <param name="Run">The run it began.</param>
 public sealed record RunBegan(string Command, RunId Run) : RunEvent
 {
     /// <inheritdoc/>
-    public override IEnumerable<TextForm> TextForms() => [new(LineKind.Info, Command, RunLine.Message(Run))];
+    public override IEnumerable<TextForm> TextForms() => [new(LineKind.Info, Command, RunLine.Message(Run), WatchedOnly: true)];
+}
+
+/// <summary>The run an operation began, named to a program that reads its output (<see cref="RunNaming"/>), in the words <see cref="RunBegan"/> names it in.</summary>
+/// <param name="Command">The command the operation runs as.</param>
+/// <param name="Run">The run it began.</param>
+public sealed record RunGoesOn(string Command, RunId Run) : RunEvent
+{
+    /// <inheritdoc/>
+    public override IEnumerable<TextForm> TextForms() => [new(LineKind.Info, Command, RunLine.Message(Run), UnwatchedOnly: true)];
 }
 
 /// <summary>
