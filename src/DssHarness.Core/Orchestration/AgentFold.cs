@@ -634,6 +634,22 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
                 continue;
             }
 
+            // Whatever git lists of it: the files there are another repository's, or another worktree's, a person's to change. One in
+            // a submodule the main tree records is refused below, as that.
+            if (look.InRepository is { } repository && !inSubmodules.ContainsKey(path) && (isSettled || !AsShared(shared.Of(path), look.Agent)))
+            {
+                if (isSettled)
+                {
+                    leftOut.Add(new SettledOut(path, $"in '{repository}', which holds a .git of its own in the main tree"));
+                }
+                else
+                {
+                    refused.Add((path, InRepositoryOfItsOwn(path, repository)));
+                }
+
+                continue;
+            }
+
             // Refused once, by its new name.
             if (renamedInCase.Contains(path))
             {
@@ -1234,6 +1250,7 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
             {
                 var file = Path.Combine(main, path);
                 await RequireMeasuredAsync(file, path, plan.MainContent[path], MainTreeName, "removed").ConfigureAwait(false);
+                RequireTheTreesOwn(main, path);
                 UnfollowedFiles.Delete(_fileSystem, main, file);
                 deleted.Add(path);
                 wrote?.Invoke(path, null);
@@ -1244,6 +1261,7 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
             {
                 var destination = Path.Combine(main, path);
                 await RequireMeasuredAsync(destination, path, plan.MainContent[path], MainTreeName, "written over").ConfigureAwait(false);
+                RequireTheTreesOwn(main, path);
                 var copied = await VerifiedFileCopy.CopyUnfollowedAsync(_fileSystem, worktree, Path.Combine(worktree, path), main, destination, HeldBaseline.Of(plan.MainContent[path]), plan.AgentContent[path]?.Digest, CancellationToken.None).ConfigureAwait(false);
                 written.Add(path);
                 wrote?.Invoke(path, copied.Content);
@@ -1297,6 +1315,11 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
         foreach (var into in merge.Into)
         {
             await RequireWeighedAsync(into.File, merge.Path, into.Weighed, into.Tree, "written over").ConfigureAwait(false);
+
+            if (into.Tree == MainTreeName)
+            {
+                RequireTheTreesOwn(into.Root, merge.Path);
+            }
         }
 
         foreach (var into in merge.Into)
@@ -3666,6 +3689,27 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     private static string InMainSubmodule(string path, string gitlink)
         => path == gitlink ? MainDirectory : $"in '{gitlink}', a submodule of the main tree's - a repository of its own";
 
+    /// <summary>Why a fold neither writes nor removes a path that lies in a directory of the main tree's with a <c>.git</c> of its own.</summary>
+    /// <param name="path">The path.</param>
+    /// <param name="repository">The directory.</param>
+    private static string InRepositoryOfItsOwn(string path, string repository)
+        => $"'{path}' lies in '{repository}', which holds a .git of its own in the main tree - another repository, or another worktree - and a fold never writes into or removes from one";
+
+    /// <summary>
+    /// Stops a write or a removal in the main tree where the path lies in a directory that holds a <c>.git</c> of its own by
+    /// now, as it is refused where it is weighed (<see cref="InRepositoryOfItsOwn"/>).
+    /// </summary>
+    /// <param name="main">The main tree's root.</param>
+    /// <param name="path">The path.</param>
+    /// <exception cref="IOException">It does.</exception>
+    private void RequireTheTreesOwn(string main, string path)
+    {
+        if (NestedRepository.Above(_fileSystem, main, path, _gitClient.RepositoryOf(path)) is { } repository)
+        {
+            throw new IOException(InRepositoryOfItsOwn(path, repository));
+        }
+    }
+
     /// <summary>
     /// What the path looked at is that a fold never reads or writes - reached through a link, or a directory git will not
     /// look into, in either tree - to stand in brackets; null where it is neither.
@@ -3745,7 +3789,10 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
             Link: null,
             Escapes: false,
             await SpelledSideAsync(roots.Agent, spelled?.Agent).ConfigureAwait(false),
-            await SpelledSideAsync(roots.Main, spelled?.Main).ConfigureAwait(false));
+            await SpelledSideAsync(roots.Main, spelled?.Main).ConfigureAwait(false))
+        {
+            InRepository = NestedRepository.Above(_fileSystem, roots.Main, path, _gitClient.RepositoryOf(path)),
+        };
     }
 
     /// <summary>
@@ -4498,7 +4545,11 @@ internal sealed class AgentFold(IGitClient gitClient, IFileSystem fileSystem, IF
     private readonly record struct Side(Kind Kind, FileIdentity? File);
 
     /// <summary>What both trees hold at a path, or the link along it that stops it being read.</summary>
-    private sealed record Look(string Path, string? Link, bool Escapes, Side Agent, Side Main);
+    private sealed record Look(string Path, string? Link, bool Escapes, Side Agent, Side Main)
+    {
+        /// <summary>The directory of the main tree's the path lies in that holds a <c>.git</c> of its own (<see cref="NestedRepository.Above"/>); null where there is none.</summary>
+        public string? InRepository { get; init; }
+    }
 
     /// <summary>What one tree holds at a path reached through no link above it, the other tree not asked.</summary>
     /// <param name="Side">What it holds there, where it holds no link.</param>

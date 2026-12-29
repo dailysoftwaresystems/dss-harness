@@ -404,14 +404,7 @@ public sealed class TypeScriptEndsTests
                 throw new InvalidOperationException(Why(how));
             }
 
-            try
-            {
-                return await inner.RunAsync(request, cancellationToken);
-            }
-            catch (OperationCanceledException)
-            {
-                throw how == "unended" ? new ProcessStoppedException(Why(how), cancellationToken) : new IOException(Why(how));
-            }
+            return await EndsUnwell.RunAsync(inner, request, () => Task.FromResult<Exception>(how == "unended" ? new ProcessStoppedException(Why(how), cancellationToken) : new IOException(Why(how))), EndsUnwell.By.Either, cancellationToken);
         }
 
         public ProgramLocation Locate(string command) => inner.Locate(command);

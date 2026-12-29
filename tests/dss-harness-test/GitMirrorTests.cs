@@ -3991,7 +3991,7 @@ public sealed class GitMirrorTests
 
         foreach (var startedIn in new[] { within, apart.Path })
         {
-            var met = await mirrors.MeetAsync(pins, startedIn, ["cat-file", "blob", blob], nested: null, index: null, named, token, _ => Task.CompletedTask, (_, _, marked) => Task.FromResult(marked), (_, _, _) => Task.FromResult(GitRemoteReach.NotKnown("not asked")), _ => { });
+            var met = await mirrors.MeetAsync(pins, startedIn, ["cat-file", "blob", blob], nested: null, index: null, named, token, _ => Task.CompletedTask, (_, _, marked) => Task.FromResult(marked), (_, _) => Task.FromResult<IReadOnlySet<string>>(new HashSet<string>()), (_, _, _) => Task.FromResult(GitRemoteReach.NotKnown("not asked")), _ => { });
 
             Assert.Null(met.Over);
             Assert.Equal(

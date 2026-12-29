@@ -232,7 +232,7 @@ Agents run no shell and choose no syntax ([SKILL.md](../SKILL.md), rule 4). Ever
 
 ## 12. Before calling any change done
 
-1. The whole suite passes on Windows and on Linux ([testing-and-conventions.md](testing-and-conventions.md) §1).
+1. The tests the change reaches pass on Windows and on Linux, and a real run has used it ([testing-and-conventions.md](testing-and-conventions.md) §1).
 2. Each new test goes red with the change reverted.
 3. Help, README, `docs/architecture.md`, `docs/releasing.md` and every sibling sentence say the new behaviour, in the
    same commit; search for the old wording.

@@ -55,6 +55,9 @@ internal sealed class WindowsHeld : IHeldNative
 
     private const uint CaseInsensitive = 0x40;
 
+    /// <summary>OBJ_DONT_REPARSE: an open that meets a reparse point - a link, a junction, a mounted volume - anywhere on its name fails, and follows none.</summary>
+    private const uint DontReparse = 0x1000;
+
     private const uint DirectoryAttribute = 0x10;
     private const uint ReparsePointAttribute = 0x400;
     private const uint ReadOnlyAttribute = 0x1;
@@ -262,6 +265,21 @@ internal sealed class WindowsHeld : IHeldNative
         }
 
         return HeldOpen.Of(handle);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>By one open of all the names (<see cref="DontReparse"/>), asking what a step of a walk first asks (<see cref="Opened"/>); null where the system answers it with anything but the directory.</remarks>
+    public SafeFileHandle? OpenStraight(SafeFileHandle root, string below, string path)
+    {
+        var status = Create(root, below, ListDirectory | Traverse | ReadAttributes | Synchronize, ShareAll, OpenExisting, DirectoryFile | OpenReparsePoint | SynchronousIo | ForBackup, out var handle, DontReparse);
+
+        if (status == 0)
+        {
+            return handle;
+        }
+
+        handle.Dispose();
+        return null;
     }
 
     /// <inheritdoc/>
@@ -1364,7 +1382,7 @@ internal sealed class WindowsHeld : IHeldNative
             : Win32Files.Failed(error, path, CancellationToken.None);
 
     /// <summary>NtCreateFile of <paramref name="name"/> in the directory <paramref name="parent"/> holds; the NTSTATUS it answered.</summary>
-    private static int Create(SafeFileHandle parent, string name, uint access, uint share, uint disposition, uint options, out SafeFileHandle handle)
+    private static int Create(SafeFileHandle parent, string name, uint access, uint share, uint disposition, uint options, out SafeFileHandle handle, uint more = 0)
     {
         var added = false;
 
@@ -1379,7 +1397,7 @@ internal sealed class WindowsHeld : IHeldNative
                     Length = Marshal.SizeOf<ObjectAttributes>(),
                     RootDirectory = parent.DangerousGetHandle(),
                     ObjectName = unicode,
-                    Attributes = CaseInsensitive,
+                    Attributes = CaseInsensitive | more,
                 };
 
                 var answered = NtCreateFile(out var made, access, ref attributes, out _, IntPtr.Zero, NormalAttribute, share, disposition, options, IntPtr.Zero, 0);

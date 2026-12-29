@@ -293,6 +293,20 @@ public sealed class CommitStepRunner(
                 + $"commit or restore {(changed.Count == 1 ? "it" : "them")}, then resume. Nothing was staged.");
         }
 
+        // What a fold wrote before a repository stood there, or an earlier version's, is no file of this tree's to commit.
+        var apart = staging
+            .Select(path => (path.Path.Path, In: NestedRepository.Above(fileSystem, main, path.Path.Path, own.Submodule)))
+            .Where(path => path.In is not null)
+            .ToList();
+
+        if (apart.Count > 0)
+        {
+            return Ended(
+                HarnessExit.Refused,
+                $"'{run.Spelling}' commits what its folds left at {Names.Line([.. apart.Select(path => $"'{path.Path}' (in '{path.In}')")], "git status")}, in a directory that holds a .git of its own - "
+                + "another repository, or another worktree - whose files are none of this tree's to commit: move that directory out of the tree, or restore the files there, then resume. Nothing was staged.");
+        }
+
         // git add stages nothing of a path the index marks assume-unchanged, and refuses one it marks skip-worktree: a
         // commit of the rest would be half a fold.
         if (await MarkedAsync(own, [.. staging.Select(path => path.Path.Path)], cancellationToken).ConfigureAwait(false) is { Count: > 0 } marked)

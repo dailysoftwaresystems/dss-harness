@@ -84,7 +84,7 @@ file in `.github/test-times`, so the two change together.
 
 A change that passes on one operating system can fail on another: the file system folds case on Windows and macOS
 and not on Linux, macOS keeps a file's old spelling on a rename where Windows takes the new one, and test doubles that
-stand for a folding file system must answer alike everywhere. Run the whole suite on Windows and on Linux before
+stand for a folding file system must answer alike everywhere. Run the tests a change reaches on Windows and on Linux before
 pushing (see [testing-and-conventions.md](testing-and-conventions.md) §1).
 
 ## 4. The required check

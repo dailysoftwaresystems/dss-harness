@@ -246,12 +246,15 @@ public sealed class CSharpGeneratorRunsTests : IDisposable
     }
 
     /// <summary>Two programs, of two compilers, that end uncleanly at once are each said, in the order they were begun. Red where each says it as it ends, from a thread of its own, into one list.</summary>
-    [Fact]
-    public async Task TwoProgramsThatCannotBeEnded_AreEachSaid_InTheOrderTheyWereBegun()
+    /// <param name="by">What each program ends by: its input's end or the stop, whichever it would meet first.</param>
+    [Theory]
+    [InlineData(nameof(EndsUnwell.By.ItsInput))]
+    [InlineData(nameof(EndsUnwell.By.TheStop))]
+    public async Task TwoProgramsThatCannotBeEnded_AreEachSaid_InTheOrderTheyWereBegun(string by)
     {
         var compiler = (await OneAsync()).Compiler!;
         string[] compilers = [compiler, Path.Combine(Path.GetDirectoryName(compiler)!, ".", Path.GetFileName(compiler))];
-        var runs = new CSharpGeneratorRuns(new Unended(_machine), CSharpProjects.Settings.ToDictionary(set => set.Key, set => (string?)set.Value, StringComparer.Ordinal), CSharpBuildTool.Program);
+        var runs = new CSharpGeneratorRuns(new Unended(_machine, Enum.Parse<EndsUnwell.By>(by)), CSharpProjects.Settings.ToDictionary(set => set.Key, set => (string?)set.Value, StringComparer.Ordinal), CSharpBuildTool.Program);
 
         foreach (var one in compilers)
         {
@@ -265,20 +268,18 @@ public sealed class CSharpGeneratorRunsTests : IDisposable
     }
 
     /// <summary>Ends none of two programs well: the first begun is said so some time after the second.</summary>
-    private sealed class Unended(IProcessRunner inner) : IProcessRunner
+    private sealed class Unended(IProcessRunner inner, EndsUnwell.By by) : IProcessRunner
     {
         private readonly TaskCompletionSource _second = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private int _begun;
 
-        public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
             var first = Interlocked.Increment(ref _begun) == 1;
 
-            try
-            {
-                return await inner.RunAsync(request, cancellationToken);
-            }
-            catch (ProcessStoppedException)
+            return EndsUnwell.RunAsync(inner, request, FailsAsync, by, cancellationToken);
+
+            async Task<Exception> FailsAsync()
             {
                 if (first)
                 {
@@ -287,7 +288,7 @@ public sealed class CSharpGeneratorRunsTests : IDisposable
                 }
 
                 _second.TrySetResult();
-                throw new ProcessStoppedException("a process could not be ended", cancellationToken);
+                return new ProcessStoppedException("a process could not be ended", cancellationToken);
             }
         }
 

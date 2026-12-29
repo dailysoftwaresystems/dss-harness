@@ -391,6 +391,7 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
     /// gave their bytes, one character a byte - as one git leaves unexamined, and unmarks those of the set given, the ones
     /// this tool marked, that are at none of them; answers the set it marked, each as given.
     /// </param>
+    /// <param name="indexed">Those of the directories given, by their paths from the tree, the tree's index holds an entry at or below, asked of git over the mirror.</param>
     /// <param name="reach">
     /// Asks git what the command line's remotes reach (<see cref="RemotesAsked"/>, <see cref="GitRemotes"/>), in the directory
     /// git is asked in - or, given where git works over a mirror (<see cref="GitOver"/>), there, over it, as git there reads
@@ -412,6 +413,7 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
         CancellationToken cancellationToken,
         Func<GitOver, Task> refresh,
         Func<GitOver, IReadOnlyList<string>, IReadOnlySet<string>, Task<IReadOnlySet<string>>> mark,
+        Func<GitOver, IReadOnlyList<string>, Task<IReadOnlySet<string>>> indexed,
         Func<GitRemoteAsk, Func<string, GitLegacyRemote?>, GitOver?, Task<GitRemoteReach>> reach,
         Action<string> say)
     {
@@ -420,7 +422,7 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
 
         try
         {
-            met = await MeetingAsync(pins, directory, arguments, nested, index, objects, cancellationToken, refresh, mark, reach, say).ConfigureAwait(false);
+            met = await MeetingAsync(pins, directory, arguments, nested, index, objects, cancellationToken, refresh, mark, indexed, reach, say).ConfigureAwait(false);
         }
         catch (Exception ex) when (isolated && KnownCauses.FileFailure(ex))
         {
@@ -449,6 +451,7 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
         CancellationToken cancellationToken,
         Func<GitOver, Task> refresh,
         Func<GitOver, IReadOnlyList<string>, IReadOnlySet<string>, Task<IReadOnlySet<string>>> mark,
+        Func<GitOver, IReadOnlyList<string>, Task<IReadOnlySet<string>>> indexed,
         Func<GitRemoteAsk, Func<string, GitLegacyRemote?>, GitOver?, Task<GitRemoteReach>> reach,
         Action<string> say)
     {
@@ -456,6 +459,7 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
         ArgumentNullException.ThrowIfNull(arguments);
         ArgumentNullException.ThrowIfNull(refresh);
         ArgumentNullException.ThrowIfNull(mark);
+        ArgumentNullException.ThrowIfNull(indexed);
         ArgumentNullException.ThrowIfNull(reach);
         ArgumentNullException.ThrowIfNull(say);
 
@@ -841,7 +845,9 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
 
             // The work tree is mirrored where it is (mirrorsTree). Elsewhere git is given the tree itself, and an init the
             // mirror's work tree made anew holding the directories on the way to where it is asked and to what it makes.
-            if (mirrorsTree && (!(reads || opensNoTree) || readsNamed || Relative(directory).Length > 0))
+            var synced = mirrorsTree && (!(reads || opensNoTree) || readsNamed || Relative(directory).Length > 0);
+
+            if (synced)
             {
                 mirror.Sync(cancellationToken);
             }
@@ -922,6 +928,12 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
             var over = mirrorsTree || makes
                 ? new GitOver(mirror.Path, asked, Path.Join(mirror.GitDirectoryPath, Index), mirror.GitDirectoryPath, mirror.GitPath, pin.GitMirrored, makes)
                 : new GitOver(pin.Tree, directory, Path.Join(mirror.GitDirectoryPath, Index), mirror.GitDirectoryPath, mirror.GitPath, pin.GitMirrored);
+
+            // Another tree of the repository inside this one is told from this one's own files, as the index holds none of them.
+            if (synced)
+            {
+                mirror.StandIn(mirror.WorktreesInside is [_, ..] inside ? await indexed(over, inside).ConfigureAwait(false) : System.Collections.ObjectModel.ReadOnlySet<string>.Empty);
+            }
 
             // Weighed last here where git runs under this hold - a writer's, handed through its git, or a second round's; a first
             // round's reader, a question among them, is weighed again once it holds the place beside others.

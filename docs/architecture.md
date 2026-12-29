@@ -4325,7 +4325,7 @@ refusal says the main tree changed it after the agent was last handed it or fold
 holds no file at its path, so a file the agent turned into a directory folds as the file's deletion and the directory's
 files, and a directory it turned into a file as the files' deletions and the file: every removal is made first, with
 the directories it empties, then every file written. A path reached through a link in either tree, a repository of
-its own - a submodule, or the agent's own - a path in a submodule of the main tree's - at or below a gitlink its index
+its own - a submodule, or the agent's own - a path in a directory of the main tree's that holds a `.git` of its own, whatever git lists of it (`NestedRepository.Above`, looked for where it is weighed and again before each write) - a path in a submodule of the main tree's - at or below a gitlink its index
 holds, said made by a commit or staged by an uncommitted edit, and left out where settled by hand, since nothing a fold
 wrote there could be committed in the main tree - what the main tree holds in the way of the agent's files (a file
 where one needs a directory, or files the fold does not remove in a directory one replaces), a HEAD off the base and a move of
@@ -9233,7 +9233,10 @@ directory is met over its mirror too, its git directories mirrored, the tree its
 worktree's own files (`config.worktree`, `commondir`, `gitdir`), each remote
 it records the old way (in `remotes/`, `branches/`), its submodules' and linked worktrees' git directories (`modules/`,
 `worktrees/`) and, where it is the tree's own, every `.git` file of its work tree left out and said; a mirror's place in
-it passed in silence. A submodule of such a repository - its `.git` file naming a git directory strictly inside that
+it passed in silence. For the `.git` file of a linked worktree of the tree's own repository - one that names a record there which
+names it back - an empty git directory of the tool's stands in, where the index holds nothing at the worktree or below it
+(`TreeMirror.StandIn`): git names it as one entry, as over the tree itself, none of its files as the tree's uncommitted
+work, and nothing of it is staged or carried back. A submodule of such a repository - its `.git` file naming a git directory strictly inside that
 one's `modules/`, at any depth - is asked over a mirror of its own, as one whose git directory the work writes too
 (`GitDirectoryPins.Judged`): an isolated launch seals `modules/`, but whether every launch over the tree did is not
 known, so nothing written there is trusted. The objects it borrows of the main checkout's submodule are read: beside the
@@ -10208,7 +10211,11 @@ and on macOS another device (every recursive removal the tool makes, `IFileSyste
 gone by the time a removal reaches it - another removal of the same tree, as two agents forgetting one earlier run at
 once, reached it first - is taken as removed, a directory among them (`HeldDirectory.RemoveIfThere`), and where a directory
 the walk was to come back to is gone meanwhile, that other removing it with all it held, what is left of the tree is walked
-again from the directory the removal holds, so each removal ends with the tree gone (`HeldAboveGoneException`). A pull alone follows a link
+again from the directory the removal holds, so each removal ends with the tree gone (`HeldAboveGoneException`). A sync of
+a mirror, and the walk for the copies hosts keep in a tree, pass such a directory over, whoever's it was, as one gone
+before they came to it: the walk goes on from the nearest directory on the way that still stands as itself, nothing met
+before met again, and takes what stands under the name by then - a directory made there since entered once, so the walk
+ends however often one goes, and one gone again left out and said. A pull alone follows a link
 along the path it names, as it is spelt, and refuses one that leads into a place the isolation hides from every
 command, decided by where what it opened stands (`ISyncTransport.PullFileAsync`, `ListFilesAsync` given the hidden
 places of `IAgentIsolation.Hidden`, the one list the profiles hide, `IsolationHidden`); a host over ssh decides it
@@ -23056,7 +23063,14 @@ it. So:
     nothing, or through what is no directory as moved while it was judged, and one that cannot be told so as that
     (`HeldLinkWalk.Walking.Check`): what the walk judged stands only where it still stands as the walk answers, whether it
     went on down through a directory moved since it took it or came back up to it. A place moved and moved back again
-    between its take and the pass is judged where the pass finds it, as the system's own open would find it then. A name the
+    between its take and the pass is judged where the pass finds it, as the system's own open would find it then. On
+    Windows, where each open of a name costs the most, a look begins no deeper than at the directory above the one its path
+    is in where a walk judged that directory before (`HiddenPlaces.FromJudged`): it is held by its whole path in one open
+    that fails at any link, junction or mounted folder on the way (`IHeldNative.OpenStraight`, `OBJ_DONT_REPARSE`), told by
+    its identity to be the very one judged, and held and told so again by the pass, as a root is. What is kept from one look
+    to the next is that identity alone, of a directory no link was on the way to and that the system names by its path - no
+    handle, and no answer: the last two names of a path are walked and judged at every look, and whatever is not found as it
+    was judged has the path walked from its root. So a look costs the same however deep its path is. A name the
     system gives an open file or a directory held (`IFileSystem.FinalPathOf`, `IFileSystem.FinalPathAt`,
     `HeldDirectory.FinalPath`), a root's and a volume's a walk holds among them, is taken only once it is walked back by
     name to that very file (`HeldDirectory.Named`), no link followed but a folder a volume is mounted in, which the system

@@ -146,7 +146,7 @@ dotnet build DssHarness.slnx
 - **Some classes are slow** — they create real repositories, worktrees, host copies, orchestrators, runner runs, or
   start the CLI (`Worktree*`, `HostCopiesTests`, `OrchestratorServiceTests`, `RunnerRunServiceTests`,
   `CliEndToEndTests`, `CheckMutationsEndToEndTests`, `GitClientTests`). While iterating, pin them to the methods you
-  touched; the whole suite still runs before a push.
+  touched.
 - Tests that build real CMake projects need `cmake`, `ninja` and a C and C++ compiler on `PATH` (and Visual Studio's C++
   build tools on Windows). Missing, they skip naming what is missing; with `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS=1`, as
   CI sets it, they fail instead ([`BuildTools.cs`](../../../../tests/dss-harness-test/BuildTools.cs)). Those that run

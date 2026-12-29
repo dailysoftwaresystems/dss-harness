@@ -2057,14 +2057,14 @@ public sealed partial class LocalSyncTransport(
 
         try
         {
-            foreach (var step in HeldDirectory.WalkWhere(held, Enters, cancellationToken))
+            foreach (var step in HeldDirectory.WalkWhere(held, Enters, listed: null, again: () => _fileSystem.Hold(tree, tree, make: false), cancellationToken))
             {
                 var path = Path.Combine(tree, step.Relative, step.Entry.Said);
 
                 switch (step.Kind)
                 {
-                    // Put in its place since it was listed, a link or nothing: none of it is walked.
-                    case HeldWalkKind.Fell when step.Why is LinkOnTheWayException or DirectoryNotFoundException:
+                    // Put in its place since it was listed, a link or nothing, or gone while the walk was below it: none of it is walked.
+                    case HeldWalkKind.Fell when step.Why is LinkOnTheWayException or DirectoryNotFoundException or HeldAboveGoneException:
                         break;
 
                     case HeldWalkKind.Fell or HeldWalkKind.Unread:

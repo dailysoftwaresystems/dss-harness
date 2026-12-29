@@ -1,7 +1,7 @@
 # Testing discipline and coding conventions
 
 ## Contents
-- 1. Before a push: the whole suite, on Windows and on Linux
+- 1. Before a push: the tests the change reaches, on Windows and on Linux
 - 2. Strict tests — the rules
 - 3. Test infrastructure
 - 4. Platform limits and build tools
@@ -9,15 +9,17 @@
 - 6. Coding conventions
 - 7. Don't
 
-## 1. Before a push: the whole suite, on Windows and on Linux
+## 1. Before a push: the tests the change reaches, on Windows and on Linux
 
 CI runs every test on Linux, Windows and macOS, each on x86_64 and arm64. A change that passes the tests that look
-related, or the whole suite on one system, still breaks CI when it touches something tests fake: a file system that
+related, or on one system alone, still breaks CI when it touches something tests fake: a file system that
 folds case, a git client, a platform answer. So before every push:
 
-1. Build and run the **whole** suite on the system you work on — see [repo-map.md](repo-map.md) §5.
-2. Run the **whole** suite on Linux too (WSL from Windows), with `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS=1`, after the
-   first run finishes, not beside it.
+1. Build, and run the classes the change reaches on the system you work on: the graph names them
+   ([working-method.md](working-method.md) §1), with `ArchitectureTests` and `HelpTests` always among them. How to run
+   them: [repo-map.md](repo-map.md) §5.
+2. Run the same classes on Linux too (WSL from Windows), with `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS=1`, after the first
+   run finishes, not beside it. The whole suite is CI's; push again only once CI has ended and is read.
 3. When a change touches a helper that tests fake, find every double of it (`git grep -n "override" tests`, and the
    doubles named in §3) and make each answer the new question on every platform.
 

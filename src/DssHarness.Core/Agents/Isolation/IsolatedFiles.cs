@@ -16,7 +16,7 @@ namespace DssHarness.Core.Agents.Isolation;
 /// is the whole file system.
 /// </summary>
 /// <remarks>
-/// What is asked of a path is walked afresh, by handles, before the system is asked anything of it, nothing kept from one
+/// What is asked of a path is walked afresh, by handles, before the system is asked anything of it, no answer kept from one
 /// question to the next: what isolated work leaves running, and another leg's work, write on while the tool asks. Each
 /// question is then asked of what the walk holds - whether something is there and what, how it stands and when it was
 /// written, what a directory lists, a file opened - never of the path again, so nothing put on the way between the two

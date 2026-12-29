@@ -1043,7 +1043,7 @@ public static partial class HelpTopics
             + "since the agent's base - made, changed, made a directory of or removed by a commit, by an uncommitted edit or by "
             + "both, which the message says - where the "
             + "agent's HEAD is off its base, a commit made inside it among the ways, or a move of its base stands stopped part way, "
-            + "for a link, a repository of its own, a path in a submodule of the main tree's - which the message says it made by a "
+            + "for a link, a repository of its own or a path in one, a path in a submodule of the main tree's - which the message says it made by a "
             + "commit or staged, and which --settled leaves out - or a path leading out of the main tree, "
             + "where what the main tree holds is in "
             + "the way of what it writes - a file where a directory goes, or files the fold does not remove in a directory a file "

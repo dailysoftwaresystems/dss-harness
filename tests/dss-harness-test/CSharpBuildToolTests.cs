@@ -1092,14 +1092,9 @@ public sealed partial class CSharpBuildToolTests : IDisposable
                 throw Breaks;
             }
 
-            try
-            {
-                return await inner.RunAsync(request, cancellationToken);
-            }
-            catch (ProcessStoppedException) when (Unended is not null && OfMSBuild(request))
-            {
-                throw new ProcessStoppedException(Unended, cancellationToken);
-            }
+            return Unended is { } unended && OfMSBuild(request)
+                ? await EndsUnwell.RunAsync(inner, request, () => Task.FromResult<Exception>(new ProcessStoppedException(unended, cancellationToken)), EndsUnwell.By.Either, cancellationToken)
+                : await inner.RunAsync(request, cancellationToken);
         }
 
         public ProgramLocation Locate(string command) => inner.Locate(command);

@@ -65,6 +65,124 @@ public sealed class PinnedWorktreesTests
     }
 
     /// <summary>
+    /// A linked worktree inside the main checkout, at a place git does not ignore, is one entry of what git finds there while the
+    /// work writes the git directory, as where nothing is pinned, and none of its files is: so an agent made then is handed the
+    /// checkout's own uncommitted work and nothing of that worktree. A tracked file under a <c>.git</c> file that names the
+    /// worktree's record is changed all the same.
+    /// </summary>
+    [Fact]
+    public async Task AWorktreeInsideTheTree_IsNoUncommittedWorkOfIt_WhileTheWorkRuns()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var main = (await kit.Harness.GitClient.GetRepositoryRootAsync(kit.Main, Token))!;
+        var git = Path.Combine(main, ".git");
+        await kit.GitAsync(main, "worktree", "add", "--quiet", "--detach", Path.Combine(main, "seen", "inside"));
+        await File.WriteAllTextAsync(Path.Combine(main, "made.txt"), "made\n", Token);
+        await File.WriteAllTextAsync(Path.Combine(main, "a.txt"), "changed\n", Token);
+        await File.WriteAllTextAsync(Path.Combine(main, "docs", "x.md"), "changed\n", Token);
+
+        var pins = new GitDirectoryPins();
+        pins.Pin(main, git, git, written: [main], writesGitDirectory: true);
+        var pinned = new GitClient(kit.Harness.ProcessRunner, kit.Harness.Output, WindowsDouble.Disks(), localVariables: kit.Harness.LocalVariables, pins: pins);
+
+        async Task<IReadOnlyList<string>> ChangedAsync(IGitClient asked) => [.. (await asked.ReadStatusAsync(main, Token)).SelectMany(entry => entry.Paths).Select(name => name.Text).Order(StringComparer.Ordinal)];
+        async Task<IReadOnlyList<string>> ListedAsync(IGitClient asked) => [.. (await asked.ListTreeFilesAsync(main, cancellationToken: Token)).Select(name => name.Text).Order(StringComparer.Ordinal)];
+
+        Assert.Equal(["a.txt", "docs/x.md", "made.txt", "seen/inside/"], await ChangedAsync(kit.Harness.GitClient));
+
+        for (var time = 0; time < 2; time++)
+        {
+            Assert.Equal(await ChangedAsync(kit.Harness.GitClient), await ChangedAsync(pinned));
+            Assert.Equal(await ListedAsync(kit.Harness.GitClient), await ListedAsync(pinned));
+        }
+
+        var made = await kit.Harness.Agents(kit.Harness.FileSystem, kit.Harness.AnchorRegistryService, pinned).CreateAsync(kit.Main, OrchestrationKit.Orchestrator, "a1", "model-b", false, null, Token);
+
+        Assert.True(made.Succeeded, made.Message);
+        Assert.Equal("changed\n", await File.ReadAllTextAsync(Path.Combine(kit.Worktree("a1"), "a.txt"), Token));
+        Assert.True(File.Exists(Path.Combine(kit.Worktree("a1"), "made.txt")));
+        Assert.False(Directory.Exists(Path.Combine(kit.Worktree("a1"), "seen")));
+
+        await File.WriteAllTextAsync(Path.Combine(main, "docs", ".git"), $"gitdir: {Path.Combine(git, "worktrees", "inside")}\n", Token);
+        await File.WriteAllTextAsync(Path.Combine(git, "worktrees", "inside", "gitdir"), Path.Combine(main, "docs", ".git") + "\n", Token);
+
+        Assert.Contains("docs/x.md", await ChangedAsync(pinned));
+    }
+
+    /// <summary>
+    /// A git of the tool's that stages, commits or cleans while the work runs leaves a linked worktree inside the tree as it
+    /// stands: its <c>.git</c> file byte for byte, its files there and none of them committed - but a file the index tracks
+    /// below it, whose change is committed as any other's; and one the index holds as a submodule stays that.
+    /// </summary>
+    /// <param name="holds">What the index holds at the worktree or below it.</param>
+    [Theory]
+    [InlineData("nothing")]
+    [InlineData("a file")]
+    [InlineData("a submodule")]
+    public async Task AWorktreeInsideTheTree_StandsAsItWas_AfterEachWriterOverTheTree(string holds)
+    {
+        using var scene = await SceneAsync("plain", pins: false);
+        var inside = Path.Combine(scene.Main, "seen", "inside");
+        var own = Path.Combine(inside, "a.c");
+        Task<GitCommandResult> PlainAsync(params string[] arguments) => scene.Harness.GitClient.RunAsync(scene.Main, arguments, cancellationToken: Token);
+        async Task DoneAsync(params string[] arguments)
+        {
+            var done = await scene.Pinned.RunAsync(scene.Main, arguments, cancellationToken: Token);
+            Assert.True(done.Succeeded, $"git {string.Join(' ', arguments)}: {done.FailureSentence}");
+        }
+
+        if (holds == "a file")
+        {
+            Directory.CreateDirectory(inside);
+            await File.WriteAllTextAsync(own, "a\n", Token);
+            await scene.Harness.CommitAllAsync(scene.Main, "tracked", Token);
+            File.Delete(own);
+        }
+
+        await scene.Harness.RunGitAsync(scene.Main, ["worktree", "add", "--quiet", "--force", "--detach", inside], Token);
+
+        if (holds == "a submodule")
+        {
+            Assert.True((await PlainAsync("-c", "advice.addEmbeddedRepo=false", "add", "seen/inside")).Succeeded);
+            Assert.True((await PlainAsync("commit", "--quiet", "-m", "embedded")).Succeeded);
+        }
+
+        await File.WriteAllTextAsync(own, "new\n", Token);
+        await File.WriteAllTextAsync(Path.Combine(inside, "extra.txt"), "extra\n", Token);
+        await File.WriteAllTextAsync(Path.Combine(scene.Main, "a.c"), "changed\n", Token);
+        var file = await File.ReadAllBytesAsync(Path.Combine(inside, ".git"), Token);
+        scene.Pins.Pin(scene.Main, Path.Combine(scene.Main, ".git"), Path.Combine(scene.Main, ".git"), written: [scene.Main], writesGitDirectory: true);
+
+        await DoneAsync("status", "--porcelain");
+        await DoneAsync("diff", "--stat");
+        await DoneAsync("clean", "-fd");
+        await DoneAsync("commit", "--quiet", "-a", "-m", "made");
+
+        Assert.Equal(file, await File.ReadAllBytesAsync(Path.Combine(inside, ".git"), Token));
+        Assert.Equal("new\n", await File.ReadAllTextAsync(own, Token));
+        Assert.Equal(holds != "a file", File.Exists(Path.Combine(inside, "extra.txt")));
+        Assert.Equal("changed\n", (await PlainAsync("show", "HEAD:a.c")).StandardOutput.ReplaceLineEndings("\n"));
+
+        var committed = (await PlainAsync("ls-tree", "-r", "--name-only", "HEAD", "seen")).OutputLines;
+        Assert.Equal(holds switch { "a file" => ["seen/inside/a.c"], "a submodule" => ["seen/inside"], _ => Array.Empty<string>() }, committed);
+
+        if (holds == "a file")
+        {
+            Assert.Equal("new\n", (await PlainAsync("show", "HEAD:seen/inside/a.c")).StandardOutput.ReplaceLineEndings("\n"));
+            await File.WriteAllTextAsync(own, "newer\n", Token);
+        }
+
+        await File.WriteAllTextAsync(Path.Combine(scene.Main, "made.txt"), "made\n", Token);
+        await DoneAsync("add", "-A");
+
+        Assert.Equal(
+            holds == "a file" ? ["made.txt", "seen/inside/a.c"] : ["made.txt"],
+            (await PlainAsync("diff", "--cached", "--name-only")).OutputLines);
+        Assert.Equal(file, await File.ReadAllBytesAsync(Path.Combine(inside, ".git"), Token));
+    }
+
+    /// <summary>
     /// The worktrees under the worktrees root are listed while the work runs, as each agent made then counts them, however often
     /// they are. One whose record is gone is said to be left alone, for the work may have taken the record: never to be deleted.
     /// </summary>

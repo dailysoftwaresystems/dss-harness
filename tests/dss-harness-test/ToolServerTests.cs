@@ -202,9 +202,9 @@ public sealed class ToolServerTests
     {
         var bind = Core.Codebase.CodeGraphBind.Begin();
 
-        foreach (var fails in new Exception[] { new ProcessStoppedException("pid 8 could not be ended", new CancellationToken(canceled: true)), new IOException("the pipe is broken") })
+        foreach (var (fails, by) in new (Exception, EndsUnwell.By)[] { (new ProcessStoppedException("pid 8 could not be ended", new CancellationToken(canceled: true)), EndsUnwell.By.ItsInput), (new IOException("the pipe is broken"), EndsUnwell.By.TheStop) })
         {
-            await using (var server = ToolServer.Start(new EndsWith(new HarnessFactory().ProcessRunner, fails), TestHost.ChildRequest(Child, shape), Protocol(shape), cancellationToken: Token))
+            await using (var server = ToolServer.Start(new EndsWith(new HarnessFactory().ProcessRunner, fails, by: by), TestHost.ChildRequest(Child, shape), Protocol(shape), cancellationToken: Token))
             {
                 Assert.Equal(3, (await server.AskAsync("echo", JsonValue.Create(3), Token))!.Value.GetInt32());
             }
@@ -248,24 +248,17 @@ public sealed class ToolServerTests
         Assert.EndsWith("The run was stopped, and pid 8 could not be ended", Assert.Single(await bind.EndAsync()), StringComparison.Ordinal);
     }
 
-    /// <summary>Runs a child as it is, its stop raised as <paramref name="fails"/>, and nothing written to it taken after <paramref name="takes"/> messages.</summary>
-    private sealed class EndsWith(IProcessRunner inner, Exception fails, int takes = int.MaxValue) : IProcessRunner
+    /// <summary>Runs a child as it is, its end once let go raised as <paramref name="fails"/> (<see cref="EndsUnwell"/>), and nothing written to it taken after <paramref name="takes"/> messages.</summary>
+    private sealed class EndsWith(IProcessRunner inner, Exception fails, int takes = int.MaxValue, EndsUnwell.By by = EndsUnwell.By.Either) : IProcessRunner
     {
-        public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
             if (takes < int.MaxValue && request.StandardInput is { } input)
             {
                 request = request with { StandardInput = ChildInput.WrittenBy((stream, exited) => input.WriteTo(new TakesNoMore(stream, takes), exited)) };
             }
 
-            try
-            {
-                return await inner.RunAsync(request, cancellationToken);
-            }
-            catch (OperationCanceledException)
-            {
-                throw fails;
-            }
+            return EndsUnwell.RunAsync(inner, request, () => Task.FromResult(fails), by, cancellationToken);
         }
 
         public Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);

@@ -89,6 +89,39 @@ public sealed record NestedRepository(string WorkTree, string GitDirectory)
     }
 
     /// <summary>
+    /// The directory below <paramref name="root"/> that <paramref name="path"/> lies in and that holds a <c>.git</c> of its own -
+    /// a file, a directory or anything else of that name, no link followed: another repository, or another worktree, whose files
+    /// are none of the tree's at <paramref name="root"/>, whatever a listing of its git names. The outermost, by its path from
+    /// there; null where there is none, or but the submodule whose files the caller handles, and what that one is in. Looked for on the disk alone.
+    /// </summary>
+    /// <param name="fileSystem">Looks.</param>
+    /// <param name="root">The tree's root, whole.</param>
+    /// <param name="path">A path from it, its names parted by <c>/</c>.</param>
+    /// <param name="submodule">The submodule whose files are handled as the tree's own, by its path from the root; null for none.</param>
+    public static string? Above(IFileSystem fileSystem, string root, string path, string? submodule)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentNullException.ThrowIfNull(path);
+
+        for (var at = path.IndexOf('/'); at > 0; at = path.IndexOf('/', at + 1))
+        {
+            var directory = path[..at];
+
+            if (submodule is not null && (submodule == directory || submodule.StartsWith(directory + "/", StringComparison.Ordinal)))
+            {
+                continue;
+            }
+
+            if (fileSystem.StandsAtNameOrUnlooked(Path.Combine(root, directory, GitFile.Name)))
+            {
+                return directory;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Whether this is a linked worktree of the repository whose common git directory is <paramref name="common"/>: another tree
     /// of that one, no repository standing in it - told by its own <c>.git</c> file and the repository's record of it, which
     /// names this very place back, no git asked: a file that names a record that is not there, or another's, is no worktree's

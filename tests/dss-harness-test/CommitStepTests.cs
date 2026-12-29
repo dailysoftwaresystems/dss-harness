@@ -311,6 +311,29 @@ public sealed partial class CommitStepTests : AsTheEngineRuns
     }
 
     /// <summary>
+    /// What a fold left in a directory that holds a <c>.git</c> of its own now is no file of the main tree's to commit: refused by
+    /// name, and nothing staged.
+    /// </summary>
+    [Fact]
+    public async Task AFoldedPathInARepositoryOfItsOwnNow_IsRefused_AndNothingIsStaged()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var ledger = Ledger(kit);
+        var id = await ledger.IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Deleted = ["docs/x.md"] }, FlowOwnChanges.None, OrchestrationKit.Spelt, Token);
+        File.Delete(Path.Combine(kit.Main, "docs", "x.md"));
+        await OrchestrationKit.WrittenAsync(ledger, kit.Layout, kit.Main, id);
+        ledger.Settle(kit.Layout, id, HarnessExit.Success);
+        Directory.CreateDirectory(Path.Combine(kit.Main, "docs", ".git"));
+
+        var ended = await Runner(kit).RunAsync(Run(kit, Step(), "fold"), Token);
+
+        Assert.Equal((false, HarnessExit.Refused), (ended.Passed, ended.Exit));
+        Assert.StartsWith("'commit' commits what its folds left at 'docs/x.md' (in 'docs'), in a directory that holds a .git of its own - ", ended.Error, StringComparison.Ordinal);
+        Assert.Contains("docs/x.md", (await kit.Harness.RunGitAsync(kit.Main, ["ls-files"], Token)).StandardOutput, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A path a fold deleted that holds a directory now - a repository made there among what one may be, whose own git a
     /// removal staged over it would ask about its work tree - is changed since: refused, and nothing staged.
     /// </summary>

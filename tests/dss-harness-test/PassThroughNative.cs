@@ -15,6 +15,8 @@ internal class PassThroughNative(IHeldNative? system = null) : IHeldNative
 
     public virtual bool TellsHolds => _system.TellsHolds;
 
+    public virtual SafeFileHandle? OpenStraight(SafeFileHandle root, string below, string path) => _system.OpenStraight(root, below, path);
+
     public virtual bool RefusesName(IOException refusal) => _system.RefusesName(refusal);
 
     public virtual bool LeadsRound(IOException met) => _system.LeadsRound(met);

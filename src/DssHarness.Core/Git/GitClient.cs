@@ -2853,6 +2853,7 @@ public sealed partial class GitClient(
                 cancellationToken,
                 given => RefreshAsync(given, cancellationToken),
                 (given, leftOut, marked) => MarkAsync(given, leftOut, marked, cancellationToken),
+                (given, directories) => HeldInIndexAsync(given, directories, cancellationToken),
                 (remotes, legacy, mirrored) => ReachAsync(mirrored?.Directory ?? askedIn, remotes, legacy, mirrored, cancellationToken),
                 say).ConfigureAwait(false);
 
@@ -3190,6 +3191,36 @@ public sealed partial class GitClient(
         {
             _output.Warn(GitExecutable, $"the mirror's copy of the index was not refreshed (git answered {refreshed.ExitCode}): {GitLines.Of(refreshed.StandardError).FirstOrDefault()?.Trim()}; the question is asked over it as it is");
         }
+    }
+
+    /// <summary>
+    /// Those of <paramref name="directories"/>, by their paths from the tree, that the tree's index holds an entry at or below, as
+    /// git lists it over the mirror - in whatever case, as the index may spell one otherwise than the disk. Linear in the entries.
+    /// </summary>
+    /// <param name="over">Where git runs, with the index named.</param>
+    /// <param name="directories">The directories, their names parted by <c>/</c>.</param>
+    /// <param name="cancellationToken">Ends git.</param>
+    /// <exception cref="IOException">git could not list the index.</exception>
+    private async Task<IReadOnlySet<string>> HeldInIndexAsync(GitOver over, IReadOnlyList<string> directories, CancellationToken cancellationToken)
+    {
+        var listed = await RunCoreAsync(over.Directory, ["ls-files", "-z", "--cached", "--full-name", "--", ":/"], echoOutput: false, indexFile: null, standardInput: null, cancellationToken, over: over).ConfigureAwait(false);
+
+        if (!listed.Succeeded)
+        {
+            throw new IOException($"git could not list the index to tell the worktrees inside the tree from its own files: {listed.FailureSentence}");
+        }
+
+        var holding = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var entry in listed.StandardOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            // The entry and each directory above it, up to one already held, which has those above it held too.
+            for (var at = entry.Length; at > 0 && holding.Add(entry[..at]); at = entry.LastIndexOf('/', at - 1))
+            {
+            }
+        }
+
+        return directories.Where(holding.Contains).ToHashSet(StringComparer.Ordinal);
     }
 
     /// <summary>

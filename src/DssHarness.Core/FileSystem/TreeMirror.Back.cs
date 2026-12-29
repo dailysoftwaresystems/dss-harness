@@ -62,7 +62,7 @@ internal sealed partial class TreeMirror
     /// (<see cref="LeftOut"/>), and why: every one but those inside a git directory the mirror holds - a <c>.git</c> directory
     /// below the root, or the tree's own git directories, mirrored apart - which is no path git tracks, stages or names, as
     /// git refuses every path through a <c>.git</c>. A <c>.git</c> left out itself is one: it is what tells git a submodule is
-    /// there. Walked on a stack of its own, never a recursion.
+    /// there; and a linked worktree inside the tree is one whole (<see cref="StandIn"/>). Walked on a stack of its own, never a recursion.
     /// </summary>
     private IEnumerable<(byte[] Bytes, LeftOutOf Said)> Nameable()
     {
@@ -71,6 +71,13 @@ internal sealed partial class TreeMirror
 
         while (pending.TryPop(out var at))
         {
+            // Another tree of this repository, none of whose files the index holds: nothing of it is this one's to stage.
+            if (_stoodIn.Contains(at.Said))
+            {
+                yield return (at.Prefix, new LeftOutOf(at.Said, OthersOut));
+                continue;
+            }
+
             foreach (var (name, why) in at.Known.LeftOut)
             {
                 yield return (Joined(at.Prefix, at.Known.Untold.TryGetValue(name, out var bytes) ? bytes : Encoding.UTF8.GetBytes(name)), new LeftOutOf(BackRoots.Below(at.Said, name), why));
@@ -89,7 +96,8 @@ internal sealed partial class TreeMirror
     /// pattern (<c>:(top,literal,exclude)</c>), each ended by a NUL - as git reads <c>--pathspec-from-file</c> with
     /// <c>--pathspec-file-nul</c>, where no name needs quoting and none is too long for a command line. Measured with git
     /// 2.56.0.windows.4: <c>git add -A -- ':(top)' ':(top,literal,exclude)a?b'</c> stages <c>axb</c> and leaves <c>a?b</c>,
-    /// as git matches a pathspec literally first and then as a glob.
+    /// as git matches a pathspec literally first and then as a glob. A <c>.git</c> left out is not named: git stages none, leaves
+    /// a submodule whose <c>.git</c> is not there as the index holds it, and refuses whole a command given a pathspec into one.
     /// </summary>
     /// <returns>The file, whole.</returns>
     /// <exception cref="IOException">It could not be written.</exception>
@@ -101,7 +109,7 @@ internal sealed partial class TreeMirror
         {
             stream.Write(":(top)\0"u8);
 
-            foreach (var path in LeftOutPaths())
+            foreach (var path in LeftOutPaths().Where(path => !path.AsSpan().EndsWith("/.git"u8)))
             {
                 stream.Write(":(top,literal,exclude)"u8);
                 stream.Write(path);
@@ -161,7 +169,7 @@ internal sealed partial class TreeMirror
 
         if (tree)
         {
-            _listedTree = ListedOf(Path, _listedTree, (relative, entry) => !(relative.Length == 0 && Names.Equals(entry.Name, GitFile.Name)), git: false, at, cancellationToken);
+            _listedTree = ListedOf(Path, _listedTree, (relative, entry) => !(Names.Equals(entry.Name, GitFile.Name) && (relative.Length == 0 || _stoodIn.Contains(PathContainment.Forward(relative)))), git: false, at, cancellationToken);
         }
 
         _listedGit = ListedOf(GitPath, _listedGit, GitListed, git: true, at, cancellationToken);
