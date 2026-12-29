@@ -72,7 +72,7 @@ public sealed class StoppedDocumentTests
         ["check-anchor-citations"] = ["exitCode", "summary", "subject", "roots", "filesScanned", "citationsFound", "registryRows", "passed", "unresolved"],
         ["fix-line-endings"] = ["exitCode", "summary", "scope", "check", "considered", "binary", "undeclared", "excluded", "changed"],
         ["check-ci-legs"] = ["exitCode", "summary", "branch", "runs"],
-        ["read-ci-failures"] = ["exitCode", "summary", "commit", "checks", "failures", "jobs", "item"],
+        ["read-ci-failures"] = ["exitCode", "summary", "commit", "checks", "failures", "running", "jobs", "item"],
         ["validate-workflow"] = ["exitCode", "summary", "workflows", "passed", "cache", "shipped"],
         ["export-workflow"] = ["exitCode", "summary", "workflow", "shipped", "destination", "files", "vendored", "cache"],
         ["legs"] = ["exitCode", "summary", "legs", "hosts"],

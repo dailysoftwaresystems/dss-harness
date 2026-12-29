@@ -43,18 +43,18 @@ public sealed class PythonResolverPyrightTests : IDisposable
         Assert.Contains("python:shop.cart.Card.pay overrides python:shop.cart.Pays.pay", Leaving(tree, "python:shop.cart.Card.pay"));
     }
 
-    /// <summary>After a change pyright is asked of the file that changed and each that reaches it through what it imports, and of no other; where none did, it is not started.</summary>
+    /// <summary>After a change pyright is asked of the file that changed and each that reaches it through what it imports, and of no other - nor of one that names nothing to ask of; where none did, it is not started.</summary>
     [Fact]
     public async Task AfterAChange_ItIsAskedOfWhatReachesIt()
     {
-        using var tree = await TreeAsync(("a.py", "def f(): ...\n"), ("b.py", "import a\n"), ("c.py", "import b\n"), ("d.py", "x = 1\n"));
+        using var tree = await TreeAsync(("a.py", "def f(): ...\nf()\n"), ("a0.py", "x = 1\n"), ("b.py", "import a\na.f()\n"), ("c.py", "import b\nb.g()\n"), ("d.py", "def h(): ...\nh()\n"));
         await tree.SyncAsync();
         Assert.Equal<IEnumerable<string>>(["a.py", "b.py", "c.py", "d.py"], Assert.Single(_pyright.Asked));
 
         await tree.SyncAsync();
         Assert.Single(_pyright.Asked);
 
-        tree.Write("a.py", "def g(): ...\n");
+        tree.Write("a.py", "def g(): ...\ng()\n");
         await tree.SyncAsync();
         Assert.Equal(2, _pyright.Asked.Count);
         Assert.Equal<IEnumerable<string>>(["a.py", "b.py", "c.py"], _pyright.Asked[1]);

@@ -45,6 +45,12 @@ public sealed record ProcessRequest
     internal bool MakesItsRepository { get; init; }
 
     /// <summary>
+    /// The root of the tree the tool made that this git works in, as the system names it, above which it finds no repository, whatever became of the tree's own as it starts
+    /// (<see cref="Git.GitCeilings.AboveATree"/>); null where it works in none. <see cref="WorkingDirectory"/> is in it, spelt as the system names it too.
+    /// </summary>
+    internal string? InTree { get; init; }
+
+    /// <summary>
     /// What is written to the child's standard input - text, or what a writer writes as it makes it - which is then closed
     /// so the child sees its end; <see langword="null"/> gives it an input that ends at once. A child is never connected
     /// to this process's own input.

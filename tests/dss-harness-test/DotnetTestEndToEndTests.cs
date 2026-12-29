@@ -777,9 +777,12 @@ public sealed class DotnetTestEndToEndTests
             var tested = await CliRunner.RunAsync(["test", "--legs", leg, .. args, "-C", temp.Path], token);
 
             Assert.True(tested.ExitCode == HarnessExit.CommandFailed, tested.StandardError + tested.StandardOutput);
+
+            // Why the leg failed is on the line a run of one leg ends on, which a failure says on standard error.
             Assert.True(
-                instead is not null == tested.StandardOutput.Contains($"; and dotnet test started {instead}", StringComparison.Ordinal),
+                instead is not null == tested.StandardError.Contains($"; and dotnet test started {instead}", StringComparison.Ordinal),
                 tested.StandardError + tested.StandardOutput);
+            Assert.DoesNotContain("0 test(s) reported red", tested.StandardOutput, StringComparison.Ordinal);
 
             return File.Exists(said) ? await File.ReadAllLinesAsync(said, token) : [];
         }

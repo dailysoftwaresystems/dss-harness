@@ -41,7 +41,7 @@ public sealed class VerifyGitService(IGitClient gitClient, IRepositoryLocator lo
 
         return await UnplacedStarts.OrSaidMissingAsync(
                 GitClient.GitExecutable,
-                async () => await _gitClient.IsRepositoryAsync(directory, cancellationToken).ConfigureAwait(false) ? await OfItsOwnAsync(directory, cancellationToken).ConfigureAwait(false) : GitVerification.NotARepository,
+                async () => await _gitClient.IsRepositoryAsync(directory, cancellationToken).ConfigureAwait(false) ? await OfItsOwnAsync(directory, cancellationToken).ConfigureAwait(false) : GitCeilings.Holds(directory) ? new GitVerification.NoTreeOfItsOwn(WorktreeStart.Said(directory, mainCheckoutRoot: null)) : GitVerification.NotARepository,
                 why => new GitVerification.NotInstalled(why))
             .ConfigureAwait(false);
     }

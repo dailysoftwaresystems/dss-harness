@@ -794,7 +794,8 @@ public sealed class LedgerReport
     /// ran it where it has them - every one, however many, as the leg's line keeps them (<see cref="LegEntry.Red"/>); why which
     /// are red is not known, or not all of it, where it is not; and why its run failed beyond them where how it ended or what it
     /// reported shows it (<see cref="Testing.LegRedBeyond.Shown"/>). That nothing says whether it did is the leg's line's few
-    /// words, and its why <c>--json</c>'s (<c>red.beyond</c>). No block where nothing is left.
+    /// words, and its why <c>--json</c>'s (<c>red.beyond</c>). A run that named no red test is given no count of them: "0 red" beside
+    /// a leg that failed reads as if none of its tests had, where which did is what is not known. No block where nothing is left.
     /// </summary>
     private IReadOnlyList<string> RenderRedTests()
     {
@@ -808,7 +809,7 @@ public sealed class LedgerReport
             var named = red.Tests.Count - listed.Count;
             IReadOnlyList<string> said =
             [
-                .. listed.Count == 0 && named > 0 ? Array.Empty<string>()
+                .. listed.Count == 0 ? Array.Empty<string>()
                     : [$"{ReportText.Counted(red.Tests.Count, "test")} reported red{(named > 0 ? $", {named} of them named above" : string.Empty)}"],
                 .. red.Unknown is { } unknown ? [unknown] : Array.Empty<string>(),
                 .. red.Beyond is { Shown: true } beyond ? [beyond.Describe()] : Array.Empty<string>(),

@@ -210,7 +210,7 @@ public sealed class SessionTrees
                 return Read(git, out _) is { } pointer ? new TreeStamp($"{GitFile.Name} {FileContentHash.Of(pointer)}", string.Empty) : null;
             }
 
-            if (Read(Path.Combine(git, "HEAD"), out _) is not { } head || !IsHead(head))
+            if (Read(Path.Combine(git, "HEAD"), out _) is not { } head || GitDirectoryFiles.NamesAHead(head) is not true)
             {
                 return null;
             }
@@ -240,16 +240,6 @@ public sealed class SessionTrees
 
         byte[]? Read(string file, out string? directory)
             => GitDirectoryFiles.Read(() => GitDirectoryFiles.Held(fileSystem, root, file, workWrites: _ => false), Path.GetFileName(file), out directory);
-    }
-
-    /// <summary>Whether git takes a directory whose <c>HEAD</c> holds <paramref name="bytes"/> for a repository's: it names a ref below <c>refs/</c>, or a commit.</summary>
-    private static bool IsHead(byte[] bytes)
-    {
-        var text = Encoding.UTF8.GetString(bytes);
-
-        return text.StartsWith("ref:", StringComparison.Ordinal)
-            ? text["ref:".Length..].TrimStart().StartsWith("refs/", StringComparison.Ordinal)
-            : GitObjectId.IsWhole(text.Trim());
     }
 
     /// <summary>

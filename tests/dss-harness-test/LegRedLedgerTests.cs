@@ -64,6 +64,8 @@ public sealed class LegRedLedgerTests
         Assert.Equal(
             [$"linux: 3 test(s) reported red, 2 of them named above; {Unknown}", "  whole.test"],
             Block(new LegRed([cart, box, new LegRedTest("whole.test") { Project = "shop-test" }], Unknown)));
+        Assert.Equal([$"linux: {Unknown}"], Block(new LegRed([], Unknown)));
+        Assert.Empty(Block(new LegRed([])));
         Assert.Equal(["linux: 1 test(s) reported red", "  Shop.CartTests.Adds (project 'shop-test', shard 1)"], Block(new LegRed([cart with { Shard = 1 }])));
         Assert.Equal(
             ["linux: 2 test(s) reported red", "  Shop.CartTests.Adds (project 'shop-test')", "  Shop.CartTests.Adds (project 'other-test')"],

@@ -2462,11 +2462,11 @@ public sealed partial class GitClient(
     /// <summary>
     /// The tree the tool made for work to run in - by the tool's own record (<see cref="MadeTrees"/>), which no work writes, or by the mark its repository carries, as one an
     /// earlier version made - that <paramref name="directory"/> is or is below, where no pin covers it - work ran
-    /// there in a process that ended, whose launches no record names any more - with the innermost directory on the way that holds a <c>.git</c>, whose files git reads
-    /// there, null where the tree's own is no directory any more, the git directory it borrows from - by a mark alone, only that of a checkout the tree stands in, for the work may
+    /// there in a process that ended, whose launches no record names any more - with the innermost directory on the way that holds a <c>.git</c> git takes for a repository's
+    /// (<see cref="GitDirectoryFiles.TakenForARepository"/>), whose files git reads there, null where that cannot be told or the tree's own is no directory any more, and whether the tree lost its git: nothing on the way is a repository git reads, the git directory it borrows from - by a mark alone, only that of a checkout the tree stands in, for the work may
     /// have written it - and <paramref name="directory"/> as the system names it, as a pin names a tree; null where there is none, where this process runs inside an isolation of the tool's (<see cref="GitDirectoryPins.Inside"/>), or where the tool laid it in this process and launched nothing over it since (<see cref="Laid"/>).
     /// </summary>
-    private (string Tree, string Lender, string? Holds, string Asked)? LeftByWork(string directory)
+    private (string Tree, string Lender, string? Holds, string Asked, bool Lost)? LeftByWork(string directory)
     {
         if (pins is null || pins.Inside || pins.Covers(directory))
         {
@@ -2487,7 +2487,8 @@ public sealed partial class GitClient(
             return null;
         }
 
-        string? holds = null;
+        // The directories on the way that hold a .git, the innermost first, but each git passes over: looked at only once a tree of the tool's is met.
+        var gits = new List<(string At, PathKind Kind)>();
 
         for (var at = asked; at is not null; at = Path.GetDirectoryName(at))
         {
@@ -2495,7 +2496,7 @@ public sealed partial class GitClient(
 
             if (kind != PathKind.None)
             {
-                holds ??= at;
+                gits.Add((at, kind));
             }
 
             var lender = pins.LenderOf(at);
@@ -2505,10 +2506,25 @@ public sealed partial class GitClient(
                 lender = mark.MainCheckout.Length > 0 && PathContainment.IsBelow(mark.MainCheckout, at, PathCase.Compared) ? Path.Combine(mark.MainCheckout, ".git") : string.Empty;
             }
 
-            if (lender is not null)
+            if (lender is null)
             {
-                return pins.LaidHere(at) && pins.Of(at) is null ? null : (at, lender, kind == PathKind.Directory ? holds : null, asked);
+                continue;
             }
+
+            if (pins.LaidHere(at) && pins.Of(at) is null)
+            {
+                return null;
+            }
+
+            // A .git git does not take for a repository's, one that lost its HEAD say, it passes over and looks above: a tree with no other has lost its git.
+            bool? taken = false;
+
+            while (gits is [var innermost, ..] && (taken = innermost.Kind == PathKind.Directory ? GitDirectoryFiles.TakenForARepository(_fileSystem, Path.Combine(innermost.At, ".git")) : true) is false)
+            {
+                gits.RemoveAt(0);
+            }
+
+            return gits is [var holds, ..] ? (at, lender, kind == PathKind.Directory && taken is true ? holds.At : null, asked, false) : (at, lender, null, asked, true);
         }
 
         return null;
@@ -2607,6 +2623,9 @@ public sealed partial class GitClient(
         CancellationToken cancellationToken)
         => RunCoreAsync(directory, arguments, echoOutput, indexFile: null, standardInput: null, cancellationToken);
 
+    /// <summary>What git says where it finds no repository, said for it where it is not started.</summary>
+    private static string NoRepository(string? directory) => $"fatal: not a git repository: '{directory}'";
+
     /// <summary>
     /// Runs git against <paramref name="indexFile"/> instead of the work tree's own index: a copy
     /// made to be changed, so the real index is never touched.
@@ -2666,10 +2685,22 @@ public sealed partial class GitClient(
         // A tree the tool made for work, met by a process that launched nothing over it: a git that may start a program its settings name is asked as after a launch of
         // this process, over the mirror, never with what the work left there; one that starts none fetches nothing and is told its work tree, and no mirror is made for it.
         string? placed = null;
+        string? inTree = null;
 
         if (!makes && hooks is null && over is null && LeftByWork(directory) is { } worked)
         {
-            if (worked.Holds is { } holds && GitMirrors.StartsNothing(arguments))
+            // No git is started where the tree lost its git: it would answer for a repository above, or, the work having put back what was gone since the look, by what the work left there.
+            if (worked.Lost)
+            {
+                GitCeilings.LostAt(directory);
+
+                return new GitCommandResult(128, string.Empty, NoRepository(directory), TimedOut: false) { NotAsked = true };
+            }
+
+            // Neither finds a repository above the tree, whatever becomes of its git from here: told so by a ceiling, or, where git cannot be told of it, over the mirror, whose git it is given.
+            (directory, inTree) = (worked.Asked, worked.Tree);
+
+            if (worked.Holds is { } holds && GitCeilings.AboveATree(worked.Tree) is not null && GitMirrors.StartsNothing(arguments))
             {
                 (fetches, placed) = (false, holds);
             }
@@ -2679,8 +2710,6 @@ public sealed partial class GitClient(
                 {
                     pins.PinLeft(worked.Tree, worked.Lender);
                 }
-
-                directory = worked.Asked;
             }
         }
 
@@ -2878,6 +2907,7 @@ public sealed partial class GitClient(
                 Timeout = limit,
                 Isolation = hooks?.Isolation,
                 MakesItsRepository = makes,
+                InTree = inTree,
                 OnStarted = started,
 
                 // An answer a caller reads from a file of its own is written there whole as it arrives, and only its tail is
@@ -2909,7 +2939,7 @@ public sealed partial class GitClient(
                 catch (HarnessException above) when (KnownCauses.Answerable(above) && above.NoTreeOfItsOwn)
                 {
                     // As git says it beneath a root it was told: no repository there.
-                    return new ProcessResult(128, string.Empty, $"fatal: not a git repository: '{starting.WorkingDirectory}'", TimeSpan.Zero, TimedOut: false);
+                    return new ProcessResult(128, string.Empty, NoRepository(starting.WorkingDirectory), TimeSpan.Zero, TimedOut: false);
                 }
             }
 

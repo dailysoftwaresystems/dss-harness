@@ -244,6 +244,7 @@ public sealed class GitCeilingsTests
             Assert.Equal(2, (await CliRunner.RunAsync(["verify-git"], Token, workingDirectory: start)).ExitCode);
         }
 
+        Assert.False(Directory.Exists(Path.Combine(tree, ".git", GitMirrors.PlaceName)), "a mirror was made in a tree that is no repository");
         Assert.Equal(before, await StandsAsync(harness, temp.Path));
         Assert.Empty((await harness.RunGitAsync(temp.Path, ["branch", "--list", "made-by-the-step"], Token)).StandardOutput);
 

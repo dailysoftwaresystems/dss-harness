@@ -274,6 +274,11 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             GitCeilings.Give(startInfo.Environment, ceiling.Root);
         }
 
+        if (request.InTree is { } tree && GitCeilings.AboveATree(tree) is { } above)
+        {
+            GitCeilings.Give(startInfo.Environment, above);
+        }
+
         NodeCompiledCode.Give(startInfo.Environment, over is not null, request.WorkingDirectory);
 
         PutAround(startInfo.Environment, request.ProgramDirectories);

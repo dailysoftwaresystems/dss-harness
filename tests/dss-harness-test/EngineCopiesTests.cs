@@ -947,6 +947,163 @@ public sealed class EngineCopiesTests
     }
 
     /// <summary>
+    /// An agent's tree whose git directory lost what git takes one by is no repository to a later process: git would pass over it and answer for the one above, so none is
+    /// started there, the answer is git's own of no repository, and no mirror is made. What git may still take is asked with the tool's own settings.
+    /// </summary>
+    /// <param name="lost">What the git directory lost, or its <c>HEAD</c> holds.</param>
+    /// <param name="passed">Whether git passes over it.</param>
+    [Theory]
+    [InlineData("HEAD", true)]
+    [InlineData("objects", true)]
+    [InlineData("refs", true)]
+    [InlineData("HEAD: junk", true)]
+    [InlineData("HEAD: ref: elsewhere", true)]
+    [InlineData("HEAD: ref:\trefs/heads/none", false)]
+    public async Task AnAgentsTreeThatLostItsGit_IsNoRepositoryToALaterProcess(string lost, bool passed)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.CreateAgentAsync("a1");
+        var tree = kit.Worktree("a1");
+        var git = Path.Combine(tree, ".git");
+
+        if (lost.StartsWith("HEAD: ", StringComparison.Ordinal))
+        {
+            File.WriteAllText(Path.Combine(git, "HEAD"), lost["HEAD: ".Length..] + "\n");
+        }
+        else if (lost == "HEAD")
+        {
+            File.Delete(Path.Combine(git, lost));
+        }
+        else
+        {
+            Directory.Move(Path.Combine(git, lost), Path.Combine(git, "was-" + lost));
+        }
+
+        // The scene's own proof: what git itself takes it for.
+        var plain = await kit.Harness.ProcessRunner.RunAsync(new ProcessRequest { FileName = "git", Arguments = ["rev-parse", "--show-prefix"], WorkingDirectory = tree }, Token);
+        Assert.Equal(!passed, plain.ExitCode == 0 && plain.StandardOutput.Trim().Length == 0);
+
+        var later = Tool.Over(kit, home, new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())));
+
+        foreach (string[] asked in new string[][] { ["rev-parse", "--show-toplevel"], ["check-ignore", "--quiet", "README.md"] })
+        {
+            var said = await later.Git.RunAsync(tree, asked, cancellationToken: Token);
+            Assert.Equal(passed, said is { NotAsked: true, ExitCode: 128 } && said.StandardError.Contains("not a git repository", StringComparison.Ordinal));
+        }
+
+        Assert.Equal(passed, !Directory.Exists(Path.Combine(git, GitMirrors.PlaceName)));
+    }
+
+    /// <summary>
+    /// What an agent's git directory had lost at the look, and has again by the time a git would run, is read by none: the look decides, and no git is started on it.
+    /// </summary>
+    [Fact]
+    public async Task ATreeWhoseHeadIsBackOnceItWasLookedAt_IsReadByNoGit()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.CreateAgentAsync("a1");
+        var tree = kit.Worktree("a1");
+        var ran = await SettingsLeftAsync(kit, elsewhere, tree, Path.Combine(tree, ".git"));
+        File.SetLastWriteTimeUtc(Path.Combine(tree, "README.md"), DateTime.UtcNow.AddMinutes(-7));
+        var records = new GitWorkRecords(kit.Harness.FileSystem, new ProcessIdentity(new HostPlatform()), home.Combine("account", GitWorkRecords.FileName));
+        var git = new GitClient(kit.Harness.ProcessRunner, kit.Harness.Output, WindowsDouble.Disks(), localVariables: kit.Harness.LocalVariables, fileSystem: new BackSince(kit.Harness.FileSystem), pins: new GitDirectoryPins(records));
+
+        foreach (string[] asked in new string[][] { ["status", "--porcelain"], ["rev-parse", "--show-toplevel"], ["config", "--list"] })
+        {
+            Assert.True(await git.RunAsync(tree, asked, cancellationToken: Token) is { NotAsked: true, ExitCode: 128 }, string.Join(' ', asked));
+        }
+
+        Assert.False(File.Exists(ran), "a program the tree's settings name was started");
+    }
+
+    /// <summary>
+    /// An agent's tree that loses its <c>HEAD</c> once it was looked at, as git starts, is answered as no repository, and the repository above it is neither asked nor written: git looks no further than
+    /// the tree, reached by its own path, by a link to it, or below either.
+    /// </summary>
+    /// <param name="linked">Whether the tree is reached by a link.</param>
+    /// <param name="below">Whether git is asked in a directory of the tree.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ATreeThatLosesItsHeadAsGitStarts_IsNoRepository_AndNoneAboveIsAskedOrWritten(bool linked, bool below)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.CreateAgentAsync("a1");
+
+        // In a place no worktrees root is, which this process may hold as a ceiling of its own.
+        var tree = Path.Combine(Directory.CreateDirectory(Path.Combine(kit.Main, "moved")).FullName, "a1");
+        Directory.Move(kit.Worktree("a1"), tree);
+        Directory.CreateDirectory(Path.Combine(tree, "src", "deep"));
+        var start = tree;
+
+        if (linked)
+        {
+            start = elsewhere.Combine("link");
+            TestLinks.DirectoryLink(start, tree);
+        }
+
+        var head = Path.Combine(tree, ".git", "HEAD");
+        var held = File.ReadAllBytes(head);
+        var records = new GitWorkRecords(kit.Harness.FileSystem, new ProcessIdentity(new HostPlatform()), home.Combine("account", GitWorkRecords.FileName));
+        var losing = new Losing(kit.Harness.ProcessRunner, head);
+        var git = new GitClient(losing, kit.Harness.Output, WindowsDouble.Disks(), localVariables: kit.Harness.LocalVariables, pins: new GitDirectoryPins(records));
+        var before = (await kit.Harness.RunGitAsync(kit.Main, ["for-each-ref"], Token)).StandardOutput;
+
+        foreach (string[] asked in new string[][] { ["rev-parse", "--show-toplevel"], ["update-ref", "refs/heads/made-above", "HEAD"], ["config", "--local", "harness.written", "above"] })
+        {
+            File.WriteAllBytes(head, held);
+            losing.Lost = 0;
+            var said = await git.RunAsync(below ? Path.Combine(start, "src", "deep") : start, asked, cancellationToken: Token);
+
+            Assert.Equal(1, losing.Lost);
+            Assert.False(said.Succeeded, $"{string.Join(' ', asked)}: {said.StandardOutput}");
+        }
+
+        File.WriteAllBytes(head, held);
+        losing.Lost = 0;
+        Assert.Contains("not a git repository", (await git.RunAsync(start, ["rev-parse", "--show-toplevel"], cancellationToken: Token)).StandardError, StringComparison.Ordinal);
+        Assert.Equal(before, (await kit.Harness.RunGitAsync(kit.Main, ["for-each-ref"], Token)).StandardOutput);
+        Assert.DoesNotContain("written", File.ReadAllText(Path.Combine(kit.Main, ".git", "config")), StringComparison.Ordinal);
+    }
+
+    /// <summary>A runner that takes <paramref name="head"/> away as the first program after <see cref="Lost"/> was set to none starts.</summary>
+    private sealed class Losing(IProcessRunner inner, string head) : IProcessRunner
+    {
+        public int Lost { get; set; }
+
+        public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            if (Lost == 0)
+            {
+                File.Delete(head);
+                Lost++;
+            }
+
+            return inner.RunAsync(request, cancellationToken);
+        }
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command) => inner.Locate(command);
+
+        public DssHarness.Core.Hosts.ProgramLocation Locate(string command, string startsIn) => inner.Locate(command, startsIn);
+    }
+
+    /// <summary>A file system that says no <c>HEAD</c> is there, which a later look or another program finds.</summary>
+    private sealed class BackSince(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        public override PathKind KindOf(string path) => Path.GetFileName(path) == "HEAD" ? PathKind.None : base.KindOf(path);
+    }
+
+    /// <summary>
     /// A list of the trees, asked by a process that launched nothing, makes no mirror of any, and starts nothing their settings name; the first git over one of them makes that one's alone.
     /// </summary>
     [Fact]

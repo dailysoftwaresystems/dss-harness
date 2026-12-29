@@ -308,7 +308,7 @@ public sealed class ExecutionIsolationTests
     private static string Caches(IsolationProfile profile)
         => Assert.Single(profile.Environment
             .Where(variable => IsolationCaches.Declared.Any(cache => cache.Variable == variable.Key))
-            .Select(variable => Path.GetDirectoryName(variable.Value)!)
+            .Select(variable => Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(variable.Value))!)
             .Distinct(StringComparer.Ordinal));
 
     /// <summary>
