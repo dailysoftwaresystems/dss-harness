@@ -2397,6 +2397,9 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     public Task<IReadOnlyList<GitName>> ListNamesChangedSinceAsync(string directory, string commit, CancellationToken cancellationToken = default)
         => Call(() => inner.ListNamesChangedSinceAsync(directory, commit, Token(cancellationToken)));
 
+    public Task<IReadOnlyList<GitName>> ListMarkedNamesChangedAsync(string directory, CancellationToken cancellationToken = default)
+        => Call(() => inner.ListMarkedNamesChangedAsync(directory, Token(cancellationToken)));
+
     public Task<IReadOnlyList<GitName>> ListNamesChangedBetweenAsync(string directory, string from, string to, CancellationToken cancellationToken = default)
         => Call(() =>
         {

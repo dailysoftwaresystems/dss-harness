@@ -115,6 +115,91 @@ public sealed class SystemsClaimTests
     }
 
     /// <summary>
+    /// A claim whose maker was killed on one side of this machine's own isolation is taken back on the other by the file's own hold, which the kernel keeps for both: one left
+    /// inside met outside, and one left outside met inside, where nothing can ask after that process. One a live process outside holds is waited on inside, said to be outside this isolation.
+    /// Red where a claim is judged by its maker alone: it is waited on for good.
+    /// </summary>
+    [Fact]
+    public async Task AClaimLeftAcrossTheSystemsOwnIsolation_IsTakenBack_AndALiveOneIsWaitedOn()
+    {
+        using var temp = new TempDirectory();
+        using var home = RealIsolation.Home();
+        var platform = RealIsolation.Platform();
+        await RealIsolation.ProvedAsync(platform, temp.Path, system: true, string.Empty, "isolation");
+        var launch = await RealIsolation.StepLaunchAsync(temp, home, platform);
+        var token = TestContext.Current.CancellationToken;
+
+        // Windows takes a claim away with the process that held it open, however it ended; elsewhere it is left. Left inside, met outside.
+        var left = Path.Combine(launch.Worktree, "left-inside.json");
+        Assert.Equal("taken", await InsideAsync(left, "leave"));
+        Assert.Equal(!OperatingSystem.IsWindows(), File.Exists(SystemsClaim.Of(left)));
+        Assert.Equal("taken", Take(left, line => throw new InvalidOperationException(line)));
+
+        // Left outside, met inside.
+        var met = Path.Combine(launch.Worktree, "left-outside.json");
+        var leaving = TestHost.ChildRequest(TakesAClaim, met, "leave");
+        Assert.Equal("taken", (await new HarnessFactory().ProcessRunner.RunAsync(leaving, token)).StandardOutput.Trim());
+        Assert.Equal(!OperatingSystem.IsWindows(), File.Exists(SystemsClaim.Of(met)));
+        Assert.Equal("taken", await InsideAsync(met, "take"));
+
+        // Held outside by a live process: waited on inside.
+        var live = Path.Combine(launch.Worktree, "live-outside.json");
+        using var mutex = MutexOf(live);
+        using var held = new SystemsClaim(new HarnessFactory().FileSystem, new ProcessIdentity(new HostPlatform())).Take(mutex, _ => { }, TimeProvider.System, token);
+        Assert.StartsWith("waits for", await InsideAsync(live, "take"), StringComparison.Ordinal);
+        Assert.True(File.Exists(SystemsClaim.Of(live)));
+
+        async Task<string> InsideAsync(string record, string then)
+        {
+            var child = TestHost.ChildRequest(TakesAClaim, record, then);
+            var ran = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, child.Environment, child.FileName, [.. child.Arguments]);
+
+            return $"{ran.StandardOutput}{ran.StandardError}".Trim();
+        }
+    }
+
+    /// <summary>The child that takes the claim of the record its first argument names, and ends still holding it where its second is <c>leave</c>.</summary>
+    internal const string TakesAClaim = "take-a-claim";
+
+    /// <summary>What <see cref="TakesAClaim"/> runs.</summary>
+    internal static int TakeAClaim(TextWriter output, string[] arguments)
+    {
+        void Ends(string said)
+        {
+            output.WriteLine(said);
+            output.Flush();
+
+            // As a killed process ends: nothing it holds is let go.
+            Environment.Exit(0);
+        }
+
+        var said = Take(arguments[0], Ends, () => { if (arguments[1] == "leave") { Ends("taken"); } });
+        output.WriteLine(said);
+
+        return 0;
+    }
+
+    /// <summary>Takes the claim of <paramref name="record"/> and lets it go, telling <paramref name="waits"/> the wait where it is waited for.</summary>
+    private static string Take(string record, Action<string> waits, Action? held = null)
+    {
+        using var mutex = MutexOf(record);
+        using var claimed = new SystemsClaim(TestFiles.Here, new ProcessIdentity(new HostPlatform())).Take(
+            mutex,
+            told =>
+            {
+                if (told.Line() is var line && !line.StartsWith("removes", StringComparison.Ordinal))
+                {
+                    waits(line);
+                }
+            },
+            TimeProvider.System,
+            TestContext.Current.CancellationToken);
+        held?.Invoke();
+
+        return "taken";
+    }
+
+    /// <summary>
     /// A live claim of the other system is never taken, however many looks find it standing and whatever the asking command
     /// was given: a forced take of a host's copy waits on the claim on the record of holds, its wait naming the claim's file,
     /// removed once its holder has ended or is known to hold nothing, never --force-lock, until the work's stop ends it at the
@@ -3057,6 +3142,13 @@ public sealed class SystemsClaimTests
         public bool IsAlive(int processId, string? stamp) => processId == current || running.Contains(processId);
 
         public string? StampOf(int processId) => processId == current ? Current : null;
+
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids)
+        {
+            ids = [];
+
+            return false;
+        }
 
         public bool IsSame(int processId, string stamp) => processId == current && string.Equals(stamp, Current, StringComparison.Ordinal);
     }

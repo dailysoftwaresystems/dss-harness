@@ -5228,7 +5228,7 @@ public sealed class GitMirrorTests
     /// isolation and so writing every place, runs; sealed again once each process has ended, its record read no more and swept
     /// at the first's next record, which unites with what the first recorded before. A file that cannot be read seals nothing,
     /// and a launch cannot record into it - no change writes over what it may hold - refused whole; and where no live record
-    /// names the git directory - the first's own gone with the file - it is the work's.
+    /// names the git directory - the first's own gone with the file - it is the work's. Nor is a pin answered while it cannot be read.
     /// </summary>
     [Fact]
     public async Task AGitDirectory_IsSealedOnlyWhereEveryLiveLaunchOfEveryProcessSealsIt_TwoLaunchesInTwoProcesses()
@@ -5299,8 +5299,9 @@ public sealed class GitMirrorTests
         File.WriteAllText(file, "{");
         var unread = Assert.Throws<HarnessException>(() => first.Record([], [work]));
 
-        Assert.True(pins.Of(tree)!.GitMirrored);
         Assert.Equal(MachineWideFile.Damaged(GitWorkRecords.Unread(file, unread.InnerException!), GitWorkRecords.Remove), unread.Message);
+        var untold = Assert.Throws<HarnessException>(() => pins.Of(tree));
+        Assert.Equal((HarnessExit.Refused, MachineWideFile.Damaged(GitWorkRecords.UnreadByAGit(file, untold.InnerException!), GitWorkRecords.Remove)), (untold.ExitCode, untold.Message));
         Assert.Equal("{", File.ReadAllText(file));
 
         File.Delete(file);
@@ -5390,6 +5391,13 @@ public sealed class GitMirrorTests
         public bool IsAlive(int processId, string? stamp) => running.Contains(processId) && string.Equals(stamp, Stamp(processId), StringComparison.Ordinal);
 
         public string? StampOf(int processId) => running.Contains(processId) ? Stamp(processId) : null;
+
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids)
+        {
+            ids = [];
+
+            return false;
+        }
 
         public bool IsSame(int processId, string stamp) => IsAlive(processId, stamp);
 
@@ -6511,6 +6519,340 @@ public sealed class GitMirrorTests
         runner.Locate("git").Returns(HostDoubles.Found("git"));
 
         return (new GitClient(runner, output ?? Substitute.For<IHarnessOutput>(), WindowsDouble.Disks(), localVariables: GitLocalVariables.Fixed(LocalNames), platform: new SaidPlatform(PlatformId.Linux), pins: pins, mirrors: mirrors), requests);
+    }
+
+    /// <summary>
+    /// A record of every process's launches that cannot be read - cut short, written by a version whose shape this one does not know, one the
+    /// system denies - never counts as one that names no tree: no git of the tool's starts, in the tree another process's launch pinned or in any other, each
+    /// refused naming the file and what to do; and once it reads, each runs, though the file stands as it stood. Red where it is read as none: both start.
+    /// </summary>
+    [Theory]
+    [InlineData("{", HarnessExit.Refused)]
+    [InlineData("""{ "records": [], "later": true }""", HarnessExit.Refused)]
+    [InlineData(null, HarnessExit.FileFailed)]
+    public async Task ARecordOfTheLaunches_ThatCannotBeRead_StartsNoGit(string? holds, int exit)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var tree = await CommittedAsync(harness, temp, token);
+        var git = Path.Combine(tree, ".git");
+        var other = Directory.CreateDirectory(temp.Combine("other")).FullName;
+        var file = temp.Combine("isolation", GitWorkRecords.FileName);
+        var running = new HashSet<int> { 101, 202 };
+        new GitWorkRecords(harness.FileSystem, new Launching(101, running), file).Record([git], [tree], [new GitWorkPin(tree, git, git, false, [])]);
+        var written = File.ReadAllText(file);
+        var files = new DeniedFile(harness.FileSystem, file) { Denied = holds is null };
+        var pins = new GitDirectoryPins(new GitWorkRecords(files, new Launching(202, running), file));
+        var (client, requests) = Scripted(pins);
+
+        if (holds is not null)
+        {
+            File.WriteAllText(file, holds);
+        }
+
+        foreach (var directory in new[] { tree, other })
+        {
+            var refused = await Assert.ThrowsAsync<HarnessException>(() => client.RunAsync(directory, ["status"], cancellationToken: token));
+
+            Assert.Equal(exit, refused.ExitCode);
+            Assert.StartsWith(GitWorkRecords.UnreadByAGit(file, refused.InnerException!), refused.Message, StringComparison.Ordinal);
+            Assert.Equal(holds is not null, refused.Message.EndsWith(GitWorkRecords.Remove, StringComparison.Ordinal));
+        }
+
+        Assert.Empty(requests);
+
+        files.Denied = false;
+        File.WriteAllText(file, written);
+
+        Assert.Equal(tree, pins.Of(tree)?.Tree);
+        Assert.Equal(0, (await client.RunAsync(other, ["status"], cancellationToken: token)).ExitCode);
+    }
+
+    /// <summary>
+    /// A record a power cut left with nothing in it names nobody who still runs where this machine started since it was written: no tree is pinned, that is said once,
+    /// and a launch records into it anew. One written since the start is refused, as is a text that stops half way, whenever it was written.
+    /// </summary>
+    /// <param name="length">How many zeros the cut left.</param>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(700)]
+    public void ARecordAPowerCutLeft_NamesNobody_OnlyWhereThisMachineStartedSinceItWasWritten(int length)
+    {
+        // On the disk the suite was built on: a temporary directory a system keeps in its memory is no disk a cut leaves zeros on.
+        using var temp = new TempDirectory(AppContext.BaseDirectory, "power-cut-");
+        var harness = new HarnessFactory();
+        var file = temp.Combine("records.json");
+        var records = new GitWorkRecords(harness.FileSystem, new Launching(202, [202]), file);
+        var before = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        var told = new List<string>();
+        using var telling = PowerCuts.TellingTo(told.Add);
+
+        File.WriteAllBytes(file, new byte[length]);
+        Assert.Throws<HarnessException>(() => records.Pinned());
+        File.WriteAllText(file, """{ "records": [""");
+        File.SetLastWriteTimeUtc(file, before);
+        Assert.Throws<HarnessException>(() => records.Writes());
+        Assert.Empty(told);
+
+        File.WriteAllBytes(file, new byte[length]);
+        File.SetLastWriteTimeUtc(file, before);
+
+        if (PowerCuts.Started(harness.FileSystem, file) is null)
+        {
+            Assert.True(OperatingSystem.IsLinux() && Core.Hosts.WslKernel.Says(PlatformId.Linux, harness.FileSystem));
+            Assert.Throws<HarnessException>(() => records.Pinned());
+            return;
+        }
+
+        Assert.Empty(records.Pinned());
+        Assert.Empty(records.Writes());
+        records.Record([], [temp.Path]);
+
+        Assert.Equal([PowerCuts.Said(file, length == 0)], told);
+        Assert.Equal([temp.Path], Assert.Single(records.Writes())!);
+    }
+
+    /// <summary>The child that says how many trees the record its argument names has pinned to a process of the tool's (<see cref="ReadGitWork"/>).</summary>
+    internal const string ReadsTheRecord = "read-git-work";
+
+    /// <summary>
+    /// The record as a process of the tool's inside this machine's own isolation reads it, which is as one outside does: the tree a launch outside pinned, though on Linux and
+    /// Windows nothing inside can ask after that launch, and the refusal of one that does not read. And a record made inside, told from outside for as long as its process runs there
+    /// and no longer. Red where a process that cannot be seen is taken for ended: none is pinned inside.
+    /// </summary>
+    [Fact]
+    public async Task InsideTheSystemsOwnIsolation_ALaunchOutsideStands_AndOneInsideIsToldFromOutside()
+    {
+        using var temp = new TempDirectory();
+        using var home = RealIsolation.Home();
+        var platform = RealIsolation.Platform();
+        await RealIsolation.ProvedAsync(platform, temp.Path, system: true, string.Empty, "isolation");
+        var launch = await RealIsolation.StepLaunchAsync(temp, home, platform);
+        var file = GitWorkRecords.FileIn(new HomedPlatform(home.Path))!;
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        var git = Path.Combine(launch.Worktree, ".git");
+        new GitWorkRecords(new HarnessFactory().FileSystem, new ProcessIdentity(new HostPlatform()), file).Record([], [launch.Worktree], [new GitWorkPin(launch.Worktree, git, git, false, [])]);
+        var child = TestHost.ChildRequest(ReadsTheRecord, file);
+
+        Assert.Equal("1 pinned", await InsideAsync());
+        File.WriteAllText(file, "{");
+        Assert.Equal($"refused {HarnessExit.Refused}", await InsideAsync());
+
+        var made = Path.Combine(launch.Worktree, "session-records.json");
+        var recording = TestHost.ChildRequest(RecordsUntilTold, made, launch.Worktree);
+        var records = new GitWorkRecords(new HarnessFactory().FileSystem, new ProcessIdentity(new HostPlatform()), made);
+        var ran = RealIsolation.InsideAsync(launch.Work, launch.Worktree, recording.Environment, recording.FileName, [.. recording.Arguments]);
+
+        await TestWaits.UntilAsync(() => File.Exists(made + ".done") || ran.IsCompleted, TestContext.Current.CancellationToken);
+
+        Assert.False(ran.IsCompleted, ran.IsCompleted ? $"{(await ran).StandardOutput}{(await ran).StandardError}" : string.Empty);
+        Assert.Equal(launch.Worktree, Assert.Single(records.Pinned()).Tree);
+        File.WriteAllText(made + ".end", string.Empty);
+        Assert.Equal(0, (await ran).ExitCode);
+        Assert.Empty(records.Pinned());
+
+        async Task<string> InsideAsync()
+        {
+            var ran = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, child.Environment, child.FileName, [.. child.Arguments]);
+
+            return $"{ran.StandardOutput}{ran.StandardError}".Trim();
+        }
+    }
+
+    /// <summary>
+    /// Nothing inside this machine's own isolation writes this user's state, where the records of the heavy legs admitted and of the set-ups held lie: they name no system, so a process
+    /// inside judges their holders by its own table, where each outside is as if it had ended, and must have nobody to give what it reads so to. Neither a record there is changed nor one made.
+    /// </summary>
+    [Fact]
+    public async Task InsideTheSystemsOwnIsolation_NoRecordOfTheUsersStateIsWritten()
+    {
+        using var temp = new TempDirectory();
+        using var home = RealIsolation.Home();
+        var platform = RealIsolation.Platform();
+        await RealIsolation.ProvedAsync(platform, temp.Path, system: true, string.Empty, "isolation");
+        var state = home.Combine(OperatingSystem.IsWindows() ? Path.Combine("AppData", "Local", "dssharness") : OperatingSystem.IsMacOS() ? Path.Combine("Library", "Application Support", "dssharness") : Path.Combine(".local", "share", "dssharness"));
+        var kept = Path.Combine(Directory.CreateDirectory(state).FullName, "heavy-legs.json");
+        File.WriteAllText(kept, "[]");
+        var launch = await RealIsolation.StepLaunchAsync(temp, home, platform);
+
+        foreach (var file in new[] { kept, Path.Combine(state, "set-ups.json") })
+        {
+            var child = TestHost.ChildRequest(WritesOrSaysWhy, file);
+            var ran = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, child.Environment, child.FileName, [.. child.Arguments]);
+
+            Assert.Equal((0, "refused"), (ran.ExitCode, $"{ran.StandardOutput}{ran.StandardError}".Trim()));
+        }
+
+        Assert.Equal([kept], Directory.GetFileSystemEntries(state));
+        Assert.Equal("[]", File.ReadAllText(kept));
+    }
+
+    /// <summary>
+    /// A git of the tool's inside this machine's own isolation answers over the tree its launch pinned as it stands, as the work's own git does there, and can do no more than that one:
+    /// it writes in the tree and nowhere outside. A tree another launch pins stays pinned to it: refused in words, for the mirror it would be met over is hidden there.
+    /// Red where the launch's own tree is met over that mirror, and where every pinned tree is met as it stands.
+    /// </summary>
+    [Fact]
+    public async Task InsideTheSystemsOwnIsolation_AGitOfTheToolsAnswers_OverItsLaunchsTreeAlone()
+    {
+        using var temp = new TempDirectory();
+        using var home = RealIsolation.Home();
+        var platform = RealIsolation.Platform();
+        await RealIsolation.ProvedAsync(platform, temp.Path, system: true, string.Empty, "isolation");
+        var file = GitWorkRecords.FileIn(new HomedPlatform(home.Path))!;
+        var pins = new GitDirectoryPins(new GitWorkRecords(new HarnessFactory().FileSystem, new ProcessIdentity(new HostPlatform()), file));
+        var another = string.Empty;
+        var launch = await RealIsolation.StepLaunchAsync(temp, home, platform, before: async kit => another = await kit.CreateAgentAsync("a2"), pins: pins);
+        var git = Path.Combine(another, ".git");
+        pins.Records!.Record([], [another], [new GitWorkPin(another, git, git, true, [], Mark: HeldTrees.NewMark())]);
+        File.WriteAllText(Path.Combine(launch.Worktree, "made.txt"), "made");
+        var outside = Path.Combine(launch.Kit.Main, "archive.tar");
+
+        Assert.Equal("made.txt", await InsideAsync(launch.Worktree));
+        Assert.Matches("^refused .*'git .*status.* is refused in .* Run it outside the isolation", await InsideAsync(another));
+        Assert.Equal("archived", await InsideAsync(launch.Worktree, Path.Combine(launch.Worktree, "archive.tar")));
+        Assert.StartsWith("not archived", await InsideAsync(launch.Worktree, outside), StringComparison.Ordinal);
+        Assert.False(File.Exists(outside));
+
+        async Task<string> InsideAsync(params string[] asked)
+        {
+            var child = TestHost.ChildRequest(AsksGit, [file, .. asked]);
+            var ran = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, child.Environment, child.FileName, [.. child.Arguments]);
+
+            return $"{ran.StandardOutput}{ran.StandardError}".Trim();
+        }
+    }
+
+    /// <summary>
+    /// A tree is held here by the mark its launch recorded with it, whoever else pins it, and none but that: not one its record gives no mark, nor another's below it. A mark counts only
+    /// where the system says this process is isolated.
+    /// </summary>
+    [Fact]
+    public void ATreeOfThisIsolationsLaunch_IsMetAsItStands_AndNoOther()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var file = temp.Combine("records.json");
+        var (tree, below, beside) = (temp.Combine("tree"), temp.Combine("tree", "below"), temp.Combine("beside"));
+        GitWorkPin Pin(string at, string? mark) => new(at, Path.Combine(at, ".git"), Path.Combine(at, ".git"), true, [], [at], mark);
+        new GitWorkRecords(harness.FileSystem, new Launching(101, [101, 202]), file).Record([], [tree], [Pin(tree, null)]);
+        new GitWorkRecords(harness.FileSystem, new Launching(202, [101, 202]), file).Record([], [tree, below, beside], [Pin(tree, "one"), Pin(below, "two"), Pin(beside, null)]);
+        GitDirectoryPins Of(string said, bool isolated) => new(new GitWorkRecords(harness.FileSystem, new Launching(303, [101, 202, 303]), file), HeldTrees.Of(said, isolated));
+
+        var inside = Of("one", isolated: true);
+
+        Assert.Equal((true, true, false, false), (inside.Holds(tree), inside.Holds(Path.Combine(tree, ".git")), inside.Holds(below), inside.Holds(beside)));
+        Assert.Equal((false, true, true), (inside.Covers(tree), inside.Covers(below), inside.Covers(beside)));
+        Assert.Equal((false, false, true), (inside.Reaches(tree), inside.Reaches(Path.Combine(tree, ".git")), inside.Reaches(beside)));
+        Assert.Null(inside.Of(tree));
+        Assert.Equal(default, inside.Above(Path.Combine(tree, "src"), harness.FileSystem));
+        Assert.Null(GitMirrors.InTheWorks(inside, tree, ["status"]));
+        Assert.NotNull(inside.Of(beside));
+
+        foreach (var outside in new[] { Of("one", isolated: false), Of("three", isolated: true), Of(string.Empty, isolated: true) })
+        {
+            Assert.Equal((false, true, tree), (outside.Holds(tree), outside.Covers(tree), outside.Of(tree)?.Tree));
+        }
+    }
+
+    /// <summary>The child that asks git's status of the tree its second argument names, over the record its first names; or has it write the archive its third names.</summary>
+    internal const string AsksGit = "ask-git-status";
+
+    /// <summary>What <see cref="AsksGit"/> runs.</summary>
+    internal static int AskGitStatus(TextWriter output, string[] arguments)
+    {
+        var harness = new HarnessFactory();
+        var pins = new GitDirectoryPins(new GitWorkRecords(harness.FileSystem, new ProcessIdentity(new HostPlatform()), arguments[0]));
+        var client = new GitClient(harness.ProcessRunner, harness.Output, WindowsDouble.Disks(), localVariables: harness.LocalVariables, pins: pins, mirrors: new GitMirrors(harness.FileSystem, WindowsDouble.Disks()));
+
+        try
+        {
+            if (arguments.Length > 2)
+            {
+                var archived = client.RunAsync(arguments[1], ["archive", "-o", arguments[2], "HEAD"]).GetAwaiter().GetResult();
+                output.WriteLine(archived.Succeeded ? "archived" : $"not archived: {archived.FailureMessage}");
+
+                return 0;
+            }
+
+            output.WriteLine(string.Join(",", client.GetStatusAsync(arguments[1]).GetAwaiter().GetResult().Select(entry => entry.Path.Text)));
+        }
+        catch (HarnessException ex)
+        {
+            output.WriteLine($"refused {ex.ExitCode}: {ex.Message.ReplaceLineEndings(" ")}");
+        }
+
+        return 0;
+    }
+
+    /// <summary>The child that writes the file its argument names, or says it was refused.</summary>
+    internal const string WritesOrSaysWhy = "write-or-say-refused";
+
+    /// <summary>What <see cref="WritesOrSaysWhy"/> runs.</summary>
+    internal static int WriteOrSayRefused(TextWriter output, string[] arguments)
+    {
+        try
+        {
+            File.WriteAllText(arguments[0], "written inside");
+            output.WriteLine("written");
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            output.WriteLine("refused");
+        }
+
+        return 0;
+    }
+
+    /// <summary>The child that records a tree pinned, in the file its first argument names, and runs until a file beside it says to end (<see cref="RecordUntilTold"/>).</summary>
+    internal const string RecordsUntilTold = "record-git-work-until-told";
+
+    /// <summary>What <see cref="RecordsUntilTold"/> runs.</summary>
+    internal static int RecordUntilTold(string[] arguments)
+    {
+        var git = Path.Combine(arguments[1], ".git");
+        new GitWorkRecords(new PhysicalFileSystem(FilePermissionsFactory.Create()), new ProcessIdentity(new HostPlatform()), arguments[0])
+            .Record([], [arguments[1]], [new GitWorkPin(arguments[1], git, git, false, [])]);
+        File.WriteAllText(arguments[0] + ".done", string.Empty);
+
+        TestWaits.Until(() => File.Exists(arguments[0] + ".end"));
+
+        return 0;
+    }
+
+    /// <summary>What <see cref="ReadsTheRecord"/> runs.</summary>
+    internal static int ReadGitWork(TextWriter output, string[] arguments)
+    {
+        var records = new GitWorkRecords(
+            new PhysicalFileSystem(FilePermissionsFactory.Create()),
+            new ProcessIdentity(new HostPlatform()),
+            arguments[0]);
+
+        try
+        {
+            output.WriteLine($"{records.Pinned().Count} pinned");
+        }
+        catch (HarnessException ex)
+        {
+            output.WriteLine($"refused {ex.ExitCode}");
+        }
+
+        return 0;
+    }
+
+    /// <summary>A file the system denies this process every look at, while it says so.</summary>
+    private sealed class DeniedFile(IFileSystem inner, string file) : PassThroughFileSystem(inner)
+    {
+        public bool Denied { get; set; }
+
+        public override FileStanding? StandingOf(string path) => Asked(path, base.StandingOf);
+
+        public override PathKind KindOf(string path) => Asked(path, base.KindOf);
+
+        public override Stream OpenRead(string path) => Asked(path, base.OpenRead);
+
+        private T Asked<T>(string path, Func<string, T> ask) => Denied && path == file ? throw new UnauthorizedAccessException($"Access to the path '{path}' is denied.") : ask(path);
     }
 
     /// <summary>

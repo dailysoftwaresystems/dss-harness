@@ -79,6 +79,25 @@ public sealed class RerunTreeTests : AsTheEngineRuns
     }
 
     /// <summary>
+    /// A file of the tree that is changed and marked as one git need not look at - either mark - is in the view as any other changed file is, and the marks stay as whoever set them left them.
+    /// </summary>
+    [Fact]
+    public async Task AFileMarkedAsNotToBeLookedAt_IsInTheViewAsTheTreeHoldsIt()
+    {
+        using var kit = await Kit.MakeAsync();
+        await kit.Harness.RunGitAsync(kit.Main, ["update-index", "--assume-unchanged", "a.txt"], Token);
+        await kit.Harness.RunGitAsync(kit.Main, ["update-index", "--skip-worktree", "b.txt"], Token);
+        kit.Write("a.txt", Its);
+        kit.Write("b.txt", "others'\n");
+
+        var view = await kit.ViewAsync(await kit.HeadAsync(), Kit.Without());
+
+        Assert.True(view.Whole);
+        Assert.Equal((Its, "others'\n"), (kit.InCopy("a.txt"), kit.InCopy("b.txt")));
+        Assert.Equal(["h a.txt", "S b.txt"], (await kit.Harness.RunGitAsync(kit.Main, ["ls-files", "-v", "a.txt", "b.txt"], Token)).StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries));
+    }
+
+    /// <summary>
     /// A copy that stands at the commit with a submodule not placed in it - the run was stopped as it was checked out - has it
     /// placed at the next view, so no test is red for its want; and nothing else of the copy is written.
     /// </summary>

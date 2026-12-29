@@ -29,7 +29,7 @@ than a section still waiting to be written.
 ## Layering
 
 ```
-DssHarness.Cli        Program.cs and Commands/: argument parsing, the console and the exit code only
+DssHarness.Cli        Program.cs, RootCommands.cs and Commands/: argument parsing, the console and the exit code only
 DssHarness.Core       domain, services, abstractions; the lifecycle every command shares
                       (Application), the registrations (Composition) and the help's text (Help)
 DssHarness.CSharp     the codebase graph's C# language: files of Core's Codebase/Languages folder
@@ -66,6 +66,10 @@ assemblies its tasks load. It is built against the `Microsoft.Build.dll` of the 
 alone - no package, and nothing of it carried - and loads the one of the SDK it is given. Every call it makes of MSBuild is in one file
 (`MSBuildCalls`), so what an older SDK lacks refuses the question that meets it, and that question is asked by a start of the build tool.
 Given a compiler instead of an SDK, the same program runs that compiler, in a process of its own (`CompilerCalls`).
+
+A command starts with what it uses alone: `RootCommands` makes the one command a line names first - every one where it names
+none, as for `--help` - and what a scan of the core finds is found as its registry is asked for. Making all of it at each start was
+most of a short command's cost, so a row holds which assemblies one loads (`CliEndToEndTests.AShortCommand_LoadsNoPartItDoesNotUse`).
 
 `Core` is a library, so "no logic in Program.cs" is enforced by the assembly
 boundary rather than by discipline. The seam a front end reaches Core through is narrower
@@ -9120,8 +9124,32 @@ first where both name a tree), so a git of a process that launches nothing - the
 deletion of an agent, a resume before its first launch - meets a tree a running launch works over as the launching
 process's gits do, over its mirror, never as it stands. Each time a pin is answered (`GitDirectoryPins.Of` and `Above`, a pin met below a launch's among them), its git
 directory is mirrored as one the work writes unless a live record seals it, or a git directory it stands in, and none
-writes it or a place above it (`GitWorkRecords.Seals`); one no live record names, and a file that cannot be read, are
-the work's. A git directory a mirror holds that the work writes - such
+writes it or a place above it (`GitWorkRecords.Seals`); one no live record names is the work's. A file that cannot be read -
+cut short, of another version's shape, denied - tells neither which trees are pinned nor what the work writes, and is never read as
+one that names none: every git of the tool's is refused, naming the file and what to do (`GitWorkRecords.UnreadByAGit`), until it
+reads. One a power cut left with nothing in it is judged as every record of what processes hold is (`MachineWideFile.ReadHolds`).
+The isolation shows what runs inside it the file as it is, on every system, so a process of the tool's there meets the same trees and is refused alike.
+
+Inside the isolation of the very launch that pinned a tree, the tool's git meets that tree as it stands, as the work's own git does there: it is a child of what runs
+inside and can do no more, and the mirror's place is hidden from it. That a process runs there it tells by two facts together (`HeldTrees`): a random
+mark each process gives each tree it pins, recorded with the pin (`GitWorkPin.Mark`) and set by the isolation itself in the environment inside
+(`DSSHARNESS_HELD_TREES`, each launch's its own, in no log and no record of a run), and the system's own word that this process is isolated - bubblewrap's process table, the container of its token, macOS's
+`sandbox_check`. So another isolation, a terminal's say, holds no recorded mark, and a mark that came to a shell outside tells it nothing. Such a tree is held
+there whoever else pins it (`GitDirectoryPins.Holds`); every other pinned tree stays pinned, one whose launch cannot be asked after among them, and a git that would need its mirror there is refused in words
+(`GitMirrors.MeetAsync`), as is one in the launch's own tree whose environment the work emptied.
+
+Whether a recorded process still runs is asked of the process table, and not every process sees all of it (`IProcessView`). Inside
+Linux's isolation it has a table of its own, and Windows' container tells it of nothing outside; macOS's sandbox leaves it the whole. So a
+process that sees only part names its view beside its system (`IProcessIdentity.CurrentSystem`, after a `~`), and a record from another
+view is another system's to it: not known, so it stands, and is never taken for ended (`ProcessHolders.Find`, the one owner of whether a recorded process can be asked after and by which id). What asks from inside then does what it does with
+another system's: the pins of a launch outside stay in force and what its work writes counts as written (`GitWorkRecords`), a run lock,
+a log directory's owner and a build directory being removed are held, and a refusal says the holder runs outside this isolation and how it is
+taken; a run's process there is never ended from inside. A claim is told by its file's own hold, which the kernel keeps for both sides, so one a killed
+process left on either is taken back on the other (`SystemsClaim`). The other way round is known: outside an isolation the kernel names each process inside
+one with both its ids on Linux, and Windows keeps one id for both, so a lock a killed process left inside is taken back from outside,
+and a run or a session begun inside is ended there by the id it has here (`IProcessIdentity.SeesInside`); a process whose status cannot be read is not told, never taken for ended. From inside a later isolation it is not, and is refused until something outside takes it back. The records of
+heavy legs and of set-ups held name no system and are judged by the table alone: they lie in this user's own state, where nothing inside an isolation can write, so
+what one inside takes for ended there it can give to nobody. A git directory a mirror holds that the work writes - such
 a repository's own, and one of a repository nested in any tree's - is held by its inodes but for what
 leads git elsewhere or runs what the work configured: its `config` made by the tool (`GitMirrorSettings`, written with
 `GitConfigText.Section` and `GitConfigText.Subsection`) of the keys that run nothing and name no place - the
@@ -12379,13 +12407,14 @@ repository of its own at the commit the tree stands on, in the run's temp (`Orch
 (`IWorktreeService.CreateCopyAsync`) under `MainTreeWriteLock`; where it
 (`IWorktreeService.FindCopyAsync`) stands on another commit - a checkpoint or a rebase moved the tree - it is
 moved to the new one in place (`IWorktreeService.MoveCopyAsync`: what git tracks checked out as the commit holds it, what
-git ignores, its builds' outputs, left where it is), and made again only where it cannot be moved, saying why, or where it stands on no commit, or an earlier version made it. It is kept between views and moves, so the builds of the legs run in it stay
+git ignores, its builds' outputs, left where it is; its index, and each submodule's, is made anew of what its files hold at each use, for one a leg wrote may say
+of a file it changed that git need not look at it), and made again only where it cannot be moved, saying why, or where it stands on no commit, or an earlier version made it. It is kept between views and moves, so the builds of the legs run in it stay
 incremental; a `delete-agent` that deleted its agent takes it away (`RerunTree.TakeAwayAsync`, one that cannot be said
 and the deletion done all the same, save one a place the harness cannot look into stopped part way, which is raised,
 ending the step 13 naming it; the step's stop ends its wait for the lock, nothing taken away, and never the taking
 away once held), and `delete-orchestrator` every one left (`RemoveCopiesUnderAsync`). A view (`RerunTree.ViewAsync`) is
 what each path of the copy is to hold: each path the tree holds otherwise than the commit, tracked or not (`GitDiffering.NamesAsync`, the one
-owner of that pair of reads), with the tree's bytes and bit read once with no link on the way
+owner of those reads), with the tree's bytes and bit read once with no link on the way
 (`FileIdentity.OfUnfollowedAsync`, the one such read, a fold's among it; kept into the view's scratch where a side is
 taken out of it), and each of the item's sides taken out of it newest first by the rule above, built (`OwnTakeOut`: a
 merge only where the path's `merge` attribute asks for git's own merge of text, `TwoChanges.OtherMergeAsync` being the
@@ -15010,8 +15039,8 @@ implementation of its own (`codebaseGraph.claims`), claimed after the exact name
 extensions.
 
 An implementation is registered by being written: the one scan of the core (`CoreImplementations<T>`, which
-`CodeGraphExtractors.Implementations` reads) finds each, `AddDssHarness` registers each type of it
-(`AddCoreImplementationsOf<T>`), and the registry built from them refuses two of one name, two claims of one exact name or extension of which either gives no
+`CodeGraphExtractors.Implementations` reads) finds each, the registry is made of one of each as it is first asked for
+(`CoreImplementations<T>.Made`), never as the services are registered, and the registry built from them refuses two of one name, two claims of one exact name or extension of which either gives no
 content test, no fallback or two, a fallback that claims a name or an extension, a claimed name no file can bear or
 extension no file has, a version below 1, and a limit (`CodeGraphLimit`) with no short name - lower-case letters, digits and
 dashes - or one whose name another limit of its implementation bears - so a clash is a red test, never an order. A file goes to the
@@ -17409,7 +17438,7 @@ where the item's newest change took it out, and so one it holds still where no f
 view is of a worktree older than the fold and the main tree's view, asked then alone, holds it no more; in a worktree's view
 the newest is what its own agent did there and no fold took; each doubt of no one file listed with the files that could not be compared). For
 a step of no item, whose work is every item's, it starts from `ICodebaseGraphService.ChangesAsync`: the paths that differ from the base
-(`ICodebaseGraphService.DifferingAsync`: git's diff against it and the untracked list, the pair `GitDiffering.NamesAsync`
+(`ICodebaseGraphService.DifferingAsync`: git's diff against it, the marked files and the untracked list, what `GitDiffering.NamesAsync`
 reads for the copy red tests are run again in too, kept to what the graph's
 `include` and `exclude` list), each file's blob at the base sized first (`IGitClient.ReadBlobSizesAsync`) and read in
 groups of about `CodebaseGraphService.BaseBlobsTogether`
@@ -24336,9 +24365,11 @@ too (see *Mutation testing*). Each names its run from its first line, `run <id>`
 it had a directory - a leg nobody declared, a selection no host could take - is named too. It
 keeps no records, and its id is all there is to cite it by. A command line the parser itself
 refuses never started, and names none. Each leg that kept records has a `logs of` line of its own,
-said as its verdict is and again in the run's closing lines - the same sentence, one owner
-(`LegRecords.Said`) - naming the leg's own directory and the phase logs in it by name, in the
-order of their names; `--json` holds them as the leg's `records` and `logs`. A leg that kept none -
+in the run's closing lines and, of a run of several legs, as its verdict is said while the others still
+run - the same sentence, one owner (`LegRecords.Said`) - naming the leg's own directory and the phase
+logs in it by name, in the order of their names: whole at its verdict, and from the run's directory, said
+just above, in the closing lines, so no path is said twice. The last lines of a red leg name its log by its
+name alone (`LedgerReport.WholeAt`); `--json` holds them as the leg's `records` and `logs`. A leg that kept none -
 refused, not admitted, skipped - has no line. A leg another host ran was run there under a run of
 its own: the dispatcher names it once, `<leg>: run <id> on <host>`, never relaying the host's own
 run line (a later one of that shape is a program's own output, and is relayed as it came), the
@@ -27338,7 +27369,10 @@ says what made it so and is given no choice. Nothing is capped.
 knows the difference. What the checkout changed is every path it holds otherwise than the commit its history left the
 ref's at (`GitChangeBase.ChangeBeganAtAsync`, which `check-anchor-balance` measures by too; the ref left out is
 `RequireDefaultBranchAsync`'s, as `check-anchor-citations --current-pr` finds it): what is committed, what is not, and
-each untracked file git does not ignore (`GitDiffering`). No configuration key names a base branch. Each path is given
+each untracked file git does not ignore (`GitDiffering`), a file the index marks assume-unchanged or
+skip-worktree compared as any other (`IGitClient.ListMarkedNamesChangedAsync`: over an index of the
+question's own that holds the marked entries alone, so the tree is walked no second time, the marks stay, and what a
+sparse checkout left out is no change). No configuration key names a base branch. Each path is given
 by its two sides, the commit's blob and the file as it stands, read from a copy so no writer moves it meanwhile, and the
 sides are asked of the checkout's own graph (`CheckoutGraph`) by the one way a change known by its sides alone is asked,
 an arm's of `prove-affected-tests` too (`SidesAffected`). `AffectedByLeg` makes one ask for each tree the selected legs
@@ -28753,7 +28787,9 @@ printed alone ending a line as it does for the reader, so the range is one read 
 (`PhaseParsers.FindingsOf` maps each parser's place among the lines it read to the file's numbers). The root is a rule
 of rendering, never of the record: the ledger's `--json` carries the digest typed and whole (`ResultDigest.Document`) -
 the first problem, every diagnostic, failure and unparsed line, every frame of each stack and every level of each cause
-chain, the counts by code and by file over the whole output, `beyondItsLog` where it holds an item its log does not
+chain, the counts by code and by file over the whole output, `beyondItsLog` where it holds an item its log does not,
+and `saidTo`, the last line of its log anything it holds was printed on, each printing of one thing among them, where its
+log said any: what a red leg's text shows of its last lines begins after it, and no model is handed it
 - the text ledger says each red
 leg's first error in a block below its table and every other item of its digest under it, one indented line each by
 its id, kind and one line, none left out (`LedgerReport.RenderFirstErrors` over `ResultDigest.Rows`, the root's one
@@ -28896,7 +28932,7 @@ linker's own lines of `msvc-link-externals` hold, its second error after the fir
 return), through the parsers the phase chooses, and held two ways. Its
 `expect.json`, written by hand from the tool's own words and never by the code, says what a person
 reads off the output - the counts, the first error and its place, each diagnostic and failure, the
-first stack's frames and which of them are the project's, the causes - and is asserted first, and
+last line any of them was printed on, the first stack's frames and which of them are the project's, the causes - and is asserted first, and
 the tree the tool ran in: every project file the output names, below the root it names, and where the
 tool ran where it printed paths below a folder of its own (`tree`, `workingDirectory`), so each place is
 read against a file system holding exactly those files, as a run reads it against the tree's, the
@@ -29378,7 +29414,8 @@ its red tests (`TestsRan.RedBeyond`), the whole command alike; the one owner is 
 by one process's reader and by each shard's and the whole command's. A leg whose run may have failed
 beyond its named tests is never held as red before a work item's changes (`FlowProof.HeldOnly`), whatever
 those tests were proved.
-The leg's red tests are listed beneath the table, and `--json`
+The leg's red tests are listed beneath the table, but for those its digest's block has named just above, which
+are counted (`LedgerReport.SaidByTheDigest`), and `--json`
 carries them as `red`: `tests`, each one's `name`, `class`, `source` and `project` as its report named
 it - its source named as its runner names it from where the leg's tests start, so a copy of the tree
 elsewhere names it alike - its `unit` and its `shard`, and `unknown`; a host's line carries them back as

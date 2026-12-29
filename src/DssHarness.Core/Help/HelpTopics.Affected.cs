@@ -31,7 +31,7 @@ public static partial class HelpTopics
             + "what the other branch did since is none of your changes. With no ref it is the remote's default branch, or main or master "
             + $"here where there is no remote; where none is found, or HEAD names no commit, the command is refused ({HarnessExit.Refused}), "
             + $"and a ref that names no commit, or shares no history with HEAD, ends it {HarnessExit.CommandFailed}. A file git does not "
-            + "follow yet counts, one it ignores does not, and a repository inside the checkout, a submodule among them, is not read. A leg that "
+            + "follow yet counts, and a changed one marked assume-unchanged or skip-worktree does as any other, one it ignores does not, and a repository inside the checkout, a submodule among them, is not read. A leg that "
             + "names a worktree is given what that worktree changed, compared with the same ref.");
         builder.AppendLine();
         AppendWrapped(

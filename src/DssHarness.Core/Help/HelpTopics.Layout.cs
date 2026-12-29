@@ -427,8 +427,9 @@ public static partial class HelpTopics
         builder.AppendLine("ran or made it, so a run started inside a worktree writes its records there, and");
         builder.AppendLine("build, test, run and check-mutations name the directory in");
         builder.AppendLine("their output and as runDirectory in --json. Each leg that kept records has a line of");
-        builder.AppendLine("its own naming its directory and the logs in it - 'logs of <leg>[ on <host>]' - as its");
-        builder.AppendLine("verdict is said and in the run's closing lines, and as records and the phase logs as");
+        builder.AppendLine("its own naming its directory and the logs in it - 'logs of <leg>[ on <host>]' - in the");
+        builder.AppendLine("run's closing lines, from the run's directory where it is below it, and, of a run of");
+        builder.AppendLine("several legs, whole as its verdict is said; and as records and the phase logs as");
         builder.AppendLine("logs in --json, a host's paths with its home written as ~ (see");
         builder.AppendLine($"'{ToolPackage.Command} help legs'). Each names its run");
         builder.AppendLine("too, in its first line, 'run <id>', and as runId in --json, however it ended: a run");

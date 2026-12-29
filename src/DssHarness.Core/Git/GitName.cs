@@ -37,6 +37,9 @@ public sealed record GitName(string Text, bool IsUtf8)
     public static IReadOnlySet<string> PathsOf(IEnumerable<GitName> names)
         => names.Where(name => name.IsUtf8).Select(name => name.Text).ToHashSet(StringComparer.Ordinal);
 
+    /// <summary>The bytes git holds the name in.</summary>
+    internal byte[] ToBytes() => IsUtf8 ? Encoding.UTF8.GetBytes(Text) : Unquoted(Encoding.UTF8.GetBytes($"\"{Quoted.Replace("\"", "\\\"", StringComparison.Ordinal)}\""), out _)!;
+
     /// <summary>The name whose bytes <paramref name="bytes"/> carries, one to a character.</summary>
     /// <param name="bytes">What git printed for the name, read as Latin-1.</param>
     internal static GitName FromBytes(string bytes)

@@ -68,6 +68,10 @@ Packages of npm step ([`.github/test-runners/npm.txt`](../../../../.github/test-
 take the image's own, and are skipped where it is too old, with what the tool says of it. The end-to-end row of C's programs reads the image's own on every runner, and fails
 where none serves (`DSSHARNESS_TESTS_REQUIRE_CLANG`) but on `ubuntu-24.04-arm` and `macos-15-intel`, whose clangs, 18 and Apple's 17, are too old.
 
+The suite notes each row as it starts and as it ends in the file `DSSHARNESS_TESTS_ROWS` names. Where the system ends the
+suite itself, or its own bound does, the Rows cut off step names the rows that had not ended, and on macOS prints from the
+system's own report how the program died, the memory it touched and the calls of the thread that did.
+
 Where one runner would take too long over the suite it runs in shards of whole test classes. The `deal` job deals
 every runner's shards once for the run, before any shard starts (its Deal step's `RUNNERS` says how many each runner
 has), and fails the run where a class would go undealt or be dealt twice; each shard runs the classes it was handed,

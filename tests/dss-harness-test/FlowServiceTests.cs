@@ -1513,6 +1513,8 @@ public sealed class FlowServiceTests
 
         public string? StampOf(int processId) => real.StampOf(processId);
 
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => real.SeesInside(system, processId, out ids);
+
         public bool IsSame(int processId, string stamp)
         {
             if (processId == Engine && GoesWhenEnded)

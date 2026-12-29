@@ -1340,6 +1340,8 @@ public sealed class RunStopTests
 
         public string? StampOf(int processId) => processId == recorded ? "a-stamp" : inner.StampOf(processId);
 
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => inner.SeesInside(system, processId, out ids);
+
         public bool IsSame(int processId, string stamp) => processId == recorded ? !Gone : inner.IsSame(processId, stamp);
     }
 
@@ -1387,6 +1389,8 @@ public sealed class RunStopTests
         public bool IsAlive(int processId, string? stamp) => processId == inner.CurrentId ? inner.IsAlive(processId, stamp) : Interlocked.Increment(ref _looks) == 1;
 
         public string? StampOf(int processId) => inner.StampOf(processId);
+
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => inner.SeesInside(system, processId, out ids);
 
         public bool IsSame(int processId, string stamp) => processId == inner.CurrentId && inner.IsSame(processId, stamp);
     }

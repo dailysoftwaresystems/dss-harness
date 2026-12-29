@@ -17,17 +17,23 @@ public sealed partial class GitClient
     /// <summary>What the size of a checkout turns on: a partial clone's remotes, and what Git LFS writes a file with.</summary>
     private const string CheckOutSettings = @"^(extensions\.partialclone|remote\..*\.promisor|filter\.lfs\.(smudge|process))$";
 
+    /// <summary>Whether the checkout at <paramref name="directory"/> leaves files out by its sparse patterns.</summary>
+    private async Task<bool> IsSparseAsync(string directory, CancellationToken cancellationToken)
+    {
+        // Git's own exit for a setting nobody made is 1.
+        var sparse = await RunAsync(directory, ["config", "--type=bool", "--get", "core.sparsecheckout"], cancellationToken: cancellationToken).ConfigureAwait(false);
+        EnsureAsked(sparse, "read whether the checkout is sparse");
+
+        return sparse.Succeeded && sparse.StandardOutput.Trim() == "true";
+    }
+
     public async Task<GitCheckOutSize> SizeOfCheckOutAsync(string directory, string commit, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(commit);
 
         var files = (await ListTreeAsync(directory, commit, cancellationToken, fetches: false).ConfigureAwait(false)).Where(entry => entry.IsFile).ToList();
 
-        // Git's own exit for a setting nobody made is 1.
-        var sparse = await RunAsync(directory, ["config", "--type=bool", "--get", "core.sparsecheckout"], cancellationToken: cancellationToken).ConfigureAwait(false);
-        EnsureAsked(sparse, "read whether the checkout is sparse");
-
-        if (sparse.Succeeded && sparse.StandardOutput.Trim() == "true")
+        if (await IsSparseAsync(directory, cancellationToken).ConfigureAwait(false))
         {
             // The index says which paths the patterns leave out, by git's own reading of them; a path it does not hold is counted.
             var left = (await ReadIndexAsync(directory, paths: null, cancellationToken, fetches: false).ConfigureAwait(false))

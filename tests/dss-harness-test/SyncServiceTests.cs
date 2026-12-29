@@ -10066,6 +10066,8 @@ public sealed class SyncServiceTests
 
         public string? StampOf(int processId) => real.StampOf(processId);
 
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => real.SeesInside(system, processId, out ids);
+
         public bool IsSame(int processId, string stamp) => real.IsSame(processId, stamp);
     }
 
@@ -11345,6 +11347,8 @@ public sealed class SyncServiceTests
         public bool IsAlive(int processId, string? stamp) => real.IsAlive(processId, stamp);
 
         public string? StampOf(int processId) => real.StampOf(processId);
+
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => real.SeesInside(system, processId, out ids);
 
         public bool IsSame(int processId, string stamp) => real.IsSame(processId, stamp);
     }

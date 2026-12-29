@@ -6,6 +6,7 @@
   "tree": ["src/queue.js", "src/store.js"],
   "errors": 4,
   "warnings": 1,
+  "saidTo": 5,
   "first": {
     "tool": "eslint",
     "code": "eqeqeq",

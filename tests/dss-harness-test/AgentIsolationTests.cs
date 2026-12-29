@@ -408,7 +408,7 @@ public sealed class AgentIsolationTests
         var downloaded = RunDownloads.OfRun(kit.Main, kit.Layout.Name, DateTimeOffset.UnixEpoch).Directory;
         Assert.Equal([worktree, kit.Main, work, kit.Layout.InputsDirectory, downloaded], claudeCode.Reads);
         Assert.False(claudeCode.Writable(downloaded));
-        Assert.Equal([new(IsolationCaches.TempVariable, claudeTemp), new(AgentIsolation.ClaudeCodeTempVariable, claudeTemp), .. IsolationCaches.Environment(caches), .. DotnetFirstRun.Settings, .. AgentIsolation.GitVariables], claudeCode.Environment);
+        Assert.Equal([new(IsolationCaches.TempVariable, claudeTemp), new(AgentIsolation.ClaudeCodeTempVariable, claudeTemp), .. IsolationCaches.Environment(caches), .. DotnetFirstRun.Settings, .. AgentIsolation.GitVariables, new(HeldTrees.Variable, HeldTrees.Said(new[] { worktree, kit.Main }.Select(pins.MarkOf)))], claudeCode.Environment);
         Assert.Empty(claudeCode.Reopened);
         Assert.True(Directory.Exists(Path.Combine(own, "modules")) && Directory.Exists(Path.Combine(own, "refs", "replace")) && Directory.Exists(Path.Combine(own, "worktrees")) && Directory.Exists(caches));
         Assert.False(Directory.Exists(claudeTemp), "the isolation made Claude Code's temporary directory, which is its client's to make");
@@ -3569,6 +3569,7 @@ public sealed class AgentIsolationTests
 
         Assert.Equal((HarnessExit.Refused, MachineWideFile.Damaged(GitWorkRecords.Unread(recordFile, refused.InnerException!), GitWorkRecords.Remove)), (refused.ExitCode, refused.Message));
         Assert.Equal("{", File.ReadAllText(recordFile));
+        File.Delete(recordFile);
         Assert.Null(pins.Of(worktree));
         Assert.Null(pins.Of(kit.Main));
         Assert.Empty(Directory.Exists(kit.Layout.TempDirectory) ? Directory.GetFileSystemEntries(kit.Layout.TempDirectory) : []);
@@ -3597,6 +3598,7 @@ public sealed class AgentIsolationTests
 
         Assert.Equal((HarnessExit.Refused, MachineWideFile.Damaged(GitWorkRecords.Unread(recordFile, refused.InnerException!), GitWorkRecords.Remove)), (refused.ExitCode, refused.Message));
         Assert.Equal("{", File.ReadAllText(recordFile));
+        File.Delete(recordFile);
         Assert.Null(pins.Of(kit.Main));
         Assert.True(Directory.Exists(temps), "the execution made its temporary directory under the isolation's own");
         Assert.Empty(Directory.GetFileSystemEntries(temps));

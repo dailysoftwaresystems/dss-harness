@@ -975,6 +975,8 @@ public sealed class MachineDispatchQueueTests
 
             public string? StampOf(int id) => id == real.CurrentId ? real.StampOf(id) : null;
 
+            public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => real.SeesInside(system, processId, out ids);
+
             public bool IsSame(int id, string stamp) => id == real.CurrentId && real.IsSame(id, stamp);
         }
     }

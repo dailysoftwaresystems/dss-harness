@@ -364,6 +364,115 @@ internal static class TestLinks
         Assert.True(Unlink([.. link, 0]) == 0, $"unlink failed: {Marshal.GetLastPInvokeError()}");
     }
 
+    /// <summary>
+    /// Makes the file at <paramref name="path"/> one whose contents another part of the system is to give, as a deduplicated
+    /// volume's or a cloud's files are, and is no link: a reparse point of a tag no part of this system knows, so an open that
+    /// asks for its contents is refused, and only one of the reparse point itself is not. Windows only.
+    /// </summary>
+    /// <param name="path">The file.</param>
+    [SupportedOSPlatform("windows")]
+    public static void GivenByAnother(string path)
+    {
+        // FSCTL_SET_REPARSE_POINT with a REPARSE_GUID_DATA_BUFFER: the tag, neither Microsoft's nor a name's surrogate; the
+        // length of its data; the maker's own id; and the data.
+        byte[] point = [.. BitConverter.GetBytes(0x42u), 4, 0, 0, 0, .. new Guid("6d1f3a52-0c0e-4a7e-9a55-3f0f6f0c9b11").ToByteArray(), 1, 2, 3, 4];
+
+        using var handle = CreateFileW(Path.GetFullPath(path), 0x40000000, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics | OpenReparsePoint, IntPtr.Zero);
+
+        Assert.True(
+            !handle.IsInvalid && DeviceIoControl(handle, 0x900A4, point, (uint)point.Length, null, 0, out _, IntPtr.Zero),
+            $"no reparse point was made at '{path}': {Marshal.GetLastPInvokeErrorMessage()}");
+    }
+
+    /// <summary>
+    /// Registers <paramref name="directory"/> with Windows as a cloud's folder and makes <paramref name="file"/> in it a cloud's
+    /// file, its contents on the disk, until the answer is disposed - on the thread that asked, which alone is shown until then
+    /// that such a file is a reparse point: Windows tells most programs, this one among them, that it is a plain one. Null,
+    /// with why, where Windows makes none here. Windows only.
+    /// </summary>
+    /// <param name="directory">The folder.</param>
+    /// <param name="file">A file in it.</param>
+    /// <param name="refused">Why there is none.</param>
+    [SupportedOSPlatform("windows")]
+    public static IDisposable? CloudFolder(string directory, string file, out string refused)
+    {
+        CloudRegistration? registration = null;
+
+        try
+        {
+            registration = new CloudRegistration(directory, RtlSetThreadPlaceholderCompatibilityMode(ShowPlaceholders));
+
+            // CF_SYNC_POLICIES: its size; the contents and the list of files always whole; the rest as Windows has them.
+            var provider = new CloudProvider { Size = (uint)Marshal.SizeOf<CloudProvider>(), Name = "dssharness-test", Version = "1", Id = Guid.NewGuid() };
+            var status = CfRegisterSyncRoot(directory, ref provider, [24, 3, 3, 0, 0, 0], 0);
+
+            if (status == 0)
+            {
+                using var handle = CreateFileW(file, 0xC0000000, ShareAll, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+                status = handle.IsInvalid ? Marshal.GetLastPInvokeError() : CfConvertToPlaceholder(handle, [1], 1, 1, IntPtr.Zero, IntPtr.Zero);
+            }
+
+            refused = status == 0 ? "" : $"it answered 0x{status:X8}";
+        }
+        catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
+        {
+            refused = ex.Message;
+        }
+
+        if (refused.Length == 0)
+        {
+            return registration;
+        }
+
+        registration?.Dispose();
+        return null;
+    }
+
+    /// <summary>How many bytes of its volume the file at <paramref name="path"/> takes, compressed as it may be. Windows only.</summary>
+    /// <param name="path">The file.</param>
+    [SupportedOSPlatform("windows")]
+    public static long RoomOf(string path)
+    {
+        var low = GetCompressedFileSizeW(path, out var high);
+
+        return ((long)high << 32) | low;
+    }
+
+    /// <summary>A folder registered as a cloud's, until it is disposed.</summary>
+    private sealed class CloudRegistration(string directory, sbyte shown) : IDisposable
+    {
+        public void Dispose()
+        {
+            _ = RtlSetThreadPlaceholderCompatibilityMode(shown);
+
+            try
+            {
+                _ = CfUnregisterSyncRoot(directory);
+            }
+            catch (DllNotFoundException)
+            {
+                // Windows keeps no cloud's folders here, so none was registered.
+            }
+        }
+    }
+
+    /// <summary>PHCM_EXPOSE_PLACEHOLDERS: a cloud's file is shown as the reparse point it is.</summary>
+    private const sbyte ShowPlaceholders = 2;
+
+    /// <summary>CF_SYNC_REGISTRATION: who keeps a cloud's folder.</summary>
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct CloudProvider
+    {
+        public uint Size;
+        public string Name;
+        public string Version;
+        public IntPtr RootIdentity;
+        public uint RootIdentityLength;
+        public IntPtr FileIdentity;
+        public uint FileIdentityLength;
+        public Guid Id;
+    }
+
     /// <summary>Removes the empty directory at <paramref name="path"/>, by the bytes of a path, which need not be UTF-8: Linux and macOS only, where a name is bytes.</summary>
     /// <param name="path">Where it is.</param>
     [UnsupportedOSPlatform("windows")]
@@ -727,6 +836,31 @@ internal static class TestLinks
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
     private static extern SafeFileHandle CreateFileW(string path, uint access, uint share, IntPtr security, uint disposition, uint flags, IntPtr template);
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool DeviceIoControl(SafeFileHandle handle, uint code, byte[] input, uint length, byte[]? output, uint room, out uint given, IntPtr overlapped);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern uint GetCompressedFileSizeW(string path, out uint high);
+
+    [DllImport("cldapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int CfRegisterSyncRoot(string path, ref CloudProvider provider, uint[] policies, uint flags);
+
+    [DllImport("ntdll.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern sbyte RtlSetThreadPlaceholderCompatibilityMode(sbyte mode);
+
+    [DllImport("cldapi.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int CfUnregisterSyncRoot(string path);
+
+    [DllImport("cldapi.dll", ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    private static extern int CfConvertToPlaceholder(SafeFileHandle file, byte[] identity, uint length, uint flags, IntPtr number, IntPtr overlapped);
 
     [DllImport("advapi32.dll", SetLastError = true, ExactSpelling = true)]
     [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]

@@ -1823,7 +1823,11 @@ internal sealed class JestParser : IBuiltInParser
 
         private void Close(ResultSink sink)
         {
-            if (_name is { } name && _said.Add($"{_file}\n{name}"))
+            if (_name is { } again && !_said.Add($"{_file}\n{again}"))
+            {
+                sink.Again(_to, again);
+            }
+            else if (_name is { } name)
             {
                 var message = ParsedText.Joined(_message);
                 var (expected, actual) = ConsoleText.ValuesOf(_message);

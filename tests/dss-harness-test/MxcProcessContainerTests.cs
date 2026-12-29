@@ -633,7 +633,7 @@ public sealed class MxcProcessContainerTests
     public async Task OnWindows_AProgramInside_AskedForIt_WritesItsOutputInUtf8_ForReal()
     {
         var version = Supported();
-        Assert.SkipUnless(WindowsContainerHost.ThisMachine.HasDesktop(), "This session has no desktop, so no program that loads Windows' user interface library starts inside the container.");
+        RealIsolation.NeedsADesktop();
         using var temp = new TempDirectory();
 
         var result = await RealIsolation.Runner().RunAsync(

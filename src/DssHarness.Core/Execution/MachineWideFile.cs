@@ -64,16 +64,36 @@ internal static class MachineWideFile
     /// <summary>The one read of both (<see cref="Read{T}"/>, <see cref="ReadHolds{T}"/>), told whether what it reads is what processes <paramref name="holds"/>.</summary>
     private static T? ReadBy<T>(IFileSystem fileSystem, string path, Func<Exception, string> refusal, string remedy, bool holds)
         where T : class
+        => Refused<T>(fileSystem, path, refusal, remedy, holds, out var value) is { } refused ? throw refused : value;
+
+    /// <summary>
+    /// The refusal <see cref="ReadHolds{T}"/> would raise of <paramref name="path"/>, unraised, for whoever keeps what it says and refuses, or
+    /// answers otherwise, where it is asked; <see langword="null"/> where it was read, or holds nothing.
+    /// </summary>
+    /// <typeparam name="T">What the file holds.</typeparam>
+    /// <param name="fileSystem">Reads the file.</param>
+    /// <param name="path">The file.</param>
+    /// <param name="refusal">Says the refusal, from why the file could not be read.</param>
+    /// <param name="remedy">What to do about a file that does not read as this build's JSON.</param>
+    /// <param name="value">What it holds; <see langword="null"/> where nothing is there, it holds nothing, or it is refused.</param>
+    public static HarnessException? RefusedHolds<T>(IFileSystem fileSystem, string path, Func<Exception, string> refusal, string remedy, out T? value)
+        where T : class
+        => Refused(fileSystem, path, refusal, remedy, holds: true, out value);
+
+    /// <summary>The refusal of <paramref name="path"/> as <see cref="ReadBy{T}"/> raises it, or what it holds.</summary>
+    private static HarnessException? Refused<T>(IFileSystem fileSystem, string path, Func<Exception, string> refusal, string remedy, bool holds, out T? value)
+        where T : class
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentNullException.ThrowIfNull(refusal);
         ArgumentException.ThrowIfNullOrWhiteSpace(remedy);
 
         var read = ReadOnceFree<T>(fileSystem, path);
+        value = read.Value;
 
         if (read.Unread is not { } unread)
         {
-            return read.Value;
+            return null;
         }
 
         if (holds && PowerCuts.Ended(fileSystem, path, unread))
@@ -86,7 +106,7 @@ internal static class MachineWideFile
             : new HarnessException(HarnessExit.Refused, Damaged(refusal(unread), remedy), unread);
 
         Unreads.AddOrUpdate(refused, refused);
-        throw refused;
+        return refused;
     }
 
     /// <summary>

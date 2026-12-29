@@ -47,6 +47,32 @@ public sealed partial class CliEndToEndTests
     }
 
     /// <summary>
+    /// A short command loads no part of the tool it does not use - the C# language and its compiler, the YAML and HTML readers, the
+    /// isolation's library - whose loading, and the making of what they hold, was most of what such a command cost.
+    /// </summary>
+    /// <param name="arguments">The command line.</param>
+    [Theory]
+    [InlineData("--version")]
+    [InlineData("help", "exit-codes")]
+    [InlineData("legs", "--help")]
+    [InlineData("read-run-state", "20260101-000000-00000000")]
+    public async Task AShortCommand_LoadsNoPartItDoesNotUse(params string[] arguments)
+    {
+        using var temp = new TempDirectory();
+        var loaded = temp.Combine("loaded.txt");
+
+        _ = await CliRunner.RunAsync(
+            arguments,
+            TestContext.Current.CancellationToken,
+            environment: new Dictionary<string, string?> { ["DOTNET_STARTUP_HOOKS"] = typeof(StartupHook).Assembly.Location, [StartupHook.Variable] = loaded });
+
+        var names = await File.ReadAllLinesAsync(loaded, TestContext.Current.CancellationToken);
+
+        Assert.Contains("DssHarness.Core", names);
+        Assert.Empty(names.Intersect(["DssHarness.CSharp", "Microsoft.CodeAnalysis", "Microsoft.CodeAnalysis.CSharp", "YamlDotNet", "AngleSharp", "Microsoft.Mxc.Sdk"]));
+    }
+
+    /// <summary>
     /// update-tool's own help names its two options and the one line that updates the installed tool from beside it -
     /// the only form of the command a test ever starts: started for real, it would update the machine's own tool.
     /// </summary>

@@ -1090,6 +1090,8 @@ public sealed class ProcessAdmissionTests
 
         public string? StampOf(int id) => null;
 
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => real.SeesInside(system, processId, out ids);
+
         public bool IsSame(int id, string stamp) => false;
     }
 }

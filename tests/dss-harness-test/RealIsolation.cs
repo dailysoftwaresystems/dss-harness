@@ -114,7 +114,8 @@ internal static class RealIsolation
     /// <param name="windowsProfile">The profile the Windows machine names as its user's, where a test stands a WSL distribution's files in.</param>
     /// <param name="configHome">What XDG_CONFIG_HOME names to the isolation; nothing where left out.</param>
     /// <param name="before">What the main checkout is given before the step's worktree is made; nothing where left out.</param>
-    public static async Task<StepLaunch> StepLaunchAsync(TempDirectory temp, TempDirectory home, IIsolationPlatform platform, Func<Core.FileSystem.IFileSystem, Core.FileSystem.IFileSystem>? files = null, string? windowsProfile = null, string? configHome = null, Func<OrchestrationKit, Task>? before = null)
+    /// <param name="pins">Where the launch pins its trees and records them; nowhere where left out.</param>
+    public static async Task<StepLaunch> StepLaunchAsync(TempDirectory temp, TempDirectory home, IIsolationPlatform platform, Func<Core.FileSystem.IFileSystem, Core.FileSystem.IFileSystem>? files = null, string? windowsProfile = null, string? configHome = null, Func<OrchestrationKit, Task>? before = null, Core.Git.GitDirectoryPins? pins = null)
     {
         var kit = await OrchestrationKit.PrepareAsync(temp);
 
@@ -140,7 +141,7 @@ internal static class RealIsolation
             webSearchGiven: false,
             HiddenGround.Of([new HiddenPlace(claude, Directory: true)], UserCredentials.Of(config, home.Path, new HostPlatform().Current, name => name == UserCredentials.ConfigHomeVariable ? configHome : null, new SystemKept(null))));
         var told = files?.Invoke(kit.Harness.FileSystem) ?? kit.Harness.FileSystem;
-        var isolation = Isolation(platform, kit.Harness.GitClient, told, home.Path, windowsProfile, configHome);
+        var isolation = Isolation(platform, kit.Harness.GitClient, told, home.Path, windowsProfile, configHome, pins: pins);
 
         if (windowsProfile is not null)
         {
@@ -170,14 +171,14 @@ internal static class RealIsolation
     /// GitHub's names one in XDG_CONFIG_HOME. The first command of the machine's .NET SDK is run before the work, as the tool runs it:
     /// in the account this process has, where a <c>dotnet</c> of the work's looks for its marks, unless <paramref name="dotnet"/> says another.
     /// </summary>
-    public static AgentIsolation Isolation(IIsolationPlatform platform, Core.Git.IGitClient git, Core.FileSystem.IFileSystem files, string home, string? windowsProfile = null, string? configHome = null, DotnetFirstCommand? dotnet = null)
+    public static AgentIsolation Isolation(IIsolationPlatform platform, Core.Git.IGitClient git, Core.FileSystem.IFileSystem files, string home, string? windowsProfile = null, string? configHome = null, DotnetFirstCommand? dotnet = null, Core.Git.GitDirectoryPins? pins = null)
     {
         var homed = new HomedPlatform(home);
 
         // As the tool's own: the file system that shows what is held, over the machine's.
         files = new IsolatedFiles(files);
 
-        return new AgentIsolation(platform, git, files, homed, WindowsDouble.Disks(), new HiddenGroundReader(files, homed, keys: null, Variable, windowsUser: windowsProfile is null ? null : AgentIsolationTests.WindowsUser(files, windowsProfile)), dotnet: dotnet ?? new DotnetFirstCommand(Runner(), files, new HostPlatform()));
+        return new AgentIsolation(platform, git, files, homed, WindowsDouble.Disks(), new HiddenGroundReader(files, homed, keys: null, Variable, windowsUser: windowsProfile is null ? null : AgentIsolationTests.WindowsUser(files, windowsProfile)), pins: pins, dotnet: dotnet ?? new DotnetFirstCommand(Runner(), files, new HostPlatform()));
 
         string? Variable(string name)
             => name == UserCredentials.ConfigHomeVariable ? configHome
@@ -224,7 +225,8 @@ internal static class RealIsolation
     /// </summary>
     /// <param name="temp">Where the repository is made.</param>
     /// <param name="home">The home the user's git configuration is read under.</param>
-    public static async Task<(ProcessIsolation Work, StepLaunch Launch)> HeldAsync(TempDirectory temp, TempDirectory home)
+    /// <param name="pins">Where the launch pins its trees and records them; nowhere where left out.</param>
+    public static async Task<(ProcessIsolation Work, StepLaunch Launch)> HeldAsync(TempDirectory temp, TempDirectory home, Core.Git.GitDirectoryPins? pins = null)
     {
         IIsolationPlatform platform;
 
@@ -241,10 +243,17 @@ internal static class RealIsolation
             platform = real;
         }
 
-        var launch = await StepLaunchAsync(temp, home, platform);
+        var launch = await StepLaunchAsync(temp, home, platform, pins: pins);
 
         return (launch.Work, launch);
     }
+
+    /// <summary>
+    /// Skips a row that starts a .NET program inside the isolation where Windows starts none there: in a session with no desktop
+    /// (<see cref="WindowsContainerHost.HasDesktop"/>), as one over ssh, for the runtime loads Windows' user interface library.
+    /// </summary>
+    public static void NeedsADesktop()
+        => Assert.SkipUnless(!OperatingSystem.IsWindows() || WindowsContainerHost.ThisMachine.HasDesktop(), "This session has no desktop, so no program that loads Windows' user interface library starts inside the container.");
 
     /// <summary>Runs <paramref name="program"/> contained and inside <paramref name="isolation"/>, in <paramref name="directory"/>.</summary>
     public static Task<ProcessResult> InsideAsync(ProcessIsolation isolation, string directory, string program, params string[] arguments)

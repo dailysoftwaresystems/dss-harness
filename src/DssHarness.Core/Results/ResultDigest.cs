@@ -1986,6 +1986,7 @@ public sealed record ResultDigest
                 return;
             }
 
+            SaysTo(diagnostic.Log?.To);
             Count(_byCode, _codeAt, diagnostic.Code, diagnostic.Count);
             Count(_byFile, _fileAt, diagnostic.File, diagnostic.Count);
 
@@ -2113,8 +2114,14 @@ public sealed record ResultDigest
                 return;
             }
 
-            Kept(failure, out _);
+            if (Kept(failure, out _))
+            {
+                SaysTo(failure.Log?.To);
+            }
         }
+
+        /// <summary>The log says something held here on the line <paramref name="line"/>, in its first printing or in another (<see cref="ResultDigest.SaidTo"/>); null for what is in no line of it.</summary>
+        private void SaysTo(int? line) => _saidTo = line is { } last && (_saidTo is not { } to || last > to) ? last : _saidTo;
 
         /// <summary>
         /// Gathers <paramref name="failure"/>, the next the runner met - a results file's case of the test its id names -
@@ -2389,8 +2396,8 @@ public sealed record ResultDigest
                 throw new InvalidOperationException("A masked view gathers a results file's findings; a log's are gathered beside them by the gathering itself.");
             }
 
-            _saidTo = log.Diagnostics.Max(diagnostic => diagnostic.Log?.To);
-
+            // The tests of the failures held nowhere, which the digest says on no line.
+            var dropped = new HashSet<string>(StringComparer.Ordinal);
             var filed = _counted.Keys.Select(identity => Same(identity.Code, identity.File, identity.Line, identity.Column, identity.Message)).ToHashSet();
             var anyFiled = _byOutcome.Count > 0;
             var unnamed = new List<TestFailure>();
@@ -2485,15 +2492,25 @@ public sealed record ResultDigest
                 }
                 else
                 {
-                    // Held nowhere, so the digest does not say it.
+                    dropped.Add(failure.Id);
                     continue;
                 }
 
-                _saidTo = failure.Log is { } printed && (_saidTo is not { } to || printed.To > to) ? printed.To : _saidTo;
+                SaysTo(failure.Log?.To);
+            }
+
+            foreach (var again in log.Again)
+            {
+                if (again.Test is not { } test || !dropped.Contains(test))
+                {
+                    SaysTo(again.Last);
+                }
             }
 
             foreach (var diagnostic in log.Diagnostics)
             {
+                SaysTo(diagnostic.Log?.To);
+
                 if (!filed.Contains(Same(diagnostic.Code, diagnostic.File, diagnostic.Line, diagnostic.Column, diagnostic.Message)))
                 {
                     Add(diagnostic);

@@ -53,8 +53,8 @@ public sealed class WebSearchKinds
 
     /// <summary>
     /// Every concrete type of the core that implements <see cref="IWebSearchKind"/>, by its full name: the one scan that
-    /// finds them (<see cref="CoreImplementations{T}"/>), which the composition root registers each of and the
-    /// registry of this build is made from.
+    /// finds them (<see cref="CoreImplementations{T}"/>), which the container's registry and the
+    /// registry of this build are made from.
     /// </summary>
     public static IReadOnlyList<Type> Implementations => CoreImplementations<IWebSearchKind>.Types;
 

@@ -349,13 +349,13 @@ public sealed partial class HelpTests
                 + "its last try ended, so a pass on a retry is none; of Dart's, one an error names after it ended in success too; of "
                 + "jest's and vitest's, a file that failed of itself, none of its tests red, by the file's name. Tests "
                 + "in shards, or chosen by a work item's changes, name with each the unit of the leg's listing that holds it and the "
-                + "shard that ran it, and a test a TRX names, the project whose program holds it. They are listed beneath the table, and --json carries them on the leg as red: tests, each one's "
+                + "shard that ran it, and a test a TRX names, the project whose program holds it. They are listed beneath the table, but for those what the leg digested has named above, which are counted, and --json carries every one on the leg as red: tests, each one's "
                 + "name, class, source and project as its report named it, its unit and its shard, and unknown, which says why "
                 + "which tests are red is not known, or not all of it - "
                 + $"'{DssHarness.Core.Testing.LegRed.NoReport}', no report written where its results name one, a report that could not be read whole, a unit a shard did not report whole, a "
                 + "failure a report names by no test its runner can be given, as Mocha's for a hook that threw, which is no red test, or a process, "
                 + "a shard or the whole command that failed though its reports name no red test - never that "
-                + "none was. The digest beside them keeps every failure for a reader; this list cuts none either.",
+                + "none was. The digest beside them keeps every failure for a reader; the list --json carries cuts none either.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -366,7 +366,7 @@ public sealed partial class HelpTests
         Assert.Contains(
             "A leg whose tests failed names every test its run reported red, however many - by its name, with the unit of the leg's "
                 + "listing that holds it and the shard that ran it where its tests ran in shards or were chosen - lists them under the "
-                + "ledger, and carries them in `--json` as `red`, with `unknown` saying why which tests are red is not known, or not all "
+                + "ledger, but for those its digest has named there, which are counted, and carries them in `--json` as `red`, with `unknown` saying why which tests are red is not known, or not all "
                 + "of it, where it is not: its tests write no report of each test the harness reads, a report could not be read "
                 + "whole, a shard did not report a unit it was dealt whole, a report names a failure by no test its runner can be "
                 + "given - as Mocha's for a hook that threw - which is no red test, or a process, a shard or the whole command failed "
@@ -379,7 +379,7 @@ public sealed partial class HelpTests
         var architecture = Prose.Document("docs", "architecture.md");
 
         Assert.Contains(
-            "The leg's red tests are listed beneath the table, and `--json` carries them as `red`: `tests`, each one's `name`, "
+            "The leg's red tests are listed beneath the table, but for those its digest's block has named just above, which are counted (`LedgerReport.SaidByTheDigest`), and `--json` carries them as `red`: `tests`, each one's `name`, "
                 + "`class`, `source` and `project` as its report named it - its source named as its runner names it from where the "
                 + "leg's tests start, so a copy of the tree elsewhere names it alike - its `unit` and its `shard`, and `unknown`; a "
                 + "host's line carries them back as it carries the rest, and a line an earlier release wrote, which names none, reads "

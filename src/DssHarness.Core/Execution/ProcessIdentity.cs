@@ -42,7 +42,8 @@ public interface IProcessIdentity
     /// never the machine's name: Windows and a WSL distribution of it may carry one name, two distributions imported from
     /// one export one <c>machine-id</c>, and none can ask after another's processes.
     /// Recorded beside <see cref="CurrentMachine"/> where both systems read a record, so a holder of the other is never
-    /// judged by this one's process table (<see cref="ProcessHolders.IsHere(IProcessIdentity, IRecordedProcess)"/>).
+    /// judged by this one's process table (<see cref="ProcessHolders.IsHere(IProcessIdentity, IRecordedProcess)"/>). A process that cannot ask after those outside
+    /// its isolation adds its view after a <c>~</c> (<see cref="IProcessView"/>), for its table judges no more than its own.
     /// </summary>
     /// <exception cref="HarnessException">It could not be read, in its own words (<see cref="SystemIdentity.Of(IHostPlatform, IFileSystem, WindowsMountTable?)"/>).</exception>
     string CurrentSystem { get; }
@@ -78,6 +79,15 @@ public interface IProcessIdentity
     /// <param name="processId">The recorded id.</param>
     /// <param name="stamp">The recorded stamp.</param>
     bool IsSame(int processId, string stamp);
+
+    /// <summary>
+    /// Whether a process recorded on <paramref name="system"/>, another than this process's, can be asked after from here all the same: one recorded inside an isolation of
+    /// this very system, asked after from outside it (<see cref="IProcessView"/>).
+    /// </summary>
+    /// <param name="system">The system the record names.</param>
+    /// <param name="processId">The recorded id, as the process inside read its own.</param>
+    /// <param name="ids">The ids here of the processes it may be, told apart by their stamps; none where no such process runs, or none can be asked after.</param>
+    bool SeesInside(string system, int processId, out IReadOnlyList<int> ids);
 }
 
 /// <inheritdoc cref="IProcessIdentity"/>
@@ -89,8 +99,13 @@ public interface IProcessIdentity
 /// another (<see cref="SystemIdentity"/>);
 /// <see langword="null"/> reads the disk.
 /// </param>
-public sealed class ProcessIdentity(IHostPlatform platform, IFileSystem? fileSystem = null) : IProcessIdentity
+/// <param name="view">Which processes this one can ask after; as the system says it where <see langword="null"/>.</param>
+public sealed class ProcessIdentity(IHostPlatform platform, IFileSystem? fileSystem = null, IProcessView? view = null) : IProcessIdentity
 {
+    /// <summary>What parts a system's identity from the view of a process that sees only part of it.</summary>
+    internal const char Within = '~';
+
+    private readonly IProcessView _view = view ?? new ProcessView();
     private readonly IHostPlatform _platform = platform;
     private readonly IFileSystem _fileSystem = fileSystem ?? new PhysicalFileSystem(FilePermissionsFactory.Create());
     private string? _system;
@@ -103,7 +118,7 @@ public sealed class ProcessIdentity(IHostPlatform platform, IFileSystem? fileSys
     public string CurrentMachine => Environment.MachineName;
 
     // Read once: what this process's system is cannot change while it runs.
-    public string CurrentSystem => _system ??= SystemIdentity.Of(_platform, _fileSystem);
+    public string CurrentSystem => _system ??= SystemIdentity.Of(_platform, _fileSystem) + (_view.Own is { } own ? $"{Within}{own}" : string.Empty);
 
     public string? Current
     {
@@ -146,6 +161,17 @@ public sealed class ProcessIdentity(IHostPlatform platform, IFileSystem? fileSys
         }
 
         return string.Equals(now, stamp, StringComparison.Ordinal) || ZonesApart(now, stamp);
+    }
+
+    public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids)
+    {
+        ArgumentNullException.ThrowIfNull(system);
+
+        // From inside one isolation neither what runs outside it nor what runs in another can be asked after.
+        var here = _view.Own is null && system.StartsWith(CurrentSystem + Within, StringComparison.OrdinalIgnoreCase) ? _view.Here(processId) : null;
+        ids = here ?? [];
+
+        return here is not null;
     }
 
     public string? StampOf(int processId) => processId > 0 ? Stamp(processId) : null;
@@ -391,6 +417,11 @@ public interface IRecordedProcess
     string? System { get; }
 }
 
+/// <summary>What a process a record names is, as this process can ask after it (<see cref="ProcessHolders.Find(IProcessIdentity, IRecordedProcess)"/>).</summary>
+/// <param name="Known">Whether it can be asked after from here; where it cannot, it is never taken for ended.</param>
+/// <param name="Id">Its id here, where it still runs; <see langword="null"/> where it has ended, or is not known.</param>
+public readonly record struct ProcessFound(bool Known, int? Id);
+
 /// <summary>
 /// What a record of the process that took something says of it, as this machine can tell: whether it still stands,
 /// how a refusal names it, and what is said when it is reclaimed or taken.
@@ -536,7 +567,8 @@ public static class ProcessHolders
     /// <summary>
     /// Whether what the process <paramref name="processId"/> on <paramref name="machine"/> took still stands: on this
     /// machine, while that process runs; on another, until somebody takes it over, since nothing here can ask that
-    /// machine whether it still runs.
+    /// machine whether it still runs. So does one recorded outside the isolation this process runs in, or inside another, which it cannot see
+    /// (<see cref="IProcessView"/>): never taken for ended, which would take what a live process holds. One recorded inside an isolation is told from outside it.
     /// </summary>
     /// <param name="identity">This process, and how the liveness of another is told.</param>
     /// <param name="machine">The machine the record names.</param>
@@ -547,7 +579,37 @@ public static class ProcessHolders
     {
         ArgumentNullException.ThrowIfNull(identity);
 
-        return !identity.IsHere(machine, system) || identity.IsAlive(processId, stamp);
+        var found = identity.Find(machine, processId, stamp, system);
+
+        return !found.Known || found.Id is not null;
+    }
+
+    /// <summary>
+    /// The process a record names, as this one can ask after it: the one owner of whether it can, and by which id. Of this system, by its own id; recorded inside an isolation
+    /// of this system and asked after from outside, by the id it has here, which on Linux is another (<see cref="IProcessIdentity.SeesInside"/>); and any other not known.
+    /// </summary>
+    /// <param name="identity">This process, and how the liveness of another is told.</param>
+    /// <param name="machine">The machine the record names.</param>
+    /// <param name="processId">The process id it names.</param>
+    /// <param name="stamp">The stamp it names, or <see langword="null"/> where it carries none.</param>
+    /// <param name="system">The system the record names (<see cref="IProcessIdentity.CurrentSystem"/>), or <see langword="null"/> where it names none.</param>
+    public static ProcessFound Find(this IProcessIdentity identity, string machine, int processId, string? stamp, string? system = null)
+    {
+        ArgumentNullException.ThrowIfNull(identity);
+
+        return identity.IsHere(machine, system) ? new ProcessFound(true, identity.IsAlive(processId, stamp) ? processId : null)
+            : system is not null && identity.SeesInside(system, processId, out var ids) ? new ProcessFound(true, ids.Where(id => identity.IsAlive(id, stamp)).Select(id => (int?)id).FirstOrDefault())
+            : default;
+    }
+
+    /// <summary><see cref="Find(IProcessIdentity, string, int, string?, string?)"/> for the process <paramref name="process"/> names.</summary>
+    /// <param name="identity">This process, and how the liveness of another is told.</param>
+    /// <param name="process">The process a record names.</param>
+    public static ProcessFound Find(this IProcessIdentity identity, IRecordedProcess process)
+    {
+        ArgumentNullException.ThrowIfNull(process);
+
+        return identity.Find(process.Machine, process.ProcessId, process.ProcessStamp, process.System);
     }
 
     /// <summary>
@@ -602,14 +664,32 @@ public static class ProcessHolders
 
     /// <summary>
     /// What a process's name adds where its record names another machine - <c> on another machine</c> - and nothing where
-    /// it names this one: the one way every line says a process is another machine's, never naming that machine.
+    /// it names this one: the one way every line says a process is another machine's, never naming that machine. One of this very system on the
+    /// other side of an isolation is said to be there (<see cref="AcrossIsolation"/>).
     /// </summary>
     /// <param name="identity">This process.</param>
     /// <param name="machine">The machine the record names.</param>
     /// <param name="system">The system the record names, or <see langword="null"/> where it names none.</param>
     public static string Elsewhere(this IProcessIdentity identity, string machine, string? system = null)
         => identity.IsHere(machine, system) ? string.Empty
+            : AcrossIsolation(identity, system) is { } inside ? inside ? " outside this isolation" : " inside an isolation"
             : AnotherSystemOfTheName(identity, machine, system) ? " in another system" : " on another machine";
+
+    /// <summary>
+    /// Whether this process is the one inside an isolation where <paramref name="system"/> is this very system seen from the other side of one, or from inside another
+    /// (<see cref="IProcessIdentity.CurrentSystem"/>); <see langword="null"/> where it is another system.
+    /// </summary>
+    internal static bool? AcrossIsolation(IProcessIdentity identity, string? system)
+    {
+        if (system is null)
+        {
+            return null;
+        }
+
+        var own = identity.CurrentSystem.Split(ProcessIdentity.Within);
+
+        return string.Equals(own[0], system.Split(ProcessIdentity.Within)[0], StringComparison.OrdinalIgnoreCase) ? own.Length > 1 : null;
+    }
 
     /// <summary>A process of this machine by its id, as every line names one.</summary>
     private static string Pid(int processId) => string.Create(CultureInfo.InvariantCulture, $"pid {processId}");
@@ -652,7 +732,9 @@ public static class ProcessHolders
     {
         ArgumentNullException.ThrowIfNull(wayOut);
 
-        return identity.IsHere(machine, system) ? string.Empty
+        return identity.IsHere(machine, system) || AcrossIsolation(identity, system) is false ? string.Empty
+            : AcrossIsolation(identity, system) is true
+                ? $" (it runs outside the isolation this runs in, from where it cannot be asked whether it still runs; {wayOut.Said})"
             : AnotherSystemOfTheName(identity, machine, system)
                 ? $" (that system - Windows, or a WSL distribution of it - cannot be asked from this one whether it still runs; {wayOut.Said})"
                 : $" (that machine - or this one, under an earlier name - cannot be asked whether it still runs; {wayOut.Said})";
@@ -714,8 +796,8 @@ public static class ProcessHolders
 
     /// <summary>
     /// <see cref="EndWhereItStandsWithAsync(IProcessIdentity, string, int, string?, TimeSpan, Func{int, CancellationToken, Task}, CancellationToken)"/>
-    /// for a process recorded on <paramref name="system"/>, which is this one's only where it is this system
-    /// (<see cref="IsHere(IProcessIdentity, string, string?)"/>).
+    /// for a process recorded on <paramref name="system"/>, ended only where it can be asked after from here
+    /// (<see cref="Find(IProcessIdentity, string, int, string?, string?)"/>).
     /// </summary>
     internal static async Task<ProcessEnding> EndWhereItStandsWithAsync(
         this IProcessIdentity identity,
@@ -732,7 +814,19 @@ public static class ProcessHolders
 
         if (!identity.IsHere(machine, system))
         {
-            return new ProcessEnding(ProcessEnded.Elsewhere);
+            switch (identity.Find(machine, processId, stamp, system))
+            {
+                case { Known: false }:
+                    return new ProcessEnding(ProcessEnded.Elsewhere);
+
+                case { Id: { } here }:
+                    // Inside an isolation of this system: ended by the id it has here.
+                    processId = here;
+                    break;
+
+                default:
+                    return new ProcessEnding(ProcessEnded.AlreadyGone);
+            }
         }
 
         // By the id alone, never this very process's rule (IsThisProcess): whatever stamp the record names, a process of this

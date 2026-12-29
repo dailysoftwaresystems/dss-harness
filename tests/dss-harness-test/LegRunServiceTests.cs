@@ -3445,8 +3445,8 @@ public sealed partial class LegRunServiceTests
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.Equal(
-            [!dispatched, !dispatched, !dispatched],
-            new[] { "test: starting 1 leg(s) across", "test: native: starting on", "test: native: passed" }.Select(line => said.Contains(line, StringComparison.Ordinal)));
+            [!dispatched, !dispatched],
+            new[] { "test: native: starting on", "test: native: passed" }.Select(line => said.Contains(line, StringComparison.Ordinal)));
     }
 
     /// <summary>
@@ -10369,12 +10369,12 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
-    /// A leg this machine ran names its own directory of records and the logs in it - the line said as its verdict is and
-    /// the run's closing line the same sentence - and its JSON holds them as <c>records</c> and <c>logs</c>, with no
+    /// A leg this machine ran names its own directory of records and the logs in it - once, in the run's closing lines and
+    /// from the run's directory said there, where it is the run's one leg - and its JSON holds them as <c>records</c> and <c>logs</c>, with no
     /// <c>hostRunId</c>, which a leg here has not.
     /// </summary>
     [Fact]
-    public async Task ALegThisMachineRan_NamesItsOwnRecords_InItsVerdictLineItsClosingLinesAndItsJson()
+    public async Task ALegThisMachineRan_NamesItsOwnRecords_InItsClosingLinesOnce_AndInItsJson()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -10418,18 +10418,17 @@ public sealed partial class LegRunServiceTests
 
         Assert.Equal(HarnessExit.Success, asText.ExitCode);
 
-        // The closing block's line, and the one said as the verdict is - the same sentence, prefixed as a leg's line.
+        // The closing block's line, from the run's directory said above it.
         Assert.Equal(
-            [$"logs of native: {kept[1]} (build.log, configure.log, test.log)"],
-            (asText.Details ?? []).Where(line => line.StartsWith("logs of ", StringComparison.Ordinal)).ToList(),
+            [$"logs: {Path.GetDirectoryName(kept[1])}", "logs of native: native (build.log, configure.log, test.log)"],
+            (asText.Details ?? []).Where(line => line.StartsWith("logs", StringComparison.Ordinal)).ToList(),
             StringComparer.Ordinal);
 
         var lines = (harness.StandardOutput.ToString() + harness.StandardError.ToString()).Split('\n').Select(line => line.TrimEnd('\r')).ToList();
 
-        Assert.Equal(
-            [$"test: native: logs of native: {kept[0]} (build.log, configure.log, test.log)", $"test: native: logs of native: {kept[1]} (build.log, configure.log, test.log)"],
-            lines.Where(line => line.Contains("logs of native", StringComparison.Ordinal)).ToList(),
-            StringComparer.Ordinal);
+        // Said once: one leg's verdict is followed by the closing lines at once.
+        Assert.DoesNotContain(lines, line => line.Contains("native: logs of native", StringComparison.Ordinal));
+        Assert.DoesNotContain(lines, line => line.Contains(kept[0], StringComparison.Ordinal));
     }
 
     /// <summary>

@@ -2817,6 +2817,8 @@ public sealed class LegAdmissionTests
 
         public string? StampOf(int processId) => processId == real.CurrentId ? real.StampOf(processId) : null;
 
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => real.SeesInside(system, processId, out ids);
+
         public bool IsSame(int processId, string stamp) => processId == real.CurrentId && real.IsSame(processId, stamp);
 
         public void End(int processId) => _alive.Remove(processId);

@@ -746,14 +746,29 @@ public sealed class ResultDigestRecordTests
         Assert.Equal((4, 4), (digest.SaidTo, ResultDigest.Read(digest.Document())!.SaidTo));
     }
 
-    /// <summary>A failure the log alone says, of a test a results file that names others does not, is held nowhere: the digest does not say its line.</summary>
+    /// <summary>
+    /// A failure a runner prints once more in its summary, which its reading says once, is said as far as there: what a leg's
+    /// text shows after it is no line of it. MSBuild's summary is held by its stored output (<see cref="ResultFixturesTests"/>).
+    /// </summary>
+    [Fact]
+    public void AFailureItsRunnersSummarySaysAgain_IsSaidAsFarAsThere()
+    {
+        const string failed = "FAIL src/store.test.js\n  \u25cf Store \u203a loads\n\n    Expected: 1\n    Received: 2\n\n";
+        var output = PhaseOutput.Of($"{failed}Summary of all failing tests\n{failed}Tests:       1 failed, 1 total\n");
+        var digest = PhaseDigest.Of(output, 1, [ResultParsers.Of("jest")!], new DigestTree(Path.GetFullPath("tree"), null, new Holding()), _ => false)!;
+
+        Assert.Equal((2, 5), Assert.Single(digest.Failures).Log);
+        Assert.Equal(12, digest.SaidTo);
+    }
+
+    /// <summary>A failure the log alone says, of a test a results file that names others does not, is held nowhere: the digest says no line of it, in no printing.</summary>
     [Fact]
     public void AFailureOfTheLogTheResultsFileDoesNotName_IsNoLineTheDigestSays()
     {
-        var log = new PhaseFindings([], [new TestFailure("xunit", "held", Log: (2, 3)), new TestFailure("xunit", "dropped", Log: (8, 9))]);
+        var log = new PhaseFindings([], [new TestFailure("xunit", "held", Log: (2, 3)), new TestFailure("xunit", "dropped", Log: (8, 9))]) { Again = [new PrintedAgain(5, "held"), new PrintedAgain(12, "dropped")] };
 
-        Assert.Equal(3, Digest(filed: true).SaidTo);
-        Assert.Equal(9, Digest(filed: false).SaidTo);
+        Assert.Equal(5, Digest(filed: true).SaidTo);
+        Assert.Equal(12, Digest(filed: false).SaidTo);
 
         ResultDigest Digest(bool filed)
         {

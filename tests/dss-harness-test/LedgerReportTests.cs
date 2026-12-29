@@ -1584,7 +1584,8 @@ public sealed class LedgerReportTests
     [Fact]
     public void TheWholeOfAFailedPhasesLog_IsNamedWhereItIsKeptOnThisMachine()
     {
-        const string here = "runs/r1/local/step (2-2).log";
+        var records = Path.Combine("runs", "r1", "local");
+        var here = Path.Combine(records, "step (2-2).log");
         const string brought = "runs/r1/remote/test.log";
         var report = LedgerReport.From(
         [
@@ -1592,6 +1593,7 @@ public sealed class LedgerReportTests
             {
                 LogTail = ["assertion failed"],
                 TailPhase = "step (2/2)",
+                Records = records,
                 Logs = [new PhaseLogFile("step (2-2)", here)],
             },
             Entry("remote", LegVerdict.Failed, TimeSpan.FromSeconds(9), "test exited 8") with
@@ -1607,7 +1609,7 @@ public sealed class LedgerReportTests
 
         var rows = report.Render();
 
-        Assert.Contains($"local: the last 1 line(s) its phase printed, the whole in '{here}'", rows);
+        Assert.Contains($"local: the last 1 line(s) its phase printed, the whole in its step (2-2).log", rows);
         Assert.Contains($"remote: the last 1 line(s) its phase printed, the whole in '{brought}'", rows);
     }
 

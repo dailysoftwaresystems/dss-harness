@@ -652,8 +652,8 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
 
     /// <summary>
     /// Puts the git directory of the copy at <paramref name="path"/> back as its making lays it, whatever ran in the copy left there - a tag, a
-    /// branch, a setting, a hook, an exclusion, a record of a worktree - with where the main checkout's history is cut as it is now. Kept are the index, so a file
-    /// that stays as it is is not written again and builds in the copy stay incremental, and what its submodules' repositories are in, which
+    /// branch, a setting, a hook, an exclusion, a record of a worktree - with where the main checkout's history is cut as it is now. Its index goes too, for the
+    /// caller to make anew (<see cref="IndexOf"/>). Kept is what its submodules' repositories are in, which
     /// are placed after (<see cref="AgentSubmodules.PlaceMovedAsync"/>). HEAD names no commit once it is done, nor where it stopped part way, so a copy cut short here is made again.
     /// Why it could not be; null where it was.
     /// </summary>
@@ -688,8 +688,16 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     }
 
     /// <summary>
-    /// Empties the git directory at <paramref name="gitDirectory"/>, below <paramref name="root"/>, of all but its index - with the part a split one shares - what holds the repositories of its
-    /// submodules, and the tool's own mirror of it (<see cref="GitMirrors.PlaceName"/>), which this process may hold: HEAD first, so what is left of one cut short stands on no commit; every entry through no link.
+    /// The git that makes the index of a copy whose git directory was emptied anew: every file <paramref name="commit"/> holds, each read and told from it by what it
+    /// holds. An index a leg wrote says of a file it changed that git need not look at it - by a mark, or by how the file stood - so none of it is ever taken over. No file is
+    /// written, so one that is as the commit has it stays as old as it is and builds in the copy stay incremental; HEAD names no commit still.
+    /// </summary>
+    /// <param name="commit">The commit the copy's files were checked out of.</param>
+    internal static string[] IndexOf(string commit) => ["reset", commit, "--", "."];
+
+    /// <summary>
+    /// Empties the git directory at <paramref name="gitDirectory"/>, below <paramref name="root"/>, of all but what holds the repositories of its
+    /// submodules and the tool's own mirror of it (<see cref="GitMirrors.PlaceName"/>), which this process may hold: HEAD first, so what is left of one cut short stands on no commit; every entry through no link.
     /// </summary>
     internal static void Empty(IFileSystem fileSystem, string root, string gitDirectory)
     {
@@ -701,7 +709,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
             var kind = fileSystem.KindOf(entry);
 
             // The mirror the tool's own git runs over is synced from what is laid here before each git, as from any change of the tree's.
-            if (kind == PathKind.File ? name == "index" || name.StartsWith("sharedindex.", StringComparison.Ordinal) : kind == PathKind.Directory && name is "modules" or GitMirrors.PlaceName)
+            if (kind == PathKind.Directory && name is "modules" or GitMirrors.PlaceName)
             {
                 continue;
             }

@@ -55,6 +55,34 @@ public sealed class WaitsTests
     }
 
     /// <summary>
+    /// A clock that passes each wait at once passes none beside a work that runs, which ends as the work does: such a work is not told of, however long it takes, and only what waits for the time is
+    /// waited. A bound of the user's is the time's still, and is come to at once. Red where the clock passes the pauses to the next telling, and the work is told of without end.
+    /// </summary>
+    [Fact]
+    public async Task AClockThatPassesEachWaitAtOnce_PassesNoneBesideAWorkThatRuns_ButItsBound()
+    {
+        var clock = new JumpingClock();
+        var told = new ConcurrentQueue<WaitTold>();
+        var answer = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        var run = Waits.ForAsync(_ => answer.Task, new WaitWatch(Vcvars, told.Enqueue, null, clock), Token);
+        var moving = Waits.WhileMovingAsync(_ => answer.Task, () => new WaitMoved(0, null), new WaitWatch(Vcvars, told.Enqueue, null, clock), Token);
+
+        // Its first pause is asked for before either wait is given back.
+        Assert.Empty(clock.Waits);
+        answer.SetResult(42);
+
+        Assert.Equal(new WaitEnd<int>(WaitEndKind.Done, 42, TimeSpan.Zero), await run.WaitAsync(ClockDrive.Within, Token));
+        Assert.Equal(new WaitEnd<int>(WaitEndKind.Done, 42, TimeSpan.Zero), await moving.WaitAsync(ClockDrive.Within, Token));
+        Assert.Empty(told);
+
+        var bound = await Waits.ForAsync(async stop => { await Task.Delay(Timeout.InfiniteTimeSpan, stop); return 0; }, new WaitWatch(Vcvars, told.Enqueue, TimeSpan.FromMinutes(2), clock), Token);
+
+        Assert.Equal((WaitEndKind.Bound, TimeSpan.FromMinutes(2)), (bound.Kind, bound.Waited));
+        Assert.Equal([TimeSpan.FromMinutes(2)], clock.Waits);
+    }
+
+    /// <summary>
     /// A work still running at the user's bound is cancelled there, and the wait ends saying it was the bound - told as
     /// before until then, and at seven minutes, not at the next telling: the person's bound is what ends an unattended
     /// wait, so it is kept to the minute.
@@ -572,6 +600,13 @@ public sealed class WaitsTests
         }
 
         public string? StampOf(int processId) => !_ended && processId == id ? started : null;
+
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids)
+        {
+            ids = [];
+
+            return false;
+        }
 
         public bool IsSame(int processId, string stamp) => Holds(processId, stamp);
 

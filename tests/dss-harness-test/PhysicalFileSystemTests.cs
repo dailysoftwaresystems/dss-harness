@@ -3497,7 +3497,8 @@ public sealed class PhysicalFileSystemTests
 
     /// <summary>
     /// An open file named by its volume's device is named as by its drive's letter, however it was opened - through a link, in another case, a directory, a drive's
-    /// root - and by none where no drive's root is on the device: what stands in where a container may not ask the letter (<see cref="OpenedFiles.ByDevice"/>).
+    /// root - with no drive's root opened where Windows says what its letter is linked to; by no letter put over a directory, the drive's root itself or below it, nor
+    /// one of another device; and by none where the handle holds nothing: what stands in where a container may not ask the letter (<see cref="OpenedFiles.ByDevice(SafeFileHandle, string)"/>).
     /// </summary>
     [Fact]
     [SupportedOSPlatform("windows")]
@@ -3517,6 +3518,30 @@ public sealed class PhysicalFileSystemTests
 
             // The drive the path names is asked first, and is no more than that.
             Assert.Equal(OpenedFiles.FinalPath(opened, path), OpenedFiles.ByDevice(opened, @"Q:\elsewhere"));
+        }
+
+        // The letter the file was opened by comes first, and is passed by where it is only put over a place of another: every letter here opens the drive's root.
+        var file = temp.Combine("target", "a.txt");
+
+        using (var opened = Win32Files.OpenDirectory(file))
+        {
+            var named = OpenedFiles.FinalPath(opened, file);
+            var own = Path.GetPathRoot(named)!;
+            var device = Win32Files.DosDevice(own[..2]);
+
+            Assert.NotNull(device);
+
+            string? Told(string drive, Func<string, string?> linked) => OpenedFiles.ByDevice(opened, file, [drive], linked);
+
+            Assert.Equal(named, Told(own, _ => null));
+            Assert.Null(Told(own, _ => @"\??\" + own));
+            Assert.Null(Told(own, letter => $@"\Device\LanmanRedirector\;{letter}0\server\share"));
+
+            // A letter no drive has opens nothing, so its link alone names the file.
+            var free = "ZYXWVUTSRQPONMLKJIHGFEDCBA".Select(letter => $@"{letter}:\").Except(Environment.GetLogicalDrives()).First();
+
+            Assert.Equal(free + named[own.Length..], Told(free, _ => device));
+            Assert.Null(Told(free, _ => null));
         }
 
         using var none = new SafeFileHandle(IntPtr.Zero, ownsHandle: false);
@@ -4965,6 +4990,90 @@ public sealed class PhysicalFileSystemTests
 
             throw asAPath ? new DirectoryNotFoundException($"Could not find a part of the path '{path}'.") : new FileNotFoundException($"Could not find '{path}'.", path);
         }
+    }
+
+    /// <summary>
+    /// A file whose contents another part of the system gives - a deduplicated volume's, a cloud's - is no link, and is opened
+    /// by its name in a held directory for its contents, as by its path: here none gives them, and both opens are refused by
+    /// that. Red where it is opened as the reparse point it is, which gives bytes that are not its contents.
+    /// </summary>
+    [Fact]
+    public void AFileWhoseContentsAnotherGives_IsOpenedForThem_NeverAsItsReparsePoint()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows keeps such files.");
+
+        using var temp = new TempDirectory();
+        var file = temp.WriteFile("given.txt", "");
+
+        if (OperatingSystem.IsWindows())
+        {
+            TestLinks.GivenByAnother(file);
+        }
+
+        var files = new PhysicalFileSystem(FilePermissionsFactory.Create());
+        using var held = files.Hold(temp.Path, temp.Path, make: false);
+
+        Assert.Equal(PathKind.File, files.KindOf(file));
+        Assert.Equal(Assert.ThrowsAny<IOException>(() => files.OpenRead(file)).HResult, Assert.ThrowsAny<IOException>(() => held.OpenRead("given.txt")).HResult);
+    }
+
+    /// <summary>
+    /// A cloud's file is a reparse point that is no link, and its contents come back whole by its name in a held directory, as
+    /// by its path: real ones, of a folder registered with Windows as a cloud's for this row alone. Red where the file opened
+    /// again is not the one opened first, or its contents are not asked for by an id its volume knows.
+    /// </summary>
+    [Fact]
+    public void AFileOfACloudsFolder_IsReadWhole_ByItsNameInAHeldDirectory()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows keeps such files.");
+
+        using var temp = new TempDirectory();
+        var words = string.Concat(Enumerable.Range(0, 20_000).Select(at => $"line {at}\n"));
+        var file = temp.WriteFile("given.txt", words);
+
+        if (OperatingSystem.IsWindows())
+        {
+            using var cloud = TestLinks.CloudFolder(temp.Path, file, out var refused);
+
+            Assert.SkipWhen(cloud is null, $"Windows makes no cloud's file here: {refused}");
+            Assert.True((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0, "the file is no reparse point, so its contents are asked for by no open of their own");
+
+            var files = new PhysicalFileSystem(FilePermissionsFactory.Create());
+            using var held = files.Hold(temp.Path, temp.Path, make: false);
+            using var read = new StreamReader(held.OpenRead("given.txt"));
+
+            Assert.Equal(PathKind.File, files.KindOf(file));
+            Assert.Equal(words, read.ReadToEnd());
+        }
+    }
+
+    /// <summary>
+    /// A file Windows keeps compressed for a program (<c>compact /exe</c>) has its contents given by a filter that shows no
+    /// reparse point to any open: read by its name in a held directory, they are the file's own, as by its path.
+    /// </summary>
+    [Fact]
+    public async Task AFileAFilterOfWindowsGives_IsReadWhole_ByItsNameInAHeldDirectory()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Windows keeps such files.");
+
+        using var temp = new TempDirectory();
+        var words = string.Concat(Enumerable.Range(0, 20_000).Select(at => $"line {at}\n"));
+        var file = temp.WriteFile("given.txt", words);
+        var made = await new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create()).RunAsync(
+            new ProcessRequest { FileName = Path.Combine(Environment.SystemDirectory, "compact.exe"), Arguments = ["/c", "/exe:xpress4k", file] },
+            TestContext.Current.CancellationToken);
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.SkipUnless(TestLinks.RoomOf(file) < words.Length, $"this volume keeps no file so: compact ended with {made.ExitCode}: {made.StandardOutput}{made.StandardError}");
+        }
+
+        var files = new PhysicalFileSystem(FilePermissionsFactory.Create());
+        using var held = files.Hold(temp.Path, temp.Path, make: false);
+        using var read = new StreamReader(held.OpenRead("given.txt"));
+
+        Assert.Equal(PathKind.File, files.KindOf(file));
+        Assert.Equal(words, await read.ReadToEndAsync(TestContext.Current.CancellationToken));
     }
 
     /// <summary>

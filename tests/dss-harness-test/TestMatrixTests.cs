@@ -840,6 +840,71 @@ public sealed class TestMatrixTests
         }
     }
 
+    /// <summary>
+    /// Of a suite that ended before its rows did, the step names those rows, each with its values; and on macOS says what the
+    /// system's own report of that very process says - how it died, the memory it touched, the calls of the thread that did -
+    /// and nothing of another program's report beside it.
+    /// </summary>
+    [Fact]
+    public async Task ASuiteTheSystemEnded_IsSaidByTheRowsItLeft_AndTheSystemsReportOfIt()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "What reads the report runs on macOS, and on Linux as it does there.");
+        Assert.SkipUnless(new HarnessFactory().ProcessRunner.Locate("jq").Present, "No jq is on this machine; every runner's image has one.");
+
+        using var temp = new TempDirectory();
+        const string Reports = "home/Library/Logs/DiagnosticReports";
+        temp.WriteFile("runner/rows.txt", "= 71\n+ a1 Suite.One.Row(at: 1)\n+ b2 Suite.Two.Row(at: 2)\n- a1\n+ c3 Suite.Three.Row\n");
+        temp.WriteFile($"{Reports}/dss-harness-test-1.ips", "{\"name\":\"dss-harness-test\"}\n{\"pid\":70,\"exception\":{\"type\":\"ANOTHER\"},\"threads\":[{\"frames\":[]}]}\n");
+        temp.WriteFile(
+            $"{Reports}/dss-harness-test-2.ips",
+            """
+            {"name":"dss-harness-test"}
+            {
+              "pid": 71,
+              "exception": {"type":"EXC_BAD_ACCESS","signal":"SIGBUS","subtype":"KERN_PROTECTION_FAILURE at 0x10"},
+              "vmRegionInfo": "0x10 is in 0x0-0x20\n--->  Stack Guard  0-20",
+              "faultingThread": 1,
+              "threads": [{"name":"another","frames":[{"imageOffset":1,"symbol":"waits","symbolLocation":1,"imageIndex":0}]},
+                          {"name":".NET worker","frames":[{"imageOffset":9,"symbol":"readdir","symbolLocation":4,"imageIndex":0},{"imageOffset":77,"imageIndex":1}]}],
+              "usedImages": [{"name":"libsystem_c.dylib"},{"size":0}]
+            }
+
+            """.ReplaceLineEndings("\n"));
+
+        var ran = await RunAsync(temp, "Rows cut off", shards: 1, more: [("REPORTS", "1")]);
+
+        Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
+        Assert.Equal(
+            """
+            The suite ended while these rows ran:
+              Suite.Two.Row(at: 2)
+              Suite.Three.Row
+            What macOS says of it:
+              EXC_BAD_ACCESS SIGBUS KERN_PROTECTION_FAILURE at 0x10
+              0x10 is in 0x0-0x20
+              --->  Stack Guard  0-20
+              the thread .NET worker:
+                libsystem_c.dylib  readdir + 4
+                code made as it ran  ? + 77
+
+            """.ReplaceLineEndings("\n"),
+            ran.StandardOutput);
+    }
+
+    /// <summary>A suite that failed and ended by itself left no row, and the step says so and looks for no report.</summary>
+    [Fact]
+    public async Task ASuiteThatEndedByItself_LeftNoRow()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "What reads the report runs on macOS, and on Linux as it does there.");
+
+        using var temp = new TempDirectory();
+        temp.WriteFile("runner/rows.txt", "= 71\n+ a1 Suite.One.Row\n- a1\n");
+
+        var ran = await RunAsync(temp, "Rows cut off", shards: 1, more: [("REPORTS", "1")]);
+
+        Assert.Equal((0, "Every row that started ended.\n"), (ran.ExitCode, ran.StandardOutput));
+    }
+
     /// <summary>Runs the script of the step <paramref name="step"/> of <paramref name="workflow"/> as its job does, on one runner of <paramref name="shards"/> shards.</summary>
     private static Task<ProcessResult> RunAsync(TempDirectory temp, string step, int shards, string workflow = "test.yml", params IEnumerable<(string Name, string Value)> more)
         => new HarnessFactory().ProcessRunner.RunAsync(

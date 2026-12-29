@@ -6,6 +6,7 @@
   "root": "D:\\a\\app\\app",
   "tree": ["link.c"],
   "errors": 4,
+  "saidTo": 6,
   "first": {
     "tool": "ld",
     "code": null,

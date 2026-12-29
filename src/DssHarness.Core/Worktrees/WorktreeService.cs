@@ -2895,7 +2895,9 @@ public sealed class WorktreeService(
 
         commit = whole;
 
-        if (await WorktreeKeepalive.ReadBaseAsync(_gitClient, mainCheckoutRoot, address.Name, cancellationToken).ConfigureAwait(false) != commit
+        var kept = await WorktreeKeepalive.ReadBaseAsync(_gitClient, mainCheckoutRoot, address.Name, cancellationToken).ConfigureAwait(false);
+
+        if (kept != commit
             && await WorktreeKeepalive.WriteBaseAsync(_gitClient, mainCheckoutRoot, address.Name, commit, cancellationToken).ConfigureAwait(false) is { } unkept)
         {
             return Failed($"The copy at '{ReportText.Printable(path)}' was not moved to commit {ReportText.Commit(commit)}, which could not be kept alive in the main checkout as '{WorktreeKeepalive.BaseRef(address.Name)}': {ReportText.Sentence(unkept)}");
@@ -2903,8 +2905,12 @@ public sealed class WorktreeService(
 
         // Its submodules move with it, as an agent's tree's do; what a build left in one stays, as in the copy.
         var modules = new AgentSubmodules(_gitClient, _fileSystem);
-        var stands = await _gitClient.ResolveCommitAsync(path, "HEAD", cancellationToken).ConfigureAwait(false) == commit;
-        var listed = await modules.TakeOutAsync(mainCheckoutRoot, path, from: null, commit, cancellationToken).ConfigureAwait(false);
+        var head = await _gitClient.ResolveCommitAsync(path, "HEAD", cancellationToken).ConfigureAwait(false);
+        var stands = head == commit && kept == commit;
+
+        // Where its files come from: the commit its HEAD names, but one made in the copy, which goes with its objects, is as the one the tool last brought it to.
+        var from = (head is null || head == kept || await _gitClient.ResolveCommitAsync(mainCheckoutRoot, head, cancellationToken).ConfigureAwait(false) is not null ? head : kept) ?? commit;
+        var listed = await modules.TakeOutAsync(mainCheckoutRoot, path, from, commit, cancellationToken).ConfigureAwait(false);
 
         // What ran in it may have left a tag, a branch or a setting, which would make a test of the next view answer otherwise than in a new tree.
         try
@@ -2923,17 +2929,15 @@ public sealed class WorktreeService(
 
         SessionTrees.Forget(path);
 
-        // One that stands at the commit already has its index alone brought to it, so no file its caller is to put back, or to leave, is written.
-        var moved = stands
-            ? await _gitClient.RunAsync(path, ["update-ref", "--no-deref", "HEAD", commit], cancellationToken: cancellationToken).ConfigureAwait(false)
-            : await _gitClient.RunAsync(path, ["checkout", "--detach", "--force", commit], cancellationToken: cancellationToken).ConfigureAwait(false);
+        // Its index is made anew of what its files hold. One that stands at the commit already then has its HEAD alone written, so no file its caller is to put back, or to leave, is.
+        var moved = await _gitClient.RunAsync(path, AgentRepositories.IndexOf(from), cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        if (moved.Succeeded && stands)
+        if (moved.Succeeded)
         {
-            moved = await _gitClient.RunAsync(path, ["reset", "--mixed", "--quiet", commit, "--"], cancellationToken: cancellationToken).ConfigureAwait(false);
+            moved = await _gitClient.RunAsync(path, stands ? ["update-ref", "--no-deref", "HEAD", commit] : ["checkout", "--detach", "--force", commit], cancellationToken: cancellationToken).ConfigureAwait(false);
         }
 
-        if (moved.Succeeded && await modules.PlaceMovedAsync(address.Name, mainCheckoutRoot, path, commit, listed, discards: false, cancellationToken).ConfigureAwait(false) is { Failure: { } unplaced })
+        if (moved.Succeeded && await modules.PlaceMovedAsync(address.Name, mainCheckoutRoot, path, commit, listed, discards: false, cancellationToken, copy: true).ConfigureAwait(false) is { Failure: { } unplaced })
         {
             return WorktreeOutcome.Failed(GitFailure.Answer($"The copy at '{ReportText.Printable(path)}' was moved to commit {ReportText.Commit(commit)}, and {ReportText.Sentence(unplaced)}"));
         }

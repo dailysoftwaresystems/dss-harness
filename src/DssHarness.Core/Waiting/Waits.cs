@@ -95,6 +95,13 @@ public static class Waits
         return new(bounded ? WaitEndKind.Bound : WaitEndKind.Cancelled, default, waited) { Left = left, Undone = undone };
     }
 
+    /// <summary>
+    /// The pause of a wait beside a work that runs: to its next look, or to the bound where one still <paramref name="bounds"/> the work. Where none does, nothing waits for the time itself: the pause ends as the
+    /// work does, or for a telling. A clock that passes a wait as it is asked for is told so (<see cref="IBesideWork"/>), for one that passed such a pause would tell without end for as long as the work takes.
+    /// </summary>
+    private static Task PauseBesideAsync(TimeSpan pause, WaitWatch watch, bool bounds, CancellationToken cancellationToken)
+        => watch.Clock is IBesideWork beside && !(bounds && watch.Bound is not null) ? beside.UntilAsync(pause, cancellationToken) : Task.Delay(pause, watch.Clock, cancellationToken);
+
     /// <summary>The least a wait asks a delay for: a delay asked for less than a millisecond is asked for none.</summary>
     private static readonly TimeSpan LeastPause = TimeSpan.FromMilliseconds(1);
 
@@ -166,7 +173,7 @@ public static class Waits
                 // A pause of its own, never the work's token: a cancelled work that has not yet ended is waited for still,
                 // and a pause ended by that token would be waited again at once, without end.
                 using var paused = new CancellationTokenSource();
-                _ = await Task.WhenAny(running, Task.Delay(pause, clock, paused.Token)).ConfigureAwait(false);
+                _ = await Task.WhenAny(running, PauseBesideAsync(pause, watch, bounds: !stop.IsCancellationRequested, paused.Token)).ConfigureAwait(false);
                 paused.Cancel();
             }
         }
@@ -330,7 +337,7 @@ public static class Waits
                 }
 
                 using var paused = new CancellationTokenSource();
-                _ = await Task.WhenAny(running, Task.Delay(pause, clock, paused.Token)).ConfigureAwait(false);
+                _ = await Task.WhenAny(running, PauseBesideAsync(pause, watch, bounds: !stop.IsCancellationRequested, paused.Token)).ConfigureAwait(false);
                 paused.Cancel();
             }
         }

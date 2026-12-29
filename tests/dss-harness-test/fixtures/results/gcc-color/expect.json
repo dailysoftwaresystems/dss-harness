@@ -6,6 +6,7 @@
   "root": "/home/runner/work/app/app",
   "tree": ["unused.c"],
   "warnings": 1,
+  "saidTo": 4,
   "first": null,
   "diagnostics": [
     "warning -Wunused-variable unused.c:3"

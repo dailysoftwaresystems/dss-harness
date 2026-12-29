@@ -37,6 +37,7 @@ public sealed class WrittenPlacesInIsolationTests
     [Fact]
     public async Task AnOpenFile_IsNamedInsideAsOutside()
     {
+        RealIsolation.NeedsADesktop();
         using var temp = new TempDirectory();
         using var home = RealIsolation.Home();
         var (work, launch) = await RealIsolation.HeldAsync(temp, home);

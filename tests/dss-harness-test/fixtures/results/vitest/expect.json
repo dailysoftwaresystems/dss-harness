@@ -5,6 +5,7 @@
   "root": "/home/runner/work/app/app",
   "tree": ["src/store.test.ts", "src/store.ts"],
   "failed": 2,
+  "saidTo": 33,
   "first": null,
   "failures": [
     "failed Store > loads its record",

@@ -13,7 +13,8 @@ namespace DssHarness.Tests;
 /// The fixtures of the results forms: real output from each tool the parsers read - captured from the tool where it runs
 /// here, written from its documented form where it does not - each read through the parsers the phase that printed it
 /// chooses, and held two ways. Its <c>expect.json</c>, written by hand from the tool's own words and never by the code,
-/// says what a person reads off the output: the counts, the first error and its place, the failures' names, the first
+/// says what a person reads off the output: the counts, the first error and its place, the failures' names, the last line
+/// of the output any of them stands on, the first
 /// stack's frames and which of them are the project's, the causes; it is asserted first. Its <c>digest.json</c>, the whole
 /// document, pins everything else against drift, and only it is rewritten when the regenerate switch is set. The bytes a
 /// model is handed for every fixture are pinned in all. Each digest is read against the tree its tool ran in as the
@@ -53,8 +54,9 @@ public sealed class ResultFixturesTests
     /// <summary>
     /// Each tool's output gives what a person reads off it, as its <c>expect.json</c> says: the counts of each severity and
     /// outcome, the first error's tool, code, file, line and column, each diagnostic's severity, code and place, each
-    /// failure's name, the first stack's frames and which of them are inside the tree that printed them, the causes, and
-    /// how many lines that look like errors no parser read.
+    /// failure's name, the last line of the output a finding or another printing of it stands on (<c>saidTo</c>, null where the
+    /// expectation names none), the first stack's frames and which of them are inside the tree that printed them, the causes,
+    /// and how many lines that look like errors no parser read.
     /// </summary>
     [Theory]
     [MemberData(nameof(Each))]
@@ -69,6 +71,8 @@ public sealed class ResultFixturesTests
         Assert.Equal(
             (Count(expect, "errors"), Count(expect, "warnings"), Count(expect, "notes"), Count(expect, "failed"), Count(expect, "errored"), Count(expect, "timedOut"), Count(expect, "crashed"), Count(expect, "unparsed")),
             (digest.Errors, digest.Warnings, digest.Notes, digest.Failed, digest.Errored, digest.TimedOut, digest.Crashed, digest.Unparsed?.Count ?? 0));
+
+        Assert.Equal(expect["saidTo"]?.GetValue<int>(), digest.SaidTo);
 
         if (expect.ContainsKey("first"))
         {

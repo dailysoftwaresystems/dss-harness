@@ -3481,7 +3481,7 @@ public sealed class BuildVariantTests
     [Fact]
     public void WhereACommandRuns_ChoosesNothingOfABuild()
     {
-        string[] own = ["DSSHARNESS_HEAVY_LEG", "DSSHARNESS_PROCESS_SLOT", "DSSHARNESS_UNDER_AGENT"];
+        string[] own = ["DSSHARNESS_HEAVY_LEG", "DSSHARNESS_PROCESS_SLOT", "DSSHARNESS_UNDER_AGENT", "DSSHARNESS_HELD_TREES"];
 
         Assert.Equal(own, DssHarness.Core.Execution.WhereItRuns.Variables);
         Assert.Equal(

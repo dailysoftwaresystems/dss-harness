@@ -297,7 +297,8 @@ public sealed class YamlReferencesTests
             => $"x: &x {written}\n{before}"
                 + string.Concat(Enumerable.Range(0, aliases).Select(at => each.Replace("{0}", at.ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal))) + after;
 
-        LinearWork.Holds(aliases => () => Read(path, Text(aliases, written, before, each, after)), 500, $"{path}: {before.Trim()}");
+        // A flow list is one line, digested by the piece, a step for each past the first: at half a piece's characters of aliases, of four characters or six each, every size is as many whole pieces more.
+        LinearWork.Holds(aliases => () => Read(path, Text(aliases, written, before, each, after)), LineDigests.Piece / 2, $"{path}: {before.Trim()}");
 
         var extract = Read(path, Text(Aliases, written.Replace("NAME", name, StringComparison.Ordinal), before, each, after));
 

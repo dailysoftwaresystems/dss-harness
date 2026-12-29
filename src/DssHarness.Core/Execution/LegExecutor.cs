@@ -245,10 +245,18 @@ public sealed class LegExecutor(IHostPlatform platform, IHarnessOutput output)
     /// <remarks>
     /// A parallel run's output is several legs' lines woven together, so the one thing a reader
     /// cannot reconstruct afterwards is what was started and what it was waiting for. Said once, up
-    /// front, naming every leg and the machines they are spread across.
+    /// front, naming every leg and the machines they are spread across. One leg alone is woven with nothing, and its own
+    /// starting line says it and where.
     /// </remarks>
     private void Announce(LegExecutionRequest request, LegLedger ledger, int machineCount)
     {
+        ledger.OneLeg = request.Legs.Count == 1;
+
+        if (ledger.OneLeg)
+        {
+            return;
+        }
+
         var legs = string.Join(", ", request.Legs.Select(leg => leg.Name));
         var caps = (request.MaxParallelLegs, request.MaxParallelLegsTotal) switch
         {

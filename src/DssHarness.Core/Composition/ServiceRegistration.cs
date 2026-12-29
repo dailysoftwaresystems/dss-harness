@@ -291,8 +291,7 @@ public static class ServiceRegistration
         // is registered by being written; the registry built from them refuses two that would claim one file by order. A
         // language's resolver, which binds it by its own toolchain, is added in the one list of them (CodeGraphResolvers'
         // Registered) and built here from it.
-        services.AddCoreImplementationsOf<Codebase.ICodeGraphExtractor>();
-        services.AddSingleton<Codebase.CodeGraphExtractors>();
+        services.AddSingleton(_ => new Codebase.CodeGraphExtractors(CoreImplementations<Codebase.ICodeGraphExtractor>.Made()));
         services.AddSingleton(provider => Codebase.CodeGraphResolvers.OfThisBuild(provider.GetRequiredService<IProcessRunner>(), provider.GetRequiredService<IFileSystem>(), provider.GetRequiredService<OrchestrationStore>(), provider.GetRequiredService<IHostPlatform>().Current));
         services.AddSingleton<Orchestration.AgentsWork>();
         services.AddSingleton<Codebase.GraphToolchains>();
@@ -399,8 +398,7 @@ public static class ServiceRegistration
         // The harness's web search: every kind of source the core holds, found by the one scan, so a new kind is registered
         // by being written, and the registry built from them refuses two of one name; and the indexes of the sites a
         // sitemap source searches, each filled in the background through the harness's fetch at the site's pace.
-        services.AddCoreImplementationsOf<Web.Search.IWebSearchKind>();
-        services.AddSingleton<Web.Search.WebSearchKinds>();
+        services.AddSingleton(_ => new Web.Search.WebSearchKinds(CoreImplementations<Web.Search.IWebSearchKind>.Made()));
         services.AddSingleton(provider =>
         {
             var clock = provider.GetRequiredService<TimeProvider>();

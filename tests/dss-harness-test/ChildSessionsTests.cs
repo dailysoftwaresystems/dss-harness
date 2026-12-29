@@ -1386,6 +1386,8 @@ public sealed class ChildSessionsTests
 
         public string? StampOf(int processId) => real.StampOf(processId);
 
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => real.SeesInside(system, processId, out ids);
+
         public bool IsSame(int processId, string stamp) => real.IsSame(processId, stamp);
     }
 
@@ -2188,6 +2190,38 @@ public sealed class ChildSessionsTests
     }
 
     /// <summary>
+    /// A record made inside an isolation, whose owner has gone, is a sweep's from outside: its leader, running still, is ended by the id it has here, never by the one the record names, and
+    /// its record removed; one whose leader has gone too names nothing that is left, and is removed with nothing ended. From inside another isolation both are left.
+    /// </summary>
+    [Fact]
+    public async Task ARecordMadeInsideAnIsolation_IsSweptFromOutside_ByTheIdItsLeaderHasHere()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "nothing there records or ends a session.");
+
+        using var temp = new TempDirectory();
+        var orchestrator = new OrchestratorLayout("o1", temp.Combine("o1"));
+        var platform = new HostPlatform();
+        var (run, leader) = await SleeperAsync(Token);
+        ProcessIdentity Seen(string? own, params int[] here) => new(platform, view: new ProcessIdentityTests.View(own, here));
+        var inside = new PlacedBy(Seen("7"), NoProcess, "a start");
+        var running = orchestrator.StepDirectory("s1");
+        var gone = orchestrator.StepDirectory("s2");
+
+        Records(inside, TextWriter.Null).For(running).Placed(2, started: Seen(null).StampOf(leader.Id), TestHost.AssemblyProgram, group: false);
+        Records(inside, TextWriter.Null).For(gone).Placed(3, started: "a start", TestHost.AssemblyProgram, group: false);
+
+        Assert.Empty((await Records(Seen("8"), TextWriter.Null).SweepAsync(orchestrator, SweepCommand).WaitAsync(LongBound, Token)).Ended);
+        Assert.True(File.Exists(OrchestratorLayout.ChildFile(gone, 3)));
+
+        var swept = await Records(Seen(null, leader.Id), TextWriter.Null).SweepAsync(orchestrator, SweepCommand).WaitAsync(LongBound, Token);
+
+        Assert.Equal(leader.Id, Assert.Single(swept.Ended).Session);
+        Assert.False(File.Exists(OrchestratorLayout.ChildFile(running, 2)));
+        Assert.False(File.Exists(OrchestratorLayout.ChildFile(gone, 3)));
+        _ = await Record.ExceptionAsync(() => run.WaitAsync(LongBound, Token));
+    }
+
+    /// <summary>
     /// A command may sweep more than once - an answer handed to a live engine, and again at the claim of the session it
     /// becomes where that engine left the answer untaken - and says
     /// each thing its sweeps say of a record once: two sweeps of one operation over records each finds as before - one whose
@@ -2676,6 +2710,8 @@ public sealed class ChildSessionsTests
         public bool IsAlive(int processId, string? stamp) => real.IsAlive(processId, stamp);
 
         public string? StampOf(int processId) => laterStart ? "a-later-start" : real.StampOf(processId);
+
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => real.SeesInside(system, processId, out ids);
 
         public bool IsSame(int processId, string stamp) => real.IsSame(processId, stamp);
     }

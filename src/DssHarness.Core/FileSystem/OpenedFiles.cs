@@ -221,7 +221,7 @@ internal static class OpenedFiles
 
     /// <summary>
     /// The path Windows names the file by, every link followed, without its device prefix. The letter of its drive is the mount manager's to tell, which an
-    /// application's container may not ask on every Windows: denied there, it is told by the volume's device (<see cref="ByDevice"/>).
+    /// application's container may not ask on every Windows: denied there, it is told by the volume's device (<see cref="ByDevice(SafeFileHandle, string)"/>).
     /// </summary>
     [SupportedOSPlatform("windows")]
     private static string OnWindows(SafeFileHandle handle, string path)
@@ -248,7 +248,15 @@ internal static class OpenedFiles
     /// <param name="handle">The open file.</param>
     /// <param name="path">The path it was opened by.</param>
     [SupportedOSPlatform("windows")]
-    internal static string? ByDevice(SafeFileHandle handle, string path)
+    internal static string? ByDevice(SafeFileHandle handle, string path) => ByDevice(handle, path, Environment.GetLogicalDrives(), Win32Files.DosDevice);
+
+    /// <summary><see cref="ByDevice(SafeFileHandle, string)"/>, of <paramref name="drives"/>, each linked to what <paramref name="linked"/> says: a test's where they stand in for the machine's.</summary>
+    /// <param name="handle">The open file.</param>
+    /// <param name="path">The path it was opened by.</param>
+    /// <param name="drives">The root of each drive, its letter first.</param>
+    /// <param name="linked">What a letter with its colon is linked to; null where it cannot be told.</param>
+    [SupportedOSPlatform("windows")]
+    internal static string? ByDevice(SafeFileHandle handle, string path, IReadOnlyList<string> drives, Func<string, string?> linked)
     {
         if (Volume(handle, path) is not var (device, bare))
         {
@@ -256,10 +264,21 @@ internal static class OpenedFiles
         }
 
         var own = Path.GetPathRoot(PlatformPaths.WindowsUndeviced(path) ?? path);
-        var drives = Environment.GetLogicalDrives();
 
         foreach (var root in drives.OrderBy(drive => string.Equals(drive, own, StringComparison.OrdinalIgnoreCase) ? 0 : 1))
         {
+            // What a letter is linked to tells it with nothing opened, for a drive's root may be closed to a container: this very volume, or none of it - a share,
+            // which opening it would wait for, or a directory the letter is put over, a drive's root among them.
+            if (linked(root[..2]) is { } link)
+            {
+                if (string.Equals(link, device, StringComparison.OrdinalIgnoreCase))
+                {
+                    return root[..^1] + bare;
+                }
+
+                continue;
+            }
+
             using var opened = CreateFileW(root, ReadAttributes, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
 
             // A letter that stands for a directory of another drive's is no volume's: its root has a path of its own.

@@ -2778,6 +2778,8 @@ public sealed partial class BuildServiceTests
 
         public string? StampOf(int processId) => processId == id ? Ended ? null : "then" : real.StampOf(processId);
 
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => real.SeesInside(system, processId, out ids);
+
         public bool IsSame(int processId, string stamp) => processId == id ? !Ended && stamp == "then" : real.IsSame(processId, stamp);
     }
 

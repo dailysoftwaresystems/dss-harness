@@ -6,6 +6,7 @@
   "tree": ["net/App/Program.cs", "net/App/App.csproj"],
   "errors": 1,
   "warnings": 1,
+  "saidTo": 11,
   "first": {
     "tool": "msbuild",
     "code": "CS0103",

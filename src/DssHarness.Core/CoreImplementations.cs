@@ -24,7 +24,12 @@ public static class CoreImplementations<T>
             .Where(type => type is { IsClass: true, IsAbstract: false, IsNestedPrivate: false } && typeof(T).IsAssignableFrom(type))
             .OrderBy(type => type.FullName, StringComparer.Ordinal)];
 
-    /// <summary>One of each, made with no argument as the container makes it: for what has no container to ask - help.</summary>
-    public static IReadOnlyList<T> OfThisBuild
-        => LazyInitializer.EnsureInitialized(ref _ofThisBuild, () => [.. Types.Select(type => (T)Activator.CreateInstance(type)!)]);
+    /// <summary>One of each for the whole process, made with no argument: for what has no container to ask - help.</summary>
+    public static IReadOnlyList<T> OfThisBuild => LazyInitializer.EnsureInitialized(ref _ofThisBuild, Made);
+
+    /// <summary>
+    /// One of each, made anew with no argument: what a container's registry of them holds, asked for as the registry is and not as
+    /// the services are registered, for the scan loads every part of the core, which most commands never use.
+    /// </summary>
+    public static IReadOnlyList<T> Made() => [.. Types.Select(type => (T)Activator.CreateInstance(type)!)];
 }

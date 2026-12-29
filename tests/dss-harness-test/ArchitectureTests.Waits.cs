@@ -63,6 +63,8 @@ public sealed partial class ArchitectureTests
     [InlineData(false, "await Task.Delay(Timeout.Infinite, token);")]
     [InlineData(false, "await Task.Delay(Timeout.InfiniteTimeSpan, token);")]
     [InlineData(false, "await Task.Delay(TimeSpan.FromMinutes(5), clock, token);")]
+    [InlineData(false, "await Task.Delay(pause, this, token);")]
+    [InlineData(true, "await Task.Delay(pause, this.Token);")]
     [InlineData(false, "await Task.Delay(TestBound.Hang.Span, token);")]
     [InlineData(false, "await Task.Delay(Bound.Span, token);")]
     [InlineData(false, "using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(60), clock);")]
@@ -118,9 +120,9 @@ public sealed partial class ArchitectureTests
             || Mentions(given, nameof(TestBound))
             || given.Expression is MemberAccessExpressionSyntax { Expression: IdentifierNameSyntax { Identifier.ValueText: var bound }, Name.Identifier.ValueText: nameof(TestBound.Span) } && bound.EndsWith("Bound", StringComparison.Ordinal);
 
-        // Timed by a clock the row moves itself.
+        // Timed by a clock the row moves itself: one named so, or the clock whose own member waits, for a delay takes nothing else that could be `this`.
         static bool OnAClock(SeparatedSyntaxList<ArgumentSyntax> given)
-            => given.Count > 1 && given[1].Expression is IdentifierNameSyntax { Identifier.ValueText: var name } && name.EndsWith("clock", StringComparison.OrdinalIgnoreCase);
+            => given.Count > 1 && (given[1].Expression is ThisExpressionSyntax || (given[1].Expression is IdentifierNameSyntax { Identifier.ValueText: var name } && name.EndsWith("clock", StringComparison.OrdinalIgnoreCase)));
 
         // A number but none at all, which asks and does not wait; a span made of one; or the name of one the file declares.
         bool Spelt(ArgumentSyntax given)

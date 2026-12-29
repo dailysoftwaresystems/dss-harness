@@ -560,6 +560,12 @@ public sealed class LegLedger(IHarnessOutput output, string commandName, bool di
     /// </summary>
     public IReadOnlyList<string> Unfinished { get; private set; } = [];
 
+    /// <summary>
+    /// Whether one leg alone is run, whose verdict the run's closing lines follow at once: where its records are is said
+    /// there, and not as its verdict is too.
+    /// </summary>
+    internal bool OneLeg { get; set; }
+
     /// <summary>The command every line is reported under, so interleaved output stays attributable.</summary>
     public string CommandName => _commandName;
 
@@ -748,9 +754,10 @@ public sealed class LegLedger(IHarnessOutput output, string commandName, bool di
 
         _output.Publish(new LegFinished(_commandName, entry));
 
-        // Where the leg's own records are, said as its verdict is - and in the same words the run's closing lines say
-        // it, so the two cannot drift: a reader who follows the line finds the leg's logs, here or on a host.
-        if (entry.Records is { Length: > 0 } records)
+        // Where the leg's own records are, said as its verdict is while other legs still run - and in the same words the
+        // run's closing lines say it, so the two cannot drift: a reader who follows the line finds the leg's logs, here or
+        // on a host.
+        if (!OneLeg && entry.Records is { Length: > 0 } records)
         {
             HostId? ranOn;
 

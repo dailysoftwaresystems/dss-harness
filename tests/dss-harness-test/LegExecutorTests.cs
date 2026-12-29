@@ -73,9 +73,12 @@ public sealed class LegExecutorTests
         var said = factory.StandardOutput.ToString() + factory.StandardError.ToString();
 
         Assert.Contains("clean: linux-arm64-debug: removing its build directory", said, StringComparison.Ordinal);
+
+        // One leg is woven with nothing: its own starting line says it alone.
+        Assert.DoesNotContain("starting 1 leg(s)", said, StringComparison.Ordinal);
         Assert.Equal(
-            [!dispatched, !dispatched, !dispatched],
-            new[] { "clean: starting 1 leg(s) across 1 machine(s)", "clean: linux-arm64-debug: starting on local", "clean: linux-arm64-debug: passed" }
+            [!dispatched, !dispatched],
+            new[] { "clean: linux-arm64-debug: starting on local", "clean: linux-arm64-debug: passed" }
                 .Select(line => said.Contains(line, StringComparison.Ordinal)));
         Assert.Equal("linux-arm64-debug", Assert.Single(ledger.Entries).Leg);
     }

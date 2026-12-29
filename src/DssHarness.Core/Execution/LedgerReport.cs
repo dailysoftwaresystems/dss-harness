@@ -729,7 +729,9 @@ public sealed class LedgerReport
     /// is not known, or not all of it, where it is not, and why its run may have failed beyond them, where it may - then each
     /// test by its name, with the unit of the leg's listing that holds it and the shard that ran it where it has them: every
     /// one, however many, as the leg's line keeps them (<see cref="LegEntry.Red"/>). Below rather than in the table, as the
-    /// units a build failed are.
+    /// units a build failed are. A test the block of what the leg digested has named just above, with its message and its
+    /// place, is counted here and not listed again, where this would say no more of it (<see cref="SaidByTheDigest"/>); why
+    /// the run may have failed beyond such tests is then left to <c>--json</c>.
     /// </summary>
     private IReadOnlyList<string> RenderRedTests()
     {
@@ -737,13 +739,34 @@ public sealed class LedgerReport
 
         foreach (var line in Lines.Where(line => line.Red is not null))
         {
+            var red = line.Red!;
+            var above = SaidByTheDigest(line);
+            var listed = red.Tests.Where(test => !above.Contains(test.Name)).ToList();
+            var said = listed.Count == red.Tests.Count ? red.Describe()
+                : $"{ReportText.Counted(red.Tests.Count, "test")} reported red, {(listed.Count == 0 ? "each" : $"{red.Tests.Count - listed.Count} of them")} named above"
+                    + (red.Unknown is { } unknown ? $"; {unknown}" : string.Empty)
+                    + (red.Beyond is { } beyond ? $"; {beyond.Part ?? "its run"} may have failed beyond them, and --json says why (red.beyond)" : string.Empty);
+
             rows.Add(string.Empty);
-            rows.Add($"{line.Leg}: {line.Red!.Describe()}");
-            rows.AddRange(line.Red.Tests.Select(test => "  " + test.Describe()));
+            rows.Add($"{line.Leg}: {said}");
+            rows.AddRange(listed.Select(test => "  " + test.Describe()));
         }
 
         return rows;
     }
+
+    /// <summary>
+    /// The names of the red tests the block of the leg's digest names, each failure by its test's name with the values of its
+    /// case after it or with none: none where this leg's list says more of its tests than their names - a unit, a shard, or
+    /// which of several projects ran each.
+    /// </summary>
+    private static HashSet<string> SaidByTheDigest(LedgerLine line)
+        => line.Digest is not { Failures: { Count: > 0 } failures }
+            || line.Red!.Tests.Any(test => test.Unit is not null || test.Shard is not null)
+            || line.Red.Tests.Select(test => test.Project).Distinct(StringComparer.Ordinal).Skip(1).Any()
+                ? []
+                : failures.SelectMany(failure => new[] { failure.Id, failure.Id.IndexOf('(', StringComparison.Ordinal) is var at and > 0 ? failure.Id[..at] : failure.Id })
+                    .ToHashSet(StringComparer.Ordinal);
 
     /// <summary>
     /// Of each leg whose red tests were run again, or that ran tests named to run, how each came out, as a block below the
@@ -803,7 +826,7 @@ public sealed class LedgerReport
         return rows;
 
         static string Log(LedgerLine line, string? phase)
-            => line.FailingLogs.FirstOrDefault(log => log.Phase == phase) is { } log ? $", the whole in '{log.File}'" : string.Empty;
+            => line.FailingLogs.FirstOrDefault(log => log.Phase == phase) is { } log ? $", the whole in {WholeAt(line, log.File)}" : string.Empty;
     }
 
     /// <summary>
@@ -930,12 +953,22 @@ public sealed class LedgerReport
             }
 
             rows.Add(string.Empty);
-            rows.Add($"{line.Leg}: {(last.Count == 0 ? "its phase printed nothing after that" : $"the last {ReportText.Counted(last.Count, "line")} its phase printed")}{(whole is null ? string.Empty : $", the whole in '{whole}'")}");
+            rows.Add($"{line.Leg}: {(last.Count == 0 ? "its phase printed nothing after that" : $"the last {ReportText.Counted(last.Count, "line")} its phase printed")}{(whole is null ? string.Empty : $", the whole in {WholeAt(line, whole)}")}");
             rows.AddRange(last.Select(QuotedLine.Of));
         }
 
         return rows;
     }
+
+    /// <summary>
+    /// Where the log <paramref name="file"/> of a leg is, as a line below the table names it: by its name alone where it is
+    /// among the records the closing lines name the leg's directory of (<see cref="LegRecords.Said"/>), so that path is said
+    /// once; whole where it is anywhere else, as a host's brought back is.
+    /// </summary>
+    private static string WholeAt(LedgerLine line, string file)
+        => line.HostRunId is null && line.Records is { Length: > 0 } records && string.Equals(Path.GetDirectoryName(file), records, StringComparison.Ordinal)
+            ? $"its {Path.GetFileName(file)}"
+            : $"'{file}'";
 
     /// <summary>
     /// The last lines of a leg its digest says nothing of: every one where that holds no error and no failure, or tells no place in

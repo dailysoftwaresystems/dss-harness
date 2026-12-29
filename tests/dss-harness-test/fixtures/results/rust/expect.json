@@ -5,6 +5,7 @@
   "root": "/home/runner/work/app/app",
   "tree": ["src/store.rs", "src/parser.rs", "src/lib.rs"],
   "failed": 2,
+  "saidTo": 43,
   "first": null,
   "failures": [
     "failed store::tests::reads_records",

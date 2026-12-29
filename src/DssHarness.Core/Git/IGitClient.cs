@@ -173,6 +173,16 @@ public interface IGitClient
     Task<IReadOnlyList<GitName>> ListNamesChangedSinceAsync(string directory, string commit, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Every name the index marks as one git need not look at - assume-unchanged or skip-worktree, whoever marked it - whose file, link or submodule is otherwise than the index
+    /// holds it, its deletion included: what no status and no diff of the work tree lists. A file a sparse checkout left out is no change. The marks
+    /// stand as they are: nothing is written.
+    /// </summary>
+    /// <param name="directory">The work tree's root.</param>
+    /// <param name="cancellationToken">Cancels the git processes.</param>
+    /// <exception cref="HarnessException">git could not list the index or compare the files.</exception>
+    Task<IReadOnlyList<GitName>> ListMarkedNamesChangedAsync(string directory, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Every path whose entry differs between the commits <paramref name="from"/> and <paramref name="to"/> - its content,
     /// its mode, its addition or its deletion, a submodule's commit among them - each name as git holds it: a rename is its
     /// two names. Neither the work tree nor the index is read. Nothing is written.

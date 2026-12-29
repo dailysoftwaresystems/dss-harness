@@ -26,6 +26,8 @@ internal static class TestProgram
             Environment.Exit(TestChild.Run(mode, args));
         }
 
+        RowsUnderway.Open();
+
         return args.Any(arg => arg is "-automated" or "@@")
             ? Xunit.Runner.InProc.SystemConsole.ConsoleRunner.Run(args).GetAwaiter().GetResult()
             : Xunit.MicrosoftTestingPlatform.TestPlatformTestFramework.RunAsync(args, SelfRegisteredExtensions.AddSelfRegisteredExtensions).GetAwaiter().GetResult();

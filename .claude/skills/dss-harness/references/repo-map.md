@@ -33,7 +33,7 @@ them.
 
 | File | Holds |
 |---|---|
-| `Program.cs` | Registers every command and runs the parser |
+| `Program.cs`, `RootCommands.cs` | Runs the parser over the root command; `RootCommands` lists every command by name and makes the one that is asked for |
 | `CommandRunner.cs` | `Wire(...)`, `CommandContext` (`Get<T>()`, `Directory`, `Json`): an adapter from the parse to a session (`SessionOptions`) of the core's host |
 | `ConsoleHost.cs` | The host every command runs through, over the core's registrations with the console's prompt |
 | `GlobalOptions.cs` | `-v`, `-C/--directory`, `--no-prompt`, added to a command by `AddTo` |

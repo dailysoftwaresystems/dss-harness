@@ -51,7 +51,20 @@ public sealed class StepCopyRoomTests
             anothers.Claim.Dispose();
         });
         var clock = new JumpingClock();
-        var runner = new SweepStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, sweeps, new TestIsolation(), harness.WorktreeService, harness.GraphSyncs, rooms, clock);
+
+        // git is at the copy for a while: what is told of it is no wait of the step's, however long it takes.
+        var worktrees = Substitute.For<IWorktreeService>();
+        _ = worktrees.CreateCopyAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(async asked =>
+        {
+            for (var turn = 0; turn < 1000; turn++)
+            {
+                await Task.Yield();
+            }
+
+            return await harness.WorktreeService.CreateCopyAsync(asked.ArgAt<string>(0), asked.ArgAt<string>(1), asked.ArgAt<string>(2), asked.ArgAt<CancellationToken>(3));
+        });
+        _ = worktrees.RemoveCopyAsync(Arg.Any<string>(), Arg.Any<string>()).Returns(asked => harness.WorktreeService.RemoveCopyAsync(asked.ArgAt<string>(0), asked.ArgAt<string>(1)));
+        var runner = new SweepStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, sweeps, new TestIsolation(), worktrees, harness.GraphSyncs, rooms, clock);
 
         var result = await runner.RunAsync(Run(kit, events, new WorkflowStep { Name = "arms", Type = "check-mutations", Base = head }), Token);
 

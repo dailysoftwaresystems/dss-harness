@@ -6,6 +6,7 @@
   "tree": ["umr.c"],
   "errored": 1,
   "crashed": 1,
+  "saidTo": 17,
   "first": null,
   "failures": [
     "crashed MemorySanitizer: use-of-uninitialized-value",

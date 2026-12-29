@@ -6,6 +6,7 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Sync;
@@ -637,6 +638,36 @@ public sealed class RunLockTests
         Assert.Contains($"from pid {int.MaxValue - 1} on another machine, run ", factory.StandardError.ToString(), StringComparison.Ordinal);
         Assert.Contains("--force-lock", factory.StandardError.ToString(), StringComparison.Ordinal);
         Assert.DoesNotContain("another-machine", factory.StandardError.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A run lock taken inside one isolation stands to a run inside another, which cannot ask whether its holder still runs, said so with the way out; and is taken back from
+    /// outside once that process has ended - as the run that starts the next isolation takes the lock itself first, so nothing a killed one left is in the next one's way.
+    /// </summary>
+    [Fact]
+    public async Task ALockTakenInsideAnIsolation_StandsToAnother_AndIsTakenBackFromOutsideOnceItsProcessEnded()
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var layout = Layout(temp);
+        var token = TestContext.Current.CancellationToken;
+        RunLock Seen(string? own, params int[] here) => new(factory.FileSystem, factory.Output, new ProcessIdentity(new HostPlatform(), view: new ProcessIdentityTests.View(own, here)), factory.HostCopyRecord);
+
+        // Never let go, as a killed process lets go of nothing: this test's own process, by whose id a view says who runs.
+        var left = await Seen("7").AcquireAsync(layout, Request(LockScope.TreeExclusive, "build"), token);
+
+        var beside = await Assert.ThrowsAsync<HarnessException>(() => Seen("8").AcquireAsync(layout, Request(LockScope.TreeExclusive, "build"), token));
+        Assert.Contains($"pid {Environment.ProcessId} outside this isolation", beside.Message, StringComparison.Ordinal);
+        Assert.Contains("it runs outside the isolation this runs in", beside.Message, StringComparison.Ordinal);
+
+        var running = await Assert.ThrowsAsync<HarnessException>(() => Seen(null, Environment.ProcessId).AcquireAsync(layout, Request(LockScope.TreeExclusive, "build"), token));
+        Assert.Contains($"pid {Environment.ProcessId} inside an isolation", running.Message, StringComparison.Ordinal);
+
+        await using var taken = await Seen(null).AcquireAsync(layout, Request(LockScope.TreeExclusive, "build"), token);
+
+        Assert.Single(Seen(null).Read(layout));
+        Assert.Contains("which is no longer running", factory.StandardError.ToString() + factory.StandardOutput, StringComparison.Ordinal);
+        GC.KeepAlive(left);
     }
 
     /// <summary>

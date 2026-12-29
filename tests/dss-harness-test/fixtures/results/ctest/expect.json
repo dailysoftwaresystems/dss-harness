@@ -7,6 +7,7 @@
   "failed": 1,
   "crashed": 1,
   "timedOut": 1,
+  "saidTo": 9,
   "first": null,
   "failures": [
     "failed folds_duplicates",

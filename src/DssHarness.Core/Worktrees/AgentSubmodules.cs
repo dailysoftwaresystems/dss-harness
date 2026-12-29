@@ -212,7 +212,8 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
 
     /// <summary>
     /// Empties the git directory of each of <paramref name="listed"/> placed in the copy at <paramref name="tree"/>, a repository of its own, of what ran there left - a
-    /// tag, a branch, a setting - for <see cref="PlaceMovedAsync"/> to lay it again (<see cref="AgentRepositories.Empty"/>).
+    /// tag, a branch, a setting, its index - for <see cref="PlaceMovedAsync"/> to lay it again (<see cref="AgentRepositories.Empty"/>). One with no HEAD, as a
+    /// stop between the two leaves it, is taken out whole: which commit its files are of is not known.
     /// </summary>
     /// <param name="tree">The copy's root.</param>
     /// <param name="listed">What <see cref="TakeOutAsync"/> answered.</param>
@@ -223,10 +224,26 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
         {
             var gitDirectory = Path.Combine(tree, GitFile.Name, one.GitDirectory);
 
-            if (one.Missing is null && fileSystem.KindOf(gitDirectory) == PathKind.Directory)
+            if (one.Missing is not null || fileSystem.KindOf(gitDirectory) != PathKind.Directory)
+            {
+                continue;
+            }
+
+            if (fileSystem.KindOf(Path.Combine(gitDirectory, "HEAD")) == PathKind.File)
             {
                 AgentRepositories.Empty(fileSystem, tree, gitDirectory);
+                continue;
             }
+
+            var at = Path.Combine(tree, one.Path);
+
+            if (fileSystem.KindOf(at) == PathKind.Directory)
+            {
+                UnfollowedFiles.DeleteDirectory(fileSystem, tree, at);
+                UnfollowedFiles.CreateDirectory(fileSystem, tree, at);
+            }
+
+            UnfollowedFiles.DeleteDirectory(fileSystem, tree, gitDirectory);
         }
     }
 
@@ -292,8 +309,9 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
     /// <param name="listed">What <see cref="TakeOutAsync"/> answered.</param>
     /// <param name="discards">Whether whatever was written in one is discarded, as in the tree of an agent that only reads; else one that stands at its commit is left as it is.</param>
     /// <param name="cancellationToken">Stops git.</param>
+    /// <param name="copy">Whether the tree is a copy of the engine's, whose submodules' git directories were emptied (<see cref="PutBack"/>): each file is told from the commit by what it holds, never by an index written there.</param>
     /// <returns>What is said of each, and why one could not be placed; null where all were.</returns>
-    public async Task<(IReadOnlyList<string> Said, string? Failure)> PlaceMovedAsync(string name, string mainCheckoutRoot, string tree, string to, IReadOnlyList<AgentSubmodule>? listed, bool discards, CancellationToken cancellationToken)
+    public async Task<(IReadOnlyList<string> Said, string? Failure)> PlaceMovedAsync(string name, string mainCheckoutRoot, string tree, string to, IReadOnlyList<AgentSubmodule>? listed, bool discards, CancellationToken cancellationToken, bool copy = false)
     {
         if (listed is null && !NamesAny(tree))
         {
@@ -303,7 +321,7 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
         var common = await CommonOfAsync(mainCheckoutRoot, cancellationToken).ConfigureAwait(false);
         var now = listed ?? await ListAsync(mainCheckoutRoot, common, to, cancellationToken).ConfigureAwait(false);
 
-        return ([.. SaidIn(tree, now)], await PlaceAsync(name, tree, common, now, discards, cancellationToken).ConfigureAwait(false));
+        return ([.. SaidIn(tree, now)], await PlaceAsync(name, tree, common, now, discards, cancellationToken, copy).ConfigureAwait(false));
     }
 
     /// <summary>
@@ -514,8 +532,9 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
     /// <param name="submodules">What <see cref="ListAsync"/> listed.</param>
     /// <param name="discards">Whether whatever was written in one that stands there already is discarded.</param>
     /// <param name="cancellationToken">Stops git.</param>
+    /// <param name="copy">As <see cref="PlaceMovedAsync"/> takes it.</param>
     /// <exception cref="IOException">A file of one could not be written: a link on the way among it.</exception>
-    public async Task<string?> PlaceAsync(string name, string tree, string common, IReadOnlyList<AgentSubmodule> submodules, bool discards, CancellationToken cancellationToken)
+    public async Task<string?> PlaceAsync(string name, string tree, string common, IReadOnlyList<AgentSubmodule> submodules, bool discards, CancellationToken cancellationToken, bool copy = false)
     {
         var place = await PlaceOfAsync(tree, cancellationToken).ConfigureAwait(false);
         var stood = HoldsAny(place);
@@ -546,7 +565,7 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
 
                 placed.Add(one);
 
-                if (await PlaceOneAsync(name, place, common, one, submodules, discards, cancellationToken).ConfigureAwait(false) is { } failure)
+                if (await PlaceOneAsync(name, place, common, one, submodules, discards, copy, cancellationToken).ConfigureAwait(false) is { } failure)
                 {
                     return $"its submodule '{ReportText.Printable(one.Path)}' could not be placed: {failure}";
                 }
@@ -575,10 +594,13 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
         }
     }
 
-    private async Task<string?> PlaceOneAsync(string name, TreePlace place, string common, AgentSubmodule one, IReadOnlyList<AgentSubmodule> submodules, bool discards, CancellationToken cancellationToken)
+    private async Task<string?> PlaceOneAsync(string name, TreePlace place, string common, AgentSubmodule one, IReadOnlyList<AgentSubmodule> submodules, bool discards, bool copy, CancellationToken cancellationToken)
     {
         var lender = LenderOf(common, one);
         var tree = place.Tree;
+        var from = copy && fileSystem.KindOf(Path.Combine(place.Git, one.GitDirectory)) == PathKind.Directory
+            ? await gitClient.RunInRepositoryAsync(lender, ["rev-parse", "--verify", "--quiet", $"{WorktreeKeepalive.BaseRef(name)}^{{commit}}"], cancellationToken).ConfigureAwait(false)
+            : null;
 
         if (await gitClient.RunInRepositoryAsync(lender, ["update-ref", WorktreeKeepalive.BaseRef(name), one.Commit], cancellationToken).ConfigureAwait(false) is { Succeeded: false } kept)
         {
@@ -612,6 +634,13 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
         if (stands == one.Commit && !discards)
         {
             return null;
+        }
+
+        // Without it git would write every file again, and a build in the copy would start over.
+        if (from is { Succeeded: true, OutputLines: [var was] }
+            && await gitClient.RunAsync(at, AgentRepositories.IndexOf(was), cancellationToken: cancellationToken).ConfigureAwait(false) is { Succeeded: false } unread)
+        {
+            return $"git could not compare its files with {ReportText.Commit(was)}: {unread.FailureMessage}";
         }
 
         var checkedOut = await gitClient.RunAsync(at, ["checkout", "--quiet", "--force", "--detach", one.Commit], cancellationToken: cancellationToken).ConfigureAwait(false);

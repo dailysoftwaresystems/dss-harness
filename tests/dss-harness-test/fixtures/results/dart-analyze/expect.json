@@ -7,6 +7,7 @@
   "tree": ["dart/bin/broken.dart", "dart/lib/store.dart"],
   "errors": 2,
   "warnings": 2,
+  "saidTo": 6,
   "first": {
     "tool": "dart",
     "code": "undefined_method",

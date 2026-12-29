@@ -637,6 +637,8 @@ jobs:
           RUNS_ON: ${{ matrix.os }}
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}
+          # Where the suite notes each row as it starts and as it ends: what the step after this one reads.
+          DSSHARNESS_TESTS_ROWS: ${{ runner.temp }}/rows.txt
         run: |
           set -eo pipefail
           suite=./build/bin/dss-harness-test/release/dss-harness-test${{ runner.os == 'Windows' && '.exe' || '' }}
@@ -659,6 +661,51 @@ jobs:
           "${measured[@]}" "$suite" --xunit-diagnostics on --long-running 120 --show-slowest-tests 20 --timeout 70m \
             --report-xunit-junit --report-xunit-junit-filename "$RUNS_ON-$SHARD.xml" --results-directory "$RUNNER_TEMP/test-report" \
             "@$filters"
+
+      - name: Rows cut off
+        # A suite the system ended - a fault in native code, a stack at its end - says nothing of what it ran. The rows that
+        # had started and not ended are named here; and on macOS, from the report the system itself makes of a program that
+        # died: how it died, the memory it touched, and the calls of the thread that did. A suite its own bound cut off has such
+        # rows too, and no report of the system's.
+        if: failure()
+        shell: bash
+        env:
+          REPORTS: ${{ runner.os == 'macOS' && '1' || '' }}
+        run: |
+          rows="$RUNNER_TEMP/rows.txt"
+          [ -s "$rows" ] || { echo "The suite noted no row: it did not start."; exit 0; }
+
+          left=$(LC_ALL=C awk '
+            $1 == "+" { name[$2] = substr($0, length($2) + 4); order[++n] = $2 }
+            $1 == "-" { delete name[$2] }
+            END { for (i = 1; i <= n; i++) if (order[i] in name) print "  " name[order[i]] }' "$rows")
+          [ -n "$left" ] || { echo "Every row that started ended."; exit 0; }
+
+          echo "The suite ended while these rows ran:"
+          printf '%s\n' "$left"
+          [ -n "$REPORTS" ] || exit 0
+
+          # The system writes its report once the program is gone, by another of its programs: looked for until it is there,
+          # half a minute at most. It is of the suite's own process, by its id, for tests end programs of the same name.
+          process=$(sed -n '1s/^= //p' "$rows")
+          for look in $(seq 30); do
+            for report in "$HOME/Library/Logs/DiagnosticReports"/dss-harness-test*.ips /Library/Logs/DiagnosticReports/dss-harness-test*.ips; do
+              # Its first line is a summary; what follows it is the report.
+              if [ -f "$report" ] && tail -n +2 "$report" | jq -e --argjson process "$process" '.pid == $process' > /dev/null 2>&1; then
+                echo "What macOS says of it:"
+                tail -n +2 "$report" | jq -r '
+                  . as $all
+                  | "  \(.exception.type // "?") \(.exception.signal // "") \(.exception.subtype // "")",
+                    ((.vmRegionInfo // .vmregioninfo // empty) | split("\n")[] | "  " + .),
+                    (.threads[.faultingThread // 0]
+                      | "  the thread \(.name // .queue // "with no name"):",
+                        (.frames[] | "    \($all.usedImages[.imageIndex].name // "code made as it ran")  \(.symbol // "?") + \(.symbolLocation // .imageOffset)"))'
+                exit 0
+              fi
+            done
+            sleep 1
+          done
+          echo "macOS left no report of it."
 
       - name: Hand on the report
         # What each class of this shard took, for the times job, named by its runner and shard. A shard

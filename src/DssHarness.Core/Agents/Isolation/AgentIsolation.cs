@@ -1407,7 +1407,7 @@ public sealed class AgentIsolation(
             pins?.Records?.Record(
                 [.. pinned.Where(pin => !pin.WritesGit).Select(pin => Real(pin.Directory.CommonDirectory)).Distinct(comparer)],
                 writes,
-                [.. pinned.Select(pin => new GitWorkPin(pin.Directory.Tree, pin.Directory.GitDirectory, pin.Directory.CommonDirectory, pin.WritesGit, built.Profile.Hidden, writes))]);
+                [.. pinned.Select(pin => new GitWorkPin(pin.Directory.Tree, pin.Directory.GitDirectory, pin.Directory.CommonDirectory, pin.WritesGit, built.Profile.Hidden, writes, pins.MarkOf(pin.Directory.Tree)))]);
         }
         catch (HarnessException)
         {
@@ -1423,6 +1423,11 @@ public sealed class AgentIsolation(
         {
             pins?.Pin(directory.Tree, directory.GitDirectory, directory.CommonDirectory, built.Profile.Hidden, writes, writesGit);
         }
+
+        // What tells a git of the tool's inside that it runs in the isolation made over these trees, set by the isolation itself and
+        // nowhere else: every launch's own, so one started inside another is given none of the other's.
+        IsolationProfile Marked(IsolationProfile profile)
+            => pins?.Records is null ? profile : profile with { Environment = [.. profile.Environment, new(HeldTrees.Variable, HeldTrees.Said(pinned.Select(pin => pins.MarkOf(pin.Directory.Tree))))] };
 
         string? LedSince()
         {
@@ -1458,7 +1463,7 @@ public sealed class AgentIsolation(
             }
         }
 
-        return new Held(mode, mechanism, built.Profile with { LedAway = LedSince }, built.ClaudeCode is { } claude ? claude with { LedAway = LedSince } : null, null, null, linkedWorktrees, temp is null ? null : () => Removed(temp), async (told, token) => LeftSince(before, await LeftAsync(writtenTrees, told, token).ConfigureAwait(false)))
+        return new Held(mode, mechanism, Marked(built.Profile) with { LedAway = LedSince }, built.ClaudeCode is { } claude ? Marked(claude) with { LedAway = LedSince } : null, null, null, linkedWorktrees, temp is null ? null : () => Removed(temp), async (told, token) => LeftSince(before, await LeftAsync(writtenTrees, told, token).ConfigureAwait(false)))
         {
             HiddenOnADrive = built.HiddenOnADrive,
             Readable = built.Readable,

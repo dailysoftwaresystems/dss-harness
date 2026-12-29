@@ -112,7 +112,7 @@ public sealed partial class HelpTests
         var result = HelpText.Of("layout");
 
         Assert.Contains(
-            "Each leg that kept records has a line of its own naming its directory and the logs in it - 'logs of <leg>[ on <host>]' - as its verdict is said and in the run's closing lines, and as records and the phase logs as logs in --json, a host's paths with its home written as ~",
+            "Each leg that kept records has a line of its own naming its directory and the logs in it - 'logs of <leg>[ on <host>]' - in the run's closing lines, from the run's directory where it is below it, and, of a run of several legs, whole as its verdict is said; and as records and the phase logs as logs in --json, a host's paths with its home written as ~",
             Prose.Words(result.StandardOutput),
             StringComparison.Ordinal);
         Assert.Contains(

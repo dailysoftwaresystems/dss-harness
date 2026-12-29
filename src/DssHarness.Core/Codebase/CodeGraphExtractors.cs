@@ -128,8 +128,8 @@ public sealed class CodeGraphExtractors
 
     /// <summary>
     /// Every concrete type of the core that implements <see cref="ICodeGraphExtractor"/>, by its full name: the one scan
-    /// that finds them (<see cref="CoreImplementations{T}"/>), which the composition root registers each of and
-    /// the registry of this build is made from.
+    /// that finds them (<see cref="CoreImplementations{T}"/>), which the container's registry and
+    /// the registry of this build are made from.
     /// </summary>
     public static IReadOnlyList<Type> Implementations => CoreImplementations<ICodeGraphExtractor>.Types;
 

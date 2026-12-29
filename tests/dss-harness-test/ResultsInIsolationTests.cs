@@ -2,6 +2,7 @@ using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Git;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
@@ -28,6 +29,7 @@ public sealed class ResultsInIsolationTests
     [Fact]
     public async Task APhaseWritesItsOwnResults_AndNothingElseOfTheRun()
     {
+        RealIsolation.NeedsADesktop();
         using var temp = new TempDirectory();
         using var home = RealIsolation.Home();
         var (work, launch) = await RealIsolation.HeldAsync(temp, home);
@@ -104,12 +106,55 @@ public sealed class ResultsInIsolationTests
     }
 
     /// <summary>
+    /// What tells a git of the tool's inside which trees its isolation was made over reaches the work alone, though it stands on the line that starts the isolation: no log or record of the
+    /// run holds it, nor the leg's result as it is written, nor what the tool says - of a leg that passes, one that fails, and one whose program is not there. The one file that holds it is the launches' own record.
+    /// </summary>
+    [Fact]
+    public async Task WhatTellsTheTreesHeld_IsInNoLogNorRecordOfTheRun()
+    {
+        using var temp = new TempDirectory();
+        using var home = RealIsolation.Home();
+        var file = GitWorkRecords.FileIn(new HomedPlatform(home.Path))!;
+        var pins = new GitDirectoryPins(new GitWorkRecords(new HarnessFactory().FileSystem, new ProcessIdentity(new HostPlatform()), file));
+        var (work, launch) = await RealIsolation.HeldAsync(temp, home, pins);
+        var mark = pins.MarkOf(launch.Worktree);
+
+        Assert.Contains(mark, string.Join('\n', work.Command("git", ["--version"]).Arguments), StringComparison.Ordinal);
+
+        foreach (var (runner, words, verdict) in new[] { ("git", "--version", LegVerdict.Passed), ("git", "no-such-verb", LegVerdict.Failed), ("no-such-program", "x", (LegVerdict?)null) })
+        {
+            string said;
+
+            try
+            {
+                var result = await RunAsync(work, launch, launch.Worktree, new TestInvocation { Runner = runner, Args = [words], SuccessPattern = "git version" }, request => request with { PhaseName = $"test.{words.TrimStart('-')}" });
+                Assert.True(verdict is null || result.Verdict.Verdict == verdict, result.Verdict.Detail);
+                said = $"{result.Verdict.Detail}{System.Text.Json.JsonSerializer.Serialize(result.Entry, JsonStateFile.Options)}";
+            }
+            catch (Exception ex) when (verdict is null)
+            {
+                said = ex.ToString();
+            }
+
+            Assert.DoesNotContain(mark, said, StringComparison.Ordinal);
+        }
+
+        var harness = launch.Kit.Harness;
+        Assert.DoesNotContain(mark, harness.StandardOutput.ToString() + harness.StandardError, StringComparison.Ordinal);
+        Assert.NotEmpty(Directory.GetFiles(RunOf(launch.Worktree), "*", SearchOption.AllDirectories));
+        Assert.Equal([file], new[] { temp.Path, home.Path }.SelectMany(root => Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)).Where(Holds));
+
+        bool Holds(string path) => File.ReadAllBytes(path).AsSpan().IndexOf(System.Text.Encoding.UTF8.GetBytes(mark)) >= 0;
+    }
+
+    /// <summary>
     /// <c>dotnet test</c> on VSTest, inside the isolation, writes its TRX, which names the red test; and lists its tests, so one of them is chosen and run alone.
     /// Red where neither is written: the leg is red with no name, and no test of it can be chosen.
     /// </summary>
     [Fact]
     public async Task DotnetsReport_NamesTheRedTest_AndItsListingChoosesOne()
     {
+        RealIsolation.NeedsADesktop();
         using var temp = new TempDirectory();
         using var home = RealIsolation.Home();
         var (work, launch) = await RealIsolation.HeldAsync(temp, home);
@@ -180,6 +225,7 @@ public sealed class ResultsInIsolationTests
     [Fact]
     public async Task AReportThatWasNotWritten_IsSaid()
     {
+        RealIsolation.NeedsADesktop();
         using var temp = new TempDirectory();
         using var home = RealIsolation.Home();
         var (work, launch) = await RealIsolation.HeldAsync(temp, home);

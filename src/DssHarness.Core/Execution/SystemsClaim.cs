@@ -212,7 +212,12 @@ public sealed class SystemsClaim(IFileSystem fileSystem, IProcessIdentity identi
                 return LetGo(claim);
             }
 
-            if (!_identity.IsHere(holder))
+            var found = _identity.Find(holder);
+
+            // One of this very system on the other side of an isolation is told by the file's own hold all the same: the kernel is one.
+            var across = !found.Known && ProcessHolders.AcrossIsolation(_identity, holder.System) is not null;
+
+            if (!found.Known && !(across && holder.Told))
             {
                 // Never taken, whatever the asking command was given: a claim of the other system whose holder ended reads as one a
                 // live change holds, however many looks find it, so the one way out is its removal by whoever knows that holder ended or
@@ -224,7 +229,7 @@ public sealed class SystemsClaim(IFileSystem fileSystem, IProcessIdentity identi
             // was let go: a change of this process that held it would hold the record's mutex, held here. Or a process's that
             // ended. Waited on, either would be for as long as this process runs.
             var ours = _identity.IsThisProcess(holder);
-            var ended = !holder.Stands(_identity);
+            var ended = found is { Known: true, Id: null };
             var whose = ours ? "this very process, which holds no change of it"
                 : ended ? $"{_identity.Name(holder)}, which has ended"
                 : $"{_identity.Name(holder)}, whose hold of it has ended";
@@ -252,6 +257,11 @@ public sealed class SystemsClaim(IFileSystem fileSystem, IProcessIdentity identi
                         untold = asked.Why!;
                         break;
                 }
+            }
+
+            if (across)
+            {
+                return FileHolds.Held<Claimed>($"{_identity.Name(holder)} holds its claim '{claim}', or left it there as its change ended, and which cannot be told: {untold}{_identity.ElsewhereNote(holder, letGo)}");
             }
 
             if (!ours && !ended)

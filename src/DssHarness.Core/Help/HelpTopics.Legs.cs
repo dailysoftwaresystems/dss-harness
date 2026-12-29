@@ -641,13 +641,13 @@ public static partial class HelpTopics
             + "of Playwright's, as its last try ended, so a pass on a retry is none; of Dart's, one an error names after it "
             + "ended in success too; of jest's and vitest's, a file that failed of itself, none of its tests red, by the file's "
             + "name. Tests in shards, or chosen by a work item's changes, name with each the unit of the leg's listing "
-            + "that holds it and the shard that ran it, and a test a TRX names, the project whose program holds it. They are listed beneath the table, and --json carries them on the leg "
+            + "that holds it and the shard that ran it, and a test a TRX names, the project whose program holds it. They are listed beneath the table, but for those what the leg digested has named above, which are counted, and --json carries every one on the leg "
             + "as red: tests, each one's name, class, source and project as its report named it, its unit and its shard, and "
             + "unknown, which says why which tests are red is not known, "
             + $"or not all of it - '{Testing.LegRed.NoReport}', no report written where its results name one, a report that could not be read whole, a unit a shard did not report "
             + "whole, a failure a report names by no test its runner can be given, as Mocha's for a hook that threw, which is no "
             + "red test, or a process, a shard or the whole command that failed though its reports name no red test - never that "
-            + "none was. The digest beside them keeps every failure for a reader; this list cuts none either.");
+            + "none was. The digest beside them keeps every failure for a reader; the list --json carries cuts none either.");
         builder.AppendLine();
         AppendWrapped(
             builder,

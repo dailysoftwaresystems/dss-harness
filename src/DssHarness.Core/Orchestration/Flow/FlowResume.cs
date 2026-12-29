@@ -891,6 +891,8 @@ public sealed class FlowRunOwner(OrchestrationStore store, IProcessIdentity iden
         public string? StampOf(int processId) => identity.StampOf(processId);
 
         public bool IsSame(int processId, string stamp) => identity.IsSame(processId, stamp);
+
+        public bool SeesInside(string system, int processId, out IReadOnlyList<int> ids) => identity.SeesInside(system, processId, out ids);
     }
 
     /// <summary>

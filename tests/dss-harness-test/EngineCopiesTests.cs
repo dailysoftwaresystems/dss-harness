@@ -414,13 +414,86 @@ public sealed class EngineCopiesTests
         Assert.Equal("HEAD", (await kit.Harness.RunGitAsync(copy, ["rev-parse", "--abbrev-ref", "HEAD"], Token)).StandardOutput.Trim());
         Assert.Equal(string.Empty, (await kit.Harness.RunGitAsync(copy, ["for-each-ref"], Token)).StandardOutput);
         Assert.Equal(laid, (Names(), await ConfigAsync()));
-        Assert.Equal(moves ? string.Empty : "?? staged.txt", (await kit.Harness.RunGitAsync(copy, ["status", "--porcelain"], Token)).StandardOutput.Trim());
+        Assert.Equal("?? staged.txt", (await kit.Harness.RunGitAsync(copy, ["status", "--porcelain"], Token)).StandardOutput.Trim());
         Assert.Equal((written, "built", moves), (File.GetLastWriteTimeUtc(In("a.txt")), await File.ReadAllTextAsync(In("built", "out"), Token), File.Exists(In("next.txt"))));
         Assert.DoesNotContain("made again", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
 
         // The fresh log of HEAD's making is the one entry a taking up may write or not.
         string Names() => string.Join('|', Directory.EnumerateFileSystemEntries(In(".git")).Select(Path.GetFileName).Where(name => name != "ORIG_HEAD").Order(StringComparer.Ordinal));
         Task<string> ConfigAsync() => File.ReadAllTextAsync(In(".git", "config"), Token);
+    }
+
+    /// <summary>
+    /// A file a leg changed in a copy is seen at the copy's next use, at the commit it stands on as at another and in a submodule, whatever the leg had git's index say of it: that git need
+    /// not look at it, or - its size and time as they were - that it is as the commit holds it. The files no leg changed are not written again.
+    /// </summary>
+    /// <param name="moves">Whether it is taken up at another commit.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFileALegChanged_IsSeenAtTheNextUse_WhateverTheIndexItLeftSaysOfIt(bool moves)
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        string[] names = ["assumed.txt", "skipped.txt", "told.txt", "left.txt"];
+        await FilledAsync(elsewhere.Path, async at => await kit.Harness.InitializeGitRepositoryAsync(at, Token));
+        await FilledAsync(kit.Main, at => kit.GitAsync(at, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", elsewhere.Path, "lib"));
+        var copies = new KeptCopy(kit.Harness.WorktreeService, kit.Harness.FileSystem, kit.Harness.Output, "rerun", "red tests are run again in", string.Empty);
+        var copy = kit.Layout.RerunCopy("a1");
+        await copies.StandAsync(kit.Main, copy, await HeadAsync(kit), Token);
+        var old = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        string[] trees = [copy, Path.Combine(copy, "lib")];
+
+        foreach (var tree in trees)
+        {
+            foreach (var name in names)
+            {
+                File.SetLastWriteTimeUtc(Path.Combine(tree, name), old);
+            }
+
+            // As a leg that has git's index record how a file stood before it wrote it again, no longer than it was.
+            await kit.GitAsync(tree, "config", "core.trustctime", "false");
+            await kit.GitAsync(tree, "update-index", "--refresh");
+            await kit.GitAsync(tree, "update-index", "--assume-unchanged", "assumed.txt");
+            await kit.GitAsync(tree, "update-index", "--skip-worktree", "skipped.txt");
+
+            foreach (var name in names[..3])
+            {
+                await File.WriteAllTextAsync(Path.Combine(tree, name), "legs\n", Token);
+            }
+
+            File.SetLastWriteTimeUtc(Path.Combine(tree, "told.txt"), old);
+        }
+
+        if (moves)
+        {
+            await File.WriteAllTextAsync(Path.Combine(kit.Main, "next.txt"), "next", Token);
+            await kit.Harness.CommitAllAsync(kit.Main, "next", Token);
+        }
+
+        var head = await HeadAsync(kit);
+        await copies.StandAsync(kit.Main, copy, head, Token);
+
+        // At the commit it stands on its files are its caller's to put back, so each is named; at another they are put back, as a submodule's are at each.
+        Assert.Equal(moves ? [] : names[..3], (await GitDiffering.NamesAsync(kit.Harness.GitClient, copy, head, Token)).Select(name => name.Text));
+        Assert.All(names, name => Assert.Equal(moves || name == "left.txt" ? "main\n" : "legs\n", File.ReadAllText(Path.Combine(copy, name))));
+        Assert.All(names, name => Assert.Equal("main\n", File.ReadAllText(Path.Combine(copy, "lib", name))));
+        Assert.All(trees, tree => Assert.Equal(old, File.GetLastWriteTimeUtc(Path.Combine(tree, "left.txt"))));
+        Assert.DoesNotContain("made again", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+
+        async Task FilledAsync(string at, Func<string, Task> before)
+        {
+            await before(at);
+            await File.WriteAllTextAsync(Path.Combine(at, ".gitattributes"), "* -text\n", Token);
+
+            foreach (var name in names)
+            {
+                await File.WriteAllTextAsync(Path.Combine(at, name), "main\n", Token);
+            }
+
+            await kit.Harness.CommitAllAsync(at, "files", Token);
+        }
     }
 
     /// <summary>

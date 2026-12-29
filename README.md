@@ -315,7 +315,7 @@ legs` lists each generator's way.
 
 A leg whose tests failed names every test its run reported red, however many - by its name, with the
 unit of the leg's listing that holds it and the shard that ran it where its tests ran in shards or
-were chosen - lists them under the ledger, and carries them in `--json` as `red`, with `unknown`
+were chosen - lists them under the ledger, but for those its digest has named there, which are counted, and carries them in `--json` as `red`, with `unknown`
 saying why which tests are red is not known, or not all of it, where it is not: its tests write no
 report of each test the harness reads, a report could not be read whole, a shard did not report
 a unit it was dealt whole, a report names a failure by no test its runner can be given - as
@@ -1440,7 +1440,8 @@ dssharness test --affected HEAD            # what is not committed
 dssharness test --affected v1.2 --legs a,b
 ```
 
-The checkout, committed or not, is compared with the commit where its history left the one you name, and the changes are
+The checkout, committed or not, is compared with the commit where its history left the one you name - a changed file
+marked assume-unchanged or skip-worktree as any other - and the changes are
 asked of the checkout's own graph (above), with no workflow and no run. Each leg then builds and runs, of the tests its
 own runner lists, those the changes reach by references known to be of one declaration - in C# as the compiler bound
 them, in any other language as its code's own names and imports lead to it: here, in WSL and on ssh hosts alike. C# is

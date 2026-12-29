@@ -1417,7 +1417,8 @@ public sealed class LegRunService(
 
     /// <summary>
     /// Where a run's records are, as its text form says it: this run's directory, then each leg's own directory of
-    /// records and the logs in it - a host's leg's as the host spelled it - since a host runs a leg under a run of its own;
+    /// records and the logs in it - from the run's directory where it is below it, so no path is said twice, and a host's
+    /// leg's whole, as the host spelled it, since a host runs a leg under a run of its own;
     /// then where each leg's tries of a lost host are kept, a leg stopped with no line among them (<see cref="LedgerReport.OutageRecords"/>).
     /// </summary>
     private static IEnumerable<string> Logs(string runDirectory, LedgerReport report, IReadOnlyList<PlacedLeg> placed)
@@ -1427,8 +1428,9 @@ public sealed class LegRunService(
         foreach (var line in report.Lines.Where(line => line.Records is { Length: > 0 }))
         {
             var host = placed.FirstOrDefault(leg => leg.Name == line.Leg)?.Host.Host;
+            var records = line.Records!.StartsWith(runDirectory + Path.DirectorySeparatorChar, StringComparison.Ordinal) ? line.Records[(runDirectory.Length + 1)..] : line.Records;
 
-            yield return LegRecords.Said(line.Leg, host, line.Records!, [.. (line.Logs ?? []).Select(log => Path.GetFileName(log.File))]);
+            yield return LegRecords.Said(line.Leg, host, records, [.. (line.Logs ?? []).Select(log => Path.GetFileName(log.File))]);
         }
 
         foreach (var line in report.Lines.Where(line => line.HostLedger is { Length: > 0 }))

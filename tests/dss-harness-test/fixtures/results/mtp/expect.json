@@ -5,6 +5,7 @@
   "root": "D:\\a\\app\\app",
   "tree": ["net/TestsV3/ParserTests.cs"],
   "failed": 3,
+  "saidTo": 29,
   "first": null,
   "failures": [
     "failed Demo.Tests.ParserTests.NamesItsCount(count: 2, name: \"two\")",

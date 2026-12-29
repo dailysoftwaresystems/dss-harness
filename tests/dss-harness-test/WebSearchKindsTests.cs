@@ -27,7 +27,7 @@ public sealed class WebSearchKindsTests
         var kinds = provider.GetRequiredService<WebSearchKinds>();
 
         Assert.Equal(["feed", "json-api", "opensearch", "sitemap"], kinds.All.Select(kind => kind.Kind));
-        Assert.Equal(WebSearchKinds.Implementations.Count, provider.GetServices<IWebSearchKind>().Count());
+        Assert.Equal(WebSearchKinds.Implementations.ToHashSet(), kinds.All.Select(kind => kind.GetType()).ToHashSet());
         Assert.Equal(kinds.All.Select(kind => kind.Kind), WebSearchKinds.OfThisBuild.All.Select(kind => kind.Kind));
         Assert.NotNull(provider.GetRequiredService<WebIndexes>());
     }

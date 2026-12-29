@@ -5,6 +5,7 @@
   "root": "/home/runner/work/app/app",
   "tree": ["tests/store_test.cc"],
   "crashed": 1,
+  "saidTo": 11,
   "first": null,
   "failures": [
     "crashed StoreTest.Loads"

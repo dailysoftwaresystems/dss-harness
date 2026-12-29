@@ -133,6 +133,9 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
     /// </summary>
     internal Action<string>? Waiting { get; init; }
 
+    /// <summary>Whether this process runs inside an isolation, which hides every mirror's place (<see cref="HeldTrees"/>).</summary>
+    internal Func<bool> Isolated { get; init; } = HeldTrees.Isolated;
+
     /// <summary>
     /// Awaited, with the tree, each time a question has let its place's exclusive hold go and before it takes its shared one:
     /// the seam a test makes another holder write the place by, between the two, never a time. Nothing in the tool listens.
@@ -399,7 +402,20 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
         Func<GitRemoteAsk, Func<string, GitLegacyRemote?>, GitOver?, Task<GitRemoteReach>> reach,
         Action<string> say)
     {
-        var met = await MeetingAsync(pins, directory, arguments, nested, index, objects, cancellationToken, refresh, mark, reach, say).ConfigureAwait(false);
+        GitMet met;
+        var isolated = Isolated();
+
+        try
+        {
+            met = await MeetingAsync(pins, directory, arguments, nested, index, objects, cancellationToken, refresh, mark, reach, say).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (isolated && KnownCauses.FileFailure(ex))
+        {
+            // Inside an isolation the mirrors' places and their locks are hidden, so a tree it was not made over is met by no git there.
+            return new GitMet(null, $"{RefusedOver(arguments, directory)}: git is asked there over a mirror of the tree alone, and this runs inside an isolation, which keeps the mirrors from what runs in it and "
+                + $"does not hold this tree for the launch it was made for ({ReportText.Sentence(ex.Message)}) Run it outside the isolation, or in the tree it was made over");
+        }
+
         var given = met.Arguments ?? arguments;
 
         // What writes nothing - weighed as the meeting weighed it - is asked over a mirror with --no-optional-locks, so git
@@ -1040,7 +1056,8 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
 
         foreach (var place in (IEnumerable<string>)[directory, .. NamedPlaces(arguments, directory).Select(one => one.Place)])
         {
-            if (pins.Covers(place))
+            // One the isolation this process runs in was made over is met as the work's own git meets it there, held as it is.
+            if (pins.Covers(place) || pins.Holds(place))
             {
                 continue;
             }

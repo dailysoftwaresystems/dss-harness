@@ -43,7 +43,10 @@ public sealed record LegTreeStand(string Head, IReadOnlyDictionary<string, strin
             }
 
             var working = await git.ListWorkingFilesAsync(tree, cancellationToken).ConfigureAwait(false);
-            List<string> there = [.. working.Where(file => !file.Gone).Select(file => file.Name.Text)];
+
+            // One the index marks as git's not to look at is in no status, and is what the legs ran on all the same.
+            var marked = await git.ListMarkedNamesChangedAsync(tree, cancellationToken).ConfigureAwait(false);
+            List<string> there = [.. working.Where(file => !file.Gone).Select(file => file.Name.Text).Union(marked.Select(name => name.Text), StringComparer.Ordinal)];
             var ids = await git.HashWorkingFilesAsync(tree, there, cancellationToken).ConfigureAwait(false);
             var files = working.Where(file => file.Gone).ToDictionary(file => file.Name.Text, _ => Gone, StringComparer.Ordinal);
 

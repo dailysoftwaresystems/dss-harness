@@ -86,6 +86,9 @@ public sealed class ResultSink
     /// <summary>The failures the reading said, in the order of the lines they begin at.</summary>
     internal List<TestFailure> Failures { get; } = [];
 
+    /// <summary>What the reading said was printed again whole, in the order it said them (<see cref="Again"/>).</summary>
+    internal List<PrintedAgain> Repeats { get; } = [];
+
     /// <summary>The tests whose own output the reading said its runner printed, in the order it said them (<see cref="Printed"/>).</summary>
     internal List<PrintedTest> Tests { get; } = [];
 
@@ -287,6 +290,15 @@ public sealed class ResultSink
             Tests.Add(new PrintedTest(test, from, through));
         }
     }
+
+    /// <summary>
+    /// Says that the log printed something the reading said already once more, whole - a build's summary its errors, a runner's
+    /// its failed tests - so it is said and counted no second time, and the log says it as far as <paramref name="last"/>
+    /// (<see cref="ResultDigest.SaidTo"/>).
+    /// </summary>
+    /// <param name="last">The last line it was printed on.</param>
+    /// <param name="test">The failure's test, by its id; null for a diagnostic.</param>
+    public void Again(int last, string? test = null) => Repeats.Add(new PrintedAgain(last, test));
 
     /// <summary>
     /// Whether any reading of the log said an error or a failure that begins at a line from <paramref name="from"/> to
@@ -550,6 +562,10 @@ internal sealed class MsBuildParser : IBuiltInParser
                     if (_said.Add(Key(repeated)))
                     {
                         sink.Add(repeated);
+                    }
+                    else
+                    {
+                        sink.Again(line.Last);
                     }
 
                     return LineTaken.Took;

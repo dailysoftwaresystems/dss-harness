@@ -29,7 +29,7 @@ purpose: find a member by name. Sentences of `README.md` and `docs/architecture.
    `DispatchOptions` a leg-running command takes), then `CommandRunner.Wire(command, body, jsonAnswer)`. A command that
    keeps a run uses the `Wire` overload with a `RunId`, which prints `run <id>` before anything can refuse. Read flags
    that may have been refused through `CommandFlags`; read `--json` only through `CommandContext.Json`.
-3. **Register it** in `Program.cs`; the order there is the order of the root `--help`. A command meant for the tool
+3. **Register it** in the list of `RootCommands.cs`, with its `Name`; the order there is the order of the root `--help`. A command meant for the tool
    itself (on a host) is `Hidden`.
 4. **A command that must finish what it began** once it writes joins `PointOfNoReturn.Commands` and
    `PointOfNoReturnTests`.
@@ -124,6 +124,12 @@ writes records or logs **names where they landed on every exit**, early and refu
 paths shown through `IHarnessOutput.Shown` so a host writes its own home as `~`. Add a test like
 `LegRunServiceTests.ARun_NamesWhereItsRecordsAre_InTheTreeThatRanIt`. Docs: `docs/architecture.md` "Where a run's
 records live" and "Reporting".
+
+**What a run's digest holds** (`ResultDigest`, its parsers, its `Document`): `ResultFixturesTests` pins the whole document
+of every tool's output, so a member added or changed there is a change of each `fixtures/results/<tool>/digest.json`. Write by
+hand in `expect.json` what a person reads off the output, then write the digests anew
+(`DSSHARNESS_REGENERATE_RESULTS=1`) and read each against its output. Run with it every test class that names
+`ResultDigest` or `digest.json` (`git grep -l`), not only those of the code that was changed.
 
 ## 8. A workflow
 
