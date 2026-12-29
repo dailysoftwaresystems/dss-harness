@@ -227,6 +227,34 @@ public sealed partial class GitClient(
     /// <summary>The main worktree of the repository at <paramref name="directory"/>, the top of whose work tree is <paramref name="top"/> where the caller asked git for it already.</summary>
     private async Task<(GitWorktree Main, GitWorktreeList Listed)?> MainWorktreeAsync(string directory, string? top, CancellationToken cancellationToken)
     {
+        // Over a git directory an isolated agent's work writes no git lists the worktrees: the pins hold which checkout git named
+        // for it before the work began, and what its records name since is read as places alone (LinkedWorktrees).
+        if (pins?.MainOfWritten(top ?? directory) is var (mainCheckout, common))
+        {
+            var spelt = top is not null && FileSystem.PathContainment.AreSame(top, mainCheckout, FileSystem.PathCase.Compared) ? top : mainCheckout;
+            var mainTree = new GitWorktree(spelt, Commit: null, Branch: null, IsMain: true, IsBare: false);
+            var onWindows = OperatingSystem.IsWindows();
+            LinkedWorktrees records;
+
+            try
+            {
+                records = LinkedWorktrees.In(_fileSystem, Path.Combine(common, "worktrees"), onWindows);
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                throw GitFailure.Of($"The records of the linked worktrees of '{spelt}' could not be read: {ex.Message}", ex);
+            }
+
+            if (records.Fault is { } fault)
+            {
+                throw GitFailure.Of($"The linked worktrees of '{spelt}' could not be told: {fault}.");
+            }
+
+            var (linked, elsewhere) = records.Listed(onWindows);
+
+            return (mainTree, new GitWorktreeList(spelt, [mainTree, .. linked], elsewhere) { FromRecords = true });
+        }
+
         // Taken from git's worktree list rather than derived from --git-common-dir. Asked
         // from the main checkout, that answer is the relative ".git", so the root would be
         // spelled the way the caller typed the directory, while GetRepositoryRootAsync
@@ -269,6 +297,15 @@ public sealed partial class GitClient(
         // one made apart from its checkout with --separate-git-dir. One that is the top of the work tree asked from is that
         // checkout, whatever else it is: a git directory whose own configuration records itself as its work tree is answered
         // with that same place below, so git need not be asked which it is.
+        // A pinned tree's git directory, which no git is told to open by name, is told by the pins: git named it for that tree.
+        if (worktrees.Placed.FirstOrDefault() is { IsBare: false } named && pins?.CheckoutOf(named.Path) is { } checkout)
+        {
+            // Spelt as git spells the top of the tree asked from, where it is that one.
+            var spelled = top is not null && FileSystem.PathContainment.AreSame(top, checkout, FileSystem.PathCase.Compared) ? top : checkout;
+
+            return (named with { Path = spelled, Spelled = spelled }, worktrees);
+        }
+
         var told = worktrees.Placed.FirstOrDefault() is { IsBare: false } main
             && !string.Equals(main.Path, top, StringComparison.Ordinal)
             && await IsGitDirectoryAsync(main.Path, cancellationToken).ConfigureAwait(false)
@@ -295,6 +332,12 @@ public sealed partial class GitClient(
     private async Task<bool> IsGitDirectoryAsync(string path, CancellationToken cancellationToken)
     {
         var result = await RunQueryAsync(path, NamingGitDirectory(path, ["rev-parse", "--absolute-git-dir"]), cancellationToken).ConfigureAwait(false);
+
+        // Refused, git said nothing of it: a checkout holds a .git, and of anything else no answer is made up.
+        if (result.NotAsked && !_fileSystem.StandsAtNameOrUnlooked(Path.Combine(path, GitFile.Name)))
+        {
+            throw GitFailure.Of($"git could not tell whether '{path}' is a git directory: {result.FailureSentence}");
+        }
 
         return result.Succeeded
             && result.OutputLines is [var gitDirectory, ..]
@@ -1435,6 +1478,18 @@ public sealed partial class GitClient(
             return inside.Succeeded ? path
                 : !inside.TimedOut && inside.StandardError.Contains("not a git repository", StringComparison.OrdinalIgnoreCase) ? null
                 : throw GitFailure.Of($"git could not tell whether '{path}' is a repository: {inside.FailureSentence}");
+        }
+
+        // The .git of a tree an isolated agent works over is named to no git, which would open it as it stands: git is asked in
+        // that tree, as every question there is, where the git directory it was given is.
+        if (pins?.TreeOf(path, _fileSystem) is { } tree)
+        {
+            var asked = $"for the git directory of '{tree}'";
+            var there = await RunQueryAsync(tree, ["rev-parse", "--absolute-git-dir"], cancellationToken).ConfigureAwait(false);
+
+            return there.Succeeded ? Placed(PlaceAnswered(there, asked), asked, GitPlaceRemedy.Moving("that git directory"))
+                : !there.TimedOut && there.StandardError.Contains("not a git repository", StringComparison.OrdinalIgnoreCase) ? null
+                : throw GitFailure.Of($"git could not tell whether '{path}' is a repository: {there.FailureSentence}");
         }
 
         // Its separators '/' as git writes a path: a '.git' file's own path is read from what stands before the last of those

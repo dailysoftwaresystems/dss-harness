@@ -1994,8 +1994,13 @@ public sealed class WorktreeService(
         // a listing that disagrees with git's own record is one nobody can act on. Read from git's
         // record rather than guessed from a directory's contents, and matched by resolved path, the
         // way git lists them: if the record cannot be read, the command fails rather than listing
-        // directories nobody checked.
-        var registered = (await _gitClient.ListWorktreesAsync(context.Layout.MainCheckoutRoot, cancellationToken).ConfigureAwait(false)).EachPlaced()
+        // directories nobody checked. Where an isolated agent's work writes the main checkout's git directory, no git lists them
+        // and the places alone are read from its records, which is all a listing takes of them and nothing is deleted on.
+        var main = context.Layout.MainCheckoutRoot;
+        var worktrees = await _gitClient.GetMainWorktreeAsync(main, main, cancellationToken).ConfigureAwait(false) is var (_, listing)
+            ? listing
+            : throw GitFailure.Of($"Could not list the worktrees: '{ReportText.Printable(main)}' is no git repository's tree.");
+        var registered = worktrees.EachPlaced()
             .Where(worktree => !worktree.IsMain)
             .ToList();
 
@@ -2092,6 +2097,16 @@ public sealed class WorktreeService(
                 _output.Warn(
                     ListCommand,
                     $"'{address.Name}' is not listed: {WorktreeInspector.SaidMoved(context.Layout.MainCheckoutRoot, directory, recorded)}.");
+                return true;
+            }
+
+            if (worktrees.FromRecords && WorktreeInspector.HoldsOwnGitOrUnlooked(_fileSystem, directory))
+            {
+                // A record the work took away tells of no worktree gone: nothing is said to be deleted on it.
+                _output.Warn(
+                    ListCommand,
+                    $"'{address.Name}' holds a .git entry, and no record here names it as a worktree. It is not listed: while an isolated agent's work runs in this "
+                    + "repository, which it may write, whether it is one cannot be told. Leave it, and list them again once no work runs here.");
                 return true;
             }
 

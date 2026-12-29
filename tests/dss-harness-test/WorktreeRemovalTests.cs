@@ -2246,7 +2246,7 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     /// <summary>Whether calls reach git with their cancellation taken away.</summary>
     public bool IgnoreCancellation { get; init; }
 
-    /// <summary>A failure a worktree listing throws instead of asking git: every listing, or each <see cref="ListWorktreesFailsWhen"/> picks.</summary>
+    /// <summary>A failure a worktree listing throws instead of asking git: every listing, one given with the main worktree among them, or each <see cref="ListWorktreesFailsWhen"/> picks.</summary>
     public HarnessException? ListWorktreesFailure { get; init; }
 
     /// <summary>Whether a listing throws <see cref="ListWorktreesFailure"/>, asked at each; every one does where it is not given.</summary>
@@ -2356,7 +2356,9 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         => Call(() => inner.GetMainWorktreeAsync(directory, Token(cancellationToken)));
 
     public Task<(GitWorktree Main, GitWorktreeList Listed)?> GetMainWorktreeAsync(string directory, string top, CancellationToken cancellationToken = default)
-        => Call(() => inner.GetMainWorktreeAsync(directory, top, Token(cancellationToken)));
+        => ListWorktreesFailure is { } failure && (ListWorktreesFailsWhen?.Invoke() ?? true)
+            ? Task.FromException<(GitWorktree Main, GitWorktreeList Listed)?>(failure)
+            : Call(() => inner.GetMainWorktreeAsync(directory, top, Token(cancellationToken)));
 
     public Task<bool> IsDirtyAsync(string directory, CancellationToken cancellationToken = default)
         => Call(() => inner.IsDirtyAsync(Asking(directory), Token(cancellationToken)));

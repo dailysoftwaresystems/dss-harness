@@ -79,6 +79,12 @@ public sealed record GitWorktreeList(string Tree, IReadOnlyList<GitWorktree> Pla
     public UnplacedWorktree? UnplacedMain { get; init; }
 
     /// <summary>
+    /// Whether the places were read from the repository's records by the tool, no git asked, as where an isolated agent's work
+    /// writes its git directory (<see cref="LinkedWorktrees"/>): places alone, on which nothing is deleted.
+    /// </summary>
+    public bool FromRecords { get; init; }
+
+    /// <summary>
     /// What is said of every linked worktree no reader can tell, one sentence each (<see cref="UnplacedWorktree.Said"/>);
     /// <see langword="null"/> where every one is a place. A reader that says it keeps every placed one (<see cref="Placed"/>).
     /// </summary>

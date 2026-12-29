@@ -202,6 +202,11 @@ public sealed class GitWorkRecords(IFileSystem fileSystem, IProcessIdentity iden
         }
     }
 
+    /// <summary>The processes of the live records whose work ran without the isolation, this one among them, each once.</summary>
+    /// <exception cref="HarnessException">The file could not be read (<see cref="UnreadByAGit"/>).</exception>
+    public IReadOnlyList<int> OutsideProcesses()
+        => [.. (Read()?.Records ?? []).Where(record => record.Writes is null && identity.Stands(record)).Select(record => record.ProcessId).Distinct().Order()];
+
     /// <summary>
     /// Each tree a live launch of another process of the tool's pinned, as its record names it (<see cref="GitWorkRecord.Pins"/>),
     /// read as the records stand now - once for each change of them: so every git of this process's in it meets it as the

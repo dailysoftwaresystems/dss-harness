@@ -1686,6 +1686,56 @@ public sealed partial class SyncService(
     public Task<SyncSource> ReadCommittedSourceAsync(string sourceRoot, CommittedHarness committed, CancellationToken cancellationToken = default)
         => ReadAsync(sourceRoot, committed ?? throw new ArgumentNullException(nameof(committed)), cancellationToken);
 
+    /// <summary>Those of <paramref name="repositories"/>, directories of the tree at <paramref name="root"/> that hold a <c>.git</c>, that are linked worktrees of the tree's own repository in which its index tracks no file: one with files of the tree in it is carried as ever.</summary>
+    private Task<IReadOnlyList<string>> LinkedWorktreesInAsync(string root, IReadOnlyList<string> repositories, CancellationToken cancellationToken)
+        => SyncRefusals.AskedOfTheTreeAsync<IReadOnlyList<string>>(
+            root,
+            async () =>
+            {
+                if (repositories.Count == 0)
+                {
+                    return [];
+                }
+
+                var linked = new List<string>();
+
+                try
+                {
+                    var common = NestedRepository.SharedBy((await NestedRepository.AtAsync(_fileSystem, root, cancellationToken).ConfigureAwait(false)).GitDirectory);
+
+                    foreach (var path in repositories)
+                    {
+                        if ((await NestedRepository.AtAsync(_fileSystem, Path.Combine(root, path), cancellationToken).ConfigureAwait(false)).IsLinkedWorktreeOf(_fileSystem, common))
+                        {
+                            linked.Add(path);
+                        }
+                    }
+                }
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
+                {
+                    throw SyncRefusals.Unread("which repositories in the tree are worktrees of its own could not be looked at", ex);
+                }
+
+                if (linked.Count == 0)
+                {
+                    return linked;
+                }
+
+                // An entry at the directory itself is a submodule's; a file below it is this tree's own, whatever stands there.
+                // Every entry, in any case: the index may spell the directory otherwise than the disk does.
+                var holding = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+                foreach (var entry in await _gitClient.ListIndexAsync(root, cancellationToken).ConfigureAwait(false))
+                {
+                    for (var at = entry.Path.LastIndexOf('/'); at > 0 && holding.Add(entry.Path[..at]); at = entry.Path.LastIndexOf('/', at - 1))
+                    {
+                        // Each directory above it once: one already held has those above it held too.
+                    }
+                }
+
+                return [.. linked.Where(path => !holding.Contains(path))];
+            });
+
     /// <summary>The one reading of a tree a sync carries: its own <see cref="HarnessLayout.DirectoryName"/>, or <paramref name="committed"/>'s where one is given.</summary>
     private async Task<SyncSource> ReadAsync(string sourceRoot, CommittedHarness? committed, CancellationToken cancellationToken)
     {
@@ -1724,6 +1774,20 @@ public sealed partial class SyncService(
         // deeper reads, to any reader, as evidence that name is protected.
         var rooted = exclusions.SearchRootedEntries(_fileSystem, root);
         var files = await _manifestBuilder.BuildSettledAsync(root, exclusions.IsWithheldFromTransfer, rooted, cancellationToken).ConfigureAwait(false);
+
+        // Another worktree of this repository inside the tree is a tree of its own, as a build's inputs have it: left behind, said,
+        // and left alone in a copy that has one of an earlier sync.
+        var linked = await LinkedWorktreesInAsync(root, files.Repositories, cancellationToken).ConfigureAwait(false);
+
+        if (linked.Count > 0)
+        {
+            _output.Info(
+                CommandName,
+                $"{Names.All([.. linked.Select(path => $"'{ReportText.Printable(path)}'")])} left behind: {(linked.Count == 1 ? "a worktree" : "worktrees")} of this repository of "
+                + "its own, no part of this tree, and no copy is given another tree of it");
+            exclusions = exclusions.With(linked);
+            files = files.Without(exclusions.IsWithheldFromTransfer) with { Repositories = [.. files.Repositories.Where(path => !exclusions.IsWithheldFromTransfer(path))] };
+        }
 
         var repositories = files.Repositories;
 

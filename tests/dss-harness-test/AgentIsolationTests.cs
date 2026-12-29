@@ -1954,9 +1954,10 @@ public sealed class AgentIsolationTests
                 "Tree: PlatformPaths.Untold($\"git answered '{line}' f",
                 "Tree: $\"git answered '{line}' for where '{tree}' kee",
                 "Tree: $\"git could not list the worktrees of '{tree}'",
+                "Tree: untold.Untold(tree, \"its .git file, which says",
                 "Tree: fault, $\"look at what is in '{worktrees}', and",
                 "Tree: $\"the records of the linked worktrees of '{tre",
-                "Tree: untold.Untold(tree, \"its .git file, which says",
+                "Tree: distrust, $\"end the command that works without",
                 "Tree: $\"the git directories of the submodules and wo",
                 "Tree: $\"git could not say which configuration files",
                 "Tree: PlatformPaths.Untold($\"git answered '{origin}'",
@@ -3383,6 +3384,104 @@ public sealed class AgentIsolationTests
         Assert.Equal(
             $"work that ran without the isolation, of a command of the tool's that still runs, may have written the records of the linked worktrees of '{kit.Main}', so what they say cannot be trusted",
             after.Without);
+    }
+
+    /// <summary>
+    /// A leg after work that ran without the isolation, over a tree whose git directory isolated work writes - this command's or
+    /// another's - is isolated as before where the repository records no linked worktree and git listed none before, for no
+    /// record's word is taken: so an agent's own repository, whose empty <c>worktrees</c> the isolation made. Where there is one,
+    /// a record that lost its <c>gitdir</c> among them, or one git listed is gone, it is refused under either mode, naming the
+    /// process to end.
+    /// </summary>
+    [Theory]
+    [InlineData(AgentIsolationMode.Required, "missing", false)]
+    [InlineData(AgentIsolationMode.Required, "missing", true)]
+    [InlineData(AgentIsolationMode.Required, "empty", false)]
+    [InlineData(AgentIsolationMode.Required, "empty", true)]
+    [InlineData(AgentIsolationMode.Required, "an agent's own", false)]
+    [InlineData(AgentIsolationMode.Required, "an agent's own", true)]
+    [InlineData(AgentIsolationMode.Required, "a record", false)]
+    [InlineData(AgentIsolationMode.Required, "a record", true)]
+    [InlineData(AgentIsolationMode.Required, "a record with no gitdir", false)]
+    [InlineData(AgentIsolationMode.Required, "a record with no gitdir", true)]
+    [InlineData(AgentIsolationMode.Required, "gone", false)]
+    [InlineData(AgentIsolationMode.Required, "gone", true)]
+    [InlineData(AgentIsolationMode.Preferred, "missing", false)]
+    [InlineData(AgentIsolationMode.Preferred, "missing", true)]
+    [InlineData(AgentIsolationMode.Preferred, "empty", false)]
+    [InlineData(AgentIsolationMode.Preferred, "empty", true)]
+    [InlineData(AgentIsolationMode.Preferred, "an agent's own", false)]
+    [InlineData(AgentIsolationMode.Preferred, "an agent's own", true)]
+    [InlineData(AgentIsolationMode.Preferred, "a record", false)]
+    [InlineData(AgentIsolationMode.Preferred, "a record", true)]
+    [InlineData(AgentIsolationMode.Preferred, "a record with no gitdir", false)]
+    [InlineData(AgentIsolationMode.Preferred, "a record with no gitdir", true)]
+    [InlineData(AgentIsolationMode.Preferred, "gone", false)]
+    [InlineData(AgentIsolationMode.Preferred, "gone", true)]
+    public async Task ALegAfterWorkOutside_BesideIsolatedWorkThatWritesTheGitDirectory_IsRefusedOnlyWhereAWorktreeIsOrWasRecorded(string mode, string worktrees, bool another)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var tree = worktrees == "an agent's own" ? await kit.CreateAgentAsync("a1") : kit.Main;
+        var kept = Path.Combine(tree, ".git", "worktrees");
+
+        if (worktrees is "a record" or "a record with no gitdir" or "gone")
+        {
+            await kit.GitAsync(kit.Main, "worktree", "add", "--quiet", "--detach", Path.Combine(kit.Main, "inside"));
+        }
+
+        var file = Path.Combine(AccountRoot(home.Path), GitWorkRecords.FileName);
+        var running = new HashSet<int> { 41, 42, 43 };
+        (AgentIsolation Isolation, GitWorkRecords Records) Command(int id)
+        {
+            var records = new GitWorkRecords(kit.Harness.FileSystem, new GitMirrorTests.Launching(id, running), file);
+            var pins = new GitDirectoryPins(records);
+            var git = new GitClient(kit.Harness.ProcessRunner, kit.Harness.Output, WindowsDouble.Disks(), localVariables: kit.Harness.LocalVariables, pins: pins);
+            return (IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), git, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null, pins), records);
+        }
+
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = mode } };
+        var first = Command(41).Isolation;
+        var second = another ? Command(42).Isolation : first;
+
+        using (var before = await first.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, tree), kit.Main, Token))
+        {
+            Assert.Null(before.Without);
+        }
+
+        Command(43).Records.Record([], writes: null);
+
+        switch (worktrees)
+        {
+            case "missing" or "gone" when Directory.Exists(kept):
+                kit.Harness.FileSystem.DeleteDirectory(kept);
+                break;
+            case "empty":
+                Directory.CreateDirectory(kept);
+                break;
+            case "a record with no gitdir":
+                File.Delete(Path.Combine(kept, "inside", "gitdir"));
+                break;
+        }
+
+        using (var after = await second.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, tree), kit.Main, Token))
+        {
+            // What git listed before is kept by the command that asked it: another reads the records alone.
+            if (worktrees is "missing" or "empty" or "an agent's own" || (another && worktrees == "gone"))
+            {
+                Assert.Equal((null, true), (after.Without, after.Mechanism is not null));
+                return;
+            }
+
+            Assert.Equal((null, true, true), (after.Mechanism, after.Refused, after.EveryMode));
+            Assert.StartsWith("work that ran without the isolation, ", after.Without, StringComparison.Ordinal);
+            Assert.Contains("process 43, ", after.Remedy, StringComparison.Ordinal);
+        }
+
+        running.Remove(43);
+        using var ended = await second.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, tree), kit.Main, Token);
+        Assert.Null(ended.Without);
     }
 
     /// <summary>

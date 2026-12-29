@@ -8797,7 +8797,11 @@ putting a file of bubblewrap's own there - so over such a repository's main chec
 no isolation, the remedy naming the migration to the files format; its `worktrees/`, so a main checkout's work makes no worktree's git directory and writes no other's;
 each linked worktree's `config.worktree`, `commondir` and `gitdir`; every linked worktree's `.git` file, the tree's
 own and each other `git worktree list` names, which a ground writing the directory it stands in - a worktree a person
-or another tool made inside the main checkout - would otherwise point at a repository of its own; every
+or another tool made inside the main checkout - would otherwise point at a repository of its own; over a git directory
+isolated work writes already, whose worktrees no git lists, those git listed before this process's first such launch and
+those the records themselves name since (`LinkedWorktrees`), which only ever add a place: a `.git` file inside a tree of
+the launch, reached through no link, that names its record in turn - so one worktree alone may go unheld, one made while
+a step ran whose record that step's work then took away, which that step, isolated before it was made, could write anyway; every
 git directory's `modules/` whole, the common one's and each linked worktree's, where git keeps a linked worktree's own;
 each directory git answers or lists for them read as git spells it, never trimmed, and made whole by
 `PlatformPaths.MadeWhole(directory: true)` as every program joining a name to it reads it - one no reader can tell, no
@@ -24943,7 +24947,10 @@ directory holding only what `sync.neverTransfer` keeps is renamed before a write
   submodule here for its HEAD and its pack fetches nothing it lacks (`GitHistoryWanted.OfASubmodule`): its configuration
   may be another's. The pack of each is made before the copy is made or marked, and by a dry run too
   (`SyncService.PackedAsync`), so one that cannot be packed refuses the copy with it as it was.
-  - *One no index records crosses whole.* Every commit behind its HEAD and every tag, whatever `sync.history` says: git
+  - *A linked worktree of the tree's own repository is left behind*, and named, by the rule a build's inputs leave it out
+    by (`NestedRepository.IsLinkedWorktreeOf`): its `.git` file names a record of this repository that names the very
+    place back - and the tree's index tracks no file in it. A copy that has one of an earlier sync keeps it as it is.
+  - *Any other no index records crosses whole.* Every commit behind its HEAD and every tag, whatever `sync.history` says: git
     there could fetch a submodule's from its address, and nothing says where this one's are. The pack leaves out what the
     copy's own HEAD and tags hold (`GitHistoryHeld.TagsHeld`), so a sync after the first sends what is new. A shallow one
     is as shallow there, said so. A history crosses only from a repository that holds all of it, so no copy lacks an object

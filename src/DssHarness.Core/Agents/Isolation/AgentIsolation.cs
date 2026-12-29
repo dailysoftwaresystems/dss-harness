@@ -1814,38 +1814,30 @@ public sealed class AgentIsolation(
             {
                 GitWorktreeList? linkedTrees = null;
 
+                // Over a git directory that work writes no git lists its worktrees: the tool reads their records itself, and holds
+                // what they say with what git listed before the first launch, so what a record says can only add a place to hold.
+                bool mirrored;
+
                 try
                 {
-                    linkedTrees = await git.ListWorktreesAsync(tree, cancellationToken).ConfigureAwait(false);
+                    mirrored = pins?.Of(tree) is { GitMirrored: true };
                 }
                 catch (HarnessException ex) when (KnownCauses.Answerable(ex))
                 {
-                    if (!ex.WorktreesUntold || pins?.MirroredForWorkOutsideAlone(tree) != true)
-                    {
-                        return GitPlaces.Not(IsolationLack.Tree, $"git could not list the worktrees of '{tree}' ({ex.Message})");
-                    }
+                    // The record of what other launches write does not read: said by the git asked, or as this launch is recorded.
+                    mirrored = false;
                 }
 
-                // Work that ran without the isolation may have written the records of the linked worktrees, so no git was asked
-                // for them: no fault of the trees, and what the mode lets run without the isolation goes on so - but only once
-                // the tool looked at them itself, for no mode passes a fault.
-                if (linkedTrees is null)
+                if (!mirrored)
                 {
                     try
                     {
-                        if (LinkedAside(worktrees, windows) is { } fault)
-                        {
-                            return GitPlaces.Not(IsolationLack.Tree, fault, $"look at what is in '{worktrees}', and remove what git did not make");
-                        }
+                        linkedTrees = await git.ListWorktreesAsync(tree, cancellationToken).ConfigureAwait(false);
                     }
-                    catch (Exception ex) when (KnownCauses.FileFailure(ex))
+                    catch (HarnessException ex) when (KnownCauses.Answerable(ex))
                     {
-                        return GitPlaces.Not(IsolationLack.Tree, $"the records of the linked worktrees of '{tree}' could not be read ({ex.Message.TrimEnd('.')})");
+                        return GitPlaces.Not(IsolationLack.Tree, $"git could not list the worktrees of '{tree}' ({ex.Message})");
                     }
-
-                    untrusted ??= (
-                        $"work that ran without the isolation, of a command of the tool's that still runs, may have written the records of the linked worktrees of '{tree}', so what they say cannot be trusted",
-                        $"end every command of the tool's that runs, and start this again, or {IsolationPlatform.PreferredRemedy}");
                 }
 
                 // Each as git printed it, its place made whole by the one reading (GitClient): one no reader can tell is
@@ -1855,11 +1847,60 @@ public sealed class AgentIsolation(
                     return GitPlaces.Not(IsolationLack.Tree, untold.Untold(tree, "its .git file, which says where its git directory is, could not be held from the work"), untold.Remedy);
                 }
 
-                foreach (var linked in (linkedTrees?.Placed ?? []).Where(worktree => !worktree.IsMain && !worktree.IsBare))
+                IEnumerable<string> linkedFiles = [.. (linkedTrees?.Placed ?? []).Where(worktree => !worktree.IsMain && !worktree.IsBare).Select(worktree => Path.Combine(worktree.Path, GitFile.Name))];
+
+                if (mirrored)
                 {
-                    if (fileSystem.IsFileOrUnlooked(Path.Combine(linked.Path, ".git")))
+                    bool recorded;
+
+                    try
                     {
-                        places.Add(new IsolatedPath(Path.Combine(linked.Path, ".git"), Directory: false));
+                        var records = LinkedWorktrees.In(fileSystem, worktrees, windows);
+
+                        if (records.Fault is { } fault)
+                        {
+                            return GitPlaces.Not(IsolationLack.Tree, fault, $"look at what is in '{worktrees}', and remove what git did not make");
+                        }
+
+                        var kept = pins!.LinkedOf(common);
+                        recorded = kept.Count > 0
+                            || (fileSystem.IsDirectoryOrUnlooked(worktrees) && fileSystem.EnumerateNames(worktrees).Any());
+                        linkedFiles = [.. kept.Concat(await records.HeldBelowAsync(fileSystem, trees, cancellationToken).ConfigureAwait(false)).Distinct(comparer)];
+                    }
+                    catch (Exception ex) when (KnownCauses.FileFailure(ex))
+                    {
+                        return GitPlaces.Not(IsolationLack.Tree, $"the records of the linked worktrees of '{tree}' could not be read ({ex.Message.TrimEnd('.')})");
+                    }
+
+                    // Work that ran without the isolation may have written the records and what they name - told only where the
+                    // repository records a worktree, or did before the work began: with none there is nothing whose word is taken -
+                    // and only once the tool looked at them itself.
+                    if (recorded && pins.OutsideProcesses is [_, ..] outside)
+                    {
+                        var distrust = $"work that ran without the isolation, of a command of the tool's that still runs, may have written the records of the linked worktrees of '{tree}', so what they say cannot be trusted";
+
+                        // Beside isolated work that writes the git directory, no mode passes it: what a repository holds takes no isolation away.
+                        if (!pins.MirroredForWorkOutsideAlone(tree))
+                        {
+                            return GitPlaces.Not(
+                                IsolationLack.Tree, distrust,
+                                $"end the command that works without the isolation, {(outside.Count == 1 ? "process" : "one of the processes")} {string.Join(", ", outside)}, or wait until it ends, and start this again");
+                        }
+
+                        // Where no isolated work writes it, no fault of the trees: what the mode lets run without the isolation goes on so.
+                        untrusted ??= (distrust, $"end every command of the tool's that runs, and start this again, or {IsolationPlatform.PreferredRemedy}");
+                    }
+                }
+                else
+                {
+                    pins?.KeepLinked(common, linkedFiles);
+                }
+
+                foreach (var file in linkedFiles)
+                {
+                    if (fileSystem.IsFileOrUnlooked(file))
+                    {
+                        places.Add(new IsolatedPath(file, Directory: false));
                     }
                 }
 
@@ -1941,40 +1982,6 @@ public sealed class AgentIsolation(
         }
 
         return new GitPlaces([.. places.DistinctBy(place => place.Path, comparer)], directories, null) { Includes = [.. named], Hooks = hooked, Untrusted = untrusted };
-    }
-
-    /// <summary>
-    /// Why a record in <paramref name="worktrees"/>, a repository's own of its linked worktrees, is none git makes, read by the
-    /// tool itself where no git is asked for them: one whose <c>gitdir</c> is no file read whole or
-    /// names a place no reader can tell. Null where each is one git makes; whether it says the truth is not told.
-    /// </summary>
-    /// <exception cref="IOException">A record could not be read.</exception>
-    /// <exception cref="UnauthorizedAccessException">This process may not read one.</exception>
-    private string? LinkedAside(string worktrees, bool windows)
-    {
-        foreach (var linked in fileSystem.EnumerateDirectories(worktrees))
-        {
-            var file = Path.Combine(linked, "gitdir");
-
-            switch (fileSystem.KindOf(file))
-            {
-                case PathKind.None:
-                    continue;
-                case not PathKind.File:
-                    return $"'{file}', which says where a linked worktree is, is no file git made";
-            }
-
-            using var stream = UnfollowedFiles.OpenRead(fileSystem, linked, file);
-            using var reader = new StreamReader(stream, new System.Text.UTF8Encoding(encoderShouldEmitUTF8Identifier: false), detectEncodingFromByteOrderMarks: false);
-
-            // git may keep it relative to the record (worktree.useRelativePaths).
-            if (!PlatformPaths.TryMadeWhole(Path.Combine(linked, reader.ReadToEnd().TrimEnd('\r', '\n')), windows, directory: false, out _, out var why))
-            {
-                return PlatformPaths.Untold($"'{file}' says where a linked worktree is", why, "its .git file, which says where its git directory is, could not be held from the work");
-            }
-        }
-
-        return null;
     }
 
     /// <summary>What asks git for whole paths; one before 2.31 knows it for no option, and answers it back as its first line.</summary>

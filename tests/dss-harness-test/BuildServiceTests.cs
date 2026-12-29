@@ -2149,6 +2149,25 @@ public sealed partial class BuildServiceTests
         Assert.Equal(SaidOtherwise("theirs/Directory.Build.props"), (await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
     }
 
+    /// <summary>A directory whose <c>.git</c> file names the record of a worktree elsewhere is none of the repository's worktrees: what is in it is the tree's.</summary>
+    [Fact]
+    public async Task ADirectoryNamingAnotherWorktreesRecord_IsOfTheTree()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (factory, tracked) = await TrackedTreeAsync(temp, token);
+        var request = tracked with { Project = new ProjectConfig { Name = "app", Type = "dotnet", Path = "App.slnx", BuildOutputs = tracked.Project.BuildOutputs } };
+        await factory.RunGitAsync(temp.Path, ["worktree", "add", "--quiet", "--detach", temp.Combine("agents", "one")], token);
+        temp.WriteFile(Path.Combine("agents", "two", ".git"), await File.ReadAllTextAsync(temp.Combine("agents", "one", ".git"), token));
+        temp.WriteFile(Path.Combine("agents", "two", "Directory.Build.props"), "<Project />");
+
+        Assert.Null((await BuildOnceAsync(factory, request, token)).RebuiltFromClean);
+
+        var files = BuildRecord.In(factory.FileSystem, request.BuildDirectory)!.Tree!.Keys;
+        Assert.Contains("agents/two/Directory.Build.props", files);
+        Assert.DoesNotContain(files, path => path.StartsWith("agents/one/", StringComparison.Ordinal));
+    }
+
     /// <summary>
     /// The files of an agent's tree are that tree's, though it stands in the main checkout at a worktrees root git is not told
     /// to ignore and is a repository of its own: what is written in it is nothing to the main checkout's build. The same

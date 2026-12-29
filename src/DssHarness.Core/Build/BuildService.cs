@@ -3634,7 +3634,7 @@ public sealed partial class BuildService(
         // agent's repository, which is told by its mark.
         async Task<bool> IsTheTreesAsync(NestedRepository nested)
         {
-            if (NestedRepository.SharedBy(nested.GitDirectory) is var of && of == nested.GitDirectory)
+            if (NestedRepository.SharedBy(nested.GitDirectory) == nested.GitDirectory)
             {
                 // Git is asked of this tree's repository, once however many agents' there are, and only where one is marked.
                 if (AgentRepositoryMark.OfMet(_fileSystem, nested.WorkTree) is not { } mark)
@@ -3650,10 +3650,10 @@ public sealed partial class BuildService(
             }
 
             shared ??= await _gitClient.GetLocationAsync(request.TreeRoot, cancellationToken).ConfigureAwait(false) is { } own
-                ? _fileSystem.ResolveLinks(NestedRepository.SharedBy(own.GitDirectory))
+                ? NestedRepository.SharedBy(own.GitDirectory)
                 : string.Empty;
 
-            return PathCase.In(_fileSystem, request.TreeRoot).Equals(_fileSystem.ResolveLinks(of), shared);
+            return nested.IsLinkedWorktreeOf(_fileSystem, shared);
         }
 
         // Whether what is in a directory of the tree counts: git goes through a link to one, as it does a junction on

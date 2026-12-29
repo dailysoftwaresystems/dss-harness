@@ -1381,7 +1381,8 @@ the next sync, a copy an earlier version made among them. A file system that kee
 found changed for it. A submodule is a repository of its own in a host's copy, as it is here: its HEAD at the commit it
 is at here, and `git status` there shows it changed only where it is. It is given as much of its history as the tree's
 own is. One the tree no longer has goes with its repository, where a sync made that; one somebody else made there is
-refused (13), naming it, and nothing is deleted. A repository in the tree that no index records - a clone kept there -
+refused (13), naming it, and nothing is deleted. A linked worktree of the tree's own repository
+kept in it is left behind, and named. Any other repository in the tree that no index records - a clone kept there -
 is carried with every commit behind its HEAD and every tag, whole the first time and what is new after that, and
 `git status` there shows it untracked, as here; a shallow one crosses as shallow, and one cloned with a filter that
 lacks objects of its history with its HEAD's commit alone, and the sync says either. One a sync did not make is left to stand once the tree has none there. With `"history": "full"` the tags

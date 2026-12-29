@@ -89,6 +89,27 @@ public sealed record NestedRepository(string WorkTree, string GitDirectory)
     }
 
     /// <summary>
+    /// Whether this is a linked worktree of the repository whose common git directory is <paramref name="common"/>: another tree
+    /// of that one, no repository standing in it - told by its own <c>.git</c> file and the repository's record of it, which
+    /// names this very place back, no git asked: a file that names a record that is not there, or another's, is no worktree's
+    /// to git either. The one rule of it, for what a build's inputs leave out and what a sync does.
+    /// </summary>
+    /// <param name="fileSystem">Reads the record, and follows the links on the way to each.</param>
+    /// <param name="common">A common git directory, whole, or nothing.</param>
+    /// <exception cref="IOException">The record could not be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
+    public bool IsLinkedWorktreeOf(IFileSystem fileSystem, string common)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+
+        return common.Length > 0 && SharedBy(GitDirectory) is var shared && shared != GitDirectory
+            && PathCase.In(fileSystem, WorkTree) is var names
+            && names.Equals(fileSystem.ResolveLinks(shared), fileSystem.ResolveLinks(common))
+            && LinkedWorktrees.At(fileSystem, GitDirectory, OperatingSystem.IsWindows()).Record is { GitFile: var back }
+            && names.Equals(back, Path.Combine(fileSystem.ResolveLinks(WorkTree), GitFile.Name));
+    }
+
+    /// <summary>
     /// The git directory that a repository's worktrees share, where <paramref name="gitDirectory"/> is that of one of them:
     /// the one a linked worktree's is in, and any other itself.
     /// </summary>

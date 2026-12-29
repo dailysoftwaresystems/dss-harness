@@ -393,7 +393,7 @@ public sealed partial class GitClient
 
         try
         {
-            moved = await TakeAsync(directory, taken, taken.Pack is null ? null : Joined(directory, top, kept, taken.Pack), ours, cancellationToken)
+            moved = await TakeAsync(directory, top, taken, taken.Pack is null ? null : Joined(directory, top, kept, taken.Pack), ours, cancellationToken)
                 .ConfigureAwait(false);
         }
         catch
@@ -502,7 +502,7 @@ public sealed partial class GitClient
         }
     }
 
-    private async Task<GitHeadMoved> TakeAsync(string directory, GitHistoryTaken taken, string? pack, bool ours, CancellationToken cancellationToken)
+    private async Task<GitHeadMoved> TakeAsync(string directory, string top, GitHistoryTaken taken, string? pack, bool ours, CancellationToken cancellationToken)
     {
         var wanted = taken.Wanted;
         var commit = GitObjectId.Require(wanted.Commit, "taken");
@@ -519,7 +519,7 @@ public sealed partial class GitClient
 
         if (pack is not null)
         {
-            await PlaceAsync(directory, pack, cancellationToken).ConfigureAwait(false);
+            await PlaceAsync(directory, top, pack, cancellationToken).ConfigureAwait(false);
         }
 
         if ((await HeldAsync(directory, [commit], cancellationToken).ConfigureAwait(false)).Count == 0)
@@ -611,13 +611,21 @@ public sealed partial class GitClient
     /// nothing to clear. What a take stopped here leaves is where the next pack sent clears it - and, among the
     /// repository's own, at most an index with no pack, which git passes over.
     /// </remarks>
-    private async Task PlaceAsync(string directory, string pack, CancellationToken cancellationToken)
+    private async Task PlaceAsync(string directory, string top, string pack, CancellationToken cancellationToken)
     {
         // Looked for before git is started: one that is not there is said as that, never as a pack git could not open.
         if (!_fileSystem.IsFileOrRaise(pack))
         {
             throw GitFailure.Of(
                 $"The pack sent to '{directory}' is not where it was kept, at '{pack}'. Its HEAD was left where it was.");
+        }
+
+        // A copy in a place an isolated agent's work writes is met over its mirror, and no file there is named to git, which
+        // would open it as it stands: git is handed what the pack holds, and what it takes comes back as every writer's does.
+        if (pins?.Covers(directory) == true)
+        {
+            await TakePackAsync(directory, top, pack, cancellationToken).ConfigureAwait(false);
+            return;
         }
 
         var indexed = await RunAsync(directory, ["index-pack", pack], cancellationToken: cancellationToken).ConfigureAwait(false);
@@ -663,6 +671,42 @@ public sealed partial class GitClient
                 ex,
                 why => $"The pack sent to '{directory}' was read whole and could not be put among its own, in '{among}': {why} Its HEAD was left where it was.");
         }
+    }
+
+    /// <summary>
+    /// Has the repository at <paramref name="directory"/> take the pack kept at <paramref name="pack"/> by git's own taking of
+    /// one, read held from <paramref name="top"/> through no link and handed to git as its input: read whole and checked object
+    /// by object as it is taken, what a take stopped part way leaves staying in the mirror.
+    /// </summary>
+    private async Task TakePackAsync(string directory, string top, string pack, CancellationToken cancellationToken)
+    {
+        GitCommandResult taken;
+
+        try
+        {
+            using var file = UnfollowedFiles.OpenRead(_fileSystem, top, pack);
+
+            taken = await RunCoreAsync(
+                    directory,
+                    ["index-pack", "--stdin"],
+                    echoOutput: false,
+                    indexFile: null,
+                    ChildInput.WrittenBy(input =>
+                    {
+                        file.Position = 0;
+                        file.CopyTo(input);
+                    }),
+                    cancellationToken)
+                .ConfigureAwait(false);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw KnownCauses.UnplacedInOtherWords(
+                ex,
+                why => $"The pack sent to '{directory}' could not be read where it was kept, at '{pack}': {why} Its HEAD was left where it was.");
+        }
+
+        Ensure(taken, $"take the history sent to '{directory}'");
     }
 
     /// <summary>

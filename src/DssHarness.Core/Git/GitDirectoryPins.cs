@@ -245,15 +245,6 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null, IReadOnlySe
         => pin.GitMirrored || Records is not { } kept || kept.Seals(pin.CommonDirectory) ? pin : pin with { GitMirrored = true };
 
     /// <summary>
-    /// Whether the tree whose root is <paramref name="directory"/> is pinned with a git directory no launch's work writes, and
-    /// is mirrored as one it writes only for work that ran without the isolation (<see cref="GitWorkRecords.UnsealedByWorkOutsideAlone"/>).
-    /// </summary>
-    /// <param name="directory">The directory git is run in.</param>
-    public bool MirroredForWorkOutsideAlone(string directory)
-        => !string.IsNullOrWhiteSpace(directory) && Pinned().TryGetValue(Key(directory), out var pin) && pin is { GitMirrored: false, Held: false }
-            && Records is { } kept && kept.UnsealedByWorkOutsideAlone(pin.CommonDirectory);
-
-    /// <summary>
     /// Whether <paramref name="directory"/> is a pinned tree's root or a directory below one, by what the paths say alone:
     /// where a git of the tool's meets a tree an isolated agent works over. Not one the isolation this process runs in was made over (<see cref="Holds"/>).
     /// </summary>
@@ -442,6 +433,75 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null, IReadOnlySe
     /// <param name="fileSystem">Holds the directories on the way to it.</param>
     public bool Mirrors(string gitDirectory, IFileSystem fileSystem)
         => Above(gitDirectory, fileSystem).Pin is { GitMirrored: true } pin && string.Equals(pin.GitDirectory, Key(gitDirectory), PathCase.Compared) && string.Equals(pin.Tree, pin.GitDirectory, PathCase.Compared);
+
+    /// <summary>The <c>.git</c> files of the linked worktrees git listed of a repository before any work of this process's wrote its git directory, by its common directory.</summary>
+    private readonly ConcurrentDictionary<string, IReadOnlyList<string>> _linked = new(PathCase.Comparer);
+
+    /// <summary>
+    /// Keeps <paramref name="gitFiles"/>, the <c>.git</c> files of the linked worktrees git listed of the repository of
+    /// <paramref name="commonDirectory"/> while no work wrote it, with those kept of it before: for a launch over it once a work
+    /// does (<see cref="LinkedOf"/>).
+    /// </summary>
+    internal void KeepLinked(string commonDirectory, IEnumerable<string> gitFiles)
+        => _linked.AddOrUpdate(Key(commonDirectory), _ => [.. gitFiles], (_, was) => [.. was.Union(gitFiles, PathCase.Comparer)]);
+
+    /// <summary>What <see cref="KeepLinked"/> kept of the repository of <paramref name="commonDirectory"/>; none where it kept nothing.</summary>
+    internal IReadOnlyList<string> LinkedOf(string commonDirectory) => _linked.GetValueOrDefault(Key(commonDirectory)) ?? [];
+
+    /// <summary>The processes that still run and whose work ran without the isolation, this one among them (<see cref="GitWorkRecords.OutsideProcesses"/>).</summary>
+    internal IReadOnlyList<int> OutsideProcesses => Records?.OutsideProcesses() ?? [];
+
+    /// <summary>
+    /// Whether the tree whose root is <paramref name="directory"/> is pinned with a git directory no launch's work writes, and
+    /// is mirrored as one it writes only for work that ran without the isolation (<see cref="GitWorkRecords.UnsealedByWorkOutsideAlone"/>).
+    /// </summary>
+    /// <param name="directory">The directory git is run in.</param>
+    public bool MirroredForWorkOutsideAlone(string directory)
+        => !string.IsNullOrWhiteSpace(directory) && Pinned().TryGetValue(Key(directory), out var pin) && pin is { GitMirrored: false, Held: false }
+            && Records is { } kept && kept.UnsealedByWorkOutsideAlone(pin.CommonDirectory);
+
+    /// <summary>
+    /// The main checkout of the repository of the tree at <paramref name="tree"/>, where that is pinned and the work writes its git
+    /// directory, whose worktrees no git lists: the pinned tree the repository's git directory is the own one of
+    /// (<see cref="CheckoutOf"/>). Null where git is to be asked: no such tree is pinned, or its main checkout is not.
+    /// </summary>
+    /// <param name="tree">The tree's root, whole.</param>
+    internal (string Checkout, string CommonDirectory)? MainOfWritten(string tree)
+        => Of(tree) is { GitMirrored: true } pin && CheckoutOf(pin.CommonDirectory) is { } checkout ? (checkout, pin.CommonDirectory) : null;
+
+    /// <summary>
+    /// The pinned tree whose own git directory, and the one its repository's worktrees share, <paramref name="gitDirectory"/> is:
+    /// the main checkout of that repository, as git named the one for the other before the launch. Null where none is pinned to it.
+    /// </summary>
+    /// <param name="gitDirectory">A git directory, whole.</param>
+    public string? CheckoutOf(string gitDirectory)
+    {
+        if (string.IsNullOrWhiteSpace(gitDirectory))
+        {
+            return null;
+        }
+
+        var key = Key(gitDirectory);
+
+        return Pinned().Values
+            .Where(pin => !pin.Held && string.Equals(Key(pin.GitDirectory), key, PathCase.Compared) && string.Equals(Key(pin.CommonDirectory), key, PathCase.Compared))
+            .Select(pin => pin.Tree)
+            .Order(StringComparer.Ordinal)
+            .FirstOrDefault();
+    }
+
+    /// <summary>
+    /// The tree whose own <c>.git</c> <paramref name="gitFile"/> is, where a git asked in that tree meets it as one pinned, or
+    /// as one judged below a pinned one (<see cref="Above"/>): asked there, and its <c>.git</c> never named to a git. Null where
+    /// it is no <c>.git</c>, no pinned tree is there, or the <c>.git</c> is one the tool neither made nor pinned.
+    /// </summary>
+    /// <param name="gitFile">The path, whole.</param>
+    /// <param name="fileSystem">Holds the directories on the way to it.</param>
+    public string? TreeOf(string gitFile, IFileSystem fileSystem)
+        => string.Equals(Path.GetFileName(gitFile), GitFile.Name, PathCase.Compared) && Path.GetDirectoryName(gitFile) is { } tree
+            && Above(tree, fileSystem).Pin is { } pin && string.Equals(pin.Tree, Key(tree), PathCase.Compared)
+                ? tree
+                : null;
 
     /// <summary>The pin, as every process's launches record it, that keeps <paramref name="gitDirectory"/> in its modules directory, the deepest; null where none does.</summary>
     private GitDirectoryPin? ModulesPin(string gitDirectory)
