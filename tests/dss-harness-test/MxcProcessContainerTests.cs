@@ -1,7 +1,10 @@
+using System.Runtime.Versioning;
+using System.Security.AccessControl;
 using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Agents.SideTasks;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
@@ -623,6 +626,156 @@ public sealed class MxcProcessContainerTests
         Assert.Equal((7, $"{temp.Path}|given"), (said.ExitCode, Lines(said.StandardOutput)));
         Assert.Equal((0, "a|b"), (sorted.ExitCode, Lines(sorted.StandardOutput)));
     }
+
+    /// <summary>
+    /// A program inside MXC's container for real writes the entries of a directory held read alone that are themselves a file
+    /// or a directory, and what a link among them leads to stands as it was - a junction, a link to a directory and one to a file, whether the
+    /// place it leads to is hidden or not.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task OnWindows_AProgramInside_WritesTheFilesAndDirectoriesOfADirectoryHeldReadAlone_AndNothingThroughALinkInIt_ForReal(bool hidden)
+    {
+        var version = Supported();
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var (root, above, elsewhere) = (Path.Combine(real, "root"), Path.Combine(real, "root", "above"), Path.Combine(real, "elsewhere"));
+        var guarded = Directory.CreateDirectory(Path.Combine(above, "guarded")).FullName;
+        var directory = Directory.CreateDirectory(Path.Combine(above, "directory")).FullName;
+        var file = temp.WriteFile(Path.Combine("root", "above", "file"), "before");
+        var kept = temp.WriteFile(Path.Combine("elsewhere", "kept"), "kept");
+        TestLinks.Junction(Path.Combine(above, "junction"), elsewhere);
+        Symbolic(() => Directory.CreateSymbolicLink(Path.Combine(above, "linked"), elsewhere));
+        Symbolic(() => File.CreateSymbolicLink(Path.Combine(above, "link"), kept));
+        var asked = new[] { file, Path.Combine(directory, "made"), Path.Combine(above, "junction", "one"), Path.Combine(above, "linked", "two"), Path.Combine(above, "link"), Path.Combine(elsewhere, "three") };
+
+        foreach (var place in asked)
+        {
+            await WriteInsideAsync(version, root, guarded, hidden ? elsewhere : null, place);
+        }
+
+        Assert.Equal(("x", "x", "kept"), (File.ReadAllText(file).Trim(), File.ReadAllText(asked[1]).Trim(), File.ReadAllText(kept)));
+        Assert.Equal([kept], Directory.GetFileSystemEntries(elsewhere));
+    }
+
+    /// <summary>
+    /// A writable root a link stands at that leads elsewhere starts no program: what it names is said, and what it leads to stands as it was.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_ARootALinkStandsAt_StartsNoProgram_AndIsNamed_ForReal()
+    {
+        var version = Supported();
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var (root, elsewhere) = (Path.Combine(real, "root"), Directory.CreateDirectory(Path.Combine(real, "elsewhere")).FullName);
+        TestLinks.Junction(root, elsewhere);
+
+        var said = await WriteInsideAsync(version, root, guarded: null, hidden: null, Path.Combine(root, "made"));
+
+        Assert.Equal(ContainExec.Failed, said.ExitCode);
+        Assert.Contains($"did not start '{Interpreter}': '{root}', which it writes, is a link, and what a link leads to is not its to write; put a file or a directory in its place.", said.StandardError, StringComparison.Ordinal);
+        Assert.Empty(Directory.GetFileSystemEntries(elsewhere));
+    }
+
+    /// <summary>
+    /// What a container is granted is looked at again: an empty directory and an empty file told as granted, each a link
+    /// since, are named, as a root is; a file written, moved or removed since is not, for it is no link.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void OnWindows_AGrantedPlaceALinkStandsAtSince_IsNamed_AndAnyOtherChangeIsNot()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "MXC's process container is Windows' alone.");
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var root = Directory.CreateDirectory(Path.Combine(real, "root")).FullName;
+        var elsewhere = Directory.CreateDirectory(Path.Combine(real, "elsewhere")).FullName;
+        string[] entries = [Path.Combine(root, "directory"), Path.Combine(root, "file"), Path.Combine(root, "gone")];
+        Directory.CreateDirectory(entries[0]);
+        File.WriteAllText(entries[1], string.Empty);
+        File.WriteAllText(entries[2], string.Empty);
+        using var grants = new ContainerGrants([root]);
+
+        Assert.Equal(entries, grants.Entries(root).Order(StringComparer.Ordinal));
+
+        File.WriteAllText(entries[1], "written");
+        File.Delete(entries[2]);
+        File.WriteAllText(Path.Combine(root, "new"), string.Empty);
+        Assert.Null(grants.Led());
+
+        Directory.Delete(entries[0]);
+        TestLinks.Junction(entries[0], elsewhere);
+        Assert.Equal(Named(entries[0]), grants.Led());
+        Directory.Delete(entries[0]);
+
+        File.Delete(entries[1]);
+        Symbolic(() => File.CreateSymbolicLink(entries[1], Path.Combine(elsewhere, "nothing")));
+        Assert.Equal(Named(entries[1]), grants.Led());
+        Assert.Empty(new ContainerGrants([]).Entries(Path.Combine(real, "none")));
+
+        using var other = new ContainerGrants([entries[0]]);
+        Assert.Null(other.Led());
+        TestLinks.Junction(entries[0], elsewhere);
+        Assert.Equal(Named(entries[0]), other.Led());
+
+        static string Named(string place) => $"'{place}', which it writes, is a link, and what a link leads to is not its to write; put a file or a directory in its place";
+    }
+
+    /// <summary>
+    /// A directory held read alone of which it cannot be told whether a link there leads elsewhere - the place the link leads to is in a directory
+    /// this user may not pass through - gives none of its entries to write, and is why the program is not started.
+    /// </summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void OnWindows_ADirectoryNoLookTellsOf_GivesNoEntry_AndIsNamed()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "MXC's process container is Windows' alone.");
+        using var temp = new TempDirectory();
+        var real = LinkPaths.Resolve(temp.Path);
+        var closed = Path.Combine(real, "closed");
+        var link = Path.Combine(real, "link");
+        temp.WriteFile(Path.Combine("closed", "in", "file"), string.Empty);
+        TestLinks.Junction(link, Path.Combine(closed, "in"));
+
+        using var denied = PhysicalFileSystemTests.Denied(new DirectoryInfo(closed), FileSystemRights.FullControl);
+        Assert.SkipUnless(Record.Exception(() => LinkPaths.Resolve(link)) is UntoldPathException, "This user passes a directory past its access list.");
+        using var grants = new ContainerGrants([]);
+
+        Assert.Empty(grants.Entries(link));
+        Assert.StartsWith($"whether a link stands at '{link}', which it writes, cannot be told: ", grants.Led(), StringComparison.Ordinal);
+    }
+
+    /// <summary>Makes a symbolic link, the test skipped where Windows lets this user make none.</summary>
+    private static void Symbolic(Action made)
+    {
+        try
+        {
+            made();
+        }
+        catch (IOException ex) when (ex.HResult == unchecked((int)0x80070522))
+        {
+            Assert.Skip("Windows lets this user make no symbolic link: developer mode is off, and the user is no administrator.");
+        }
+    }
+
+    /// <summary>Has a program inside the container write <c>x</c> into <paramref name="place"/>, with <paramref name="root"/> written, <paramref name="guarded"/> written by nobody and <paramref name="hidden"/> hidden.</summary>
+    private static Task<ProcessResult> WriteInsideAsync(string version, string root, string? guarded, string? hidden, string place)
+        => RealIsolation.Runner().RunAsync(
+            new ProcessRequest
+            {
+                FileName = Interpreter,
+                Arguments = ["/d", "/c", "echo", "x>", place],
+                WorkingDirectory = Path.GetDirectoryName(root)!,
+                Timeout = TestBound.Hang.Span,
+                Contained = true,
+                Isolation = new ProcessIsolation(
+                    new MxcProcessContainer(version, (CliRunner.CliProgram, [])),
+                    new IsolationProfile(
+                        hidden is null ? [] : [new IsolatedPath(hidden, Directory: true)],
+                        [new IsolatedWrite(root, Directory: true, Writable: true), .. guarded is null ? Array.Empty<IsolatedWrite>() : [new IsolatedWrite(guarded, Directory: true, Writable: false)]])),
+            },
+            Token);
 
     /// <summary>
     /// A program inside MXC's container for real that is asked for its output in UTF-8 writes it so, as one outside does:

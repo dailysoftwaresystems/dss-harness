@@ -1864,11 +1864,25 @@ public sealed partial class CliEndToEndTests
             },
             HostAgentProtocol.JsonOptions);
 
-        var serving = CliRunner.RunAsync(["host-agent"], token, standardInput: request + "\n", environment: environment);
+        var waits = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var serving = CliRunner.RunAsync(
+            ["host-agent"],
+            token,
+            standardInput: request + "\n",
+            environment: environment,
+            onErrorLine: line =>
+            {
+                if (line.Contains("sent-here: waits for one of this machine's", StringComparison.Ordinal))
+                {
+                    waits.TrySetResult();
+                }
+            });
 
-        // In line behind the slot, and given a few of its looks there - each past the second it may wait - before the slot
-        // is given back.
-        await TestWaits.UntilAsync(() => TestFiles.Written(record)?.Contains("\"sent-here\"", StringComparison.Ordinal) == true, token);
+        // Behind the slot by its own word - its place in the record is written before it first looks, and a slot given back
+        // between the two is no wait at all - and given a few of its looks there, each past the second it may wait, before
+        // the slot is given back.
+        var began = await Task.WhenAny(waits.Task, serving).WaitAsync(TestBound.Hang, token);
+        Assert.True(waits.Task.IsCompleted, began == serving ? $"the leg never waited: {(await serving).StandardError}" : string.Empty);
         await Task.Delay(TimeSpan.FromSeconds(3), token);
         held.Dispose();
 

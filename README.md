@@ -3214,8 +3214,8 @@ those under the child's own temporary directory, each place ruled at its real sp
 starts none inside another. MXC's container grants nothing it is not told to: every fixed drive is
 read, each writable root written, each place written by nobody read, each hidden place denied
 outright. It meets a place by its path alone and refuses no rename alone, so each directory above a
-guarded place whose own holder is written is read alone, every entry it holds written again as the
-profile has it - nothing is made or removed directly inside it, so git makes no lock file in a
+guarded place whose own holder is written is read alone, every file and directory it holds written
+again as the profile has it, a link in it read alone - nothing is made or removed directly inside it, so git makes no lock file in a
 `.git`, or a linked worktree's directory under it, that holds a sealed place: `git add`, `commit`,
 `fetch` and `push` fail there - in a worktree, over a side-task's main tree - which each record says as
 the anchors' cost; a run's own `commit` and `push` never go in. The child has the environment the

@@ -46,11 +46,26 @@ tested.
 
 A red there holds the push, whatever the tests say, and its scene is kept so that it runs again before every later push.
 
+One writer works on one area at a time, and each piece is tried together with the others as soon as it is written, not
+at the end.
+
 ## 4. Our own tool for our own work
 
 `dssharness` builds, tests, syncs hosts, reads red CI (`read-ci-failures`) and answers questions about the code here too.
 What it answers wrongly, slowly or at too great length is a fault of the product, mended there. Look at the disk's room
 before a round of builds; `dssharness clean` and `help space` say what goes.
+
+A command that only looks writes nothing, in git directories too, and a test holds it: what a person was told is read only
+is taken at its word.
+
+### What an agent is given: tools, their descriptions, prompts
+
+- The need comes from recorded runs: which calls, how much text, which turns were lost. Never from what seems useful.
+- Each change is measured alone, old against new, on the same recorded situations: the answer needed is still found, in
+  less text or fewer turns. One that shows no gain is taken out again.
+- An answer is short first: file, declaration and line. The text of a line comes on asking. What the tool could not see is
+  counted and said.
+- Better the right answer from whichever tool was chosen than a rule about which to choose.
 
 ## 5. What our own runs showed
 

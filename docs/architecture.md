@@ -1390,8 +1390,10 @@ more, or whose input was cut, is ended; one that reads no more of its input is n
 (`MxcProcessContainer.Files`): every fixed drive read, each writable root written, each place
 written by nobody read, each hidden place denied outright (MXC's denied paths, which the machine's
 container must support). It meets a place by its path alone, and refuses no rename alone, so each
-anchor whose own holder the profile writes is read alone, and each entry it holds that no rule of
-its own names written again as the profile has it: nothing is made or removed directly inside such
+anchor whose own holder the profile writes is read alone, and each entry it holds that is itself a file or a
+directory, and that no rule of its own names, written again as the profile has it - a link among them is read alone. What
+is written is looked at as each program is started, and once more when its container is made (`ContainerGrants`): a program is
+not started, or is ended with no result, where a link stands at a place it was to write. Nothing is made or removed directly inside such
 an anchor, so git makes no lock file in a `.git` that holds a sealed place, nor in a linked
 worktree's directory under it - git add, commit, fetch and push fail there, in a worktree, over a
 side-task's main tree, which the record's `anchorCost` says (`MxcProcessContainer.AnchorReadAlone`);

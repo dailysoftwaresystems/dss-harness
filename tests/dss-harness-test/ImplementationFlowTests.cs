@@ -7917,12 +7917,13 @@ public sealed partial class ImplementationFlowTests
             // The person approves the updated plan while both builders are still at work - the drive session itself goes
             // on waiting on them. The change names the item whose builder is at work: that step is ended in order -
             // stopped, ended for the update, its handoff written - and the item is done again by redo in the same
-            // worktree, the agent its round made taken and not made again.
+            // worktree, the agent its round made taken and not made again. No turn's bound is armed until then: looked at before
+            // the answer is given, for the session at work may take it, and arm one, before this row goes on.
+            Assert.Equal(0, clock.Waiting);
             var approving = AnswerOneAsync(kit, approval.Id, "approve");
 
             // The held builder answers no turn: once its turn's bound is armed - the one wait the clock holds - the clock is
             // moved past it, and the attempt is ended, handed off.
-            Assert.Equal(0, clock.Waiting);
             await clock.WaitingAsync().WaitAsync(Bound, Token);
             clock.Advance(handoffBound);
 

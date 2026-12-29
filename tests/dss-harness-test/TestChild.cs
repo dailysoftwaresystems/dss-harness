@@ -215,9 +215,10 @@ internal static class TestChild
     }
 
     /// <summary>
-    /// Reads one line and writes it back, then waits the given milliseconds for the end of its input:
-    /// "ended" when the parent closed it, "held" when it was still open after the wait. The reader is
-    /// deliberately left undisposed, since a read may still be pending when this process exits.
+    /// Reads one line and writes it back, then waits the given milliseconds for the end of its input, or for
+    /// as long as it takes where given -1: "ended" when the parent closed it, "held" when it was still open
+    /// after the wait. The reader is deliberately left undisposed, since a read may still be pending when this
+    /// process exits.
     /// </summary>
     private static int ReadLineThenWatch(TextWriter output, string[] arguments)
     {
@@ -269,8 +270,9 @@ internal static class TestChild
     private static extern bool CloseHandle(nint handle);
 
     /// <summary>
-    /// Reads lines for the given milliseconds, then writes back each it read: what a child that listens for a beat on
-    /// its input hears. The reader is left undisposed, since a read may still be pending when this process exits.
+    /// Reads lines for the given milliseconds and until each line named after them has come, then writes back each it read:
+    /// what a child that listens for a beat on its input hears. The reader is left undisposed, since a read may still be
+    /// pending when this process exits.
     /// </summary>
     private static int ReadLinesFor(TextWriter output, string[] arguments)
     {
@@ -287,8 +289,8 @@ internal static class TestChild
 
         Thread.Sleep(int.Parse(arguments[0], CultureInfo.InvariantCulture));
 
-        // And on, where a line is named, until it has come: whoever started this ends it where it never does.
-        while (arguments.Length > 1 && !read.Contains(arguments[1]))
+        // And on until each line named has come: whoever started this ends it where one never does.
+        while (arguments.Skip(1).Any(named => !read.Contains(named)))
         {
             Thread.Sleep(20);
         }

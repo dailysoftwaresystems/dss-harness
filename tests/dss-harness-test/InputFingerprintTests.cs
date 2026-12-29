@@ -680,10 +680,11 @@ public sealed class InputFingerprintTests
         temp.WriteFile(".legs/357e24c/build/obj.o", "a leg's copy's build");
         temp.WriteFile("src/a.c", "edited");
         await WaitForAsync(watch, "src/a.c", TestContext.Current.CancellationToken);
+        await HeardUpToAsync(temp, "src/last.txt", heard);
 
         var after = await fingerprint.TakeAsync(temp.Path, inputs, TestContext.Current.CancellationToken);
 
-        // Heard in order: word of either write, had the watch been told of it, came before word of the edit after both.
+        // Heard in order: word of either write, had the watch been told of it, came before word of the last file.
         Assert.DoesNotContain(
             heard,
             path => path.StartsWith(".m/357e24cw-1/", StringComparison.Ordinal) || path.StartsWith(".legs/357e24c/", StringComparison.Ordinal));
@@ -809,8 +810,8 @@ public sealed class InputFingerprintTests
         var fingerprint = Create();
         var before = await fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
 
-        // Long enough for word of the seeding to have gone by, so that what is told of is what is done below.
-        await Task.Delay(TimeSpan.FromSeconds(2), TestContext.Current.CancellationToken);
+        // So that what is told of is what is done below.
+        await WordOfTheSeedingGoneByAsync(temp);
 
         var heard = new ConcurrentQueue<string>();
         using var watch = Watching(() => fingerprint.Watch(temp.Path, Inputs, before, heard.Enqueue));
@@ -905,6 +906,7 @@ public sealed class InputFingerprintTests
         // Written after them, and heard after them.
         temp.WriteFile("corpus/notes.txt", "beside an input");
         await TestWaits.UntilAsync(() => heard.Contains("corpus/notes.txt"), TestContext.Current.CancellationToken, seen: () => string.Join(", ", heard));
+        await HeardUpToAsync(temp, "config/last.txt", heard);
         TestLinks.FileLink(temp.Combine("out", "c.lang.json"), path);
 
         var comparison = InputFingerprint.Compare(before, await fingerprint.TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken), watch);
@@ -936,15 +938,16 @@ public sealed class InputFingerprintTests
         temp.WriteFile(".worktrees/notes.txt", "beside the placeholder");
         temp.WriteFile(".worktrees/.gitkeep", "edited");
         await WaitForAsync(watch, ".worktrees/.gitkeep", TestContext.Current.CancellationToken);
+        await HeardUpToAsync(temp, ".worktrees/last.txt", heard);
         await File.WriteAllTextAsync(temp.Combine(".worktrees", ".gitkeep"), string.Empty, TestContext.Current.CancellationToken);
 
         var after = await fingerprint.TakeAsync(temp.Path, inputs, TestContext.Current.CancellationToken);
 
-        // Heard in order: word of either write, had the watch been told of it, came before word of the edit after both. On
+        // Heard in order: word of either write, had the watch been told of it, came before word of the last file. On
         // macOS a watch is sometimes told of what was made just before it began (InputWatch.ReportsEarlierWrites): the
         // directory beside the placeholder is such, no input is in it, and its name is none of the write's below it.
         Assert.Equal(
-            [".worktrees/notes.txt"],
+            [".worktrees/last.txt", ".worktrees/notes.txt"],
             heard.Distinct(StringComparer.Ordinal).Where(path => !OperatingSystem.IsMacOS() || path != ".worktrees/o1").Order(StringComparer.Ordinal));
         Assert.Equal([".worktrees/.gitkeep"], watch.Changed);
         Assert.Equal(InputChange.Moved, InputFingerprint.Compare(before, after, watch).Change);
@@ -978,7 +981,13 @@ public sealed class InputFingerprintTests
         var path = temp.Combine(moved.Split('/'));
 
         Directory.Move(path, path + ".aside");
-        await WaitForAsync(watch, "tests/unit/b.cpp", TestContext.Current.CancellationToken);
+
+        // Each of them, not one for both: on macOS word of the one's making, told late, counts that one alone while it is aside.
+        foreach (var input in inputs)
+        {
+            await WaitForAsync(watch, input, TestContext.Current.CancellationToken);
+        }
+
         Directory.Move(path + ".aside", path);
 
         var after = await fingerprint.TakeAsync(temp.Path, inputs, TestContext.Current.CancellationToken);
@@ -1127,6 +1136,34 @@ public sealed class InputFingerprintTests
     {
         temp.WriteFile("config/c.lang.json", "{\"original\": true}");
         temp.WriteFile("corpus/sample.txt", "sample");
+    }
+
+    /// <summary>
+    /// Waits until the watch has told of all that was done so far: by word of <paramref name="last"/>, written now. Never by
+    /// word of a file that was there before the watch began: on macOS that can be word of its making, told late
+    /// (<see cref="InputWatch.ReportsEarlierWrites"/>), which says nothing of what was done since.
+    /// </summary>
+    /// <param name="temp">The tree.</param>
+    /// <param name="last">A file nothing made yet, beside an input.</param>
+    /// <param name="heard">What the watch told of beside its inputs.</param>
+    private static async Task HeardUpToAsync(TempDirectory temp, string last, ConcurrentQueue<string> heard)
+    {
+        Assert.False(File.Exists(temp.Combine(last.Split('/'))), $"'{last}' was there before.");
+        temp.WriteFile(last, "written last");
+        await TestWaits.UntilAsync(() => heard.Contains(last), TestContext.Current.CancellationToken, seen: () => $"The watch never told of '{last}'. It told of: {string.Join(", ", heard)}");
+    }
+
+    /// <summary>
+    /// Waits until macOS has told of all that was written to the tree so far, by a watch of its own that hears of a file
+    /// written after it: a watch that begins then is told of nothing earlier.
+    /// </summary>
+    /// <param name="temp">The tree.</param>
+    private static async Task WordOfTheSeedingGoneByAsync(TempDirectory temp)
+    {
+        var sink = new RecordingWatchSink();
+        using var watching = new FileSystemWatcherKind(fsEvents: true).Start([WatchTarget.AllTheWayDown(temp.Path)], sink);
+
+        await sink.WaitForAsync(RecordingWatchSink.WasNamed, temp.WriteFile("seeded.txt", "after the seeding"), TestContext.Current.CancellationToken);
     }
 
     /// <summary>

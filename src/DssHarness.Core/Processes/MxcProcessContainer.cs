@@ -213,12 +213,12 @@ public sealed class MxcProcessContainer(string version, (string Program, IReadOn
     /// <summary>
     /// What the container grants of the files: every fixed drive to read, each writable root to write, each place written
     /// by nobody to read, each hidden place denied - and every anchor whose own directory may be written, granted to read
-    /// alone with each entry it holds granted again as the profile has it, so its name is never moved and nothing is made
-    /// or removed directly inside it. Each list in the order its places came, each place once.
+    /// alone with each entry it holds that is itself a file or a directory granted again as the profile has it, so its name is
+    /// never moved and nothing is made or removed directly inside it. Each list in the order its places came, each place once.
     /// </summary>
     /// <param name="places">The profile's places.</param>
     /// <param name="drives">Every fixed drive's root.</param>
-    /// <param name="entries">Every entry a directory holds, by its whole path.</param>
+    /// <param name="entries">Every entry a directory holds that is itself a file or a directory, by its whole path (<see cref="ContainerGrants.Entries"/>).</param>
     public static FilesystemPolicy Files(ContainedPlaces places, IReadOnlyList<string> drives, Func<string, IEnumerable<string>> entries)
     {
         ArgumentNullException.ThrowIfNull(places);

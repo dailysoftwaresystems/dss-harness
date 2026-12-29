@@ -32,6 +32,29 @@ WSL and over ssh — and refuses, with the reason, whatever it cannot prove.
 [`docs/releasing.md`](../../../docs/releasing.md), [`README.md`](../../../README.md) and `dssharness help` all outrank
 this skill, and the tests that hold them outrank all four. When they disagree, they win and this skill is fixed.
 
+## LAZY SOLUTIONS ARE FORBIDDEN
+
+This rule stands above every other rule of this guide, for every agent and every change.
+
+**Mend what is broken, so that it works afterwards.** Ask one question of each solution before you propose it: *does the
+thing itself work now, for every user who meets it?* If it only stops being seen, it is a workaround, and it is refused.
+
+Forbidden, whatever the hurry:
+
+- skipping, muting, filtering out or setting aside what fails, or a longer wait or a retry in place of its cause;
+- "it cannot work there" or "the platform refuses it", from reading or from an old sentence in the docs: show it with a
+  real trial, try the other ways, and bring the numbers;
+- mending the one place that showed, when the graph names more of its kind;
+- a limit, a cut-off, a smaller number or a narrower check as the aim, instead of the exact answer;
+- calling a guess a cause, or a thing done that no real run has used;
+- waiting, or making others wait, for what the work does not need; asking what the code, the docs or an earlier
+  decision already answer;
+- leaving a found fault for later without saying so.
+
+A proper solution names the cause and proves it, mends it at the one place that owns the rule, covers every place of its
+kind, and is seen red without it and green with it. What is small is simply done; what is medium or bigger is put to the
+person with the best long-term solution recommended, never a workaround.
+
 ## The rules that actually break things
 
 1. **Core works through its seams.** Cli parses and wires; every rule lives in Core. Nothing above the platform
@@ -93,6 +116,7 @@ equally mandatory.
 
 ## What a change must satisfy
 
+- The thing that was broken works, for everybody; nothing is skipped, muted or put off in its place.
 - Core holds the rule, once; Cli only wires it; no new code above the platform seam asks the OS (a few older places,
   named in the architecture document, still do).
 - New behaviour has a test that goes **red when the change is reverted**, the tests it reaches pass on Windows
@@ -123,6 +147,7 @@ The step-by-step version, recipe by recipe, is [references/recipes.md](reference
 
 ## Failure modes this skill exists to prevent
 
+- **The lazy solution**: a skip, a retry, a limit or a "known limitation" where the cause could be mended.
 - **Green here, red in CI**: running only the tests that look related, or only on one system.
 - **Green everywhere, broken in use**: pieces that first meet in a real run at the end.
 - **One case mended, its siblings left**: searched for by hand, where the graph names each in seconds.

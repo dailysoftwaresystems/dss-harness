@@ -1653,7 +1653,9 @@ public sealed class ProcessRunnerTests
         // A child that watches for the end of its input learns from it that this process has gone, which
         // only means something if the input stays open while this process is still there.
         var result = await CreateRunner().RunAsync(
-            TestHost.ChildRequest("read-line-then-watch", "1500") with
+            // The end that is to come is waited for however late this process closes the input: only what is to stay open is
+            // watched for a time.
+            TestHost.ChildRequest("read-line-then-watch", hold ? "1500" : "-1") with
             {
                 StandardInput = "request\n",
                 HoldStandardInputOpen = hold,
@@ -1675,7 +1677,7 @@ public sealed class ProcessRunnerTests
     public async Task RunAsync_WritesABeatOnAnInputHeldOpen_UntilTheChildExits_AndNoneOnOneThatIsNot(bool hold)
     {
         var result = await CreateRunner().RunAsync(
-            TestHost.ChildRequest("read-lines-for", hold ? ["1500", "still here"] : ["1500"]) with
+            TestHost.ChildRequest("read-lines-for", ["1500", hold ? "still here" : "request"]) with
             {
                 StandardInput = "request\n",
                 HoldStandardInputOpen = hold,
@@ -1719,7 +1721,8 @@ public sealed class ProcessRunnerTests
         written.Write("two");
 
         var result = await CreateRunner().RunAsync(
-            TestHost.ChildRequest("read-lines-for", ["1500", .. hold && beats ? ["still here"] : Array.Empty<string>()]) with
+            // The child goes on until the last of what is to come has: a busy machine may write it after any time given.
+            TestHost.ChildRequest("read-lines-for", ["1500", hold ? "three" : "request", .. hold && beats ? ["still here"] : Array.Empty<string>()]) with
             {
                 StandardInput = "request\n",
                 HoldStandardInputOpen = hold,
