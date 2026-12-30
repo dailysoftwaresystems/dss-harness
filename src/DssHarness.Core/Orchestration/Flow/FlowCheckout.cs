@@ -65,6 +65,12 @@ public sealed record FlowCheckout(
     /// </summary>
     public string NoRemote => HasRemote ? $"none is that one {Sought}" : "the repository has no remote";
 
+    /// <summary>
+    /// What is said of a submodule's checkout git shows a run no remote of (<see cref="HasRemote"/>), after <c>and</c> or a colon: it may have one whose address is a path on this
+    /// machine, which a run's git leaves out where work writes that repository (<see cref="GitTransport.Refused"/>), and a person who sees it listed is told why.
+    /// </summary>
+    internal const string NoneShown = "it has no remote a run uses: one whose address is a path on this machine is left out, for git would run there with that repository's configuration and hooks - give it an https or ssh address";
+
     /// <summary>What was looked for where no remote is the one the run's branch goes to, as a parenthesis.</summary>
     private static string Sought => $"(the push step names none, the branch tracks none, and none is {GitRemotes.ConventionalRemote})";
 

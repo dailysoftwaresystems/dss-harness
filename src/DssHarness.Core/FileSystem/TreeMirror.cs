@@ -103,7 +103,7 @@ internal sealed partial class TreeMirror : IDisposable
     private const string Index = "index";
 
     /// <summary>What the mirror of the tree's common git directory is called in the mirror's own place (<see cref="GitPath"/>).</summary>
-    private const string GitRoot = "git";
+    internal const string GitRoot = "git";
 
     /// <summary>The directory a common git directory keeps the records of its linked worktrees in.</summary>
     private const string Worktrees = "worktrees";
@@ -121,7 +121,7 @@ internal sealed partial class TreeMirror : IDisposable
     /// the made alternates name these, never the real directory (<see cref="Walking.Borrowed"/>). Beside the mirrors, never in
     /// the mirror of a git directory, which a sync back carries.
     /// </summary>
-    private const string BorrowedRoot = "borrowed";
+    internal const string BorrowedRoot = "borrowed";
 
     /// <summary>How deep git follows includes from a configuration file: git's own bound (its <c>MAX_INCLUDE_DEPTH</c>), the eleventh refused with the configuration.</summary>
     private const int MaximumIncludeDepth = 10;
@@ -2053,7 +2053,7 @@ internal sealed partial class TreeMirror : IDisposable
         /// <summary>
         /// The mirror of <paramref name="store"/>, a pinned repository's object directory a live launch's work may write - or
         /// whose chain of alternates reaches one (<see cref="GitAlternatesWalk.ReachOf"/>) - kept in the mirror's own place
-        /// (<see cref="BorrowedRoot"/>) under a name made of it (<see cref="HeldDirectory.KeyOf"/>), one for every spelling
+        /// (<see cref="BorrowedRoot"/>) under a name made of it (<see cref="HeldDirectory.ShortKeyOf"/>), one for every spelling
         /// of it, and synced now as the git directories are: held by handles from the nearest place to it the work cannot
         /// replace (<see cref="GitObjectStore.Anchor"/>), never through a link - one the work put on the way, its own place
         /// among it, met and said, nothing of where it leads taken - each regular file linked by its handle and kept only once told regular - a pipe, a socket or a device left out and
@@ -2074,7 +2074,7 @@ internal sealed partial class TreeMirror : IDisposable
 
             // Named by the one rule of a name made of a place: every spelling of the store one mirror where the system takes one
             // letter case for another.
-            var at = System.IO.Path.Join(owner._place, BorrowedRoot, HeldDirectory.KeyOf(whole));
+            var at = System.IO.Path.Join(owner._place, BorrowedRoot, HeldDirectory.ShortKeyOf(whole));
             _borrowed[whole] = at;
 
             using var place = HeldDirectory.Hold(owner._native, owner._place, owner._place, make: false);

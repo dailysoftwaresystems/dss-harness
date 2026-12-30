@@ -341,6 +341,20 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     }
 
     /// <summary>
+    /// Whether <paramref name="path"/> is a credential slot of any checkout, or in one, told by its text alone: wherever that checkout is, and whether or not
+    /// anything knows of it. In any letter case, as a check that refuses compares.
+    /// </summary>
+    /// <param name="path">The path, whole.</param>
+    public static bool InASecretSlot(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        var spelt = PathPatterns.Slashed(path) + "/";
+
+        return SecretSlots.Any(slot => spelt.Contains($"/{slot}/", StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>
     /// Where the tool's own state is, relative to a tree's root with forward separators: the root
     /// slots (<see cref="RootSlots"/>), and what it keeps under the
     /// harness directory - its runs,

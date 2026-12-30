@@ -1,4 +1,5 @@
 using System.Text;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Processes;
@@ -15,7 +16,7 @@ namespace DssHarness.Core.Processes;
 /// allows what a build, a test and a shell do as the user - starting and signalling its own processes, reading the
 /// system's settings by the names a build asks (never another process's arguments or environment), a terminal, the
 /// network by address, the services that resolve names and trust certificates, every file read - and writes nowhere but
-/// the devices a shell writes to; then lays the profile's own rules after, for the last rule an operation meets is the one
+/// the devices a shell writes to; keeps the credential slots of every checkout from being read by how their paths end; then lays the profile's own rules after, for the last rule an operation meets is the one
 /// that holds: the child's temporary directory written, each write rule in the profile's order, parent first (written
 /// at a writable root, denied where a place inside it is written by nobody), each hidden place neither read nor written,
 /// each place it reopens read again, each anchor neither renamed nor removed, and last the two file controls that change
@@ -134,6 +135,22 @@ public sealed class SandboxExec(string version, Func<string, string> realPath) :
         "(allow file-write* (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\") (literal \"/dev/dtracehelper\") (literal \"/dev/ptmx\") (regex #\"^/dev/fd/[0-9]+$\") (regex #\"^/dev/ttys[0-9]+$\"))",
     ];
 
+    /// <summary>
+    /// The credential slots of every checkout, wherever it is, by how a path ends: nothing in one is read, its listing among it, but the placeholder
+    /// this tool keeps there, which git looks at. The slots themselves are looked at as they stand - not read - for git asks of each folder what it is.
+    /// Laid before the places the work writes, whose own checkouts - one a test makes - are read again.
+    /// </summary>
+    private static readonly string[] SlotsAnywhere =
+    [
+        $"(deny file-read* file-write* (regex #\"{SlotEnding}/\"))",
+        $"(allow file-read* (regex #\"{SlotEnding}/{Escaped(HarnessLayout.GitKeepFileName)}$\"))",
+        $"(deny file-read-data (regex #\"{SlotEnding}$\"))",
+    ];
+
+    private static string SlotEnding => $"/({string.Join('|', HarnessLayout.SecretSlots.Select(Escaped))})";
+
+    private static string Escaped(string name) => name.Replace(".", @"\.", StringComparison.Ordinal);
+
     /// <summary>The file controls that change a file through a descriptor opened only to read it: F_MAKECOMPRESSED and F_TRANSFEREXTENTS.</summary>
     private const string ReadOnlyDescriptorWrites = "(deny system-fcntl (fcntl-command 80 110))";
 
@@ -187,14 +204,14 @@ public sealed class SandboxExec(string version, Func<string, string> realPath) :
     {
         ArgumentNullException.ThrowIfNull(profile);
 
-        var lines = new List<string>(Baseline);
+        var lines = new List<string>([.. Baseline, .. SlotsAnywhere]);
         var parameters = new List<(string Name, string Value)>();
         var held = new List<string>();
 
         if (profile.Temp is { } temp)
         {
             parameters.Add(("TEMP", _realPath(temp)));
-            lines.Add("(allow file-write* (subpath (param \"TEMP\")))");
+            lines.Add("(allow file-read* file-write* (subpath (param \"TEMP\")))");
             lines.Add("(allow network-bind (local unix-socket (subpath (param \"TEMP\"))))");
             lines.Add("(allow network-outbound (remote unix-socket (subpath (param \"TEMP\"))))");
         }
@@ -212,7 +229,7 @@ public sealed class SandboxExec(string version, Func<string, string> realPath) :
                 continue;
             }
 
-            lines.Add($"({(write.Writable ? "allow" : "deny")} file-write* {filter})");
+            lines.Add($"({(write.Writable ? "allow file-read*" : "deny")} file-write* {filter})");
         }
 
         foreach (var hidden in profile.Hidden)

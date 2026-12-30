@@ -177,7 +177,7 @@ public sealed partial class AgentPolicy
         _allRoots = Resolve(ground.Roots(StringComparison.Ordinal));
         IReadOnlyList<Unreachable> unreachable =
         [
-            Kind([.. ground.SlotDirectories, .. ground.TreeSlots], Resolved, "the credential slots", "is a credential slot of this tool"),
+            Kind([.. ground.SlotDirectories, .. ground.TreeSlots], Resolved, SlotsRule, IsASlot),
             Kind(ground.Hidden.ClaudeCodeDirectories, Resolved, "the Claude Code directories", "lies in a Claude Code directory this run reads"),
             Kind([.. ground.Hidden.CredentialPlaces.Select(place => place.Path)], Resolved, "the user's credentials", "lies in a place the user keeps credentials in"),
             Kind([.. ground.Hidden.WindowsUser.Places.Select(place => place.Path)], ResolvedOrSpelt, "the Windows user's credentials", "lies in a place the Windows machine's user keeps credentials in"),
@@ -1014,6 +1014,12 @@ public sealed partial class AgentPolicy
     /// <summary>The schemes whose host a reader of addresses finds even with no slash after them (<c>https:host</c>).</summary>
     public static IReadOnlyList<string> SlashedSchemes { get; } = ["http", "https", "ws", "wss", "ftp"];
 
+    /// <summary>The rule a refusal of a credential slot names.</summary>
+    private const string SlotsRule = "the credential slots";
+
+    /// <summary>What a path in a credential slot is, as a refusal says it.</summary>
+    private const string IsASlot = "is a credential slot of this tool";
+
     /// <summary>
     /// Whether the path, as asked or as resolved, lies in a place no action reaches (<see cref="Unreachable"/>) - a
     /// credential slot of this tool, a Claude Code directory, a place the user keeps credentials in: no file tool of an
@@ -1029,6 +1035,12 @@ public sealed partial class AgentPolicy
                 {
                     return new AgentPolicyAnswer.Denied(kind.Rule, AgentPolicySource.Builtin, $"'{form}' {kind.Is}: no file tool of an agent reads or writes one");
                 }
+            }
+
+            // Any checkout's, told by the path alone: no list names every one.
+            if (HarnessLayout.InASecretSlot(form))
+            {
+                return new AgentPolicyAnswer.Denied(SlotsRule, AgentPolicySource.Builtin, $"'{form}' {IsASlot}: no file tool of an agent reads or writes one");
             }
         }
 

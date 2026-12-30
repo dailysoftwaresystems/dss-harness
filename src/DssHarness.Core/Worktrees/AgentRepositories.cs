@@ -620,7 +620,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         if (address.IsCopy)
         {
             made = await RepositoryBeside
-                .MakeAsync(_gitClient, _fileSystem, Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)))!, path, arguments, fills: false, cancellationToken)
+                .MakeAsync(_gitClient, _fileSystem, within: null, path, arguments, fills: false, cancellationToken)
                 .ConfigureAwait(false);
         }
         else

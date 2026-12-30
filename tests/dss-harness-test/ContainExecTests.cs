@@ -3197,12 +3197,7 @@ public sealed class ContainExecTests
 
     /// <summary>A channel listened on as the process runner listens on one.</summary>
     private static System.IO.Pipes.NamedPipeServerStream Listening(string channel)
-        => new(
-            channel,
-            System.IO.Pipes.PipeDirection.InOut,
-            1,
-            System.IO.Pipes.PipeTransmissionMode.Byte,
-            System.IO.Pipes.PipeOptions.Asynchronous | System.IO.Pipes.PipeOptions.CurrentUserOnly);
+        => ProcessRunner.StatusListener(channel);
 
     /// <summary>Says the step's connection was taken, as the process runner says it.</summary>
     private static async Task TakenAsync(System.IO.Pipes.NamedPipeServerStream listening, CancellationToken cancellationToken)

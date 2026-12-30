@@ -335,6 +335,7 @@ public static class ServiceRegistration
             clock: provider.GetRequiredService<TimeProvider>(),
             output: provider.GetRequiredService<IHarnessOutput>(),
             isExecutable: provider.GetRequiredService<IFilePermissions>().IsExecutable));
+        services.AddSingleton(provider => new Agents.Isolation.KeptSignIns(provider.GetRequiredService<IFileSystem>(), provider.GetRequiredService<IHostPlatform>()));
         services.AddSingleton<Agents.Isolation.IAgentIsolation>(provider => new Agents.Isolation.AgentIsolation(
             provider.GetRequiredService<IIsolationPlatform>(),
             provider.GetRequiredService<Git.IGitClient>(),
@@ -349,7 +350,9 @@ public static class ServiceRegistration
                 windowsUser: new Agents.Isolation.WindowsUserPlaces(
                     provider.GetRequiredService<IFileSystem>(),
                     provider.GetRequiredService<IHostPlatform>(),
-                    provider.GetRequiredService<IWindowsHost>())),
+                    provider.GetRequiredService<IWindowsHost>(),
+                    provider.GetRequiredService<Agents.Isolation.KeptSignIns>()),
+                signIns: provider.GetRequiredService<Agents.Isolation.KeptSignIns>()),
             clock: provider.GetRequiredService<TimeProvider>(),
             dotnet: new DotnetFirstCommand(
                 provider.GetRequiredService<IProcessRunner>(),

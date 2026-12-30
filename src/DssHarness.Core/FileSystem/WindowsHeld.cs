@@ -104,6 +104,7 @@ internal sealed class WindowsHeld : IHeldNative
     private const int FileNotFound = 2;
     private const int PathNotFound = 3;
     private const int AccessDenied = 5;
+    private const int InvalidHandle = 6;
     private const int SharingViolation = 32;
     private const int NoMoreFiles = 18;
     private const int FileExists = 80;
@@ -739,7 +740,7 @@ internal sealed class WindowsHeld : IHeldNative
 
     /// <inheritdoc/>
     public void Replace(SafeFileHandle parent, string temporary, SafeFileHandle written, string name, string path)
-        => RenameHandle(written, parent, name, replace: true, WalkedPath.Whole(path));
+        => RenameHandle(written, parent, name, replace: true, WalkedPath.Whole(path), stays: true);
 
     /// <inheritdoc/>
     public void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, string toName, bool replace, string from, string to)
@@ -757,7 +758,7 @@ internal sealed class WindowsHeld : IHeldNative
                 throw Failed(ErrorOf(status), from.Text);
             }
 
-            RenameHandle(handle, toParent, toName, replace, to);
+            RenameHandle(handle, toParent, toName, replace, to, stays: ReferenceEquals(fromParent, toParent));
         }
     }
 
@@ -771,7 +772,7 @@ internal sealed class WindowsHeld : IHeldNative
     /// renamed wherever it stands, and whatever was put at <paramref name="name"/> since is never touched.
     /// </remarks>
     public void RenameHeld(SafeFileHandle parent, string name, SafeFileHandle held, string newName, bool replace, WalkedPath from, WalkedPath to)
-        => RenameHandle(held, parent, newName, replace, to);
+        => RenameHandle(held, parent, newName, replace, to, stays: true);
 
     /// <inheritdoc/>
     public void Remove(SafeFileHandle parent, string name, bool directory, string path) => Remove(parent, name, directory, WalkedPath.Whole(path));
@@ -869,11 +870,14 @@ internal sealed class WindowsHeld : IHeldNative
     /// are told as any other is. None where the system will not answer, and on a volume that keeps no such id - FAT, a
     /// share that does not pass it on: what tells it cannot be told, which every caller refuses.
     /// </remarks>
-    public byte[]? IdentityOf(SafeFileHandle directory, WalkedPath path)
+    public byte[]? IdentityOf(SafeFileHandle directory, WalkedPath path) => Told(directory);
+
+    /// <summary>What <see cref="IdentityOf"/> answers of what <paramref name="handle"/> holds.</summary>
+    private static byte[]? Told(SafeFileHandle handle)
     {
         var info = new byte[24];
 
-        return GetFileInformationByHandleEx(directory, FileIdInfo, info, (uint)info.Length) && info.AsSpan(8).ContainsAnyExcept((byte)0) ? info : null;
+        return GetFileInformationByHandleEx(handle, FileIdInfo, info, (uint)info.Length) && info.AsSpan(8).ContainsAnyExcept((byte)0) ? info : null;
     }
 
     /// <inheritdoc/>
@@ -1272,11 +1276,11 @@ internal sealed class WindowsHeld : IHeldNative
     /// Renames what <paramref name="handle"/> holds to <paramref name="name"/> in the directory <paramref name="into"/> holds,
     /// replacing what is there only where <paramref name="replace"/> - a link there replaced as itself.
     /// </summary>
-    private static void RenameHandle(SafeFileHandle handle, SafeFileHandle into, string name, bool replace, WalkedPath path)
+    private static void RenameHandle(SafeFileHandle handle, SafeFileHandle into, string name, bool replace, WalkedPath path, bool stays)
     {
-        if (!Named(handle, into, name, FileRenameInformationEx, (replace ? ReplaceFlag : 0) | PosixFlag, path, unsupported: true))
+        if (!Named(handle, into, name, FileRenameInformationEx, (replace ? ReplaceFlag : 0) | PosixFlag, path, unsupported: true, stays))
         {
-            Named(handle, into, name, FileRenameInformation, replace ? 1u : 0u, path);
+            Named(handle, into, name, FileRenameInformation, replace ? 1u : 0u, path, stays: stays);
         }
     }
 
@@ -1284,10 +1288,13 @@ internal sealed class WindowsHeld : IHeldNative
     /// Gives what <paramref name="handle"/> holds the name <paramref name="name"/> in the directory <paramref name="into"/>
     /// holds, by the information class <paramref name="informationClass"/> - a rename's, or a hard link's - with
     /// <paramref name="flags"/>; false where <paramref name="unsupported"/> and the volume takes no such class, so the caller
-    /// gives the one it does.
+    /// gives the one it does. Inside MXC's container Windows takes no directory held for a name's place, by any handle and of
+    /// either class (ERROR_INVALID_HANDLE, asked of MXC 1.3.0 on 2026-12-29): there, and nowhere else, one that
+    /// <paramref name="stays"/> in the directory it is in is given its name alone, which goes by the file held, and one that goes to another its whole path
+    /// (<see cref="ByPath"/>). A directory turned into a link since it was held is refused before either: Windows resolves no name in it by its handle.
     /// </summary>
     /// <exception cref="IOException">Something is there already, which is not replaced; or the system refused it.</exception>
-    private static bool Named(SafeFileHandle handle, SafeFileHandle into, string name, int informationClass, uint flags, WalkedPath path, bool unsupported = false)
+    private static bool Named(SafeFileHandle handle, SafeFileHandle into, string name, int informationClass, uint flags, WalkedPath path, bool unsupported = false, bool stays = false)
     {
         var added = false;
 
@@ -1296,6 +1303,11 @@ internal sealed class WindowsHeld : IHeldNative
             into.DangerousAddRef(ref added);
 
             var error = Rename(handle, into.DangerousGetHandle(), name, informationClass, flags);
+
+            if (error == InvalidHandle && Platform.ProcessView.InAContainer)
+            {
+                error = stays ? Rename(handle, IntPtr.Zero, name, informationClass, flags) : ByPath(handle, into, name, informationClass, flags, path);
+            }
 
             if (error != 0 && unsupported && Unsupported.Contains(error))
             {
@@ -1317,6 +1329,55 @@ internal sealed class WindowsHeld : IHeldNative
             }
         }
     }
+
+    /// <summary>
+    /// Renames, or links, what <paramref name="handle"/> holds by the whole path the directory <paramref name="into"/> holds has at that moment: for a process inside
+    /// Windows' container alone. A link put on the way in the instant between is followed, and what bounds it is the container, which lets nothing in it
+    /// write a place outside the work's; where it led to another of the work's own, that is a failure said, never a success.
+    /// </summary>
+    /// <returns>Windows' error; 0 where it stands in that directory.</returns>
+    /// <exception cref="IOException">It stands where a link on the way led.</exception>
+    internal static int ByPath(SafeFileHandle handle, SafeFileHandle into, string name, int informationClass, uint flags, WalkedPath path)
+    {
+        var error = Rename(handle, IntPtr.Zero, Whole(into, name, path), informationClass, flags);
+
+        if (error == 0)
+        {
+            InPlace(handle, into, name, path);
+        }
+
+        return error;
+    }
+
+    /// <summary>
+    /// Looks, by the directory <paramref name="into"/> holds, that <paramref name="name"/> in it is what <paramref name="renamed"/> holds: by what tells each
+    /// (<see cref="IdentityOf"/>), for another of that name may have stood there before. Where the volume tells none, it is not known to be.
+    /// </summary>
+    /// <exception cref="IOException">It is not: the directory at the path was another by then.</exception>
+    internal static void InPlace(SafeFileHandle renamed, SafeFileHandle into, string name, WalkedPath path)
+    {
+        var status = Create(into, name, ReadAttributes | Synchronize, ShareAll, OpenExisting, OpenReparsePoint | SynchronousIo | ForBackup, out var there);
+
+        using (there)
+        {
+            if (status != 0 || Told(there) is not { } stands || Told(renamed) is not { } moved || !stands.AsSpan().SequenceEqual(moved))
+            {
+                throw new IOException($"'{path.Text}' is not known to be in its place: the directory it goes into became another while it was renamed, or a link, and what was renamed stands where that leads");
+            }
+        }
+    }
+
+    /// <summary>The whole path <paramref name="name"/> has in the directory <paramref name="into"/> holds, as the system's own calls read one.</summary>
+    private static string Whole(SafeFileHandle into, string name, WalkedPath path)
+    {
+        var directory = OpenedFiles.FinalPath(into, path.Text);
+
+        return NativeRoot + (directory.StartsWith(ShareRoot, StringComparison.Ordinal) ? "UNC" + directory[1..] : directory).TrimEnd('\\') + "\\" + name;
+    }
+
+    /// <summary>How the system's own calls write the root every drive and share is found from, and how a share's path begins.</summary>
+    private const string NativeRoot = @"\??\";
+    private const string ShareRoot = @"\\";
 
     /// <summary>
     /// NtSetInformationFile's rename or hard link of <paramref name="handle"/>: FILE_RENAME_INFORMATION, or

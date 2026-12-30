@@ -399,7 +399,7 @@ public sealed class WorktreeServiceTests
         var context = await harness.ContextLoader.LoadAsync(temp.Path, token);
         var head = await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", token);
         var files = await WorktreeRoom.ForFilesAsync(harness.GitClient, harness.FileSystem, temp.Path, head!, token);
-        var (start, tree) = DssHarness.Core.Orchestration.Flow.FlowRunPaths.AtStart(harness.PathBudget, context, "r1", definition, platform.PlatformKey, files);
+        var (start, tree) = DssHarness.Core.Orchestration.Flow.FlowRunPaths.AtStart(harness.PathBudget, context, "r1", definition, platform.PlatformKey, files.Longest);
 
         // A limit one over what the start needs: the start passes, and the worktree it reckoned from must too.
         harness.WriteConfig(temp.Path, Configured(start.RequiredLength + 1));
@@ -560,6 +560,36 @@ public sealed class WorktreeServiceTests
         Assert.Equal(PathKind.Directory, harness.FileSystem.KindAtName(copy));
         Assert.Equal(commit, await harness.GitClient.ResolveCommitAsync(copy, "HEAD", token));
         Assert.False(Directory.Exists(gone));
+    }
+
+    /// <summary>
+    /// A copy whose mirror's git directory would stand at the longest path git on Windows takes one at is made, and one of a character more is refused there before
+    /// anything is made, naming it: git over its mirror would end saying the directory is too big, or its commit bad. No other system refuses it. Red where the making asks
+    /// nothing of its place, which is no agent's tree and passes no path budget.
+    /// </summary>
+    [Fact]
+    public async Task ACopyGitCouldNotFollowTheObjectsOf_IsRefusedBeforeItIsMade()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var commit = (await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", token))!;
+        var copies = Directory.CreateDirectory(temp.Combine(".orchestrators", "o1", "temp")).FullName;
+        var least = GitMirrors.LongestGitDirectoryIn(Path.Combine(copies, "x", ".git"), nested: false).Length - 1;
+        var (fits, over) = (Path.Combine(copies, new string('f', 220 - least)), Path.Combine(copies, new string('o', 221 - least)));
+
+        var made = await harness.WorktreeService.CreateCopyAsync(temp.Path, fits, commit, token);
+        var refused = await harness.WorktreeService.CreateCopyAsync(temp.Path, over, commit, token);
+
+        Assert.True(made.Succeeded, made.Outcome.Message);
+        Assert.Equal(!OperatingSystem.IsWindows(), refused.Succeeded);
+        Assert.Equal(refused.Succeeded, Directory.Exists(over));
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(HarnessExit.Refused, refused.Outcome.ExitCode);
+            Assert.Contains($"'{GitMirrors.LongestGitDirectoryIn(Path.Combine(over, ".git"), nested: false)}' would be 221: ", refused.Outcome.Message, StringComparison.Ordinal);
+        }
     }
 
     /// <summary>

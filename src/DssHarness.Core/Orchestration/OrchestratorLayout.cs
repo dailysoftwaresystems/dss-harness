@@ -751,6 +751,27 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// <param name="number">Which one, from 1.</param>
     public string AdvisorTests(int number) => Path.Combine(TempDirectory, number == 1 ? AdvisorTestsName : $"{AdvisorTestsName}-{number}");
 
+    /// <summary>How many advisors ask at once at the most, as far as the length of their copies' names goes; one past it is held to the same limit as its copy is made.</summary>
+    private const int AskingAtOnce = 9;
+
+    /// <summary>
+    /// The longest path of each kind of copy the run makes in its temp, each a repository of its own that borrows the main checkout's objects as an agent's tree does:
+    /// what a run's start asks how deep it will work (<see cref="Flow.FlowRunPaths"/>).
+    /// </summary>
+    /// <param name="agent">The longest name the run gives an agent.</param>
+    /// <param name="sweeps">Whether a step of the run sweeps a commit's arms, on a copy of its own.</param>
+    public IReadOnlyList<string> LongestCopies(string agent, bool sweeps)
+    {
+        List<string> copies = [RerunCopy(agent), AdvisorCopy(AskingAtOnce), AdvisorTests(AskingAtOnce)];
+
+        if (sweeps)
+        {
+            copies.Add(Path.Combine(TempDirectory, Flow.SweepStepRunner.CopyPrefix + StepDirectoryName("any")));
+        }
+
+        return copies;
+    }
+
     /// <summary>Where a launch of the run at <paramref name="runDirectory"/> keeps its temporary directory: the name the
     /// launch is known by, in the run's temp.</summary>
     /// <param name="runDirectory">The run's own directory.</param>

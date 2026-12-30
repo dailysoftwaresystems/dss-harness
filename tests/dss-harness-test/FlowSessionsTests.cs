@@ -2518,6 +2518,56 @@ public sealed class FlowSessionsTests
     }
 
     /// <summary>
+    /// A run whose deepest agent's tree would hold a git directory git on Windows cannot be given, or borrow from a store it cannot follow, is refused as it starts, naming that place, its length and how much
+    /// shorter the repository's path must be - whatever limit the repository declares, and by no character more than git's own: one shorter starts. The deepest
+    /// is in the copy a sweep of a commit works on where the run has one, else in the one an advisor runs tests in where a submodule is held, else in the main checkout; a copy a leg works in borrows nothing and is not counted, though its path is longer; no other system is held to it.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false, "build")]
+    [InlineData(true, false, "build")]
+    [InlineData(true, true, "build")]
+    [InlineData(false, false, "check-mutations")]
+    [InlineData(true, false, "check-mutations")]
+    public void ARunWhoseAgentsWouldBorrowPastWhatGitFollows_IsRefusedAsItStarts(bool submodule, bool copied, string type)
+    {
+        var definition = Parse($"""
+            name: flow
+            steps:
+              - name: work
+                type: {type}
+            """);
+        var sweeps = type == "check-mutations";
+        var leg = new LegConfig { Os = PlatformNames.Windows, Processor = "x64", Toolchain = "gcc", Config = "Debug", LocalCopy = copied };
+        var config = new HarnessConfig { Legs = new Dictionary<string, LegConfig>(StringComparer.Ordinal) { ["local"] = leg }, Worktrees = new WorktreeSettings { PathLimit = 5000 } };
+        var held = submodule ? "modules/lib" : null;
+
+        string? Refused(int length, string platform)
+        {
+            var root = Path.Combine(Path.GetTempPath(), "r");
+            root += new string('r', length - root.Length);
+
+            return FlowRunPaths.RefusalAtStart(new PathBudget(new HostPlatform()), new HarnessContext(new HarnessLayout(root, root), config), "r1", definition, platform, submodule: held);
+        }
+
+        var short_ = Path.GetTempPath().Length + 2;
+        var at = Enumerable.Range(short_, 259).First(length => Refused(length, PlatformNames.Windows) is not null);
+        var refused = Refused(at, PlatformNames.Windows)!;
+        var store = System.Text.RegularExpressions.Regex.Match(refused, "and '([^']+)' would be 221: move the repository to a path at least 1 character").Groups[1].Value;
+
+        Assert.StartsWith("run 'r1' of 'flow' would work in paths too long for this machine - ", refused, StringComparison.Ordinal);
+        Assert.Equal(221, store.Length);
+        var tree = store[..store.IndexOf(Path.DirectorySeparatorChar + ".git" + Path.DirectorySeparatorChar, StringComparison.Ordinal)];
+        var deepest = sweeps ? "sweep-_" + new string('0', 32) : submodule ? "advisor-tests-9" : null;
+
+        // The names a digest gives are of one length whatever they are of.
+        Assert.Equal(deepest?.Length ?? at, deepest is null ? tree.Length : Path.GetFileName(tree).Length);
+        Assert.Equal(submodule || !sweeps, store.Contains("below", StringComparison.Ordinal));
+        Assert.DoesNotContain(".legs", store, StringComparison.Ordinal);
+        Assert.Equal("git", Path.GetFileName(store));
+        Assert.Null(Refused(at, PlatformNames.Linux));
+    }
+
+    /// <summary>
     /// A run's start is held to the path budget of the legs this machine runs that its leg steps may name, under its
     /// deepest agent's worktree: refused by a sentence naming that worktree where it passes the limit. A leg that works
     /// in its tree rather than a copy keeps no copy to count, and its build in the tree is counted as the worktree's own

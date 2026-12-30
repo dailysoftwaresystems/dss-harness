@@ -441,9 +441,9 @@ public sealed partial class IsolationPlatform(
             ? IsolationAvailability.None(
                 $"MXC {container.Version}'s process container does not run {name} ('{program}') in this session, which has no desktop, as one over ssh or of a service: inside it, {name} {how}, as Windows ends each program there that loads its user interface library{starts}",
                 $"run this tool from a session signed in at this Windows' own desktop, or run the agents from WSL 2, where bubblewrap isolates them{OrPreferred}")
-            : name == GitBashShell && how.Contains(WindowsContainerHost.LibraryNotStarted, StringComparison.Ordinal)
+            : name == GitBashShell && Array.Find([WindowsContainerHost.LibraryNotStarted, PosixRuntimes.Missing], code => how.Contains(code, StringComparison.Ordinal)) is { } ended
             ? IsolationAvailability.None(
-                $"MXC {container.Version}'s process container does not run {name} ('{program}'): Windows loads every program in it at a new address, where the library of Git Bash's programs does not start ({WindowsContainerHost.LibraryNotStarted}){starts}",
+                $"MXC {container.Version}'s process container does not run {name} ('{program}'): Windows loads every program in it at a new address, where the library of Git Bash's programs does not start ({ended}){starts}",
                 $"run the agents from WSL 2, where bubblewrap isolates them{OrPreferred}")
             : IsolationAvailability.None(
                 $"MXC {container.Version}'s process container does not run {name} ('{program}') on this Windows: inside it, {name} {how}{starts}",

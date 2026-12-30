@@ -500,7 +500,7 @@ public sealed partial class FlowService(
         // counts below each as the worktree's own check does (WorktreeRoom) - listed only where a limit holds a path.
         IReadOnlyDictionary<string, string> resolved;
         FlowCheckout checkout;
-        int files;
+        TreePathLengths files;
 
         try
         {
@@ -508,7 +508,7 @@ public sealed partial class FlowService(
             checkout = await FlowCheckout.ReadAsync(_gitClient, context.Layout.MainCheckoutRoot, workflow, _platform, cancellationToken).ConfigureAwait(false);
             files = _pathBudget.Bounds(context.Config.Worktrees.PathLimit) && checkout.Head is { } head
                 ? await WorktreeRoom.ForFilesAsync(_gitClient, _fileSystem, context.Layout.MainCheckoutRoot, head, cancellationToken).ConfigureAwait(false)
-                : 0;
+                : TreePathLengths.None;
         }
         catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
@@ -549,7 +549,7 @@ public sealed partial class FlowService(
                     // The run this start makes keeps its file inputs' copies, as every run this build makes does.
                     var (refused, lists) = Start(checkout, workflow, FlowInputs.AsRead(workflow, resolved, OrchestratorLayout.Of(context.Layout, name)), name);
                     named = lists;
-                    return refused ?? FlowRunPaths.RefusalAtStart(_pathBudget, context, name, workflow, _platform.PlatformKey, files);
+                    return refused ?? FlowRunPaths.RefusalAtStart(_pathBudget, context, name, workflow, _platform.PlatformKey, files.Longest, files.Submodule);
                 },
                 cancellationToken).ConfigureAwait(false);
         }

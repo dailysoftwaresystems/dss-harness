@@ -242,6 +242,14 @@ public sealed class HeldDirectory : IDisposable
     internal static string KeyOf(string place) => FileContentHash.InCapitals(FileContentHash.OfText(Folded(place)));
 
     /// <summary>
+    /// A name of the same place by half its digest (<see cref="FileContentHash.HalfOf"/>), for a directory in a mirror's place: git on Windows follows
+    /// no store of borrowed objects whose path is as long as the system's limit, and no git directory it is given that is nearly so, whatever its settings say of long ones, and two of
+    /// these stand in the path of one below the user's folder.
+    /// </summary>
+    /// <param name="place">The place, whole.</param>
+    internal static string ShortKeyOf(string place) => FileContentHash.HalfOf(FileContentHash.OfText(Folded(place)));
+
+    /// <summary>
     /// The directory <paramref name="name"/> in this one, held: opened as itself, a link refused, made where it is not there
     /// and <paramref name="make"/>.
     /// </summary>

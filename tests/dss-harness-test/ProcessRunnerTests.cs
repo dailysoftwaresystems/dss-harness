@@ -66,7 +66,7 @@ public sealed class ProcessRunnerTests
         var (name, status) = ProcessRunner.InTheFirstThatTakesIt(
             [deep, "/tmp"],
             place => Path.Combine(place, $"dh-{Guid.NewGuid():N}"[..12]),
-            name => new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly),
+            ProcessRunner.StatusListener,
             "/usr/bin/cc");
 
         using (status)

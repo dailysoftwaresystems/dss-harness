@@ -623,6 +623,10 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         }
     }
 
+    /// <inheritdoc/>
+    public IReadOnlyList<string> LocalDrives()
+        => OperatingSystem.IsWindows() ? [.. DriveInfo.GetDrives().Where(drive => drive is { DriveType: DriveType.Fixed, IsReady: true }).Select(drive => drive.RootDirectory.FullName)] : [];
+
     public IEnumerable<string> EnumerateFiles(string path, bool recursive)
         => Walk(path, recursive, (ref FileSystemEntry entry) => !entry.IsDirectory, (ref FileSystemEntry entry) => entry.ToSpecifiedFullPath());
 

@@ -56,6 +56,12 @@ public static class UserState
     /// </summary>
     public const string Variable = "DSSHARNESS_USER_STATE";
 
+    /// <summary>
+    /// The folder below this tool's directory for its user that sign-ins of other machines are kept in, one to a machine: hidden from all isolated
+    /// work, and from every agent's file tools (<see cref="Agents.Isolation.KeptSignIns"/>).
+    /// </summary>
+    public const string SignInsDirectoryName = "hosts";
+
     /// <summary>The name of the isolation's own directory, under the directory <see cref="Variable"/> names or the user's cache directory.</summary>
     public const string IsolationDirectoryName = "dssharness-isolation";
 

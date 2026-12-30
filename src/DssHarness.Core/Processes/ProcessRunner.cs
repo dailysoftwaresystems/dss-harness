@@ -3,6 +3,8 @@ using System.Diagnostics;
 using System.Diagnostics.CodeAnalysis;
 using System.IO.Pipes;
 using System.Runtime.ExceptionServices;
+using System.Security.AccessControl;
+using System.Security.Principal;
 using System.Text;
 using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
@@ -1246,24 +1248,58 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     /// <summary>The channel a child started through the step is said started on and its name, or the reason it could not be opened as the start's failure.</summary>
     private static (string Name, NamedPipeServerStream Status) OpenedStatus(bool windows, string requested, string resolved)
     {
-        static NamedPipeServerStream Open(string name)
-            => new(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
-
         if (!windows)
         {
-            return InTheFirstThatTakesIt(StatusPlaces, StatusName, Open, resolved);
+            return InTheFirstThatTakesIt(StatusPlaces, StatusName, StatusListener, resolved);
         }
 
         var name = StatusName();
 
         try
         {
-            return (name, Open(name));
+            return (name, StatusListener(name));
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is PlatformNotSupportedException)
         {
             throw new ProgramStartException(requested, $"'{resolved}' could not be started: the channel contain-exec says its start on could not be opened: {ReportText.Sentence(ex.Message)}", ex);
         }
+    }
+
+    /// <summary>
+    /// The listening end of the channel a child started through the step is said started on, by <paramref name="name"/>,
+    /// open to whom this process's place asks: the one opening of it (<see cref="StatusListener(string, string?)"/>), given
+    /// the Windows container this process runs in, which the step it starts runs in too.
+    /// </summary>
+    /// <param name="name">The channel's name: on Linux and macOS its socket's path.</param>
+    internal static NamedPipeServerStream StatusListener(string name)
+        => StatusListener(name, OperatingSystem.IsWindows() ? new ProcessView().Own : null);
+
+    /// <summary>
+    /// The listening end of the start channel by <paramref name="name"/>, open to this user alone - and on Windows, where
+    /// <paramref name="container"/> names one, to that container too. Windows admits a process inside a container only where
+    /// the access list names the container, or a group it is in, beside its user: a list of the user alone refuses the step
+    /// there. No group is named, so no other container is admitted.
+    /// </summary>
+    /// <param name="name">The channel's name.</param>
+    /// <param name="container">The identifier of the Windows container it is opened to; <see langword="null"/> for none. Read on Windows alone.</param>
+    internal static NamedPipeServerStream StatusListener(string name, string? container)
+    {
+        if (!OperatingSystem.IsWindows() || container is null)
+        {
+            return new(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
+        }
+
+        // The list CurrentUserOnly gives - this user's owner identifier, in full control, and the pipe's owner, which the
+        // step checks - with the container beside it: that option is refused beside a list, so it is left out.
+        using var identity = WindowsIdentity.GetCurrent();
+        var owner = identity.Owner!;
+        var security = new PipeSecurity();
+        security.SetAccessRuleProtection(isProtected: true, preserveInheritance: false);
+        security.SetOwner(owner);
+        security.AddAccessRule(new PipeAccessRule(owner, PipeAccessRights.FullControl, AccessControlType.Allow));
+        security.AddAccessRule(new PipeAccessRule(new SecurityIdentifier(container), PipeAccessRights.FullControl, AccessControlType.Allow));
+
+        return NamedPipeServerStreamAcl.Create(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous, inBufferSize: 0, outBufferSize: 0, security);
     }
 
     /// <summary>

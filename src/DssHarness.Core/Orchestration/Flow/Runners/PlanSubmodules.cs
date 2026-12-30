@@ -93,7 +93,7 @@ public sealed class PlanSubmodules(IGitClient git, IFileSystem files, IHostPlatf
 
             if (checkout.Remote is not { } remote)
             {
-                kept.Add($"{said}has nowhere its mend can be pushed to: {(checkout.HasRemote ? "none of its remotes is named origin, and it has more than one" : "it has no remote")}");
+                kept.Add($"{said}has nowhere its mend can be pushed to: {(checkout.HasRemote ? "none of its remotes is named origin, and it has more than one" : FlowCheckout.NoneShown)}");
                 named.Add(new(path, null));
                 continue;
             }

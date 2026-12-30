@@ -2799,7 +2799,12 @@ out of a host reaching this machine's files and a host serving its copy alike, e
 spellings of a place one on Windows alone, both kept elsewhere, where a volume may hold both - each
 read as a place the user keeps credentials in is, below:
 `CLAUDE_CONFIG_DIR=C:\x\claude..`, or the slot's, refuses every one of them, naming it,
-`C:\x\claude.` is `C:\x\claude`, and one that is no whole path is refused too) - with
+`C:\x\claude.` is `C:\x\claude`, and one that is no whole path is refused too), this tool's own sign-ins outside that checkout (`KeptSignIns`: the
+credential slots that hold anything in the person's other checkouts - each folder with a `.harness-config`, whether or not a command of this tool
+ever ran in it, looked for at each start in every folder above the main checkout, in the home and on Windows in each drive's root, down to two folders below each, and wherever
+the machine's record of repositories names one, the system's folder for temporary files not looked through; one kept elsewhere, and a Claude Code directory only another checkout names, are yours to name in
+`agentPolicy.hiddenPlaces`, though macOS's sandbox keeps every such slot outside the places the work writes from being read by how its path ends, and an agent's file tools do so on every system - and the folder `hosts` of this tool's directory for its user, both where `DSSHARNESS_USER_STATE` puts
+it and where it is without) - with
 `~/.claude.json` beside each, each tree's
 place for its mirror,
 `dssharness-mirror` in its git directory, made first where it is not there - which holds the mirror of
@@ -2923,7 +2928,7 @@ own spelling alone where no mount was made anew without it, which is said, and u
 further command starts with one of this user's own read so. A drive mounted while the work runs is met by the next command as
 well. One that leads by then to what holds the work's tree has no rule, for that would hide the tree: it is said, and under
 `required` no further command starts. An agent's file tools refuse each where it leads as the call begins. The names a drive's mount
-is made anew with stay those of the work's start, and open nothing: what came since is not there inside. Not covered either: the credential slots of other checkouts; and what Windows' Credential Manager keeps.
+is made anew with stay those of the work's start, and open nothing: what came since is not there inside. Hidden with them are that user's sign-ins of this tool and the credential slots of their own checkouts that hold anything, looked for two folders down from the profile and each drive mounted whole, and wherever this tool's record there names one; one kept elsewhere is yours to name. Not covered either: what Windows' Credential Manager keeps.
 Written by nobody, inside what is written, are git's code-running files and its pointers to its own
 directories and to other content: the hooks git runs and the common directory's `hooks/` beside them,
 which git runs again once `core.hooksPath` is gone; the common directory's `config`,
@@ -3264,9 +3269,9 @@ The container is judged by what the work at hand starts, never by what other wor
 program of Git Bash's are asked to answer inside it, once per process, only for work that starts one, and work
 that starts none runs there. A leg starts the programs its configuration names, a commit or a push
 a shell only for a hook of its own that is there or configured. Claude Code's own process is not held there: it answers in the container, but may keep the person's sign-in in Windows' Credential Manager, which no program inside reaches, and a renewal it could not keep may sign them out. So on Windows it runs outside, given this tool's tools alone - a side-task's its own two web tools beside them - its hooks off, but an administrator's, and ended where its first message names any other; what those tools build, test and run is held inside. Where work of the agents' ran without the isolation under `preferred`, a leg after it runs so too while that command runs, if the main checkout has linked worktrees, whose records it may have written; `required` refuses it.
-MXC 1.3.0 ends every program of Git Bash's with `0xC0000142`, for Windows loads each program in the
-container at a new address, where their library does not start, so
-what needs one is refused alone, naming what starts it, and a build that starts one by itself fails saying so; from WSL 2, bubblewrap isolates. No program in the
+No program of Git Bash's runs there: Windows loads each program in the container at a new address,
+where the library they start by does not start, so the container is given no read of it, nor of
+MSYS2's or Cygwin's, and each ends `0xC0000135`: what needs one is refused alone, naming what starts it, and a build that starts one by itself fails saying so; from WSL 2, bubblewrap isolates. No program in the
 container opens a named pipe that is kept to its user, so a leg that builds with MSVC and keeps a program
 database, or runs `dotnet test` on Microsoft.Testing.Platform, is refused before it starts, with what would
 let it run; nor does Flutter's start script end there, which waits for a lock in its own folder.

@@ -23,7 +23,8 @@ namespace DssHarness.Core.Agents.Isolation;
 /// <param name="fileSystem">Reads the table of mounts and lists the profiles.</param>
 /// <param name="platform">This system.</param>
 /// <param name="windows">What the Windows machine tells of itself.</param>
-public sealed class WindowsUserPlaces(IFileSystem fileSystem, IHostPlatform platform, IWindowsHost windows)
+/// <param name="signIns">Finds the credential slots of that user's own checkouts; none where left out.</param>
+public sealed class WindowsUserPlaces(IFileSystem fileSystem, IHostPlatform platform, IWindowsHost windows, KeptSignIns? signIns = null)
 {
     /// <summary>The directory Windows keeps every user's profile in, on the drive it is installed on.</summary>
     private const string Users = "Users";
@@ -70,13 +71,35 @@ public sealed class WindowsUserPlaces(IFileSystem fileSystem, IHostPlatform plat
             {
                 Readable = [.. place.Readable.Select(file => $"{path}/{SpeltPath.WindowsForward(file[(place.Path.Length + 1)..])}")],
             }))
+            .Concat(Slots(table, homes))
             .DistinctBy(place => place.Path, StringComparer.Ordinal)
             .ToList();
 
         return new WindowsUserGround(places, table.Untold ?? unfound) { Told = told };
     }
 
-    /// <summary>The one list's places in the profile <paramref name="home"/>, as Windows declares them with no variable set, and its Claude Code directory.</summary>
+    /// <summary>
+    /// The credential slots of that user's checkouts: near the profile and each drive's root, and wherever a record of this tool's in the profile names one, each by every path
+    /// a mount here reaches it at.
+    /// </summary>
+    private IEnumerable<HiddenPlace> Slots(WindowsMountTable table, IReadOnlyList<string> homes)
+    {
+        if (signIns is null)
+        {
+            return [];
+        }
+
+        var drives = Enumerable.Range('A', 26).Select(letter => table.Drive($@"{(char)letter}:\")).OfType<string>();
+
+        return signIns.SlotsNear(
+                [.. drives, .. homes.SelectMany(table.PathsOf)],
+                [.. homes.Select(home => PlatformPaths.Joined(windows: true, home, ["AppData", "Local", ToolPackage.Command])).SelectMany(table.PathsOf)],
+                table.PathsOf)
+            .SelectMany(slot => table.PlaceOf(slot) is { } place ? table.PathsOf(place).Append(slot) : [slot])
+            .Select(path => new HiddenPlace(path, Directory: true));
+    }
+
+    /// <summary>The one list's places in the profile <paramref name="home"/>, as Windows declares them with no variable set, its Claude Code directory and this tool's folder for sign-ins.</summary>
     private static IEnumerable<ReadPlace> In(HarnessConfig config, string home, string? roaming)
     {
         const string Claude = ".claude";
@@ -87,6 +110,7 @@ public sealed class WindowsUserPlaces(IFileSystem fileSystem, IHostPlatform plat
             .. UserCredentials.Of(config, home, PlatformId.Windows, static _ => null, new SystemKept(roaming)),
             UserCredentials.PlaceOf(home, [Claude], namer, HiddenGroundReader.Holds, directory: true, readable: [], windows: true),
             UserCredentials.PlaceOf(home, [IsolationHidden.ClaudeFileName], namer, HiddenGroundReader.Holds, directory: false, readable: [], windows: true),
+            UserCredentials.PlaceOf(home, ["AppData", "Local", ToolPackage.Command, UserState.SignInsDirectoryName], namer, "this tool's sign-ins", directory: true, readable: [], windows: true),
         ];
     }
 

@@ -93,6 +93,40 @@ public sealed class WindowsUserPlacesTests
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => places.OfAsync(new HarnessConfig(), stopped.Token));
     }
 
+    /// <summary>
+    /// The credential slots of that user's own checkouts are among the places, by every mount that reaches each: of one near the profile, of one near a drive's root, and of
+    /// one far away that this tool's record in the profile names; one that holds its placeholder alone is not. This tool's folder for sign-ins there is.
+    /// </summary>
+    [Fact]
+    public async Task TheSlotsOfThatUsersCheckouts_AreAmongThem_NearAndRecorded()
+    {
+        var files = new Made(
+            Root + DriveC + DriveD + Bound,
+            new()
+            {
+                ["/mnt/c/Users/u/src/near/.harness-config/sshItems/x/.env"] = "made up",
+                ["/mnt/c/Users/u/src/empty/.harness-config/sshItems/.gitkeep"] = "",
+                ["/mnt/d/work/other/.harness-config/runner/.secrets/t.env"] = "made up",
+                ["/mnt/d/a/b/c/d/far/.harness-config/workflows/.env/k.env"] = "made up",
+                ["/mnt/c/Users/u/AppData/Local/dssharness/repositories-m.json"] = """[{"root":"D:\\a\\b\\c\\d\\far"}]""",
+            });
+        var platform = new HomedPlatform("/home/me", current: PlatformId.Linux);
+        var windows = new SyncKit.WindowsHostSaying(new WindowsHostTold("windows", null, null) { Profile = @"C:\Users\u" });
+
+        var read = await new WindowsUserPlaces(files, platform, windows, new KeptSignIns(files, platform, static _ => null)).OfAsync(new HarnessConfig(), Token);
+        var places = read.Places.Select(place => place.Path.Replace('\\', '/')).Distinct().ToList();
+
+        Assert.Equal(
+            [
+                "/home/me/win/src/near/.harness-config/sshItems",
+                "/mnt/c/Users/u/src/near/.harness-config/sshItems",
+                "/mnt/d/a/b/c/d/far/.harness-config/workflows/.env",
+                "/mnt/d/work/other/.harness-config/runner/.secrets",
+            ],
+            places.Where(place => place.Contains("/.harness-config/", StringComparison.Ordinal)).Order(StringComparer.Ordinal));
+        Assert.Contains("/mnt/c/Users/u/AppData/Local/dssharness/hosts", places);
+    }
+
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
     private static WindowsUserPlaces Places(string? mounts, string? profile, string[] profiles, string? roaming = null)
@@ -119,5 +153,36 @@ public sealed class WindowsUserPlacesTests
                 : profiles.Contains(path) ? []
                 : path == "/mnt/c/Users/other" ? throw new UnauthorizedAccessException("Access to the path is denied.")
                 : throw new DirectoryNotFoundException(path);
+    }
+
+    /// <summary>A distribution whose files are the ones given, by their paths, and nothing else, whichever system the test runs on.</summary>
+    private sealed class Made(string mounts, Dictionary<string, string> files) : PassThroughFileSystem(new HarnessFactory().FileSystem)
+    {
+        public override Stream OpenRead(string path)
+            => path == WindowsDriveMounts.MountsFile ? Reading(mounts) : files.TryGetValue(Of(path), out var text) ? Reading(text) : throw new FileNotFoundException(path);
+
+        public override bool FileExists(string path) => files.ContainsKey(Of(path));
+
+        public override bool DirectoryExists(string path) => path == WslKernel.StateDirectory || files.Keys.Any(file => file.StartsWith(Of(path) + "/", StringComparison.Ordinal));
+
+        public override DateTime DirectoryLastWriteTimeUtc(string path) => DirectoryExists(path) ? DateTime.UnixEpoch : throw new DirectoryNotFoundException(path);
+
+        public override string ResolveLinks(string path) => path;
+
+        public override PathKind KindOf(string path) => FileExists(path) ? PathKind.File : DirectoryExists(path) ? PathKind.Directory : PathKind.None;
+
+        public override IEnumerable<string> EnumerateDirectories(string path) => Entries(path).Where(DirectoryExists);
+
+        public override IEnumerable<string> EnumerateFiles(string path, bool recursive) => Entries(path).Where(FileExists);
+
+        private IReadOnlyList<string> Entries(string path)
+        {
+            var head = Of(path) + "/";
+            IReadOnlyList<string> entries = [.. files.Keys.Where(file => file.StartsWith(head, StringComparison.Ordinal)).Select(file => head + file[head.Length..].Split('/')[0]).Distinct()];
+
+            return entries.Count > 0 ? entries : throw new DirectoryNotFoundException(path);
+        }
+
+        private static string Of(string path) => path.Replace('\\', '/').TrimEnd('/');
     }
 }

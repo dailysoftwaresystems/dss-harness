@@ -761,9 +761,10 @@ public static class FlowRunPaths
     /// <param name="definition">The workflow, as it was read.</param>
     /// <param name="platformKey">This machine's operating system, as a leg names one.</param>
     /// <param name="written">The longest path, relative to the tree, of a file the tree holds; 0 where none is said (<see cref="Check"/>).</param>
+    /// <param name="submodule">The longest git directory of a submodule the tree holds, from the repository's (<see cref="WorktreeRoom.TooLongForGit"/>); null where it holds none.</param>
     /// <returns>What a refusal says where the longest path passes the budget; null where it stays within it.</returns>
-    public static string? RefusalAtStart(IPathBudget budget, HarnessContext context, string run, WorkflowDefinition definition, string platformKey, int written = 0)
-        => TooLongAtStart(budget, context, run, definition, platformKey, written) is { } why
+    public static string? RefusalAtStart(IPathBudget budget, HarnessContext context, string run, WorkflowDefinition definition, string platformKey, int written = 0, string? submodule = null)
+        => TooLongAtStart(budget, context, run, definition, platformKey, written, submodule) is { } why
             ? $"run '{run}' of '{definition.Name}' would work in paths too long for this machine - the deepest of its agents' worktrees with the copies and workers its leg steps keep inside it: "
                 + $"{why} Nothing was made."
             : null;
@@ -779,12 +780,17 @@ public static class FlowRunPaths
     /// <param name="definition">The workflow, as it was read.</param>
     /// <param name="platformKey">This machine's operating system, as a leg names one.</param>
     /// <param name="written">The longest path, relative to the tree, of a file the tree holds; 0 where none is said (<see cref="Check"/>).</param>
-    public static string? TooLongAtStart(IPathBudget budget, HarnessContext context, string run, WorkflowDefinition definition, string platformKey, int written = 0)
+    /// <param name="submodule">The longest git directory of a submodule the tree holds, from the repository's (<see cref="WorktreeRoom.TooLongForGit"/>); null where it holds none.</param>
+    public static string? TooLongAtStart(IPathBudget budget, HarnessContext context, string run, WorkflowDefinition definition, string platformKey, int written = 0, string? submodule = null)
     {
         var (result, tree) = AtStart(budget, context, run, definition, platformKey, written);
 
         return result.IsWithinBudget
-            ? null
+            ? WorktreeRoom.TooLongForGit(
+                platformKey,
+                context.Layout.MainCheckoutRoot,
+                [tree, .. OrchestratorLayout.Of(context.Layout, run).LongestCopies(Path.GetFileName(tree), WorkflowFiles.Steps(definition).Any(entry => entry.Step.Type == "check-mutations"))],
+                submodule)
             : result.Describe(tree)
                 + PathReserve.Mend(context.Config.Worktrees, result, reserve => AtStart(budget, context, run, definition, platformKey, written, reserve).Result);
     }

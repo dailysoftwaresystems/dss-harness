@@ -318,13 +318,14 @@ public sealed class AgentSubmoduleTests
         var head = await HeadAsync(kit, kit.Main);
 
         var agents = await WorktreeRoom.ForFilesAsync(kit.Harness.GitClient, kit.Harness.FileSystem, kit.Main, head, Token);
+        Assert.Equal(("modules/lib", (string?)null), (agents.Submodule, (await WorktreeRoom.ForFilesAsync(kit.Harness.GitClient, kit.Harness.FileSystem, kit.Main, head, Token, agents: false)).Submodule));
         var persons = await WorktreeRoom.ForFilesAsync(kit.Harness.GitClient, kit.Harness.FileSystem, kit.Main, head, Token, agents: false);
-        Assert.Equal("lib/".Length + 90, agents);
-        Assert.True(persons < agents, $"{persons}");
+        Assert.Equal("lib/".Length + 90, agents.Longest);
+        Assert.True(persons.Longest < agents.Longest, $"{persons}");
 
         var nested = WorktreeAddress.Nested("o9", "a9");
         var root = Path.Combine(kit.Main, OrchestrationKit.Settings.Root);
-        var limit = Path.Combine(root, "o9", "a9").Length + 1 + agents;
+        var limit = Path.Combine(root, "o9", "a9").Length + 1 + agents.Longest;
         kit.Harness.WriteConfig(kit.Main, new HarnessConfig { Worktrees = new WorktreeSettings { Root = OrchestrationKit.Settings.Root, PathLimit = limit, PathBudgetMargin = 1, PathBudgetReserve = 0 } });
 
         var agentsTree = await kit.Harness.WorktreeService.CreateAtAsync(kit.Main, nested, Token);
@@ -624,7 +625,7 @@ public sealed class AgentSubmoduleTests
         Assert.StartsWith("submodule 'lib', which a work item owns paths of, stands in the main checkout at ", Assert.Single((await OfAsync("lib/a.c")).Kept), StringComparison.Ordinal);
 
         await kit.GitAsync(Path.Combine(kit.Main, "other"), "remote", "remove", "origin");
-        Assert.Equal("submodule 'other', which a work item owns paths of, has nowhere its mend can be pushed to: it has no remote", Assert.Single((await OfAsync("other")).Kept));
+        Assert.Equal("submodule 'other', which a work item owns paths of, has nowhere its mend can be pushed to: it has no remote a run uses: one whose address is a path on this machine is left out, for git would run there with that repository's configuration and hooks - give it an https or ssh address", Assert.Single((await OfAsync("other")).Kept));
     }
 
     /// <summary>A path names the innermost submodule it lies in or is, by what stands before its first wildcard; a pattern of any depth names none.</summary>
@@ -663,9 +664,10 @@ public sealed class AgentSubmoduleTests
         await UpdateAsync(kit, kit.Main);
         var head = await HeadAsync(kit, kit.Main);
 
-        var (bytes, longest) = await new DssHarness.Core.Worktrees.AgentSubmodules(kit.Harness.GitClient, kit.Harness.FileSystem).MeasureAsync(kit.Main, head, Token);
+        var (bytes, longest, deepest) = await new DssHarness.Core.Worktrees.AgentSubmodules(kit.Harness.GitClient, kit.Harness.FileSystem).MeasureAsync(kit.Main, head, Token);
         Assert.Equal(await FilesAsync("lib") + await FilesAsync("lib/deep"), bytes);
         Assert.Equal(".git/modules/lib/modules/deep/objects/info/alternates.lock".Length, longest);
+        Assert.Equal("modules/lib/modules/deep", deepest);
 
         var tree = await kit.CreateAgentAsync("builder");
         await kit.GitAsync(Path.Combine(tree, "lib"), "-c", "user.name=T", "-c", "user.email=t@test.invalid", "commit", "--quiet", "--allow-empty", "-m", "made here");

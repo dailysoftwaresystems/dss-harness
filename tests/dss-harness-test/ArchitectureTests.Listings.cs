@@ -135,6 +135,8 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Sync\HostCopies.cs|HostCopyRecord.Look: DirectoryExists(holder)"] = Untold,
         [@"DssHarness.Core\Sync\HostCopies.cs|HostCopyRecord.Change: FileExists(layout.HostCopiesIgnoreFile)"] = Written,
         [@"DssHarness.Core\Sync\LocalSyncTransport.cs|LocalSyncTransport.MarkAsync: FileExists(Home(root))"] = Written,
+        [@"DssHarness.Core\Agents\Isolation\KeptSignIns.cs|KeptSignIns.IsCheckout: IsDirectory(Path.Combine(folder,HarnessLayout.DirectoryName),out_)"] = OutOfTheWorks,
+        [@"DssHarness.Core\Agents\Isolation\KeptSignIns.cs|KeptSignIns.Holds: IsDirectory(slot,out_)"] = OutOfTheWorks,
         [@"DssHarness.Core\Sync\LocalSyncTransport.cs|LocalSyncTransport.ReadAsync: IsDirectory(path,out_)"] = ReadNext,
         [@"DssHarness.Core\Testing\Shards\Catch2Shards.cs|Catch2Shards.ListAsync: FileExists(Path.GetFullPath(target,tests.Start))"] = Programs,
         [@"DssHarness.Core\Testing\Shards\CypressShards.cs|Glob.Led: FileExists(end)"] = Programs,

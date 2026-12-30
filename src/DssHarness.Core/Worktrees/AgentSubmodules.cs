@@ -483,22 +483,23 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
 
     /// <summary>
     /// What the submodules of <paramref name="commit"/> add to a tree of an agent made at it: the bytes their files come to, and
-    /// how long the longest path of one is from the tree's root, a file of its git directory's among them. Nothing of one the
-    /// main checkout lends no file of. A file Git LFS keeps counts for its pointer.
+    /// how long the longest path of one is from the tree's root, a file of its git directory's among them, with the longest
+    /// of their git directories, from the repository's. Nothing of one the main checkout lends no file of. A file Git LFS keeps counts for its pointer.
     /// </summary>
     /// <param name="mainCheckoutRoot">The main checkout.</param>
     /// <param name="commit">The commit, which names a submodule.</param>
     /// <param name="cancellationToken">Stops git.</param>
     /// <exception cref="HarnessException">git could not say it.</exception>
-    public async Task<(long Bytes, int Longest)> MeasureAsync(string mainCheckoutRoot, string commit, CancellationToken cancellationToken)
+    public async Task<(long Bytes, int Longest, string? GitDirectory)> MeasureAsync(string mainCheckoutRoot, string commit, CancellationToken cancellationToken)
     {
         var common = await CommonOfAsync(mainCheckoutRoot, cancellationToken).ConfigureAwait(false);
-        var (bytes, longest) = (0L, 0);
+        var (bytes, longest, deepest) = (0L, 0, (string?)null);
 
         foreach (var one in (await ListAsync(mainCheckoutRoot, common, commit, cancellationToken).ConfigureAwait(false)).Where(one => one.Missing is null))
         {
             var listed = await gitClient.RunInRepositoryAsync(LenderOf(common, one), ["ls-tree", "-r", "-l", "-z", "--full-tree", one.Commit], cancellationToken).ConfigureAwait(false);
             longest = Math.Max(longest, $"{GitFile.Name}/{one.GitDirectory}/{LongestOfItsOwn}".Length);
+            deepest = deepest?.Length >= one.GitDirectory.Length ? deepest : one.GitDirectory;
 
             // '<mode> <type> <object> <size>TAB<path>', the size padded, and '-' for what is no file.
             foreach (var (fields, path) in Records(listed, $"the files of the submodule '{ReportText.Printable(one.Path)}'"))
@@ -508,7 +509,7 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
             }
         }
 
-        return (bytes, longest);
+        return (bytes, longest, deepest);
     }
 
     /// <summary>The longest name git or this owner makes in a submodule's git directory: a mirror and what a build does in it aside.</summary>

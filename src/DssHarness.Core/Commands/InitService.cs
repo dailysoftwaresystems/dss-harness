@@ -554,12 +554,12 @@ public sealed class InitService(
         var checkout = context.Layout.MainCheckoutRoot;
         var files = await _gitClient.ResolveCommitAsync(checkout, "HEAD", cancellationToken).ConfigureAwait(false) is { } head
             ? await WorktreeRoom.ForFilesAsync(_gitClient, _fileSystem, checkout, head, cancellationToken).ConfigureAwait(false)
-            : 0;
+            : TreePathLengths.None;
 
         foreach (var name in context.Config.Workflows ?? [])
         {
             if (DefinitionOf(context.Layout, name) is { } definition
-                && FlowRunPaths.TooLongAtStart(_pathBudget, context, "r1", definition, _platform.PlatformKey, files) is { } why)
+                && FlowRunPaths.TooLongAtStart(_pathBudget, context, "r1", definition, _platform.PlatformKey, files.Longest, files.Submodule) is { } why)
             {
                 return $"the repository's path leaves a run of '{name}' too little room on this machine, and its start is refused: {why}";
             }
@@ -569,7 +569,7 @@ public sealed class InitService(
 
         PathBudgetResult Budget(int reserve) => _pathBudget.Check(
             shortest,
-            Math.Max(files, WorktreeRoom.ForBuilds(context.Config, _platform.PlatformKey, reserve)),
+            Math.Max(files.Longest, WorktreeRoom.ForBuilds(context.Config, _platform.PlatformKey, reserve)),
             settings.PathBudgetMargin,
             settings.PathLimit);
 

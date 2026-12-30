@@ -72,7 +72,9 @@ public static partial class HelpTopics
             "A refusal says what the path needs and, where a shorter reserve would let it fit, the reserve counted and the longest one "
             + "that fits: set that one only where no build of yours makes a longer path below its build directory. Every refusal the budget "
             + "makes for a build says it so - a worktree's, a run's start, a copy a leg works in, a mutation worker - and init says it of "
-            + "a repository whose own path leaves too little room.");
+            + "a repository whose own path leaves too little room. An agent's worktree borrows the main checkout's objects, and git on "
+            + $"Windows follows such a store only up to {HostPlatform.WindowsMaxPath - 1} characters, and takes a git directory it is given only up to {HostPlatform.WindowsMaxPath - 40}, whatever pathLimit says: one that would be longer "
+            + "refuses the run as it starts, or create-agent, naming it and how much shorter the repository's path must be.");
         builder.AppendLine();
         builder.AppendLine("A Ninja build leaves out of that warning the outputs ninja says no target of it");
         builder.AppendLine("produces any more, where any are there as the build ends. What a phase of a");

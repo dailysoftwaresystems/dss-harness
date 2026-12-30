@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Runtime.Versioning;
 using System.Security.AccessControl;
 using DssHarness.Core.Agents.Isolation;
@@ -53,6 +54,195 @@ public sealed class MxcProcessContainerTests
             (phase with { Inside = new MxcProcessContainer("1.0.1", (@"C:\tools\dotnet.exe", [])) }).Verdict().Detail);
         Assert.Equal($"build exited {exit}", (phase with { Inside = new PassThroughMechanism() }).Verdict().Detail);
         Assert.Equal($"build exited {exit}", phase.Verdict().Detail);
+    }
+
+    /// <summary>Work that ends as one that found no library it starts by, or that says a program it started did, is told of the one the container gives nothing inside, and that any other lacks its own.</summary>
+    [Theory]
+    [InlineData(1, "error MSB3073: The command \"bash gen.sh\" exited with code -1073741515.")]
+    [InlineData(1, "sh build.sh: exit 3221225781")]
+    [InlineData(unchecked((int)0xC0000135), "")]
+    public void WorkAProgramOfWhichFoundNoLibrary_SaysWhichTheContainerGivesNothing(int exit, string line)
+    {
+        var said = new MxcProcessContainer("1.0.1", (@"C:\tools\dotnet.exe", [])).Unstarted(exit, [line]);
+
+        Assert.StartsWith(line.Length == 0 ? "its program found no library it starts by: " : $"a program it started found no library it starts by, as it says in '{line}': ", said, StringComparison.Ordinal);
+        Assert.Contains("gives nothing in it the library Git Bash's programs start by", said, StringComparison.Ordinal);
+        Assert.Contains("any other program that ends so lacks a library of its own", said, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The runtimes the container is given no read of are those a program could start a tool by: in a directory of its PATH, and beside a git
+    /// there as Git for Windows lays it out; never one in a place the work writes, one not there, one on no drive the container reads, or one a PATH names by no whole path.
+    /// </summary>
+    [Fact]
+    public void TheRuntimesWithheld_AreThoseOnThePath_AndBesideItsGit()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows reads its own paths.");
+        string[] there = [@"C:\Git\cmd\git.exe", @"C:\Git\usr\bin\msys-2.0.dll", @"D:\Git\ucrt64\bin\git.exe", @"D:\Git\usr\bin\msys-2.0.dll", @"C:\cygwin\bin\cygwin1.dll", @"C:\tree\bin\msys-2.0.dll", @"C:\alone\msys-2.0.dll", @"\\share\bin\msys-2.0.dll", @"E:\bin\msys-2.0.dll"];
+
+        Assert.Equal(
+            [@"C:\Git\usr\bin\msys-2.0.dll", @"D:\Git\usr\bin\msys-2.0.dll", @"C:\cygwin\bin\cygwin1.dll"],
+            PosixRuntimes.Of(@"C:\Windows;C:\Git\cmd;""D:\Git\ucrt64\bin\"";bin;\\share\bin;E:\bin;C:\cygwin\bin;C:\TREE\bin;c:\git\USR\bin", [@"C:\tree\"], [@"C:\", @"D:\"], file => there.Contains(file, StringComparer.OrdinalIgnoreCase)));
+        Assert.Empty(PosixRuntimes.Of(null, [], [@"C:\"], _ => true));
+    }
+
+    /// <summary>
+    /// Inside MXC's container for real the tool puts a file whole in its place - over one that stands there, where none does, and from one directory into
+    /// another - by the directories it holds, as it does outside; and into one of them turned into a link since it was held nothing goes, for
+    /// Windows resolves no name by its handle (ERROR_CANT_RESOLVE_FILENAME, 1921). By its path, which a rename there goes by once it is held, one turned in
+    /// that instant takes nothing to a place outside the work's either, and what it led to another of the work's own is no success.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_TheToolInside_PutsAFileInItsPlace_ByTheDirectoriesItHolds_ForReal()
+    {
+        var version = Supported();
+        RealIsolation.NeedsADesktop();
+        using var temp = new TempDirectory();
+        var root = LinkPaths.Resolve(temp.Path);
+        temp.WriteFile(Path.Combine("one", "over"), "old");
+        temp.WriteFile(Path.Combine("one", "moved"), "moved");
+        temp.WriteFile(Path.Combine("one", "below", "file"), "kept");
+        temp.WriteFile(Path.Combine("one", "led"), "led");
+        temp.WriteFile(Path.Combine("one", "led within"), "led");
+        Directory.CreateDirectory(Path.Combine(root, "turned within"));
+        Directory.CreateDirectory(Path.Combine(root, "two"));
+        Directory.CreateDirectory(Path.Combine(root, "turned"));
+        using var other = new TempDirectory();
+        var outside = LinkPaths.Resolve(other.Path);
+        var work = new ProcessIsolation(new MxcProcessContainer(version, (CliRunner.CliProgram, [])), new IsolationProfile([], [new IsolatedWrite(root, Directory: true, Writable: true)]));
+        var child = TestHost.ChildRequest(PutsInPlace, root, outside);
+
+        var ran = await RealIsolation.InsideAsync(work, root, new Dictionary<string, string?>(child.Environment, StringComparer.Ordinal), child.FileName, [.. child.Arguments]);
+
+        Assert.True(ran.ExitCode == 0, ran.StandardError + ran.StandardOutput);
+        Assert.Equal(("new", "new", "moved", "kept"), (Read("one", "over"), Read("one", "made"), Read("two", "moved"), Read("two", "below", "file")));
+        Assert.Equal(["turned: True, led: refused 1921, by its path: 5", "turned within: True, led within: refused 1921, by its path: not in its place"], ran.StandardOutput.ReplaceLineEndings("\n").Trim().Split('\n'));
+        Assert.Empty(Directory.GetFileSystemEntries(outside));
+        Assert.Equal(["below", "led within", "moved"], Directory.GetFileSystemEntries(Path.Combine(root, "two")).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+        Assert.Equal(["led", "made", "over"], Directory.GetFileSystemEntries(Path.Combine(root, "one")).Select(Path.GetFileName).Order(StringComparer.Ordinal));
+
+        string Read(params string[] names) => File.ReadAllText(Path.Combine([root, .. names]));
+    }
+
+    /// <summary>What was renamed by its path is told from another of its name that stood in the directory before.</summary>
+    [Fact]
+    [SupportedOSPlatform("windows")]
+    public void OnWindows_WhatWasRenamedByItsPath_IsToldFromAnotherOfItsName()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows' container takes a rename by a path.");
+        using var temp = new TempDirectory();
+        temp.WriteFile(Path.Combine("one", "file"), "one");
+        temp.WriteFile(Path.Combine("two", "file"), "two");
+        using var renamed = Win32Files.Open(temp.Combine("one", "file"), DeleteAndSynchronize, 0);
+        using var one = Win32Files.OpenDirectory(temp.Combine("one"));
+        using var two = Win32Files.OpenDirectory(temp.Combine("two"));
+
+        WindowsHeld.InPlace(renamed, one, "file", WalkedPath.Whole(temp.Combine("one", "file")));
+        var other = Assert.Throws<IOException>(() => WindowsHeld.InPlace(renamed, two, "file", WalkedPath.Whole(temp.Combine("two", "file"))));
+        Assert.StartsWith($"'{temp.Combine("two", "file")}' is not known to be in its place: ", other.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>The child of <see cref="OnWindows_TheToolInside_PutsAFileInItsPlace_ByTheDirectoriesItHolds_ForReal"/>.</summary>
+    internal const string PutsInPlace = "put-in-place";
+
+    /// <summary>DELETE and SYNCHRONIZE: what a rename asks of a file's handle.</summary>
+    private const uint DeleteAndSynchronize = 0x00110000;
+
+    /// <summary>FILE_RENAME_INFORMATION's class.</summary>
+    private const int FileRenameInformation = 10;
+
+    /// <summary>What that child does, from inside.</summary>
+    internal static int PutInPlace(TextWriter output, string[] arguments)
+    {
+        var root = arguments[0];
+        var files = new HarnessFactory().FileSystem;
+
+        UnfollowedFiles.Write(files, root, Path.Combine(root, "one", "over"), stream => stream.Write("new"u8));
+        UnfollowedFiles.Write(files, root, Path.Combine(root, "one", "made"), stream => stream.Write("new"u8));
+        UnfollowedFiles.Move(files, root, Path.Combine(root, "one", "moved"), Path.Combine(root, "two", "moved"), replace: false);
+        UnfollowedFiles.Move(files, root, Path.Combine(root, "one", "below"), Path.Combine(root, "two", "below"), replace: false);
+
+        using var one = files.Hold(root, Path.Combine(root, "one"), make: false);
+
+        foreach (var (directory, name, target) in new[] { ("turned", "led", arguments[1]), ("turned within", "led within", Path.Combine(root, "two")) })
+        {
+            using var turned = files.Hold(root, Path.Combine(root, directory), make: false);
+            using var into = OperatingSystem.IsWindows() ? Win32Files.OpenDirectory(Path.Combine(root, directory)) : null;
+            var link = OperatingSystem.IsWindows() && TestLinks.Turned(Path.Combine(root, directory), target);
+            var led = "moved";
+
+            try
+            {
+                one.Move(name, turned, name, replace: false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                led = $"refused {ex.HResult & 0xFFFF}";
+            }
+
+            if (!OperatingSystem.IsWindows())
+            {
+                continue;
+            }
+
+            // The way a rename there goes once Windows refused the directory held, met by a link put in that instant.
+            using var file = Win32Files.Open(Path.Combine(root, "one", name), DeleteAndSynchronize, 0);
+            string by;
+
+            try
+            {
+                by = WindowsHeld.ByPath(file, into!, name, FileRenameInformation, 0, WalkedPath.Whole(Path.Combine(root, directory, name))).ToString(CultureInfo.InvariantCulture);
+            }
+            catch (IOException ex) when (ex.Message.Contains("is not known to be in its place", StringComparison.Ordinal))
+            {
+                by = "not in its place";
+            }
+
+            output.WriteLine($"{directory}: {link}, {name}: {led}, by its path: {by}");
+        }
+
+        return 0;
+    }
+
+    /// <summary>
+    /// Inside MXC's container for real the library Git Bash's programs start by is read by nothing, and git beside it answers as it does outside.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_ACommandInside_ReadsNoRuntimeOfGitBashs_AndGitRunsBesideIt_ForReal()
+    {
+        var version = Supported();
+        RealIsolation.NeedsADesktop();
+        var git = Where("git.exe");
+        var runtime = PosixRuntimes.Of(Environment.GetEnvironmentVariable("PATH"), [], [Path.GetPathRoot(Environment.SystemDirectory)!], File.Exists).FirstOrDefault();
+        Assert.SkipWhen(git is null || runtime is null, "This machine has no Git for Windows on its PATH.");
+        using var temp = new TempDirectory();
+        await new HarnessFactory().InitializeGitRepositoryAsync(temp.Path, Token);
+        temp.WriteFile("made.txt", "made");
+        var work = new ProcessIsolation(new MxcProcessContainer(version, (CliRunner.CliProgram, [])), new IsolationProfile([], [new IsolatedWrite(LinkPaths.Resolve(temp.Path), Directory: true, Writable: false)]));
+
+        var read = await RealIsolation.InsideAsync(work, temp.Path, Environment.GetEnvironmentVariable("ComSpec")!, "/d", "/c", "type", runtime!);
+        Assert.True(read.ExitCode != 0 && read.StandardOutput.Length == 0, $"read {read.StandardOutput.Length} character(s)");
+
+        // A folder reached by a link of its own is the one it leads to, whichever of the two the denial names.
+        var link = temp.Combine("linked");
+        TestLinks.Junction(link, Path.GetDirectoryName(runtime!)!);
+
+        foreach (var (denied, asked) in new[] { (link, link), (link, Path.GetDirectoryName(runtime!)!), (Path.GetDirectoryName(runtime!)!, link) })
+        {
+            var hiding = new ProcessIsolation(new MxcProcessContainer(version, (CliRunner.CliProgram, [])), new IsolationProfile([new IsolatedPath(Path.Combine(denied, "sh.exe"), Directory: false)], []));
+            var through = await RealIsolation.InsideAsync(hiding, temp.Path, Environment.GetEnvironmentVariable("ComSpec")!, "/d", "/c", "type", Path.Combine(asked, "sh.exe"));
+            Assert.True(through.ExitCode != 0 && through.StandardOutput.Length == 0, $"'{asked}' with '{denied}' denied: {through.StandardOutput.Length} character(s)");
+        }
+
+        // A program that starts by it ends as one whose library is missing.
+        var shell = await RealIsolation.InsideAsync(work, temp.Path, Path.Combine(Path.GetDirectoryName(runtime!)!, "sh.exe"), "-c", "echo answered");
+        Assert.Equal((unchecked((int)0xC0000135), string.Empty), (shell.ExitCode, shell.StandardOutput));
+
+        foreach (var words in new string[][] { ["status", "--porcelain"], ["log", "--oneline"], ["diff"] })
+        {
+            var ran = await RealIsolation.InsideAsync(work, temp.Path, git!, words);
+            Assert.True(ran.ExitCode == 0, $"git {string.Join(' ', words)}: {ran.StandardError}");
+        }
     }
 
     /// <summary>

@@ -222,10 +222,11 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null, IReadOnlySe
         }
 
         // A submodule's git directory itself, which no .git leads to from there: a repository with no work tree, as a git that
-        // asks of it alone runs in it (GitClient.RunInRepositoryAsync).
-        if (InModules(below, key))
+        // asks of it alone runs in it (GitClient.RunInRepositoryAsync). One inside a submodule's own is judged by the pin of that
+        // submodule where one is pinned by itself, as Seals judges it: a git directory the one names is never one the other refuses.
+        if (InModules(below, key) && ModulesPin(key) is { } holds)
         {
-            return Alone(Recorded(below), key);
+            return Alone(holds, key);
         }
 
         // One of a repository met on the way, which no launch pinned - an agent's whose work ran without the isolation - the same.
@@ -508,7 +509,13 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null, IReadOnlySe
     /// <summary>The pin, as every process's launches record it, that keeps <paramref name="gitDirectory"/> in its modules directory, the deepest; null where none does.</summary>
     private GitDirectoryPin? ModulesPin(string gitDirectory)
         => !string.IsNullOrWhiteSpace(gitDirectory) && Key(gitDirectory) is var key
-            && Pinned().Values.Where(pin => !pin.Held && InModules(pin, key)).MaxBy(pin => pin.GitDirectory.Length) is { } pin
+            && Pinned().Values
+                .Where(pin => !pin.Held)
+                .Select(pin => (Pin: pin, Holds: ModulesOf(pin).Where(modules => PathContainment.IsBelow(modules, key, PathCase.Compared)).Select(modules => modules.Length).DefaultIfEmpty(0).Max()))
+                .Where(one => one.Holds > 0)
+                .OrderByDescending(one => (one.Holds, one.Pin.GitMirrored))
+                .Select(one => one.Pin)
+                .FirstOrDefault() is { } pin
                 ? Recorded(pin)
                 : null;
 
@@ -518,8 +525,10 @@ public sealed class GitDirectoryPins(GitWorkRecords? records = null, IReadOnlySe
     /// tree (<see cref="Judged"/>) and for a git directory named itself (<see cref="Seals"/>).
     /// </summary>
     private static bool InModules(GitDirectoryPin pin, string whole)
-        => new[] { Path.Join(pin.GitDirectory, Modules), Path.Join(pin.CommonDirectory, Modules) }
-            .Any(modules => PathContainment.IsBelow(modules, whole, PathCase.Compared));
+        => ModulesOf(pin).Any(modules => PathContainment.IsBelow(modules, whole, PathCase.Compared));
+
+    /// <summary>The modules directories of <paramref name="pin"/>: its git directory's, and its common one's.</summary>
+    private static string[] ModulesOf(GitDirectoryPin pin) => [Path.Join(pin.GitDirectory, Modules), Path.Join(pin.CommonDirectory, Modules)];
 
     /// <summary>The deepest tree of <paramref name="pinned"/> <paramref name="key"/> is below, by what the paths say alone; null where none.</summary>
     private static GitDirectoryPin? Deepest(IReadOnlyDictionary<string, GitDirectoryPin> pinned, string key)

@@ -22,16 +22,19 @@ internal static class RepositoryBeside
 
     /// <summary>Removes what a making of <paramref name="path"/> left beside it that ended once the repository was whole and before that directory was removed; one look where there is none.</summary>
     /// <param name="files">Removes it.</param>
-    /// <param name="anchor">The directory it is held from: the parent of <paramref name="path"/>, or one above it.</param>
+    /// <param name="within">The directory it is held from, above <paramref name="path"/>; the one that holds it where null.</param>
     /// <param name="path">The repository's root.</param>
     /// <param name="cancellationToken">Stops the wait for a holder.</param>
-    public static void Clear(IFileSystem files, string anchor, string path, CancellationToken cancellationToken)
+    public static void Clear(IFileSystem files, string? within, string path, CancellationToken cancellationToken)
     {
         if (PlaceOf(path) is var at && files.KindOf(at) != PathKind.None)
         {
-            FileHolds.DeleteDirectory(files, anchor, at, Waits.Told, TimeProvider.System, cancellationToken);
+            FileHolds.DeleteDirectory(files, within ?? HolderOf(path), at, Waits.Told, TimeProvider.System, cancellationToken);
         }
     }
+
+    /// <summary>The directory that holds <paramref name="path"/>, whatever separators end it.</summary>
+    private static string HolderOf(string path) => Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)))!;
 
     /// <summary>
     /// Has git make a repository by <paramref name="arguments"/> in a new directory beside <paramref name="path"/>, and moves what it made into the
@@ -40,7 +43,7 @@ internal static class RepositoryBeside
     /// </summary>
     /// <param name="git">Makes it.</param>
     /// <param name="files">Moves it.</param>
-    /// <param name="anchor">The directory the moves are held from: the parent of <paramref name="path"/>, or one above it.</param>
+    /// <param name="within">The directory the moves are held from, above <paramref name="path"/>; the one that holds it where null.</param>
     /// <param name="path">The repository's root, whose <c>.git</c> is a directory.</param>
     /// <param name="arguments">The <c>git init</c>, with no directory named.</param>
     /// <param name="fills">Whether what stands there is kept and only what is missing moved in, as git's own init over it does; else anything standing where git made something is a failure.</param>
@@ -50,7 +53,7 @@ internal static class RepositoryBeside
     public static async Task<GitCommandResult> MakeAsync(
         IGitClient git,
         IFileSystem files,
-        string anchor,
+        string? within,
         string path,
         IReadOnlyList<string> arguments,
         bool fills,
@@ -58,6 +61,7 @@ internal static class RepositoryBeside
     {
         var place = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
         var at = PlaceOf(place);
+        var anchor = within ?? HolderOf(path);
 
         FileHolds.DeleteDirectory(files, anchor, at, Waits.Told, TimeProvider.System, cancellationToken);
         UnfollowedFiles.CreateDirectory(files, anchor, at);

@@ -117,7 +117,8 @@ public sealed class SyncPinnedTreeTests
 
         async Task SyncedAsync()
         {
-            await scene.SyncAsync(tree, SyncKit.Transport(scene.Harness, git: scene.Pinned), copy);
+            // A person may write a copy's place with a separator at its end.
+            await scene.SyncAsync(tree, SyncKit.Transport(scene.Harness, git: scene.Pinned), copy + Path.DirectorySeparatorChar);
 
             foreach (var repository in repositories)
             {

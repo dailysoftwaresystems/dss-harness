@@ -10,7 +10,7 @@ namespace DssHarness.Core.Agents.Isolation;
 /// The one owner of the places on this machine every agent's ground, every execution of the agents' work, a pull out of a
 /// copy isolated work wrote on a host that reaches this machine's files (a WSL distribution) and a host serving its copy keep
 /// each action from beside the credential slots, read whole once for
-/// each who asks (<see cref="OfAsync"/>): every place the user keeps credentials in (<see cref="UserCredentials.OnMachine"/>) and
+/// each who asks (<see cref="OfAsync"/>): every place the user keeps credentials in (<see cref="UserCredentials.OnMachine"/>), this tool's own sign-ins among them (<see cref="KeptSignIns"/>), and
 /// every Claude Code directory the tool knows of - each a login's credentials and the settings Claude Code runs by: Claude
 /// Code's own default, <c>.claude</c> in the home; the tool's own, <c>CLAUDE_CONFIG_DIR</c> of its process where set; and
 /// the one the slot holds for the claude-code client's logins, under the name its <c>configDir</c> gives. Each is read by
@@ -25,7 +25,8 @@ namespace DssHarness.Core.Agents.Isolation;
 /// <param name="keys">Reads the slot; none where left out, which leaves the slot's directory unknown.</param>
 /// <param name="environment">Reads this process's environment; its own where left out.</param>
 /// <param name="windowsUser">Reads the places of the Windows machine's user a WSL distribution reaches; none where left out.</param>
-public sealed class HiddenGroundReader(IFileSystem fileSystem, IHostPlatform platform, AgentKeyStore? keys, Func<string, string?>? environment = null, WindowsUserPlaces? windowsUser = null)
+/// <param name="signIns">Finds this tool's own sign-ins beside the slots of the checkout asked for; none where left out.</param>
+public sealed class HiddenGroundReader(IFileSystem fileSystem, IHostPlatform platform, AgentKeyStore? keys, Func<string, string?>? environment = null, WindowsUserPlaces? windowsUser = null, KeptSignIns? signIns = null)
 {
     /// <summary>What a Claude Code directory holds, as a place no reader can tell says it.</summary>
     internal const string Holds = "Claude Code's login and settings";
@@ -72,7 +73,7 @@ public sealed class HiddenGroundReader(IFileSystem fileSystem, IHostPlatform pla
         ArgumentNullException.ThrowIfNull(config);
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckout);
 
-        return HiddenGround.Of(ClaudeCodeOf(config, mainCheckout), UserCredentials.OnMachine(config, platform, _environment));
+        return HiddenGround.Of(ClaudeCodeOf(config, mainCheckout), [.. UserCredentials.OnMachine(config, platform, _environment), .. signIns?.Of(mainCheckout) ?? []]);
     }
 
     /// <summary>Every Claude Code directory there is, each once: the home's, the tool's own and the slot's.</summary>

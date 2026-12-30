@@ -112,6 +112,9 @@ public sealed class MxcProcessContainer(string version, (string Program, IReadOn
     /// <inheritdoc/>
     public IReadOnlyList<string> ArgumentsOf(string program, IReadOnlyList<string> arguments) => DotnetInContainer.Arguments(program, arguments);
 
+    /// <summary>What Windows ends a program with that finds no library it starts by (<see cref="PosixRuntimes.Missing"/>), as the programs that start one write it.</summary>
+    private static readonly string[] Missing = [PosixRuntimes.Missing, "-1073741515", "3221225781"];
+
     /// <summary>What Windows ends a program with whose library did not start (<see cref="Platform.WindowsContainerHost.LibraryNotStarted"/>), as the programs that start one write it.</summary>
     private static readonly string[] NotStarted = [Platform.WindowsContainerHost.LibraryNotStarted, "-1073741502", "3221225794"];
 
@@ -122,8 +125,13 @@ public sealed class MxcProcessContainer(string version, (string Program, IReadOn
 
         const string Why = "Windows' container is why: it loads each program at a new address, where a program of Git Bash's, bash and sh among them, does not start (0xC0000142). "
             + "A step that starts none, by cmd, PowerShell, node or dotnet, runs in it; WSL 2, where bubblewrap isolates, runs them all";
+        const string NoRuntime = "Windows' container gives nothing in it the library Git Bash's programs start by, bash and sh among them, for none runs there; any other program that ends so lacks a library of its own (0xC0000135). "
+            + "A step that starts none of Git Bash's, by cmd, PowerShell, node or dotnet, runs in it; WSL 2, where bubblewrap isolates, runs them all";
 
         return exitCode == unchecked((int)0xC0000142) ? $"its program could not start: {Why}"
+            : exitCode == unchecked((int)0xC0000135) ? $"its program found no library it starts by: {NoRuntime}"
+            : lines.FirstOrDefault(line => Missing.Any(code => line.Contains(code, StringComparison.OrdinalIgnoreCase))) is { } told
+            ? $"a program it started found no library it starts by, as it says in '{told.Trim()}': {NoRuntime}"
             : lines.FirstOrDefault(line => NotStarted.Any(code => line.Contains(code, StringComparison.OrdinalIgnoreCase))) is { } said
             ? $"a program it started could not start, as it says in '{said.Trim()}': {Why}"
             : null;

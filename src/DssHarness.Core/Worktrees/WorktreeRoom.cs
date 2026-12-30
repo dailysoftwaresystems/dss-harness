@@ -1,9 +1,11 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Legs;
+using DssHarness.Core.Platform;
 
 namespace DssHarness.Core.Worktrees;
 
@@ -54,9 +56,64 @@ public static class WorktreeRoom
         return longest < 0 ? 0 : VariantKey.BuildRootName.Length + longest + 2 + (reserve ?? config.Worktrees.PathBudgetReserve);
     }
 
+    /// <summary>The longest path of a store of borrowed objects git on Windows follows: one named in an alternates file as long as the system's limit is refused.</summary>
+    private const int LongestStore = HostPlatform.WindowsMaxPath - 1;
+
+    /// <summary>The longest path of a git directory git on Windows takes, by <c>GIT_DIR</c> or <c>--git-dir</c>: it keeps 40 characters of the system's limit for what it opens there.</summary>
+    private const int LongestGitDirectory = HostPlatform.WindowsMaxPath - 40;
+
+    /// <summary>
+    /// Why git could not work in one of <paramref name="trees"/>, on Windows, for the length of a path the tool gives it: a store of objects the tree borrows is followed only up to
+    /// 259 characters, and a git directory git is given is taken only up to 220, whatever <c>core.longpaths</c> and <c>worktrees.pathLimit</c> say, and git ends saying
+    /// that a commit is bad, or that the directory is too big, in the middle of a run's work. The stores are the main checkout's own, a submodule's among them, and the mirrors
+    /// of them kept in the main checkout, in each tree and in a submodule of either (<see cref="GitMirrors.LongestStoreIn"/>), each beside the git directory a mirror's git is given
+    /// (<see cref="GitMirrors.LongestGitDirectoryIn"/>); a copy a leg works in there borrows nothing, for a sync gives it its objects. Null where each is taken.
+    /// </summary>
+    /// <param name="platformKey">This machine's operating system, as a leg names one.</param>
+    /// <param name="checkout">The main checkout.</param>
+    /// <param name="trees">Each tree that borrows the main checkout's objects: an agent's, or a copy a run makes (<see cref="Orchestration.OrchestratorLayout.LongestCopies"/>).</param>
+    /// <param name="submodule">The longest git directory of a submodule a tree holds, from the repository's; null where it holds none.</param>
+    public static string? TooLongForGit(string platformKey, string checkout, IReadOnlyList<string> trees, string? submodule)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(checkout);
+        ArgumentNullException.ThrowIfNull(trees);
+
+        if (!PlatformNames.Same(platformKey, PlatformNames.Windows))
+        {
+            return null;
+        }
+
+        // The trees stand below the main checkout, whose mirror keeps theirs.
+        var git = Path.Join(checkout, GitFile.Name);
+        var places = new List<(string Git, bool Nested)> { (git, true) };
+        places.AddRange(trees.Select(tree => (Path.Join(tree, GitFile.Name), submodule is not null)));
+        var (stores, given) = (new List<string> { Path.Join(git, "objects") }, new List<string>());
+
+        if (submodule is not null)
+        {
+            stores.Add(Path.Join(git, submodule, "objects"));
+            given.AddRange(trees.Prepend(checkout).Select(tree => Path.Join(tree, GitFile.Name, submodule)));
+            places.AddRange(given.Select(its => (its, false)));
+        }
+
+        stores.AddRange(places.Select(place => GitMirrors.LongestStoreIn(place.Git, place.Nested)));
+        given.AddRange(places.Select(place => GitMirrors.LongestGitDirectoryIn(place.Git, place.Nested)));
+
+        var (longest, most, what) = stores.Select(store => (Path: store, Most: LongestStore, What: "follows a store of objects a repository borrows"))
+            .Concat(given.Select(one => (Path: one, Most: LongestGitDirectory, What: "takes a git directory it is given")))
+            .MaxBy(one => one.Path.Length - one.Most);
+
+        return longest.Length <= most
+            ? null
+            : string.Create(
+                CultureInfo.InvariantCulture,
+                $"git on Windows {what} only where its path is at most {most} characters long, whatever its settings and worktrees.pathLimit say, and '{longest}' would be {longest.Length}: move the repository to a path at least {longest.Length - most} character(s) shorter.");
+    }
+
     /// <summary>
     /// The longest path, relative to the tree, of a file the repository tracks at <paramref name="commit"/>: what a tree
-    /// made there holds before anything is built in it, and what every copy of it holds too.
+    /// made there holds before anything is built in it, and what every copy of it holds too - with the longest git directory of a submodule it holds
+    /// (<see cref="TooLongForGit"/>).
     /// </summary>
     /// <param name="gitClient">Lists the commit's files.</param>
     /// <param name="fileSystem">Finds the main checkout's submodules, which an agent's tree holds too.</param>
@@ -65,7 +122,7 @@ public static class WorktreeRoom
     /// <param name="cancellationToken">Cancels the listing.</param>
     /// <param name="agents">Whether the tree is an agent's, which holds the submodules the commit names; a person's worktree holds none until they bring them.</param>
     /// <exception cref="Results.HarnessException">git could not list the commit's files.</exception>
-    public static async Task<int> ForFilesAsync(IGitClient gitClient, IFileSystem fileSystem, string checkout, string commit, CancellationToken cancellationToken, bool agents = true)
+    public static async Task<TreePathLengths> ForFilesAsync(IGitClient gitClient, IFileSystem fileSystem, string checkout, string commit, CancellationToken cancellationToken, bool agents = true)
     {
         ArgumentNullException.ThrowIfNull(gitClient);
         ArgumentException.ThrowIfNullOrWhiteSpace(checkout);
@@ -81,12 +138,13 @@ public static class WorktreeRoom
         }
 
         var files = await gitClient.ListFilesAtCommitAsync(checkout, commit, cancellationToken).ConfigureAwait(false);
-        var deepest = files.Select(file => file.Text.Length).DefaultIfEmpty(0).Max();
+        var deepest = new TreePathLengths(files.Select(file => file.Text.Length).DefaultIfEmpty(0).Max());
 
         // An agent's tree holds the submodules the commit names too (AgentSubmodules).
         if (agents && files.Any(file => file.Text == AgentSubmodules.FileName))
         {
-            deepest = Math.Max(deepest, (await new AgentSubmodules(gitClient, fileSystem).MeasureAsync(checkout, commit, cancellationToken).ConfigureAwait(false)).Longest);
+            var (_, longest, submodule) = await new AgentSubmodules(gitClient, fileSystem).MeasureAsync(checkout, commit, cancellationToken).ConfigureAwait(false);
+            deepest = new TreePathLengths(Math.Max(deepest.Longest, longest), submodule);
         }
 
         if (measured is not null)
@@ -123,5 +181,14 @@ public static class WorktreeRoom
     }
 
     /// <summary>The deepest path of each commit an engine's session listed, by the commit's id and whether an agent's tree is made at it.</summary>
-    private sealed class Measured() : ConcurrentDictionary<(string Commit, bool Agents), int>;
+    private sealed class Measured() : ConcurrentDictionary<(string Commit, bool Agents), TreePathLengths>;
+}
+
+/// <summary>How long the paths of a tree are before anything is built in it (<see cref="WorktreeRoom.ForFilesAsync"/>).</summary>
+/// <param name="Longest">The longest path of a file it holds, from its root.</param>
+/// <param name="Submodule">The longest git directory of a submodule it holds, from the repository's; null where it holds none.</param>
+public sealed record TreePathLengths(int Longest, string? Submodule = null)
+{
+    /// <summary>A tree nothing is known of, or whose paths no limit holds.</summary>
+    public static TreePathLengths None { get; } = new(0);
 }

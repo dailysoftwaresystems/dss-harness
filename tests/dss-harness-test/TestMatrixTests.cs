@@ -682,6 +682,45 @@ public sealed class TestMatrixTests
     }
 
     /// <summary>
+    /// The job that joins the shards says how many of the rows that start work inside Windows' container ran on each Windows runner, and why
+    /// the others were passed over; and fails where a runner of Windows 11, which has the container, ran none of them.
+    /// </summary>
+    /// <param name="server">What the shard on Windows Server reported.</param>
+    /// <param name="client">What the one on Windows 11 did; null for no report.</param>
+    /// <param name="passes">Whether the job passes.</param>
+    /// <param name="said">What it says of Windows 11.</param>
+    [Theory]
+    [InlineData("-OnWindows_A_ForReal", "OnWindows_A_ForReal(at: 1)|-OnWindows_B_ForReal|OnWindows_C", true, "windows-11-arm: 1 of the 2 rows inside Windows' container ran.")]
+    [InlineData("OnWindows_A_ForReal", "-OnWindows_A_ForReal|-OnWindows_B_ForReal|OnWindows_C", false, "windows-11-arm: 0 of the 2 rows inside Windows' container ran.")]
+    [InlineData("-OnWindows_A_ForReal", null, false, "windows-11-arm: 0 of the 0 rows inside Windows' container ran.")]
+    public async Task AWindows11ThatRanNothingInItsContainer_FailsTheRun(string server, string? client, bool passes, string said)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The job runs on Linux.");
+
+        using var temp = new TempDirectory();
+
+        foreach (var (os, tests) in new[] { ("windows-latest", server), ("windows-11-arm", client), ("ubuntu-latest", "OnWindows_A_ForReal") })
+        {
+            temp.WriteFile($"runner/test-deal/shards/{os}/1.txt", "Suite.*\n");
+
+            if (tests is not null)
+            {
+                temp.WriteFile(
+                    $"runner/test-report/{os}-1.xml",
+                    $"<testsuites>{string.Concat(tests.Split('|').Select(test => $"<testcase name=\"Suite.Few.{test.TrimStart('-')}\" time=\"1.5\" classname=\"Suite.Few\">{(test[0] == '-' ? "<skipped>No container.</skipped>" : string.Empty)}</testcase>"))}</testsuites>");
+            }
+        }
+
+        var ran = await RunAsync(temp, "Windows' container was tried", shards: 1);
+
+        Assert.Equal(passes ? 0 : 1, ran.ExitCode);
+        Assert.Contains(said, ran.StandardOutput.Split('\n'));
+        Assert.Equal(!passes, ran.StandardOutput.Contains("::error::windows-11-arm: no row ran inside Windows' container", StringComparison.Ordinal));
+        Assert.Equal(server[0] == '-', ran.StandardOutput.Split('\n').Contains("  1 passed over: No container."));
+        Assert.DoesNotContain("ubuntu", ran.StandardOutput, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// The times kept of a run: each class's, summed over the shards its methods were dealt to, and each method's of one near
     /// what the deal cuts - half of it what this run took and half the time it had, for a runner's machines are not alike -; a class no shard reported keeps the time it had, and one the suite lists no more is let go.
     /// </summary>

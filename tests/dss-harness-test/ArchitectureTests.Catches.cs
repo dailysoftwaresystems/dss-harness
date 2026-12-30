@@ -2078,6 +2078,7 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Agents\Isolation\IsolatedFiles.cs|IsolatedFiles.DirectorySize#1"] = ("AsTheWholeFileSystemAnswers", AsTheFileSystemAnswers),
         [@"DssHarness.Core\Agents\Isolation\IsolatedFiles.cs|IsolatedFiles.Is#1"] = ("AsTheWholeFileSystemAnswers", AsTheFileSystemAnswers),
         [@"DssHarness.Core\Agents\Isolation\IsolatedFiles.cs|IsolatedFiles.IsDirectory#1"] = ("AsTheWholeFileSystemAnswers", AsTheFileSystemAnswers),
+        [@"DssHarness.Core\Agents\Isolation\KeptSignIns.cs|KeptSignIns.Looked#1"] = ("unlooked", "a folder near the person's other checkouts, which each look answers for itself: one the work, run as the same user, may not look into either holds no sign-in it reads, and a slot that cannot be listed is hidden"),
         [@"DssHarness.Core\Agents\Isolation\PlaceSpellings.cs|PlaceSpellings.Linked#1"] = ("WindowsTold.Not", HiddenUntold),
         [@"DssHarness.Core\Agents\Policy\AgentPolicy.Readings.cs|AgentPolicy.ResolvedPlace#1"] = ("Unresolved", "a place the policy cannot resolve stands apart, as its own text, which no rule naming another place reaches"),
         [@"DssHarness.Core\Agents\Policy\AgentPolicy.cs|AgentPolicy.Web#1"] = ("Undecided", Undecided),

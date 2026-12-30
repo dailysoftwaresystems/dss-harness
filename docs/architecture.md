@@ -992,10 +992,16 @@ runs a file with no interpreter line under `/bin/sh` where any other start refus
 `posix_spawn` told to replace the process, for the signals' sake), and on
 Windows joins the named job
 object the runner made and starts the program in a process group of its own, handing the streams
-it was given on to it. The step says nothing on the runner's channel until the runner writes it
-one byte saying its connection was taken (`ContainExec.Taken`), so a step seen to end with its
-connection not taken said nothing, however late the system would have handed over a connection
-made just before its end, and is given up at once. A program started through the step begins with
+it was given on to it. The runner's channel - a named pipe on Windows, a socket on Linux and macOS
+- is open to this user alone, and where the runner itself runs inside Windows' process container, to
+that container too (`ProcessRunner.StatusListener`): Windows admits a process of a container only
+where the pipe's access list names the container, or a group it is in, beside its user, so a list of
+the user alone would refuse the step, which runs in the same container, and nothing would start
+through it there. No group is named, so another container stays out. The step says nothing on that
+channel until the runner writes it one byte saying its connection was taken (`ContainExec.Taken`),
+so a step seen to end with its connection not taken said nothing, however late the system would have
+handed over a connection made just before its end, and is given up at once. A program started through
+the step begins with
 every signal either ignored, as the step was started ignoring it, or whole at its default. Linux's `execv` puts a caught signal back whole; macOS'
 puts its action back at the default and keeps the flags it was caught with, which the program and
 all it starts inherit, and a .NET runtime before 10.0.13 then calls a handler that is none and ends
@@ -1436,9 +1442,10 @@ renewal it could not keep may sign them out. So a leg that starts `dotnet` alone
 asked, each inside the container and once per process, and must end 0 having said something: node,
 git, and `sh` for every program of Git Bash's, which each start through the one library beside it
 (`msys-2.0.dll`); a status the system ended one with is written in hexadecimal, and one not on the
-machine is not asked. MXC 1.3.0 ends every program of Git Bash's with `0xC0000142`: Windows
+machine is not asked. No program of Git Bash's runs there: MXC 1.3.0 ends each with `0xC0000142`, for Windows
 moves every image in the container to a new address (mandatory ASLR), and `msys-2.0.dll` runs at its
-own alone, as Git for Windows documents; `cmd.exe`, PowerShell, node, git and `dotnet` start beside it. Known without asking (`IsolatedStart.Unserved`): no program in the container opens a named
+own alone, as Git for Windows documents; `cmd.exe`, PowerShell, node, git and `dotnet` start beside it. So the container is given no read of that library,
+nor of MSYS2's or Cygwin's (`PosixRuntimes`), and each such program ends `0xC0000135` at once. Known without asking (`IsolatedStart.Unserved`): no program in the container opens a named
 pipe whose access list names its user alone, not even one another program of the same container made,
 so the pipe between `dotnet test` and a test program of Microsoft.Testing.Platform is out of reach;
 MSVC's compiler does not reach the server that writes its program database, and ends with C1902; and
@@ -2089,7 +2096,13 @@ configured one - so it is named only where it mends it: not where a tracked file
 itself, or the build directory alone is. The worktree's check, a run's start and a plan's item
 (`FlowRunPaths.TooLongAtStart`), a copy's and a mutation worker's all say it so, and `init` asks the
 same of the repository where it stands - a run of each workflow it declares whose definition reads,
-else a worktree of the shortest name - and says it in a note before anything is refused. Every build measures the deepest path it left below its build directory against the
+else a worktree of the shortest name - and says it in a note before anything is refused. An agent's tree is
+held to one length more, on Windows, that no limit of the repository's own moves (`WorktreeRoom.TooLongForGit`): git follows a store of
+objects an alternates file names only where its path is at most 259 characters, `core.longpaths` or not, while it reaches what lies below one
+further down, and takes a git directory it is given (`GIT_DIR`) only up to 220, 40 less than the system's limit. The stores are the main checkout's, a submodule's among them, and the mirrors of them (`GitMirrors.LongestStoreIn`), each beside the git directory its git is given (`GitMirrors.LongestGitDirectoryIn`), in the main checkout, in the tree and in
+a submodule of either; the trees are the agent's and each copy a run makes in its temp, as their owner says them (`OrchestratorLayout.LongestCopies`: red tests run again,
+an advisor's, a sweep's) - a leg's copy borrows nothing, a sync giving it its objects - each named by a digest cut to half (`HeldDirectory.ShortKeyOf`), so their
+length grows with the repository's path alone; one too long is refused as the run starts, or as the agent's tree or the copy is asked for, naming it. Every build measures the deepest path it left below its build directory against the
 reserve, and warns where it went deeper. A Ninja build leaves out of that the outputs ninja says no
 target of the current build produces any more - asked as a dry run of `ninja -t cleandead`, which
 names them and removes nothing (`NinjaDeadOutputCheck`) - since a new worktree's build directory,
@@ -8729,7 +8742,14 @@ machine's files and a host serving its copy alike,
 `HiddenGroundReader.OfAsync`: `~/.claude`, the tool's own and the one the slot names for the claude-code client's logins,
 each made whole as a place the user keeps credentials in is (`UserCredentials.PlaceOf`, a directory), one no reader can
 tell refusing every one of them as such a place does (`HiddenGround.Refusing`) - with `~/.claude.json` beside
-`~/.claude`; hidden too, on every system, each tree's mirror place in its git
+`~/.claude`; hidden with the places the user keeps credentials in, this tool's own sign-ins outside the checkout the launch works for
+(`KeptSignIns`): `hosts` in this tool's directory for its user, made first where it is not there, both where `DSSHARNESS_USER_STATE` puts that directory and where it is
+without; and the credential slots of the person's other checkouts, each checkout told by its folder `.harness-config` alone, so one cloned, copied or moved
+with no command of this tool is one too: looked for as each launch and each execution starts, in every folder above the main checkout, in the
+home and in the root of each of Windows' drives, down to two folders below each - what a folder held is kept for the process while the folder's own date stands, so the many starts of one step do not
+list it again; a walk of a disk of a million folders takes a minute, and is made for none - and
+wherever the machine's record of repositories names one. The system's folder for temporary files is not looked through, and a slot that holds nothing but its placeholder is left out, for git would find that gone in the trees the work stands in. A checkout kept elsewhere is the person's to name (`agentPolicy.hiddenPlaces`);
+macOS's sandbox keeps every checkout's slots outside the places the work writes from being read by how a path ends (`SandboxExec`), and the agent's policy does so on every system (`HarnessLayout.InASecretSlot`); hidden too, on every system, each tree's mirror place in its git
 directory, `dssharness-mirror`, made first where it is not there, which holds the mirror of the tree, of its git
 directories and of every repository of its own below the tree - a main checkout's walks every agent tree below it: a
 command that could write the place could put there what git over a mirror opens; and, whatever trees the launch works
@@ -8946,7 +8966,7 @@ push's among them (`AgentIsolationRecord.Readable`). Where a mount does not say 
 that one may be read there; with no other mount no place is known, so none is named and no file tool is kept from one.
 That machine is asked once for the process, with the token of what first needs it (`HiddenGroundReader.OfAsync`,
 `TreeMachines.AskedAsync`), so a stop ends the wait. Not covered: a place one of that user's own variables, or GnuPG's
-`HomeDir` in the registry, moves; a hidden place that is made, or that a link at it or on its way leads elsewhere, to a command that runs as it does; the credential slots of other checkouts; and what Windows' Credential Manager keeps. The
+`HomeDir` in the registry, moves; a hidden place that is made, or that a link at it or on its way leads elsewhere, to a command that runs as it does; a checkout of that user's further than two folders from the profile and each drive's root that no record of this tool's there names (`WindowsUserPlaces`, `KeptSignIns.SlotsNear`); and what Windows' Credential Manager keeps. The
 anchors cost each mechanism what its type says (`AnchorCost`): nothing under
 bubblewrap, whose mount points keep `.git`'s own files writable, nor under macOS's sandbox, which refuses a
 directory's removal alone; under MXC's container, which refuses no rename alone, an anchor is read alone, so git makes

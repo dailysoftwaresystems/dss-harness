@@ -656,7 +656,7 @@ public sealed class WorktreeService(
         //
         // That commit is read once, for the room its files take and for the making of an agent's tree at it, with
         // what else that making asks of the checkout: the tree is made at the very commit whose files were counted.
-        int files;
+        TreePathLengths files;
         string? head = null;
         var repositories = new AgentRepositories(_gitClient, _fileSystem);
         AgentRepositorySource? source = null;
@@ -671,7 +671,7 @@ public sealed class WorktreeService(
 
             files = head is not null
                 ? await WorktreeRoom.ForFilesAsync(_gitClient, _fileSystem, layout.MainCheckoutRoot, head, cancellationToken, agents: address.IsNested).ConfigureAwait(false)
-                : 0;
+                : TreePathLengths.None;
         }
         catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
@@ -680,7 +680,7 @@ public sealed class WorktreeService(
 
         PathBudgetResult Budget(int reserve) => _pathBudget.Check(
             path,
-            Math.Max(files, WorktreeRoom.ForBuilds(context.Config, _platform.PlatformKey, reserve)),
+            Math.Max(files.Longest, WorktreeRoom.ForBuilds(context.Config, _platform.PlatformKey, reserve)),
             settings.PathBudgetMargin,
             settings.PathLimit);
 
@@ -689,6 +689,12 @@ public sealed class WorktreeService(
         if (!budget.IsWithinBudget)
         {
             return WorktreeOutcome.Failed(CommandOutcome.Refused(budget.Describe(path) + PathReserve.Mend(settings, budget, Budget)));
+        }
+
+        // An agent's tree borrows the main checkout's objects, which no limit of the repository's own lengthens the path of.
+        if (address.IsNested && WorktreeRoom.TooLongForGit(_platform.PlatformKey, layout.MainCheckoutRoot, [path], files.Submodule) is { } unfollowed)
+        {
+            return WorktreeOutcome.Failed(CommandOutcome.Refused(unfollowed));
         }
 
         _fileSystem.CreateDirectory(parent);
@@ -2862,6 +2868,11 @@ public sealed class WorktreeService(
                 return Refused($"'{ReportText.Printable(commit)}' names no commit of the repository, so no copy of it was made at '{ReportText.Printable(path)}'.");
             }
 
+            if (await UnfollowedAsync(mainCheckoutRoot, path, whole, cancellationToken).ConfigureAwait(false) is { } unfollowed)
+            {
+                return Refused($"The copy of commit {ReportText.Commit(commit)} at '{ReportText.Printable(path)}' was not made: {unfollowed}");
+            }
+
             made = await new AgentRepositories(_gitClient, _fileSystem).MakeAsync(mainCheckoutRoot, CopyAddress(mainCheckoutRoot, path), path, cancellationToken, commit: whole).ConfigureAwait(false);
         }
         catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
@@ -2876,6 +2887,16 @@ public sealed class WorktreeService(
             ? WorktreeOutcome.Failed(failure)
             : new WorktreeOutcome(CommandOutcome.Ok($"made a copy of commit {ReportText.Commit(commit)}", [path]), Path.GetFileName(Path.TrimEndingDirectorySeparator(path)), path) { BaseCommit = made.BaseCommit };
     }
+
+    /// <summary>Why git could not follow what the copy at <paramref name="path"/> would borrow at <paramref name="commit"/> (<see cref="WorktreeRoom.TooLongForGit"/>); null where it can, and on every system but Windows, where nothing is listed for it.</summary>
+    private async Task<string?> UnfollowedAsync(string mainCheckoutRoot, string path, string commit, CancellationToken cancellationToken)
+        => _platform.Current != PlatformId.Windows
+            ? null
+            : WorktreeRoom.TooLongForGit(
+                _platform.PlatformKey,
+                mainCheckoutRoot,
+                [path],
+                (await WorktreeRoom.ForFilesAsync(_gitClient, _fileSystem, mainCheckoutRoot, commit, cancellationToken).ConfigureAwait(false)).Submodule);
 
     /// <summary>The address of the copy at <paramref name="path"/> (<see cref="WorktreeAddress.OfCopy"/>).</summary>
     private WorktreeAddress CopyAddress(string mainCheckoutRoot, string path)
@@ -2914,6 +2935,11 @@ public sealed class WorktreeService(
         }
 
         commit = whole;
+
+        if (await UnfollowedAsync(mainCheckoutRoot, path, commit, cancellationToken).ConfigureAwait(false) is { } unfollowed)
+        {
+            return Refused($"The copy at '{ReportText.Printable(path)}' was not moved to commit {ReportText.Commit(commit)}: {unfollowed}");
+        }
 
         var kept = await WorktreeKeepalive.ReadBaseAsync(_gitClient, mainCheckoutRoot, address.Name, cancellationToken).ConfigureAwait(false);
 

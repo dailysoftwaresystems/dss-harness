@@ -901,3 +901,37 @@ jobs:
           done
 
           exit "$missed"
+
+      - name: Windows' container was tried
+        # The rows that start work inside Windows' own container, for real: how many ran on each Windows runner, and why any
+        # was passed over, which its shard says in its log alone. Windows Server has no such container, so its rows are passed over
+        # there; Windows 11 has, and a runner of it that ran none of them - its image another, or a container it no longer
+        # makes - fails here, for every shard is green then. Beside the step before it, whatever that one found.
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          set -eo pipefail
+          untried=0
+
+          for dealt in "$RUNNER_TEMP/test-deal/shards"/windows-*/; do
+            [ -d "$dealt" ] || continue
+            os=$(basename "$dealt")
+
+            for shard in "$dealt"*.txt; do
+              report="$RUNNER_TEMP/test-report/$os-$(basename "$shard" .txt).xml"
+              [ ! -f "$report" ] || { tr '<' '\n' < "$report"; echo; }
+            done | OS="$os" LC_ALL=C awk '
+              /^testcase / { real = $0 ~ / name="[^"(]*\.OnWindows_[^"(]*_ForReal["(]/; if (real) rows++; next }
+              real && /^skipped>/ { skipped++; why[substr($0, 9)]++; real = 0 }
+              END {
+                printf "%s: %d of the %d rows inside Windows'"'"' container ran.\n", ENVIRON["OS"], rows - skipped, rows
+                for (reason in why) printf "  %d passed over: %s\n", why[reason], reason
+                exit rows > skipped ? 0 : 3
+              }' && ran=1 || ran=
+
+            case "$os" in
+              windows-11-*) [ -n "$ran" ] || { untried=1; echo "::error::$os: no row ran inside Windows' container, which Windows 11 has: nothing of a run shows that work is isolated on Windows"; } ;;
+            esac
+          done
+
+          exit "$untried"

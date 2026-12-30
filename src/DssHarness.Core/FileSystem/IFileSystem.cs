@@ -183,6 +183,12 @@ public interface IFileSystem
     /// </summary>
     string TemporaryDirectory { get; }
 
+    /// <summary>
+    /// The root of each drive of this machine's own that Windows gives a letter and that is ready: no share, no disc and nothing a person plugs in. None on a system that has
+    /// no such drives.
+    /// </summary>
+    IReadOnlyList<string> LocalDrives() => [];
+
     /// <summary>Copies a file to a new file in the temporary directory, and returns the copy's path: the file opened as
     /// <see cref="OpenRead"/> opens one, so a pipe put at its path is never waited on, then copied from what was opened
     /// (<see cref="CopyToTemporaryFile(Stream)"/>).

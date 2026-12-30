@@ -110,6 +110,26 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
     /// <summary>What a tree's mirror is called, in the tree's git directory.</summary>
     public const string PlaceName = "dssharness-mirror";
 
+    /// <summary>
+    /// The longest path a store of borrowed objects takes in the mirror's place in <paramref name="gitDirectory"/>, made up of the names a mirror is given there: what
+    /// <see cref="Worktrees.WorktreeRoom.TooLongForGit"/> holds to what git can follow.
+    /// </summary>
+    /// <param name="gitDirectory">The git directory the place is in.</param>
+    /// <param name="nested">Whether a repository of its own stands below the tree, whose mirror is kept in the same place.</param>
+    internal static string LongestStoreIn(string gitDirectory, bool nested)
+    {
+        var key = new string('0', FileContentHash.HalfLength);
+        var place = Path.Join(gitDirectory, PlaceName);
+
+        return Path.Join(nested ? Path.Join(place, TreeMirror.Below, key) : place, TreeMirror.BorrowedRoot, key);
+    }
+
+    /// <summary>The longest path of a git directory a mirror's git is given, in the mirror's place in <paramref name="gitDirectory"/>: as <see cref="LongestStoreIn"/>, beside those stores.</summary>
+    /// <param name="gitDirectory">The git directory the place is in.</param>
+    /// <param name="nested">Whether a repository of its own stands below the tree, whose mirror is kept in the same place.</param>
+    internal static string LongestGitDirectoryIn(string gitDirectory, bool nested)
+        => Path.Join(Path.GetDirectoryName(Path.GetDirectoryName(LongestStoreIn(gitDirectory, nested))), TreeMirror.GitRoot);
+
     /// <summary>How the mirrors' places and their locks' files are acted on: this system's own, or what a test stands in for it.</summary>
     internal IHeldNative Native { get; init; } = HeldDirectory.SystemNative;
 
@@ -650,7 +670,7 @@ public sealed class GitMirrors(IFileSystem fileSystem, IWindowsPlaces windows, F
         var launchPlace = Path.Join(launch.GitDirectory, PlaceName);
         var nestedOwn = pin is { GitMirrored: true, From: not null };
         var place = nestedOwn
-            ? Path.Join(launchPlace, TreeMirror.Below, HeldDirectory.KeyOf(pin.Tree))
+            ? Path.Join(launchPlace, TreeMirror.Below, HeldDirectory.ShortKeyOf(pin.Tree))
             : Path.Join(pin.GitDirectory, PlaceName);
         var locked = LockOf(Native, nestedOwn ? launch.GitDirectory : pin.GitDirectory);
         var treeLock = nestedOwn ? LockOf(Native, pin.GitDirectory) : null;

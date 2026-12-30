@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Globalization;
@@ -42,6 +43,14 @@ internal static class TestLinks
     /// <param name="target">The directory it leads to.</param>
     public static void Junction(string link, string target)
     {
+        // Inside Windows' container Windows makes no junction for any program: a symbolic link stands in for it there.
+        if (ProcessView.InAContainer)
+        {
+            Directory.CreateSymbolicLink(Path.GetFullPath(link), Path.GetFullPath(target));
+            TestContext.Current.TestOutputHelper?.WriteLine($"'{link}' is a symbolic link: Windows makes no junction inside its container, so what holds of a junction alone is not shown here");
+            return;
+        }
+
         // Both in Windows' own separators: mklink reads what cmd hands it, and cmd reads a name of forward slashes as a
         // switch - a path git answers with, as `rev-parse --absolute-git-dir` does, would be read as its first part.
         using var mklink = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"))
@@ -57,6 +66,26 @@ internal static class TestLinks
         mklink.WaitForExit();
 
         Assert.True(mklink.ExitCode == 0, $"mklink /J failed: {error}");
+    }
+
+    /// <summary>Turns the empty directory at <paramref name="directory"/> into a symbolic link to <paramref name="target"/> where it stands, which a program inside Windows' container may do where this user makes links.</summary>
+    /// <returns>Whether Windows let it.</returns>
+    [SupportedOSPlatform("windows")]
+    public static bool Turned(string directory, string target)
+    {
+        using var held = CreateFileW(directory, 0x100, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero);
+        var (native, said) = (Encoding.Unicode.GetBytes(@"\??\" + target), Encoding.Unicode.GetBytes(target));
+        var point = new byte[20 + native.Length + said.Length];
+
+        BinaryPrimitives.WriteUInt32LittleEndian(point, 0xA000000C);
+        BinaryPrimitives.WriteUInt16LittleEndian(point.AsSpan(4), (ushort)(12 + native.Length + said.Length));
+        BinaryPrimitives.WriteUInt16LittleEndian(point.AsSpan(10), (ushort)native.Length);
+        BinaryPrimitives.WriteUInt16LittleEndian(point.AsSpan(12), (ushort)native.Length);
+        BinaryPrimitives.WriteUInt16LittleEndian(point.AsSpan(14), (ushort)said.Length);
+        native.CopyTo(point, 20);
+        said.CopyTo(point, 20 + native.Length);
+
+        return !held.IsInvalid && DeviceIoControl(held, 0x000900A4, point, (uint)point.Length, null, 0, out _, IntPtr.Zero);
     }
 
     /// <summary>

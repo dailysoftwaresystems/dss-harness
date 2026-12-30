@@ -141,7 +141,7 @@ public sealed class PushStepRunner(
 
         if (checkout.Remote is not { } remote)
         {
-            return (Refused($"'{run.Spelling}' pushes what the run committed in submodule '{path}' first, and {(checkout.HasRemote ? "none of its remotes is origin, or the only one" : "it has no remote")}: add it, then resume.{untouched}"), null);
+            return (Refused($"'{run.Spelling}' pushes what the run committed in submodule '{path}' first, and {(checkout.HasRemote ? "none of its remotes is origin, or the only one" : FlowCheckout.NoneShown)}: add it, then resume.{untouched}"), null);
         }
 
         try

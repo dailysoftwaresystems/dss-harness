@@ -378,7 +378,7 @@ public sealed partial class LocalSyncTransport(
     {
         if (await IsItsOwnRepositoryAsync(root, cancellationToken).ConfigureAwait(false))
         {
-            ClearBeside(Home(root), Path.GetDirectoryName(Home(root))!, cancellationToken);
+            ClearBeside(Home(root), within: null, cancellationToken);
             return;
         }
 
@@ -406,11 +406,11 @@ public sealed partial class LocalSyncTransport(
     }
 
     /// <summary>Removes what a making of the repository at <paramref name="repository"/> left beside it that ended before its last step (<see cref="RepositoryBeside.Clear"/>).</summary>
-    private void ClearBeside(string repository, string anchor, CancellationToken cancellationToken)
+    private void ClearBeside(string repository, string? within, CancellationToken cancellationToken)
     {
         try
         {
-            RepositoryBeside.Clear(_fileSystem, anchor, repository, cancellationToken);
+            RepositoryBeside.Clear(_fileSystem, within, repository, cancellationToken);
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
@@ -430,7 +430,7 @@ public sealed partial class LocalSyncTransport(
         string[] arguments = objectFormat is null ? ["init", "--quiet", "."] : ["init", "--quiet", $"--object-format={objectFormat}", "."];
 
         return _fileSystem.KindOf(Path.Combine(repository, GitFile.Name)) == PathKind.Directory
-            ? RepositoryBeside.MakeAsync(_gitClient, _fileSystem, copy ?? Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(repository))!, repository, arguments, fills: true, cancellationToken)
+            ? RepositoryBeside.MakeAsync(_gitClient, _fileSystem, copy, repository, arguments, fills: true, cancellationToken)
             : _gitClient.MakeRepositoryAsync(repository, arguments, cancellationToken);
     }
 

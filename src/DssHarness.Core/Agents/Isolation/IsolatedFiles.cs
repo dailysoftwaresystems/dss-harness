@@ -120,6 +120,8 @@ public sealed class IsolatedFiles(IFileSystem whole) : IFileSystem
     /// <inheritdoc/>
     public string TemporaryDirectory => whole.TemporaryDirectory;
 
+    public IReadOnlyList<string> LocalDrives() => whole.LocalDrives();
+
     /// <inheritdoc/>
     /// <remarks>Copied from the file opened (<see cref="OpenRead"/>), which is told before a byte of it is copied.</remarks>
     public string CopyToTemporaryFile(string path)
