@@ -3444,6 +3444,50 @@ public sealed class PhysicalFileSystemTests
     }
 
     /// <summary>
+    /// A directory closed to this process stands where it did: it is named with the links on its way followed and, on macOS, in the letter case the disk keeps, whichever it is
+    /// asked by. What is past it is not told. Red where macOS was asked to open it.
+    /// </summary>
+    [Fact]
+    public void FinalPathAt_NamesADirectoryThisProcessMayNotOpen_AndOnMacOsNothingPastIt()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no mode bits.");
+
+        using var temp = new TempDirectory();
+        var files = Create();
+        temp.WriteFile(Path.Combine("target", "Closed", "a.txt"), "a");
+        TestLinks.DirectoryLink(temp.Combine("way"), temp.Combine("target"));
+        var closed = temp.Combine("target", "Closed");
+        var stands = files.FinalPathAt(closed);
+
+        if (OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        File.SetUnixFileMode(closed, UnixFileMode.None);
+
+        try
+        {
+            Assert.SkipWhen(File.Exists(Path.Combine(closed, "a.txt")), "This user searches past a directory's permissions.");
+            Assert.Equal(stands, files.FinalPathAt(temp.Combine("way", "Closed")));
+
+            if (OperatingSystem.IsMacOS())
+            {
+                Assert.Throws<UnauthorizedAccessException>(() => files.FinalPathAt(temp.Combine("way", "Closed", "a.txt")));
+
+                if (Directory.Exists(temp.Combine("way", "CLOSED")))
+                {
+                    Assert.Equal(stands, files.FinalPathAt(temp.Combine("way", "CLOSED")));
+                }
+            }
+        }
+        finally
+        {
+            File.SetUnixFileMode(closed, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    /// <summary>
     /// What is at a path, opened as the system opens it to start a program there, is named as a file opened there is - a
     /// directory too, through each link on the way - and is nothing where the system opens nothing: nothing there, or a
     /// directory on its way that is none (<see cref="IFileSystem.OpensAt"/>). One this process may not open - on Windows one

@@ -44,6 +44,10 @@ Thumbs.db
 /.harness-config/runner/.secrets/*
 !/.harness-config/runner/.secrets/.gitkeep
 
+# The packages the project needs before it is built, brought by the tool: this machine's own.
+/.packages/*
+!/.packages/.gitkeep
+
 # Claude Code local state (per-user settings, agent worktrees, personal skills). The
 # repository's own skill is tracked: everything else under .claude stays on the machine
 # that wrote it.

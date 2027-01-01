@@ -324,6 +324,21 @@ public sealed record FlowStepRun(
     public string? WorksAs => WorksIn ?? Made?.Name;
 
     /// <summary>
+    /// The attempt the conversation this one goes on with began in, where that is an earlier one: it ended before a launch began
+    /// on its answer, which this one took over (<see cref="FlowStepAttempt.GoesOnFrom"/>). Null where this attempt's is its own.
+    /// </summary>
+    public int? GoesOnFrom { get; init; }
+
+    /// <summary>Whether <paramref name="given"/> is an answer of the conversation this attempt goes on with: given to it, or to one whose answer it took over (<see cref="GoesOnFrom"/>).</summary>
+    /// <param name="given">An answer this visit's questions were given.</param>
+    public bool Holds(FlowAnswerGiven given)
+    {
+        ArgumentNullException.ThrowIfNull(given);
+
+        return given.Attempt is { } attempt && attempt <= Attempt && attempt >= (GoesOnFrom ?? Attempt);
+    }
+
+    /// <summary>
     /// Whether the step writes the code of the work item it is a step of: its agent may send notes to another item's
     /// (<c>note_slice</c>), and is given those sent to its own. False for a reviewer and every other step that only reads.
     /// </summary>
@@ -1123,6 +1138,14 @@ public sealed record FlowStepResult
     /// conversation kept (<see cref="FlowStepAttempt.GoesOn"/>). False for every other result.
     /// </summary>
     public bool GoesOn { get; init; }
+
+    /// <summary>
+    /// A reasoning step that goes on with an answer failed before a launch of its work began since that answer, by nothing of
+    /// its conversation: said by its runner, or by the engine of one its time limit ended, so whatever runs the step again goes on with the answer
+    /// (<see cref="FlowStepMeasure.TakesUp"/>). False where that conversation's own records did not read, for only an attempt
+    /// that begins anew is no more held up by them, and for every other result.
+    /// </summary>
+    public bool KeepsItsAnswer { get; init; }
 
     /// <summary>
     /// The run must pause safely and this step runs again at the resume, never a failure: every account a reason step

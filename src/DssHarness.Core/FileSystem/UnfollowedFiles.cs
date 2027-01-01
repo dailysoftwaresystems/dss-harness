@@ -481,6 +481,34 @@ public static class UnfollowedFiles
         fromHeld.Move(fromName, toHeld, toName, replace);
     }
 
+    /// <summary>
+    /// Takes from the entry at <paramref name="path"/>, below <paramref name="root"/>, what its own access list lets the programs of containers write
+    /// (<see cref="HeldDirectory.CloseToContainers"/>), before the tool has anything made in it that work is to leave alone; nothing where nothing is there.
+    /// </summary>
+    /// <param name="fileSystem">Holds its directory.</param>
+    /// <param name="root">The place's root.</param>
+    /// <param name="path">The entry.</param>
+    /// <param name="below">Whether everything below it is closed so too.</param>
+    /// <param name="cancellationToken">Stops the walk between entries.</param>
+    /// <exception cref="LinkOnTheWayException">A link stands on the way.</exception>
+    /// <exception cref="IOException">The list of an entry could not be read or written.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not.</exception>
+    public static void CloseToContainers(IFileSystem fileSystem, string root, string path, bool below, CancellationToken cancellationToken)
+    {
+        var (directory, name) = Split(root, path);
+
+        try
+        {
+            using var held = Held(fileSystem, root, directory, make: false, path);
+
+            held.CloseToContainers(name, below, cancellationToken);
+        }
+        catch (DirectoryNotFoundException)
+        {
+            // No directory it would be in: nothing is there to close.
+        }
+    }
+
     /// <summary>The directory <paramref name="directory"/>, below or at <paramref name="root"/>, held.</summary>
     private static HeldDirectory Held(IFileSystem fileSystem, string root, string directory, bool make, string asked)
     {

@@ -5346,8 +5346,8 @@ public sealed partial class FlowCoordinator
                 Exception = result.Thrown,
 
                 // An attempt that ended itself - done, failed, or asking anew - goes on by no answer before; one the machine
-                // did not answer, or that the run pauses for, stands as it did.
-                Again = result.GoesOn || outcome is FlowInstanceState.Stopped || entry.Again != FlowStepAttempt.GoesOn ? entry.Again : null,
+                // did not answer, that failed before a launch, or that the run pauses for, stands as it did.
+                Again = result.GoesOn || result.KeepsItsAnswer || outcome is FlowInstanceState.Stopped || entry.Again != FlowStepAttempt.GoesOn ? entry.Again : null,
                 Unanswered = result.GoesOn || outcome is FlowInstanceState.Stopped ? entry.Unanswered : null,
             });
     }
@@ -9469,7 +9469,16 @@ public sealed partial class FlowCoordinator
     {
         if (anew || instance.Handlers.Count > 0)
         {
+            // A runner that outlived its attempt may have begun a launch since the attempt's end was read.
+            var goesOn = GoesOnItself(instance) && instance.Launch is not { Began: true };
             instance.Attempt++;
+
+            if (goesOn)
+            {
+                // It ended with no launch begun since its answer, whatever ended it: the answer and the conversation it goes on
+                // with are paid for, and are the next attempt's.
+                instance.Measure = instance.Measure!.TakesUp(instance.Attempt - 1, instance.Attempt);
+            }
         }
 
         instance.Handlers = [];
@@ -17001,8 +17010,9 @@ public sealed partial class FlowCoordinator
         {
             // The attempt passed its time limit and was stopped for it: whatever its runner answered once stopped, the
             // step ends incomplete, and runs again as an incomplete step does - what its stop left, and what its runner
-            // answered apart from the stop, said after the time limit's words.
-            result = FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, result.EndedByTheStop(PastTimeLimitError(instance)));
+            // answered apart from the stop, said after the time limit's words. It keeps the answer it goes on with where no launch
+            // began since: its runner, cancelled, could not say so.
+            result = FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, result.EndedByTheStop(PastTimeLimitError(instance))) with { KeepsItsAnswer = true };
         }
 
         // How the attempt ended is written onto its measure entry, beside what it made, kept above. The measure is the
@@ -17283,9 +17293,7 @@ public sealed partial class FlowCoordinator
                 return;
             }
 
-            // It is tried no more: it fails, and what runs it again is a new attempt.
-            instance.Measure = instance.Measure?.GoingOnNoMore(instance.Attempt);
-
+            // It is tried no more: it fails, and what runs it again is a new attempt, which goes on with the answer (UndoTheEnding).
             if (unanswered > 0)
             {
                 error = FlowRetry.Spent(unanswered + 1, error ?? $"it ended {exit.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
@@ -29966,6 +29974,7 @@ public sealed partial class FlowCoordinator
             Declared: instance.Place)
         {
             Held = _stepsHeld,
+            GoesOnFrom = instance.Measure?.EntryOf(attempt)?.GoesOnFrom,
             OthersFreeTheDisk = () => Volatile.Read(ref _somethingFreesTheDisk),
             WritesConfig = WritesConfig(instance),
             GoesOnWith = GoesOnWithOf(instance, earlier),

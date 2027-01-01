@@ -1046,6 +1046,31 @@ internal sealed class WindowsHeld : IHeldNative
     public bool ListsStandings => true;
 
     /// <inheritdoc/>
+    public bool ListsLetContainersIn => true;
+
+    /// <inheritdoc/>
+    /// <remarks>Opened to read its list alone, which who may write an entry may; to write it, which its owner may keep for himself, only where something is to go.</remarks>
+    public void CloseToContainers(SafeFileHandle parent, string name, WalkedPath path)
+    {
+        if (Opened(WindowsLists.Reads, WindowsLists.LetsContainersWrite))
+        {
+            _ = Opened(WindowsLists.Access, static handle => (WindowsLists.CloseToContainers(handle), false));
+        }
+
+        bool Opened(uint access, Func<SafeFileHandle, (int Error, bool Lets)> ask)
+        {
+            var status = Create(parent, name, access | Synchronize, ShareAll, OpenExisting, OpenReparsePoint | SynchronousIo | ForBackup, out var handle);
+
+            using (handle)
+            {
+                var (error, lets) = status == 0 ? ask(handle) : (ErrorOf(status), false);
+
+                return error is 0 or WindowsHolds.FileNotFound or WindowsHolds.PathNotFound ? lets : throw Failed(error, path.Text);
+            }
+        }
+    }
+
+    /// <inheritdoc/>
     /// <remarks>
     /// The entry opened relative to <paramref name="parent"/> as itself - a link not followed, no directory - for its
     /// attributes alone, and linked by that handle into the directory <paramref name="into"/> holds

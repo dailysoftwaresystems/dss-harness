@@ -324,12 +324,16 @@ public sealed partial class GitClient
 
         var holds = await HoldsAsync(directory, commit, wanted, tags, head, short_, cancellationToken).ConfigureAwait(false);
 
+        // One made with a filter lacks objects its own commits name, and where nothing is fetched they are to be sent: nothing it holds is left out but by a walk of it all.
+        var lacks = !holds && !fetchesLacked && wanted.Whole && await IsPartialAsync(directory, cancellationToken).ConfigureAwait(false)
+            && (head is null || !(await WalkedAsync(directory, [], [head, .. tags.Standing], cancellationToken).ConfigureAwait(false)).Succeeded);
+
         return here with
         {
             Holds = holds,
-            HeadHeld = !holds && head is not null && await HeadHeldAsync(directory, head, wanted, short_, cancellationToken).ConfigureAwait(false),
+            HeadHeld = !holds && !lacks && head is not null && await HeadHeldAsync(directory, head, wanted, short_, cancellationToken).ConfigureAwait(false),
             TagsStand = tags is { Changed.Count: 0, Gone.Count: 0 },
-            TagsHeld = holds || short_.Count > 0 ? [] : tags.Standing,
+            TagsHeld = holds || lacks || short_.Count > 0 ? [] : tags.Standing,
         };
     }
 

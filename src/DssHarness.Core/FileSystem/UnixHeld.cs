@@ -306,6 +306,15 @@ internal sealed class UnixHeld : IHeldNative
     public bool ListsStandings => false;
 
     /// <inheritdoc/>
+    public bool ListsLetContainersIn => false;
+
+    /// <inheritdoc/>
+    public void CloseToContainers(SafeFileHandle parent, string name, WalkedPath path)
+    {
+        // No container is let in by an entry's own list here.
+    }
+
+    /// <inheritdoc/>
     public void Link(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path)
     {
         if (Kept(parent, from => Kept(into, to => LinkEntry(from, name, to, newName, 0))) != 0)

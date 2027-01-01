@@ -40,7 +40,7 @@ public sealed partial class LocalSyncTransport
             var repository = _fileSystem.IsDirectoryOrUnlooked(directory)
                 && await NamedNowhereAsync(root, directory).ConfigureAwait(false) is null
                 && await SubmoduleIsItsOwnAsync(root, directory, cancellationToken).ConfigureAwait(false)
-                    ? await GitOnASubmoduleAsync(root, directory, (at, _) => _gitClient.ReadHistoryAsync(at, wanted, cancellationToken, IsMadeForASubmodule(directory))).ConfigureAwait(false)
+                    ? await GitOnASubmoduleAsync(root, directory, (git, at, _) => git.ReadHistoryAsync(at, wanted, cancellationToken, IsMadeForASubmodule(directory))).ConfigureAwait(false)
                     : null;
 
             held.Add(new SubmoduleHeld(repository, IsMadeForASubmodule(directory), Recorded: false));
@@ -164,9 +164,9 @@ public sealed partial class LocalSyncTransport
                     await GitOnASubmoduleAsync(
                             root,
                             directory,
-                            async (repository, within) =>
+                            async (git, repository, within) =>
                             {
-                                await _gitClient.ReceiveHistoryAsync(repository, piece.Pack, piece.Offset, piece.Bytes, cancellationToken, within).ConfigureAwait(false);
+                                await git.ReceiveHistoryAsync(repository, piece.Pack, piece.Offset, piece.Bytes, cancellationToken, within).ConfigureAwait(false);
                                 return true;
                             })
                         .ConfigureAwait(false);
@@ -194,16 +194,16 @@ public sealed partial class LocalSyncTransport
 
                     await MakeSubmoduleUnheldAsync(root, directory, submodule.ObjectFormat, cancellationToken).ConfigureAwait(false);
                     moved.Add(submodule.Taken is { } taken
-                        ? await GitOnASubmoduleAsync(root, directory, (repository, within) => _gitClient.TakeHistoryAsync(repository, taken, cancellationToken, within, IsMadeForASubmodule(directory))).ConfigureAwait(false)
+                        ? await GitOnASubmoduleAsync(root, directory, (git, repository, within) => git.TakeHistoryAsync(repository, taken, cancellationToken, within, IsMadeForASubmodule(directory))).ConfigureAwait(false)
                         : null);
 
                     MakeSubmoduleDirectories(root, directory, submodule.Index.Submodules);
                     await GitOnASubmoduleAsync(
                             root,
                             directory,
-                            async (repository, _) =>
+                            async (git, repository, _) =>
                             {
-                                await _gitClient
+                                await git
                                     .IndexExactlyAsync(repository, submodule.Index.Paths, submodule.Index.Executable, cancellationToken, submodule.Index.Submodules)
                                     .ConfigureAwait(false);
                                 return true;
@@ -470,23 +470,24 @@ public sealed partial class LocalSyncTransport
         => GitOnASubmoduleAsync(
             root,
             directory,
-            async (repository, _) => await _gitClient.GetLocationAsync(repository, cancellationToken).ConfigureAwait(false) is { Prefix.Length: 0 });
+            async (git, repository, _) => await git.GetLocationAsync(repository, cancellationToken).ConfigureAwait(false) is { Prefix.Length: 0 });
 
     /// <summary>
     /// Runs git on the submodule at <paramref name="directory"/> of the copy, through the copy's own door to git
     /// (<see cref="RepositoryOf"/>): its <c>.git</c> a directory whose history is in it. One more is let through: a file naming
     /// a git directory the copy's own <c>.git/modules</c> keeps, as git keeps a submodule's in a clone a sync took over - in
-    /// the copy as any other, by where its links lead.
+    /// the copy as any other, by where its links lead. No git there fetches what it lacks (<see cref="IGitClient.FetchingNothing"/>): what it lacks is sent, whatever
+    /// that repository's own settings say.
     /// </summary>
     /// <param name="root">The copy.</param>
     /// <param name="directory">The submodule's directory, whole.</param>
-    /// <param name="run">Runs git, given the directory and what a write of its git directory is held from, where that is not in it.</param>
-    private Task<T> GitOnASubmoduleAsync<T>(string root, string directory, Func<string, string?, Task<T>> run)
+    /// <param name="run">Runs git by the client it is given, with the directory and what a write of its git directory is held from, where that is not in it.</param>
+    private Task<T> GitOnASubmoduleAsync<T>(string root, string directory, Func<IGitClient, string, string?, Task<T>> run)
         => SyncRefusals.RunOnTheCopyAsync(
             directory,
             async () => await KeptAmongModulesAsync(root, directory).ConfigureAwait(false) is { } kept
-                ? await run(directory, kept).ConfigureAwait(false)
-                : await run(RepositoryOf(directory), null).ConfigureAwait(false));
+                ? await run(_gitClient.FetchingNothing, directory, kept).ConfigureAwait(false)
+                : await run(_gitClient.FetchingNothing, RepositoryOf(directory), null).ConfigureAwait(false));
 
     /// <summary>
     /// The git directory the <c>.git</c> file of <paramref name="directory"/> names, where the copy's own <c>.git/modules</c>

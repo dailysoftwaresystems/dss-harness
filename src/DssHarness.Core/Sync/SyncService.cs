@@ -1996,7 +1996,7 @@ public sealed partial class SyncService(
     /// <summary>
     /// The places no read of a pull reaches on each of <paramref name="hosts"/>, as it names them, with whether what its copy's
     /// files say of whether they can be run means anything (<see cref="ISyncTransport.HiddenAsync"/>): its own isolation's, and this machine's
-    /// (<see cref="Agents.Isolation.IAgentIsolation.Hidden"/>) where it reaches this machine's files - each by the spellings
+    /// (<see cref="Agents.Isolation.IAgentIsolation.HiddenAsync"/>) where it reaches this machine's files - each by the spellings
     /// the isolation judged it by, read as the place the system opens (<see cref="Agents.Isolation.PlaceSpellings"/>), told
     /// there once for the pull and never spelt again here - handed as the host's kind says (<see cref="HostKinds.HandedTo"/>):
     /// to one that reaches them through its mounts, where each of its mounts reaches them, judged here against those
@@ -2011,7 +2011,7 @@ public sealed partial class SyncService(
     private async Task<IReadOnlyDictionary<HostId, SyncHiddenAnswer>> HiddenOnAsync(IReadOnlyList<HostReport> hosts, HarnessContext context, CancellationToken cancellationToken)
     {
         var reaching = hosts.Select(host => host.Host).Where(host => host.Kind.ReachesThisMachinesFiles()).ToList();
-        var here = reaching.Count > 0 ? HiddenHere(reaching, context) : null;
+        var here = reaching.Count > 0 ? await HiddenHereAsync(reaching, context, cancellationToken).ConfigureAwait(false) : null;
         var hidden = new Dictionary<HostId, SyncHiddenAnswer>();
 
         foreach (var host in hosts)
@@ -2039,7 +2039,7 @@ public sealed partial class SyncService(
 
     /// <summary>
     /// The places this machine's isolation hides, by the spellings it judged them by
-    /// (<see cref="Agents.Isolation.IAgentIsolation.Hidden"/>), read for the pull from <paramref name="reaching"/>, the hosts
+    /// (<see cref="Agents.Isolation.IAgentIsolation.HiddenAsync"/>), read for the pull from <paramref name="reaching"/>, the hosts
     /// it names that reach this machine's files.
     /// </summary>
     /// <exception cref="HarnessException">
@@ -2047,11 +2047,11 @@ public sealed partial class SyncService(
     /// (<see cref="HarnessExit.Refused"/>): no host is pulled from, said with
     /// the hosts whose pull reads this machine's places and why, then the isolation's own words.
     /// </exception>
-    private Agents.Isolation.HiddenSpelt HiddenHere(IReadOnlyList<HostId> reaching, HarnessContext context)
+    private async Task<Agents.Isolation.HiddenSpelt> HiddenHereAsync(IReadOnlyList<HostId> reaching, HarnessContext context, CancellationToken cancellationToken)
     {
         try
         {
-            return _isolation.Hidden(context.Config, context.Layout.MainCheckoutRoot);
+            return await _isolation.HiddenAsync(context.Config, context.Layout.MainCheckoutRoot, cancellationToken).ConfigureAwait(false);
         }
         catch (HarnessException ex) when (ex.ExitCode == HarnessExit.Refused)
         {

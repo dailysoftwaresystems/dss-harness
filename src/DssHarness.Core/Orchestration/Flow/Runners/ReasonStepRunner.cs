@@ -183,27 +183,30 @@ public sealed class ReasonStepRunner(
     /// is tried again by the engine, which waits as the retry table says and keeps the wait in the run's records: a runner
     /// waits nowhere. Where no launch of the attempt ever began it is a new attempt (<see cref="FlowStepResult.NothingBegan"/>).
     /// An attempt that goes on with an answer has its conversation, which a new attempt would begin again and pay again: the
-    /// engine runs the same one (<see cref="FlowStepResult.GoesOn"/>).
+    /// engine runs the same one (<see cref="FlowStepResult.GoesOn"/>). One that fails there by anything but that conversation's
+    /// own records keeps the answer too, for the attempt that runs it again (<see cref="FlowStepResult.KeepsItsAnswer"/>).
     /// </remarks>
     public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(run);
 
         var launched = new Launched();
+        var goesOn = run.Answers.Any(run.Holds);
         FlowStepResult result;
 
         try
         {
             result = await RunAskedAsync(run, launched, cancellationToken).ConfigureAwait(false);
         }
-        catch (Exception raised) when (!launched.Began && (KnownCauses.Answerable(raised) || raised is ProgramStartException) && Unanswered.Ending(raised) is { } ending)
+        catch (Exception raised) when (!launched.Began && (KnownCauses.Answerable(raised) || raised is ProgramStartException) && (goesOn || Unanswered.Ending(raised) is not null))
         {
-            result = FlowStepResult.Refused(ending);
+            result = Unanswered.Ending(raised) is { } ending ? FlowStepResult.Refused(ending) : FlowStepResult.Raised(raised);
         }
 
-        return launched.Began || !result.NotAnswered ? result
-            : run.Answers.Any(given => given.Attempt == run.Attempt) ? result with { GoesOn = true }
-            : result with { NothingBegan = true };
+        return launched.Began || result.Passed ? result
+            : result.NotAnswered ? goesOn ? result with { GoesOn = true } : result with { NothingBegan = true }
+            : goesOn && !launched.ReadsItsConversation ? result with { KeepsItsAnswer = true }
+            : result;
     }
 
     /// <summary>
@@ -231,6 +234,9 @@ public sealed class ReasonStepRunner(
     {
         /// <summary>One began: its client was asked, and what the run ends in is its own.</summary>
         public bool Began { get; set; }
+
+        /// <summary>The records of the conversation it goes on with are read: what fails then fails each attempt that goes on with them.</summary>
+        public bool ReadsItsConversation { get; set; }
     }
 
     /// <summary>The step's work, once (<see cref="RunAsync"/>).</summary>
@@ -525,6 +531,7 @@ public sealed class ReasonStepRunner(
         if (goingOn is { Compact: true })
         {
             IReadOnlyList<AgentEvent> stream;
+            launched.ReadsItsConversation = true;
 
             try
             {
@@ -537,11 +544,13 @@ public sealed class ReasonStepRunner(
 
             compaction = CompactedFrom(
                 stream,
+                run.GoesOnFrom ?? run.Attempt,
                 run.Attempt,
                 context,
                 ground,
                 Agents.Runtime.KeptResults.Of(fileSystem, layout.InstanceDirectory(fileSystem, run.Instance, agent)),
                 workspace is { Worktree: not null, OnlyReads: false } ? await ChangedPathsOfAsync(layout, agent, context, cancellationToken).ConfigureAwait(false) : null);
+            launched.ReadsItsConversation = false;
         }
 
         // The red entries the prompt hands, told as this step may be told them - which its policy, read here, decides: each log
@@ -688,6 +697,7 @@ public sealed class ReasonStepRunner(
         // What the stream holds is read from where the answer before read it to, for the thread of the step's visits
         // (StepStreamSeen): never again whole for each answer.
         StepStreamSeen seen;
+        launched.ReadsItsConversation = true;
 
         try
         {
@@ -699,6 +709,7 @@ public sealed class ReasonStepRunner(
         }
 
         var conversation = goingOn is null or { Compact: true } ? null : SessionIn(seen.Session, layout, agent);
+        launched.ReadsItsConversation = false;
 
         // An attempt that begins where the one before it was cut between an answer sent back and the next is told of both in its
         // continuation, so what that answer may leave out is kept for it too; a stream that does not read keeps nothing.
@@ -736,8 +747,16 @@ public sealed class ReasonStepRunner(
         var ownWork = goingOn is not null;
         var task = filled;
         var continuation = !ownWork && run.GoesOnWith is not [_, ..] ? null : AgentContinuationText.WhenRead(async made => ownWork
-            ? await OwnContinuationOfAsync(place.Definition, layout, agent, run, handed, context, ground, made).ConfigureAwait(false)
+            ? await OwnWorkAsync(made).ConfigureAwait(false)
             : await ContinuationOfAsync(run, place.Definition, layout, agent, task, calls, movedTo, handed, context, ground, made).ConfigureAwait(false));
+
+        async Task<string> OwnWorkAsync(CancellationToken made)
+        {
+            launched.ReadsItsConversation = true;
+            var own = await OwnContinuationOfAsync(place.Definition, layout, agent, run, handed, context, ground, made).ConfigureAwait(false);
+            launched.ReadsItsConversation = false;
+            return own;
+        }
 
         // The changes of the codebase the conversation this attempt goes on with is told: what its view changed since
         // what that conversation was told of it - its pack and every delta after it - and the nodes of its own pack it
@@ -1393,7 +1412,7 @@ public sealed class ReasonStepRunner(
     /// <param name="run">The step, with the answers its questions were given.</param>
     private GoingOn? GoingOnOf(FlowStepRun run)
     {
-        foreach (var given in run.Answers.Reverse().Where(given => given.Attempt == run.Attempt))
+        foreach (var given in run.Answers.Reverse().Where(run.Holds))
         {
             switch (given.Kind, given.Answer)
             {
@@ -1485,7 +1504,7 @@ public sealed class ReasonStepRunner(
                 step.Name,
                 run.Checks.Count > 0 ? FlowIssueGroup.SchemaOf(SchemaWholeOf(files, layout, workflow, step, named), run.Checks) : SchemaWholeOf(files, layout, workflow, step, named),
                 MaxRepairs: 2,
-                AskRounds: step.Ask == true ? Math.Max(0, (step.AskRounds ?? 2) - run.Answers.Count(given => given.Kind == "ask" && given.Attempt == run.Attempt)) : null)
+                AskRounds: step.Ask == true ? Math.Max(0, (step.AskRounds ?? 2) - run.Answers.Count(given => given.Kind == "ask" && run.Holds(given))) : null)
             {
                 Holds = run.Checks.Count > 0 ? answer => FlowIssueGroup.Problems(answer, run.Checks, run.AnswerHolds) : run.AnswerHolds,
                 Corrections = run.AnswerCorrections,
@@ -1883,7 +1902,7 @@ public sealed class ReasonStepRunner(
             if (full)
             {
                 counter.CameTo(StepProgress.Of(
-                    AgentAttempt.Of(StreamOf(layout, agent, run.Instance), run.Attempt),
+                    AgentAttempt.OfConversation(StreamOf(layout, agent, run.Instance), run.GoesOnFrom ?? run.Attempt, run.Attempt),
                     await TreeMarkAsync(workspace, layout, agent, context, cancellationToken).ConfigureAwait(false)));
             }
         }
@@ -1954,18 +1973,19 @@ public sealed class ReasonStepRunner(
     /// The engine's compaction of the conversation the step's own stream holds, its last iterations word for word -
     /// what the answer <c>compact</c> goes on from, a new conversation that begins with it - with what it kept and
     /// reduced and the conversation it leaves, which the run says and counts. The window is the
-    /// attempt's whole conversation (<see cref="AgentAttempt.Of"/>): every engine run of this attempt, from its first
+    /// attempt's whole conversation (<see cref="AgentAttempt.OfConversation"/>): every engine run of this attempt, from its first
     /// message - the task - to its last, for the conversation one attempt goes on with spans every answer it was given.
     /// </summary>
     /// <param name="stream">The step's own events.</param>
+    /// <param name="from">The attempt the conversation began in: an earlier one where the attempt took its answer over (<see cref="FlowStepRun.GoesOnFrom"/>).</param>
     /// <param name="attempt">The attempt the compaction answers.</param>
     /// <param name="context">The repository's context, whose configuration bounds the record and the reduction.</param>
     /// <param name="ground">The step's ground: how the step is told where each kept thing is (<see cref="Agents.Runtime.KeptPlaces"/>).</param>
     /// <param name="kept">The results of the step's conversation, where each message the record gives by reference is kept.</param>
     /// <param name="changed">The files the agent's work has changed so far; null for one that only reads.</param>
-    private static AgentCompacted? CompactedFrom(IReadOnlyList<AgentEvent> stream, int attempt, HarnessContext context, AgentPolicyGround ground, Agents.Runtime.KeptResults kept, IReadOnlyList<string>? changed)
+    private static AgentCompacted? CompactedFrom(IReadOnlyList<AgentEvent> stream, int from, int attempt, HarnessContext context, AgentPolicyGround ground, Agents.Runtime.KeptResults kept, IReadOnlyList<string>? changed)
     {
-        var window = AgentAttempt.Of(stream, attempt);
+        var window = AgentAttempt.OfConversation(stream, from, attempt);
 
         return window.Count == 0 ? null : AgentCompaction.Reduce(window, AgentCompactionBounds.Of(context.Config.AgentContext?.Compaction), ground, kept, changed);
     }

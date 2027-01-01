@@ -55,7 +55,7 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
     private readonly Driven _driven;
     private readonly WorkflowDefinition _definition;
     private readonly string _text;
-    private readonly TimerClock _clock = new();
+    private readonly TimerClock _clock = new() { OnItsMover = true };
     private readonly List<Asked> _asked = [];
     private readonly HashSet<string> _offered = new(StringComparer.Ordinal);
     private readonly HashSet<string> _stoppedFor = new(StringComparer.Ordinal);
@@ -569,8 +569,8 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
     {
         Volatile.Write(ref _passes, _passes + 1);
 
-        // One asked for its handoff in this pass ends by that and by nothing the kit draws, whether or not it has answered yet: it
-        // answers off the pass, so what the kit ends next would hang on a thread else.
+        // One asked for its handoff in this pass ends by that and by nothing the kit draws, here, before the engine waits for it: on
+        // the engine's own thread, never as another comes to it.
         foreach (var asked in _asked.Where(asked => asked.Run.Telling?.Handoff.Asked == true))
         {
             asked.HandsOff();
@@ -696,12 +696,6 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
 
         _asked.Add(asked);
         _ = cancellationToken.Register(() => asked.Ending.TrySetCanceled(cancellationToken));
-
-        // A step asked for its handoff answers it at once: the engine waits for it inside the pass.
-        if (run.Telling is { } telling)
-        {
-            _ = telling.Handoff.WhenAsked.ContinueWith(_ => asked.HandsOff(), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
-        }
 
         return asked.Ending.Task;
     }

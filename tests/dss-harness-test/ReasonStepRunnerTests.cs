@@ -1270,6 +1270,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         var refused = await Runner(kit, agents).RunAsync(Run(kit, agent: "reader", answers: [new FlowAnswerGiven("q1", "more", null, "turnLimit", Attempt: 1)]), Token);
 
         Assert.Equal((false, HarnessExit.Refused, unread.Message), (refused.Passed, refused.Exit, refused.Error));
+        Assert.False(refused.KeepsItsAnswer);
         Assert.Empty(agents.Asked);
         Assert.Null(((IFlowHandoffRunner)Runner(kit, agents)).Account(Run(kit, agent: "reader", handoff: "cut off")));
     }
@@ -3345,6 +3346,40 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     }
 
     /// <summary>
+    /// A step refused before its launch, by its configuration or for its agent, keeps the answer it goes on with for the
+    /// attempt that runs it again; one that goes on with none keeps nothing. Red where only what the machine did not answer does.
+    /// </summary>
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task AStepRefusedBeforeItsLaunch_KeepsTheAnswerItGoesOnWith(bool answered, bool raised)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var loader = Substitute.For<DssHarness.Core.Repository.IHarnessContextLoader>();
+        loader.LoadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<DssHarness.Core.Repository.HarnessContext>(new HarnessException(HarnessExit.ConfigInvalid, "config.json does not read")));
+        FlowAnswerGiven[] answers = answered ? [new FlowAnswerGiven("q1", "more", null, "turnLimit", Attempt: 1)] : [];
+        var run = Run(kit, agent: raised ? "reader" : "nobody", answers: answers);
+
+        if (raised && !answered)
+        {
+            Assert.Equal(HarnessExit.ConfigInvalid, (await Assert.ThrowsAsync<HarnessException>(() => Runner(kit, agents, loader: loader).RunAsync(run, Token))).ExitCode);
+        }
+        else
+        {
+            var refused = await (raised ? Runner(kit, agents, loader: loader) : Runner(kit, agents)).RunAsync(run, Token);
+
+            Assert.Equal((false, raised ? HarnessExit.ConfigInvalid : HarnessExit.Refused, answered), (refused.Passed, refused.Exit, refused.KeepsItsAnswer));
+        }
+
+        Assert.Empty(agents.Asked);
+    }
+
+    /// <summary>
     /// The paid answer of a launch stands where the agent's record cannot be read once it was given, and what comes of it is
     /// said: the next answer in the attempt brings the tree again. Red where the record's refusal takes the answer's place.
     /// </summary>
@@ -4734,6 +4769,49 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         await runner.RunAsync(Run(kit, agent: "reader", attempt: 2, answers: [new FlowAnswerGiven("q1", "answer", "split the parser item in two", "ask", Attempt: 1)]), Token);
 
         Assert.Equal("Plan the work.", agents.Asked[4].Prompt);
+    }
+
+    /// <summary>
+    /// An attempt that took over the answer of the one before it asks for exactly what that one would have: the same stored
+    /// conversation by its id, the same message, no prompt of the step again, and - answered <c>compact</c> - the same record
+    /// of the whole conversation: nothing the model was paid for is asked again. Red where it begins as a new attempt does.
+    /// </summary>
+    [Theory]
+    [InlineData("more", "turnLimit")]
+    [InlineData("compact", "contextLimit")]
+    public async Task AnAttemptThatTookOverAnAnswer_AsksForWhatTheOneBeforeItWouldHave(string answer, string kind)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var runner = Runner(kit, agents);
+        Assert.True((await runner.RunAsync(Run(kit, agent: "reader"), Token)).Passed);
+
+        var sessions = Path.Combine(kit.Layout.AgentDirectory("reader"), "sessions", "s1");
+        Directory.CreateDirectory(sessions);
+        await File.WriteAllTextAsync(Path.Combine(sessions, "conversation.jsonl"), "[]\n", Token);
+        var directory = kit.Layout.AgentStepDirectory("reader", "think");
+        var launch = AgentRuns.Of(directory, directory) with { UserPrompt = "the task" };
+
+        using (var stream = StoredStream.Open(kit.Harness.FileSystem, directory, new Masking()))
+        {
+            await stream.EmitAsync(new RunStarted(1));
+            await stream.EmitAsync(new SessionStarted("claude-api", "claude-opus-5-5", "hash", [], [], HandedConversation: false, Provider: "anthropic", SessionId: "s1"));
+            await stream.EmitAsync(new MessageSent(AgentPromptParts.FirstMessage(launch, newConversation: true), AgentMessageKind.FirstPrompt));
+            await stream.EmitAsync(new TurnStarted(1));
+            await stream.EmitAsync(new AssistantMessage("Reading it now.", []));
+            await stream.EmitAsync(new RunFinished(AgentRunStatus.ContextExhausted));
+        }
+
+        FlowAnswerGiven[] answers = [new FlowAnswerGiven("q1", answer, null, kind, Attempt: 1)];
+        _ = await runner.RunAsync(Run(kit, agent: "reader", answers: answers), Token);
+        _ = await runner.RunAsync(Run(kit, agent: "reader", attempt: 3, answers: answers) with { GoesOnFrom = 1 }, Token);
+
+        var (before, after) = (agents.Asked[^2], agents.Asked[^1]);
+        Assert.Equal(answer == "more" ? new AgentSessionRef("claude-api", "anthropic", "s1") : null, after.Conversation);
+        Assert.Equal((before.Conversation, before.Prompt), (after.Conversation, after.Prompt));
+        Assert.Equal(answer == "compact", after.Compaction is not null);
+        Assert.Equal((before.Compaction?.Record, before.Compaction?.Left), (after.Compaction?.Record, after.Compaction?.Left));
     }
 
     /// <summary>

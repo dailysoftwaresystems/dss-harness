@@ -615,6 +615,9 @@ public sealed partial class AgentToolRuntime
         var from = _paths.WritableRootOf(source);
         var to = _paths.WritableRootOf(destination);
 
+        // An entry moved keeps its access list, which the work's programs may have given it. Before the move, so one that cannot be closed stays where it is.
+        UnfollowedFiles.CloseToContainers(_host.FileSystem, from, source, below: true, CancellationToken.None);
+
         if (string.Equals(from, to, StringComparison.Ordinal))
         {
             UnfollowedFiles.Move(_host.FileSystem, from, source, destination, replace);

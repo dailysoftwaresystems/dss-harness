@@ -522,7 +522,8 @@ public interface IFileSystem
     /// place an open file is named by is held to one spelled otherwise. The name is checked as <see cref="FinalPathOf"/>
     /// checks one, and refused where it does not lead to what was opened. A path that is no whole one on this system is never
     /// opened: the system would read it against whatever directory is current - on Windows a drive's letter and colon alone
-    /// as the directory current on that drive - so it is refused, naming it, as a defect of whoever spelt it.
+    /// as the directory current on that drive - so it is refused, naming it, as a defect of whoever spelt it. One this process
+    /// may not open is named on macOS by the system's <c>realpath</c>, which opens nothing, as on Linux; nothing past one is.
     /// </summary>
     /// <param name="path">The directory or the file, whole on this system.</param>
     /// <exception cref="ArgumentException"><paramref name="path"/> is no whole path on this system, so nothing is opened.</exception>
@@ -538,7 +539,7 @@ public interface IFileSystem
     /// It is there and could not be opened, the system would not name it, or the name it gives does not lead to it, or whether
     /// it does cannot be told.
     /// </exception>
-    /// <exception cref="UnauthorizedAccessException">This process may not open it.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not open it, nor, on macOS, pass a directory on its way.</exception>
     string FinalPathAt(string path);
 
     /// <summary>

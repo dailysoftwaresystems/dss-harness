@@ -103,9 +103,10 @@ lowercase); add sentence assertions of your own with `Prose.Words`. Update the R
 ## 6. What `init` writes into a repository
 
 - Layout constants: `HarnessLayout` (`PlaceholderDirectories`, `RootSlots`). A new slot at a repository's root joins
-  `RootSlots` (`init`'s ignore rules and placeholders, `SlotIgnored`) and, when it belongs to the machine that made
-  it, `SyncConfig.NeverTransferFloor` too (what `sync` withholds and never deletes on a host). No test ties the two
-  lists together: check both.
+  `NamedRootSlots`, from which `RootSlots` (`init`'s ignore rules and placeholders, `SlotIgnored`), the state no agent
+  writes and `SyncConfig.NeverTransferFloor` (what `sync` withholds and never deletes on a host) are made;
+  `TreeFloorTests` holds them together. The sentences that list the slots by name are in help, README and
+  `docs/architecture.md`.
 - Creation: `InitService` (`BuildIgnoreRules`, `KeptInGit`, `EnsurePlaceholderDirectory`, `EnsureConfiguration`);
   the seeded configuration is `DefaultConfigFactory`.
 - The managed `.gitignore` block: `GitIgnoreManager`. Retired markers are read forever and never written; a block

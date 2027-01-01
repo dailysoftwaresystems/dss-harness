@@ -1857,6 +1857,7 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\FileSystem\PhysicalFileSystem.cs|PhysicalFileSystem.HolderOf#1"] = "asks whether a refusal is another program's hold, which Windows raises as that type alone (WindowsHolds.HeldBy)",
         [@"DssHarness.Core\FileSystem\TreeMirror.Back.cs|TreeMirror.Once#1"] = "asks whether another put the object there first, of the tool's own native call; any other failure passes",
         [@"DssHarness.Core\FileSystem\OpenedFiles.cs|OpenedFiles.OnWindows#1"] = ADenialApart,
+        [@"DssHarness.Core\FileSystem\OpenedFiles.cs|OpenedFiles.FinalPathAt#1"] = ADenialApart,
         [@"DssHarness.Core\Platform\ProcessView.cs|ProcessView.IdOf#1"] = "asks whether the process ended as its status was read, which the kernel says by an error of its own; any other failure goes on to the next catch, which asks the one rule",
         [@"DssHarness.Core\FileSystem\TreeMirror.cs|Walking.Filed#1"] = "asks whether the file is still one, of the tool's own native call; any other failure goes on to the next catch, which asks the one rule",
         [@"DssHarness.Core\FileSystem\TreeMirror.cs|Walking.HeldAsLink#1"] = ADenialApart,

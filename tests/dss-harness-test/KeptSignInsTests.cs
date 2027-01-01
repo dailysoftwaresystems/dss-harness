@@ -32,7 +32,7 @@ public sealed class KeptSignInsTests : IDisposable
     /// alone is none, for git holds that in the trees the work stands in. None of the checkout asked for is, whose slots its ground names.
     /// </summary>
     [Fact]
-    public void EverySlot_IsFound_WhereverItsCheckoutCameFrom()
+    public async Task EverySlot_IsFound_WhereverItsCheckoutCameFrom()
     {
         var beside = Slot(_temp.Combine("code", "team", "other"), "sshItems/canary/.env");
         var secrets = Slot(_temp.Combine("code", "team", "other"), "runner/.secrets/token.env");
@@ -46,7 +46,7 @@ public sealed class KeptSignInsTests : IDisposable
 
         Assert.Equal(
             new[] { beside, secrets, above, ofHome, recorded }.Order(StringComparer.Ordinal),
-            Found().Where(place => place.StartsWith(_temp.Path, StringComparison.Ordinal) && !place.StartsWith(State, StringComparison.Ordinal)).Order(StringComparer.Ordinal));
+            (await FoundAsync()).Where(place => place.StartsWith(_temp.Path, StringComparison.Ordinal) && !place.StartsWith(State, StringComparison.Ordinal)).Order(StringComparer.Ordinal));
     }
 
     /// <summary>
@@ -54,11 +54,11 @@ public sealed class KeptSignInsTests : IDisposable
     /// the work runs. The second is the folder of whoever runs this test, as every launch of theirs makes it; it is made and named here, and not listed.
     /// </summary>
     [Fact]
-    public void TheFolderForSignIns_IsMadeAndHidden_WhereTheVariablePutsItAndWhereItIsWithout()
+    public async Task TheFolderForSignIns_IsMadeAndHidden_WhereTheVariablePutsItAndWhereItIsWithout()
     {
         var byItself = Path.Combine(UserState.DirectoryOf(name => name == UserState.Variable ? null : Variable(name)), "hosts");
         var files = new OnlyBelow(new PhysicalFileSystem(FilePermissionsFactory.Create()), _temp.Path, byItself);
-        var places = new KeptSignIns(files, new HomedPlatform(Home), Variable).Of(Main).Select(place => place.Path).ToList();
+        var places = (await new KeptSignIns(files, new HomedPlatform(Home), Variable).OfAsync(Main, Token)).Select(place => place.Path).ToList();
 
         Assert.Contains(Path.Combine(State, "hosts"), places);
         Assert.Contains(byItself, places);
@@ -109,7 +109,7 @@ public sealed class KeptSignInsTests : IDisposable
     /// programs, and each is owed what is there as it starts.
     /// </summary>
     [Fact]
-    public void AFolderIsListedAgain_OnlyWhereItChanged()
+    public async Task AFolderIsListedAgain_OnlyWhereItChanged()
     {
         var first = Slot(_temp.Combine("code", "team", "other"), "sshItems/canary/.env");
         var team = _temp.Combine("code", "team");
@@ -117,24 +117,122 @@ public sealed class KeptSignInsTests : IDisposable
         var counted = new CountedListings(_files);
         var signIns = new KeptSignIns(counted, new HomedPlatform(Home), Variable);
 
-        Assert.Contains(first, signIns.Of(Main).Select(place => place.Path));
-        Assert.Contains(first, signIns.Of(Main).Select(place => place.Path));
+        Assert.Contains(first, (await signIns.OfAsync(Main, Token)).Select(place => place.Path));
+        Assert.Contains(first, (await signIns.OfAsync(Main, Token)).Select(place => place.Path));
         Assert.Equal(1, counted.Of(team));
 
         var second = Slot(_temp.Combine("code", "team", "came"), "sshItems/canary/.env");
 
-        Assert.Contains(second, signIns.Of(Main).Select(place => place.Path));
+        Assert.Contains(second, (await signIns.OfAsync(Main, Token)).Select(place => place.Path));
         Assert.Equal(2, counted.Of(team));
+    }
+
+    /// <summary>
+    /// A folder that stood there from the first look and becomes a checkout changes no date its parent's listing is kept by: it is asked again, and its slot is found a minute
+    /// after, though no folder is listed again.
+    /// </summary>
+    [Fact]
+    public async Task AFolderThatBecomesACheckout_IsFoundWithinAMinute()
+    {
+        var team = _temp.Combine("code", "team");
+        var stood = Directory.CreateDirectory(Path.Combine(team, "stood")).FullName;
+        Slot(Main, "sshItems/canary/.env");
+        Directory.SetLastWriteTimeUtc(team, DateTime.UtcNow.AddHours(-1));
+        var counted = new CountedListings(_files);
+        var clock = new ManualClock(DateTimeOffset.UtcNow);
+        var signIns = new KeptSignIns(counted, new HomedPlatform(Home), Variable, clock);
+        Assert.DoesNotContain(await signIns.OfAsync(Main, Token), place => place.Path.StartsWith(stood, StringComparison.Ordinal));
+
+        var slot = Slot(stood, "sshItems/canary/.env");
+        clock.Advance(TimeSpan.FromSeconds(61));
+
+        Assert.Contains(slot, (await signIns.OfAsync(Main, Token)).Select(place => place.Path));
+        Assert.Equal(1, counted.Of(team));
+    }
+
+    /// <summary>
+    /// On a volume that dates no folder by what comes in it, as FAT, a checkout that comes is found five minutes after: names stand no longer by a date alone.
+    /// </summary>
+    [Fact]
+    public async Task ACheckoutThatComesWhereNoFolderIsDated_IsFoundWithinFiveMinutes()
+    {
+        var team = Directory.CreateDirectory(_temp.Combine("code", "team")).FullName;
+        var dated = DateTime.UtcNow.AddHours(-1);
+        Directory.SetLastWriteTimeUtc(team, dated);
+        var clock = new ManualClock(DateTimeOffset.UtcNow);
+        var signIns = new KeptSignIns(_files, new HomedPlatform(Home), Variable, clock);
+        Assert.DoesNotContain(await signIns.OfAsync(Main, Token), place => place.Path.StartsWith(team, StringComparison.Ordinal));
+
+        var slot = Slot(Path.Combine(team, "came"), "sshItems/canary/.env");
+        Directory.SetLastWriteTimeUtc(team, dated);
+        clock.Advance(TimeSpan.FromMinutes(5));
+
+        Assert.Contains(slot, (await signIns.OfAsync(Main, Token)).Select(place => place.Path));
+    }
+
+    /// <summary>
+    /// Sixty starts at once over some thousands of folders make two searches, the first's own and one for all that came while it ran; each folder is listed once, and no look is
+    /// made on a thread of the pool, which every start of the process shares: sixty searches that wait on the disk there would hold each other up for minutes.
+    /// </summary>
+    [Fact]
+    public async Task ManyStartsAtOnce_ShareOneSearch_AndNoLookHoldsAThreadOfThePool()
+    {
+        const int Starts = 60;
+        var team = _temp.Combine("code", "team");
+        var groups = Enumerable.Range(0, 60).Select(group => Path.Combine(team, $"group{group}")).ToList();
+
+        foreach (var folder in groups.SelectMany(group => Enumerable.Range(0, 50).Select(one => Path.Combine(group, $"folder{one}"))))
+        {
+            Directory.CreateDirectory(folder);
+        }
+
+        var slot = Slot(Path.Combine(groups[41], "folder7"), "sshItems/canary/.env");
+        IReadOnlyList<string> listed = [team, .. groups];
+
+        foreach (var folder in listed)
+        {
+            Directory.SetLastWriteTimeUtc(folder, DateTime.UtcNow.AddHours(-1));
+        }
+
+        using var watched = new WatchedLooks(_files, team);
+        var signIns = new KeptSignIns(watched, new HomedPlatform(Home), Variable);
+
+        var starts = Enumerable.Range(0, Starts).Select(_ => signIns.OfAsync(Main, Token)).ToList();
+        watched.Go();
+        var found = await Task.WhenAll(starts);
+
+        Assert.All(found, places => Assert.Contains(slot, places.Select(place => place.Path)));
+        Assert.Equal([], watched.OnThePool);
+        Assert.Equal(2, watched.Dated(team));
+        Assert.All(listed, folder => Assert.Equal(1, watched.Listed(folder)));
+    }
+
+    /// <summary>A start that is stopped while it searches takes nothing from the others: the next of them searches, and all have the answer.</summary>
+    [Fact]
+    public async Task AStartStoppedWhileItSearches_LeavesTheOthersTheirAnswer()
+    {
+        var slot = Slot(_temp.Combine("code", "team", "other"), "sshItems/canary/.env");
+        using var watched = new WatchedLooks(_files, _temp.Combine("code", "team"));
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        var signIns = new KeptSignIns(watched, new HomedPlatform(Home), Variable);
+
+        var stopped = signIns.OfAsync(Main, stop.Token);
+        var others = Enumerable.Range(0, 5).Select(_ => signIns.OfAsync(Main, Token)).ToList();
+        await stop.CancelAsync();
+        watched.Go();
+
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => stopped);
+        Assert.All(await Task.WhenAll(others), places => Assert.Contains(slot, places.Select(place => place.Path)));
     }
 
     /// <summary>A folder beside the checkout that leads past a place that cannot be told ends no look: what stands beside it is found.</summary>
     [Fact]
-    public void AFolderThatLeadsPastAnUntoldPlace_EndsNoLook()
+    public async Task AFolderThatLeadsPastAnUntoldPlace_EndsNoLook()
     {
         var beside = Slot(_temp.Combine("code", "team", "other"), "sshItems/canary/.env");
         var untold = Directory.CreateDirectory(_temp.Combine("code", "team", "untold")).FullName;
 
-        Assert.Contains(beside, new KeptSignIns(new UntoldBelow(_files, untold), new HomedPlatform(Home), Variable).Of(Main).Select(place => place.Path));
+        Assert.Contains(beside, (await new KeptSignIns(new UntoldBelow(_files, untold), new HomedPlatform(Home), Variable).OfAsync(Main, Token)).Select(place => place.Path));
     }
 
     /// <summary>
@@ -168,7 +266,8 @@ public sealed class KeptSignInsTests : IDisposable
         try
         {
             using var legs = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
-            var places = legs.Profile!.Hidden.Select(place => place.Path).ToList();
+            Assert.True(legs.Profile is not null, legs.Without);
+            var places = legs.Profile.Hidden.Select(place => place.Path).ToList();
 
             Assert.Contains(beside, places);
             Assert.Equal(hidden, places.Contains(slot));
@@ -177,6 +276,28 @@ public sealed class KeptSignInsTests : IDisposable
         {
             File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         }
+    }
+
+    /// <summary>A slot whose place the system does not tell is never dropped: the work over it is refused by its name, under either mode.</summary>
+    [Theory]
+    [InlineData("required")]
+    [InlineData("preferred")]
+    public async Task ASlotWhosePlaceIsNotTold_IsRefusedByItsName(string mode)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var slot = Slot(temp.Combine("other"), "sshItems/canary/.key");
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = mode } };
+        var untold = new UntoldPlace(kit.Harness.FileSystem, slot);
+        var platform = new HomedPlatform(temp.Combine("home"));
+        var signIns = new KeptSignIns(new OnlyBelow(untold, _temp.Path, temp.Path), platform, Variable);
+        var reader = new HiddenGroundReader(kit.Harness.FileSystem, platform, keys: null, Variable, signIns: signIns);
+        var isolation = new AgentIsolation(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, untold, platform, WindowsDouble.Disks(), reader);
+
+        using var legs = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
+
+        Assert.True(legs.Refused);
+        Assert.Contains($"'{slot}'", legs.Refusal("leg 'a'"), StringComparison.Ordinal);
     }
 
     /// <summary>A slot of any checkout is told by its path alone, in any letter case; what stands beside one is none.</summary>
@@ -188,7 +309,7 @@ public sealed class KeptSignInsTests : IDisposable
     [InlineData("/far/a/.harness-config/config.json", false)]
     public void ASlotIsToldByItsPath(string path, bool slot) => Assert.Equal(slot, HarnessLayout.InASecretSlot(path));
 
-    private IEnumerable<string> Found() => new KeptSignIns(_files, new HomedPlatform(Home), Variable).Of(Main).Select(place => place.Path);
+    private async Task<IEnumerable<string>> FoundAsync() => (await new KeptSignIns(_files, new HomedPlatform(Home), Variable).OfAsync(Main, Token)).Select(place => place.Path);
 
     private string? Variable(string name) => name == UserState.Variable ? State : null;
 
@@ -246,6 +367,83 @@ public sealed class KeptSignInsTests : IDisposable
         private bool In(string path) => path.StartsWith(folder, StringComparison.Ordinal);
 
         private UntoldPathException Untold(string path) => new(path, folder, "is made up");
+    }
+
+    /// <summary>The machine's files, where one folder is not opened, so nobody is told where it stands.</summary>
+    private sealed class UntoldPlace(IFileSystem inner, string folder) : PassThroughFileSystem(inner)
+    {
+        public override string FinalPathAt(string directory)
+            => PathContainment.IsInsideOrSame(folder, directory, PathCase.Compared) ? throw new UnauthorizedAccessException($"Access to the path '{directory}' is denied.") : base.FinalPathAt(directory);
+    }
+
+    /// <summary>The machine's files, telling which looks were made on a thread of the pool and how often each folder was dated and listed; the look at one folder's date waits for <see cref="Go"/>.</summary>
+    private sealed class WatchedLooks(IFileSystem inner, string gate) : PassThroughFileSystem(inner), IDisposable
+    {
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _dated = new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, int> _listed = new();
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _onThePool = new();
+        private readonly ManualResetEventSlim _go = new();
+
+        /// <summary>The looks made on a thread of the pool, each once.</summary>
+        public IEnumerable<string> OnThePool => _onThePool.Keys;
+
+        public int Dated(string folder) => _dated.GetValueOrDefault(folder);
+
+        public int Listed(string folder) => _listed.GetValueOrDefault(folder);
+
+        public void Go() => _go.Set();
+
+        public void Dispose() => _go.Dispose();
+
+        public override DateTime DirectoryLastWriteTimeUtc(string path)
+        {
+            Look(path);
+            _dated.AddOrUpdate(path, 1, static (_, before) => before + 1);
+
+            if (path == gate)
+            {
+                _go.Wait(Token);
+            }
+
+            return base.DirectoryLastWriteTimeUtc(path);
+        }
+
+        public override IEnumerable<string> EnumerateDirectories(string path)
+        {
+            Look(path);
+            _listed.AddOrUpdate(path, 1, static (_, before) => before + 1);
+
+            return base.EnumerateDirectories(path);
+        }
+
+        public override IEnumerable<string> EnumerateFiles(string path, bool recursive)
+        {
+            Look(path);
+
+            return base.EnumerateFiles(path, recursive);
+        }
+
+        public override PathKind KindOf(string path)
+        {
+            Look(path);
+
+            return base.KindOf(path);
+        }
+
+        public override PathKind KindOf(string path, bool linkKind)
+        {
+            Look(path);
+
+            return base.KindOf(path, linkKind);
+        }
+
+        private void Look(string path)
+        {
+            if (Thread.CurrentThread.IsThreadPoolThread)
+            {
+                _onThePool.TryAdd(path, true);
+            }
+        }
     }
 
     /// <summary>The machine's files, counting how often each folder is listed.</summary>

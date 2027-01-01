@@ -591,7 +591,7 @@ public interface ISyncTransport
     /// </summary>
     /// <param name="root">The copy's root.</param>
     /// <param name="reachable">
-    /// The places the isolation hides on this machine (<see cref="Agents.Isolation.IAgentIsolation.Hidden"/>) where that side
+    /// The places the isolation hides on this machine (<see cref="Agents.Isolation.IAgentIsolation.HiddenAsync"/>) where that side
     /// reaches them, each in that side's spelling, as this machine judged where it reaches them; none where it reaches none.
     /// </param>
     /// <param name="cancellationToken">Stops the asking.</param>

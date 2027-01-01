@@ -131,14 +131,14 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
     /// <summary>
     /// The step attempt <paramref name="run"/> is, as a read-only agent's record names the attempt its tree was last brought
     /// for (<see cref="AgentRecord.ReadiedFor"/>): its instance and its attempt, the same for every run of one attempt -
-    /// its start and each answer it goes on with.
+    /// its start and each answer it goes on with - and for one that took over an answer, the attempt whose conversation it goes on with.
     /// </summary>
     /// <param name="run">The step that starts.</param>
     public static AgentReadiedFor ReadiedFor(FlowStepRun run)
     {
         ArgumentNullException.ThrowIfNull(run);
 
-        return new(run.Instance, run.Attempt);
+        return new(run.Instance, run.GoesOnFrom ?? run.Attempt);
     }
 
     /// <summary>

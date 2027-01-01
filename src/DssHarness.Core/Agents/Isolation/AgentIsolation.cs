@@ -810,7 +810,8 @@ public interface IAgentIsolation
     /// or whose spellings cannot all be told (<see cref="HiddenSpelt.Untold"/>), which no read could be kept from - so no
     /// such read is made, in its words and its remedy.
     /// </exception>
-    HiddenSpelt Hidden(HarnessConfig config, string mainCheckout);
+    /// <param name="cancellationToken">Stops the search for the person's other checkouts.</param>
+    Task<HiddenSpelt> HiddenAsync(HarnessConfig config, string mainCheckout, CancellationToken cancellationToken);
 
     /// <summary>
     /// The one reader of every Claude Code directory and every place the user keeps credentials in on this machine, with the
@@ -941,12 +942,12 @@ public sealed class AgentIsolation(
     public HiddenGroundReader GroundReader => _hidden;
 
     /// <inheritdoc/>
-    public HiddenSpelt Hidden(HarnessConfig config, string mainCheckout)
+    public async Task<HiddenSpelt> HiddenAsync(HarnessConfig config, string mainCheckout, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckout);
 
-        var judged = Judged(HarnessLayout.SecretSlotDirectoriesUnder(mainCheckout), _hidden.OwnOf(config, mainCheckout));
+        var judged = Judged(HarnessLayout.SecretSlotDirectoriesUnder(mainCheckout), await _hidden.OwnOfAsync(config, mainCheckout, cancellationToken).ConfigureAwait(false));
 
         // A place no reader can tell, or one whose spellings cannot all be told, can be kept from no read: none is made, said
         // in its words, never dropped.

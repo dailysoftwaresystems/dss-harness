@@ -2149,6 +2149,9 @@ internal sealed class UndeletableFileSystem(IFileSystem inner) : PassThroughFile
 /// </summary>
 internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
 {
+    /// <summary>Itself, so what a test hooks sees every git.</summary>
+    public IGitClient FetchingNothing => this;
+
     private readonly List<(string[] Arguments, bool Cancellable)> _runs = [];
     private readonly List<(string[] Arguments, IReadOnlyDictionary<string, string>? Values)> _remoteRuns = [];
 

@@ -1314,7 +1314,7 @@ public sealed class MxcProcessContainerTests
     /// MXC's version on this machine, its container there: the test skipped where this is not Windows, or where MXC's
     /// library says the machine has no container - never failed, for no runner image is meant to hold it.
     /// </summary>
-    private static string Supported()
+    internal static string Supported()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "MXC's process container isolates the agents' work on Windows alone.");
 
@@ -1329,7 +1329,7 @@ public sealed class MxcProcessContainerTests
     private static string Lines(string output) => string.Join('|', output.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
 
     /// <summary>The first <paramref name="name"/> on this process's PATH; null where none is.</summary>
-    private static string? Where(string name)
+    internal static string? Where(string name)
         => (Environment.GetEnvironmentVariable("PATH") ?? string.Empty)
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
             .Where(Path.IsPathFullyQualified)

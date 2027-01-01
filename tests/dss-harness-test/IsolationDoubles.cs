@@ -30,7 +30,7 @@ internal sealed class TestIsolation(
     public List<ExecutionGround> Executions { get; } = [];
 
     /// <summary>
-    /// The places it hides, each by every spelling of it, as the isolation hands them back (<see cref="IAgentIsolation.Hidden"/>):
+    /// The places it hides, each by every spelling of it, as the isolation hands them back (<see cref="IAgentIsolation.HiddenAsync"/>):
     /// a pull judges a host's mounts against them and hands them on as they are, spelling none again. None where left out.
     /// </summary>
     public IReadOnlyList<IsolatedPath> HiddenPlaces { get; init; } = [];
@@ -119,7 +119,7 @@ internal sealed class TestIsolation(
         return Task.FromResult(execution?.Invoke(config, ground) ?? new ExecutionIsolation(ground.Kind, AgentIsolationMode.Of(config), null, null, NotAsked, null));
     }
 
-    /// <summary>How many times what it hides was asked (<see cref="IAgentIsolation.Hidden"/>).</summary>
+    /// <summary>How many times what it hides was asked (<see cref="IAgentIsolation.HiddenAsync"/>).</summary>
     public int HiddenAsked { get; private set; }
 
     /// <inheritdoc/>
@@ -127,11 +127,11 @@ internal sealed class TestIsolation(
     /// A checkout named by no whole path is refused, as the isolation itself refuses its slots: answered, a caller handing on a
     /// path as somebody spelt it would pass here and fail on every host.
     /// </remarks>
-    public HiddenSpelt Hidden(HarnessConfig config, string mainCheckout)
+    public Task<HiddenSpelt> HiddenAsync(HarnessConfig config, string mainCheckout, CancellationToken cancellationToken)
     {
         Assert.True(Path.IsPathFullyQualified(mainCheckout), $"The isolation was asked what it hides over '{mainCheckout}', which is no whole path.");
         HiddenAsked++;
-        return new HiddenSpelt(HiddenPlaces, [], null);
+        return Task.FromResult(new HiddenSpelt(HiddenPlaces, [], null));
     }
 }
 

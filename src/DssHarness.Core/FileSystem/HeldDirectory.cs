@@ -1658,6 +1658,52 @@ public sealed class HeldDirectory : IDisposable
         _native.Link(_handle, Checked(name), into._handle, into.Checked(newName), Child(name));
     }
 
+    /// <summary>
+    /// Takes from the entry <paramref name="name"/> of this directory what its own access list lets the programs of containers write, a link itself and
+    /// never what it leads to: so what is made in it afterwards is born with none of it either. Only Windows lets a container in by
+    /// such a list, which work may give what it makes; elsewhere nothing is asked. Nothing where nothing is there.
+    /// </summary>
+    /// <param name="name">One name in this directory.</param>
+    /// <param name="below">Whether everything below it is closed so too, the directory before what is in it.</param>
+    /// <param name="cancellationToken">Stops the walk between entries.</param>
+    /// <exception cref="IOException">The list of an entry could not be read or written, or a directory below could not be listed.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not.</exception>
+    internal void CloseToContainers(string name, bool below, CancellationToken cancellationToken)
+    {
+        if (!_native.ListsLetContainersIn)
+        {
+            return;
+        }
+
+        Close(this, name);
+
+        if (!below || KindOf(name) != PathKind.Directory)
+        {
+            return;
+        }
+
+        foreach (var step in Walk(Below(name, make: false), static (entry, _) => entry.Kind == PathKind.Directory, cancellationToken))
+        {
+            switch (step.Kind)
+            {
+                case HeldWalkKind.Met or HeldWalkKind.Entering:
+                    Close(step.Directory, step.Entry.Name);
+                    break;
+
+                // Gone, or put in its place, since it was listed.
+                case HeldWalkKind.Fell when step.Why is LinkOnTheWayException or DirectoryNotFoundException:
+                    Close(step.Directory, step.Entry.Name);
+                    break;
+
+                case HeldWalkKind.Fell or HeldWalkKind.Unread:
+                    ExceptionDispatchInfo.Throw(step.Why!);
+                    break;
+            }
+        }
+
+        static void Close(HeldDirectory held, string name) => held._native.CloseToContainers(held._handle, held.Checked(name), held.Walked(name));
+    }
+
     /// <summary>Makes in this directory the link <paramref name="name"/> that says it leads to <paramref name="target"/>, as it is spelt.</summary>
     /// <param name="target">What the link says, as it is spelt.</param>
     /// <param name="name">One name in this directory.</param>
@@ -2986,6 +3032,14 @@ internal interface IHeldNative
     /// no UTF-8 <paramref name="toName"/> in <paramref name="toParent"/>, replacing what is there.
     /// </summary>
     void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, byte[] toName, string from, string to);
+
+    /// <summary>Whether the system lets a container's programs write an entry by that entry's own access list, as Windows alone does: an isolation elsewhere goes by paths and mounts.</summary>
+    bool ListsLetContainersIn { get; }
+
+    /// <summary>Takes from the entry <paramref name="name"/> of <paramref name="parent"/>, itself, what its access list lets a container's programs write (<see cref="ListsLetContainersIn"/>); nothing where nothing is there.</summary>
+    /// <exception cref="IOException">Its list could not be read or written.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not.</exception>
+    void CloseToContainers(SafeFileHandle parent, string name, WalkedPath path);
 
     /// <summary>
     /// Whether the open of a file can wait, as the system keeps files that are no regular files, no directories and no

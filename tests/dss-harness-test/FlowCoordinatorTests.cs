@@ -6198,6 +6198,129 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal(["slow", "gate", "other"], runner.Started);
     }
 
+    /// <summary>
+    /// An alone step that opens an agent holds nothing up while no seat is free for it: what ran beside it ends, the step whose
+    /// work frees the seat starts, and it starts in quiet after. Red where it is the barrier meanwhile: the run falls quiet,
+    /// nothing else may start, and every step that waits is failed as one that can never start.
+    /// </summary>
+    [Fact]
+    public async Task AnAloneStepThatWaitsForAnAgentsSeat_HoldsUpNothingThatFreesIt()
+    {
+        var definition = Parse("""
+            name: flow
+            maxOpenAgents: 1
+            steps:
+              - name: make
+                type: create-agent
+                agent: worker.md
+              - name: slow
+                type: build
+                dependsOn: [make]
+              - name: second
+                type: create-agent
+                agent: worker.md
+                alone: true
+                dependsOn: [make]
+              - name: drop
+                type: delete-agent
+                of: make
+                dependsOn: [slow]
+              - name: other
+                type: orient
+                dependsOn: [slow]
+            """);
+        var runner = new FakeRunner();
+        var slow = runner.Hold("slow");
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+        var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
+        await runner.StartedAsync("slow");
+        slow.Done();
+        var end = await coordinator.Ends(session);
+
+        Assert.Equal((FlowRunStatus.Done, 0), (end.Status, coordinator.Instances.Values.Count(step => step.State is not FlowInstanceState.Done)));
+
+        // The deletion writes the main tree, which the last step reads: once it has ended a seat is free, and the step that waited for it goes first.
+        Assert.Equal(["make", "slow", "drop", "second", "other"], runner.Started);
+    }
+
+    /// <summary>
+    /// An alone step that waited for an agent's seat gets its quiet once one is free, however many agents come after it: from
+    /// then on nothing new starts, neither one that would take the seat nor any other, until what ran has ended and it has
+    /// started. What runs meanwhile holds no tree, so the deletion that frees the seat starts beside it. Red where it goes on holding nothing up with a seat free: agents that keep coming take each seat before it.
+    /// </summary>
+    [Fact]
+    public async Task AnAloneStepThatWaitedForASeat_GetsItsQuietOnceOneIsFree_HoweverManyAgentsCome()
+    {
+        var definition = Parse("""
+            name: flow
+            maxOpenAgents: 1
+            steps:
+              - name: make
+                type: create-agent
+                agent: worker.md
+              - name: slow
+                type: push
+                dependsOn: [make]
+              - name: second
+                type: create-agent
+                agent: worker.md
+                alone: true
+                dependsOn: [make]
+              - name: drop
+                type: delete-agent
+                of: make
+                dependsOn: [make]
+              - name: third
+                type: create-agent
+                agent: worker.md
+                dependsOn: [drop]
+              - name: drop-third
+                type: delete-agent
+                of: third
+                dependsOn: [third]
+              - name: fourth
+                type: create-agent
+                agent: worker.md
+                dependsOn: [drop-third]
+              - name: other
+                type: orient
+                dependsOn: [drop]
+              - name: drop-second
+                type: delete-agent
+                of: second
+                dependsOn: [second]
+            """);
+        var runner = new FakeRunner();
+        var slow = runner.Hold("slow");
+        var drop = runner.Hold("drop");
+        var left = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+        var waits = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), leftWaiting: (step, on) =>
+        {
+            left[step.Step.Name] = string.Join(", ", on);
+
+            if (step.Step.Name == "third" && on.Count > 0)
+            {
+                waits.TrySetResult();
+            }
+        });
+
+        var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
+        await runner.StartedAsync("slow");
+        await runner.StartedAsync("drop");
+        Assert.Equal(FlowWaits.OpenAgents, left["second"]);
+
+        drop.Done();
+        await waits.Task.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
+        Assert.Equal((FlowWaits.Quiet, FlowWaits.Quiet), (left["second"], left["third"]));
+        Assert.Equal(["make", "slow", "drop"], runner.Started);
+
+        slow.Done();
+        Assert.Equal(FlowRunStatus.Done, (await coordinator.Ends(session)).Status);
+        Assert.Equal("second", runner.Started[3]);
+    }
+
     /// <summary>A checkpoint push is skipped while the switch is off, with the reason, and runs where the workflow turns it on.</summary>
     [Fact]
     public async Task ACheckpointPush_IsSkippedWhileTheSwitchIsOff()

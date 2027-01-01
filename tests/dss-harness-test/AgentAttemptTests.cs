@@ -30,6 +30,7 @@ public sealed class AgentAttemptTests
 
         Assert.Equal(stream[2..], AgentAttempt.Newest(stream));
         Assert.Equal(stream[2..], AgentAttempt.Of(stream, 2));
+        Assert.Equal(stream, AgentAttempt.OfConversation(stream, 1, 2));
     }
 
     /// <summary>

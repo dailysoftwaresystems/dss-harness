@@ -43,7 +43,14 @@ public sealed record MacSandboxHost(Func<string, bool> FileThere, Func<bool> Ins
     /// system holds it; where it cannot answer - a part not there, a path too long - every link followed as this tool
     /// follows them (<see cref="LinkPaths.Resolve(string)"/>).
     /// </summary>
-    private static string Real(string path)
+    private static string Real(string path) => RealOrUntold(path) ?? LinkPaths.Resolve(path);
+
+    /// <summary>
+    /// <paramref name="path"/>'s real spelling from the system's own <c>realpath</c>, which opens nothing: a folder closed to this process is named by it as any other is, where
+    /// the folders on its way may be passed; null where it cannot answer.
+    /// </summary>
+    /// <param name="path">The path, whole.</param>
+    internal static string? RealOrUntold(string path)
     {
         try
         {
@@ -58,10 +65,10 @@ public sealed record MacSandboxHost(Func<string, bool> FileThere, Func<bool> Ins
         }
         catch (Exception ex) when (ex is DllNotFoundException or EntryPointNotFoundException)
         {
-            // The system cannot be asked: this tool's own resolution answers.
+            // The system cannot be asked: whoever asked resolves it without.
         }
 
-        return LinkPaths.Resolve(path);
+        return null;
     }
 
     [DllImport("libc", EntryPoint = "sandbox_check")]

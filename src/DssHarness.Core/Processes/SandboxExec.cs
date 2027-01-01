@@ -147,7 +147,10 @@ public sealed class SandboxExec(string version, Func<string, string> realPath) :
         $"(deny file-read-data (regex #\"{SlotEnding}$\"))",
     ];
 
-    private static string SlotEnding => $"/({string.Join('|', HarnessLayout.SecretSlots.Select(Escaped))})";
+    private static string SlotEnding => $"/({string.Join('|', HarnessLayout.SecretSlots.Select(slot => string.Concat(Escaped(slot).Select(AnyCase))))})";
+
+    /// <summary>A letter in either case: a volume that takes any case for a name gives the one on disk to the rule.</summary>
+    private static string AnyCase(char letter) => char.IsAsciiLetter(letter) ? $"[{char.ToLowerInvariant(letter)}{char.ToUpperInvariant(letter)}]" : letter.ToString();
 
     private static string Escaped(string name) => name.Replace(".", @"\.", StringComparison.Ordinal);
 

@@ -6,6 +6,7 @@ using DssHarness.Core.Json;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Agents.Isolation;
 
@@ -26,11 +27,13 @@ namespace DssHarness.Core.Agents.Isolation;
 /// <para>
 /// What a folder was found to hold, and which of those are checkouts, is kept for the process while the folder's own date stands, for a folder that comes in it, leaves it or is
 /// renamed there changes that date: an agent's step starts many programs, and none lists what stayed as it was. A folder that stood there and becomes a checkout
-/// changes no date but its own, so it is asked again after <see cref="Kept"/>.
+/// changes no date but its own, so each is asked again after <see cref="Kept"/>, the names alone standing - and those no longer than
+/// <see cref="Named"/>, for on a volume that dates no folder by what comes in it, as FAT, the date tells nothing.
 /// </para>
 /// <para>
 /// A slot is among the places where it holds anything but the placeholder this tool puts there: the trees the work itself stands in are checkouts too, and git, which holds
-/// that placeholder, would find it gone from a slot hidden there. One filled later is hidden from the next launch on - and at once on macOS, by how its path ends.
+/// that placeholder, would find it gone from a slot hidden there. One filled later is hidden from the next launch on - in a distribution, one of the Windows machine's from
+/// <see cref="KeptWhole"/> later on - and at once on macOS, by how its path ends.
 /// </para>
 /// <para>
 /// The system's folder for temporary files is not looked through, for it may hold a hundred thousand: where the checkout itself is
@@ -52,32 +55,52 @@ public sealed class KeptSignIns(IFileSystem fileSystem, IHostPlatform platform, 
 
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
 
-    /// <summary>How long what a folder held is taken again.</summary>
+    /// <summary>How long which of a folder's folders are checkouts is taken again.</summary>
     private static readonly TimeSpan Kept = TimeSpan.FromMinutes(1);
+
+    /// <summary>How long a folder's names are taken again while its date stands.</summary>
+    private static readonly TimeSpan Named = TimeSpan.FromMinutes(5);
+
+    /// <summary>
+    /// How long the slots found in another system's files are taken again whole: a distribution asks the date of each folder of the Windows machine's through its mount, half a
+    /// second for some hundred.
+    /// </summary>
+    private static readonly TimeSpan KeptWhole = TimeSpan.FromSeconds(5);
 
     /// <summary>What each folder held, by its path.</summary>
     private readonly ConcurrentDictionary<string, Listing> _held = new(StringComparer.Ordinal);
+
+    /// <summary>The searches made, by what each looks for.</summary>
+    private readonly ConcurrentDictionary<string, Search> _searches = new(StringComparer.Ordinal);
+
+    /// <summary>Held by the one search the process makes at a time: every other start awaits it, and takes its answer, or what it left known.</summary>
+    private readonly SemaphoreSlim _one = new(1, 1);
 
     private readonly Func<string, string?> _environment = environment ?? Environment.GetEnvironmentVariable;
 
     /// <summary>Every such place, each once.</summary>
     /// <param name="mainCheckout">The checkout the launch works for, whose own slots its ground names.</param>
-    public IReadOnlyList<HiddenPlace> Of(string mainCheckout)
+    /// <param name="cancellationToken">Stops the search, and the wait for another's.</param>
+    public Task<IReadOnlyList<HiddenPlace>> OfAsync(string mainCheckout, CancellationToken cancellationToken)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckout);
 
-        var comparer = PathCase.Guarded(platform.Current);
         var own = Path.TrimEndingDirectorySeparator(Path.GetFullPath(mainCheckout));
-        var states = States().Distinct(comparer).ToList();
-        IReadOnlyList<string> others = [.. Checkouts(own, states, comparer).Where(checkout => !comparer.Equals(checkout, own))];
 
-        return
-        [
-            .. states.Select(SignIns).OfType<string>()
-                .Concat(Slots(others))
-                .Distinct(comparer)
-                .Select(place => new HiddenPlace(place, Directory: true)),
-        ];
+        return SearchedAsync(own, TimeSpan.Zero, () =>
+        {
+            var comparer = PathCase.Guarded(platform.Current);
+            var states = States().Distinct(comparer).ToList();
+            IReadOnlyList<string> others = [.. Checkouts(own, states, comparer, cancellationToken).Where(checkout => !comparer.Equals(checkout, own))];
+
+            return
+            [
+                .. states.Select(SignIns).OfType<string>()
+                    .Concat(Slots(others, cancellationToken))
+                    .Distinct(comparer)
+                    .Select(place => new HiddenPlace(place, Directory: true)),
+            ];
+        }, cancellationToken);
     }
 
     /// <summary>
@@ -87,19 +110,67 @@ public sealed class KeptSignIns(IFileSystem fileSystem, IHostPlatform platform, 
     /// <param name="folders">The folders looked through.</param>
     /// <param name="states">The directories this tool keeps its records in.</param>
     /// <param name="here">Every path here of a root a record names, as the system that wrote it spells it.</param>
-    public IReadOnlyList<string> SlotsNear(IReadOnlyList<string> folders, IReadOnlyList<string> states, Func<string, IEnumerable<string>> here)
+    /// <param name="cancellationToken">Stops the search, and the wait for another's.</param>
+    public Task<IReadOnlyList<HiddenPlace>> SlotsNearAsync(IReadOnlyList<string> folders, IReadOnlyList<string> states, Func<string, IEnumerable<string>> here, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(folders);
         ArgumentNullException.ThrowIfNull(states);
         ArgumentNullException.ThrowIfNull(here);
 
-        var comparer = PathCase.Guarded(platform.Current);
+        return SearchedAsync(
+            string.Join('\n', [.. folders, string.Empty, .. states]),
+            KeptWhole,
+            () =>
+            [
+                .. Slots([.. Near(folders, [.. states.SelectMany(Recorded).SelectMany(here)], PathCase.Guarded(platform.Current), cancellationToken)], cancellationToken)
+                    .Order(StringComparer.Ordinal)
+                    .Select(place => new HiddenPlace(place, Directory: true)),
+            ],
+            cancellationToken);
+    }
 
-        return [.. Slots(Near(folders, [.. states.SelectMany(Recorded).SelectMany(here)], comparer)).Order(StringComparer.Ordinal)];
+    /// <summary>
+    /// What <paramref name="search"/> finds, made on threads of its own (<see cref="OwnThreads"/>), one search at a time in the process: a start that comes while one for the same
+    /// runs awaits the next, which every start that came by then takes, so none is given what was looked at before it came - but for <paramref name="old"/>.
+    /// </summary>
+    /// <param name="asked">What it looks for: starts that name the same share it.</param>
+    /// <param name="old">How old an answer may be when a start comes.</param>
+    /// <param name="search">Makes the search.</param>
+    /// <param name="cancellationToken">Stops the wait.</param>
+    private async Task<IReadOnlyList<HiddenPlace>> SearchedAsync(string asked, TimeSpan old, Func<IReadOnlyList<HiddenPlace>> search, CancellationToken cancellationToken)
+    {
+        var mine = _searches.GetOrAdd(asked, static _ => new Search());
+        var begun = Volatile.Read(ref mine.Begun);
+
+        await _one.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+        try
+        {
+            if (mine.Found is { } found && (found.Number > begun || _clock.GetElapsedTime(found.At) < old))
+            {
+                return found.Places;
+            }
+
+            var number = Interlocked.Increment(ref mine.Begun);
+            var at = _clock.GetTimestamp();
+            var places = await OwnThreads.RunAsync(search).ConfigureAwait(false);
+            mine.Found = (number, at, places);
+
+            return places;
+        }
+        finally
+        {
+            _one.Release();
+        }
     }
 
     /// <summary>The slots of <paramref name="checkouts"/> that hold anything.</summary>
-    private IEnumerable<string> Slots(IEnumerable<string> checkouts) => checkouts.SelectMany(HarnessLayout.SecretSlotDirectoriesUnder).AsParallel().AsOrdered().Where(Holds);
+    private IEnumerable<string> Slots(IReadOnlyList<string> checkouts, CancellationToken cancellationToken)
+    {
+        IReadOnlyList<string> slots = [.. checkouts.SelectMany(HarnessLayout.SecretSlotDirectoriesUnder)];
+
+        return slots.Zip(OwnThreads.Each(slots, Holds, cancellationToken)).Where(slot => slot.Second).Select(slot => slot.First);
+    }
 
     /// <summary>This tool's directory for its user, as the environment gives it and as it is with no variable set.</summary>
     private IEnumerable<string> States()
@@ -142,7 +213,7 @@ public sealed class KeptSignIns(IFileSystem fileSystem, IHostPlatform platform, 
     }
 
     /// <summary>Every checkout found, by its root.</summary>
-    private HashSet<string> Checkouts(string own, IReadOnlyList<string> states, StringComparer comparer)
+    private HashSet<string> Checkouts(string own, IReadOnlyList<string> states, StringComparer comparer, CancellationToken cancellationToken)
     {
         var temporary = Temporary(comparer);
         var beside = Path.GetDirectoryName(own);
@@ -158,25 +229,43 @@ public sealed class KeptSignIns(IFileSystem fileSystem, IHostPlatform platform, 
         through.AddRange(fileSystem.LocalDrives());
         alone.AddRange(states.SelectMany(Recorded).Where(Path.IsPathFullyQualified));
 
-        return Near(through, alone, comparer);
+        return Near(through, alone, comparer, cancellationToken);
     }
 
-    /// <summary>Every checkout among <paramref name="through"/>, two folders down from each, and among <paramref name="alone"/>.</summary>
-    private HashSet<string> Near(IReadOnlyList<string> through, IReadOnlyList<string> alone, StringComparer comparer)
+    /// <summary>
+    /// Every checkout among <paramref name="through"/>, two folders down from each, and among <paramref name="alone"/>: a level at a time, each folder listed once, and which of
+    /// all they hold are checkouts asked together.
+    /// </summary>
+    private HashSet<string> Near(IReadOnlyList<string> through, IReadOnlyList<string> alone, StringComparer comparer, CancellationToken cancellationToken)
     {
         var passed = Passed(comparer);
         var temporary = Temporary(comparer);
-        var found = new HashSet<string>(through.Concat(alone).Distinct(comparer).AsParallel().Where(IsCheckout), comparer);
+        var found = new HashSet<string>(Among([.. through.Concat(alone).Distinct(comparer)]), comparer);
         var looked = new HashSet<string>(comparer);
 
         for (var down = 0; down < Down; down++)
         {
-            var listings = through.Where(looked.Add).ToList().AsParallel().Select(folder => Below(folder, passed, temporary)).ToList();
-            found.UnionWith(listings.SelectMany(listing => listing.Checkouts));
-            through = [.. listings.SelectMany(listing => listing.Folders)];
+            IReadOnlyList<string> folders = [.. through.Where(looked.Add)];
+            var listings = folders.Zip(OwnThreads.Each(folders, folder => Below(folder, passed, temporary), cancellationToken)).ToList();
+            var checkouts = Among([.. listings.Where(listing => listing.Second.Checkouts is null).SelectMany(listing => listing.Second.Folders)]).ToHashSet(StringComparer.Ordinal);
+
+            foreach (var (folder, listing) in listings)
+            {
+                var whole = listing.Checkouts is null ? listing with { Checkouts = [.. listing.Folders.Where(checkouts.Contains)] } : listing;
+                found.UnionWith(whole.Checkouts!);
+
+                if (listing.Checkouts is null && listing.Tells)
+                {
+                    _held[folder] = whole;
+                }
+            }
+
+            through = [.. listings.SelectMany(listing => listing.Second.Folders)];
         }
 
         return found;
+
+        IEnumerable<string> Among(IReadOnlyList<string> asked) => asked.Zip(OwnThreads.Each(asked, IsCheckout, cancellationToken)).Where(folder => folder.Second).Select(folder => folder.First);
     }
 
     /// <summary>Whether <paramref name="folder"/> is a checkout; one this user may not look into is none, for the work, run as the same user, looks into it no more.</summary>
@@ -211,11 +300,12 @@ public sealed class KeptSignIns(IFileSystem fileSystem, IHostPlatform platform, 
             {
                 // The date before the names: a change between the two makes the date found next another.
                 var written = fileSystem.DirectoryLastWriteTimeUtc(folder);
-                var now = _clock.GetUtcNow();
+                var now = _clock.GetTimestamp();
 
-                if (_held.TryGetValue(folder, out var held) && held.Written == written && now - held.At < Kept)
+                if (_held.TryGetValue(folder, out var held) && held.Written == written && _clock.GetElapsedTime(held.Listed, now) < Named)
                 {
-                    return held;
+                    // The names stand while the date does; a folder that became a checkout changed its own date alone.
+                    return _clock.GetElapsedTime(held.At, now) < Kept ? held : held with { At = now, Checkouts = null };
                 }
 
                 IReadOnlyList<string> below =
@@ -226,14 +316,8 @@ public sealed class KeptSignIns(IFileSystem fileSystem, IHostPlatform platform, 
                         && !temporary.Contains(entry)
                         && (platform.Current != PlatformId.Windows || Looked(() => !fileSystem.IsLink(entry), _ => false))),
                 ];
-                var listing = new Listing(written, now, below, [.. below.AsParallel().Where(IsCheckout)]);
 
-                if (now.UtcDateTime - written > Told)
-                {
-                    _held[folder] = listing;
-                }
-
-                return listing;
+                return new Listing(written, _clock.GetUtcNow().UtcDateTime - written > Told, now, now, below, Checkouts: null);
             },
             _ => Listing.None);
 
@@ -294,11 +378,23 @@ public sealed class KeptSignIns(IFileSystem fileSystem, IHostPlatform platform, 
 
     /// <summary>What a folder held.</summary>
     /// <param name="Written">Its date then.</param>
-    /// <param name="At">When it was listed.</param>
+    /// <param name="Tells">Whether that date was old enough to tell the next change apart.</param>
+    /// <param name="Listed">When it was listed.</param>
+    /// <param name="At">When which of its folders are checkouts was asked.</param>
     /// <param name="Folders">The folders in it a look goes on through.</param>
-    /// <param name="Checkouts">Those of them that are checkouts.</param>
-    private sealed record Listing(DateTime Written, DateTimeOffset At, IReadOnlyList<string> Folders, IReadOnlyList<string> Checkouts)
+    /// <param name="Checkouts">Those of them that are checkouts; null where that is to be asked.</param>
+    private sealed record Listing(DateTime Written, bool Tells, long Listed, long At, IReadOnlyList<string> Folders, IReadOnlyList<string>? Checkouts)
     {
-        public static Listing None { get; } = new(default, default, [], []);
+        public static Listing None { get; } = new(default, Tells: false, default, default, [], []);
+    }
+
+    /// <summary>The searches for one thing.</summary>
+    private sealed class Search
+    {
+        /// <summary>How many were begun.</summary>
+        public int Begun;
+
+        /// <summary>What the last one that ended found: which it was, when it began, and the places. Read and set by the one search made at a time.</summary>
+        public (int Number, long At, IReadOnlyList<HiddenPlace> Places)? Found { get; set; }
     }
 }

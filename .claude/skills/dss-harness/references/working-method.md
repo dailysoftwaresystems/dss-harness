@@ -6,6 +6,7 @@
 - 3. A change is done after a real run
 - 4. Our own tool for our own work
 - 5. What our own runs showed
+- 6. Babysitting a run of our own orchestrator
 
 ## 1. Ask the graph first
 
@@ -21,8 +22,19 @@ needs a `.harness-config` (`dssharness init`); inside a run, an agent's `graph` 
 | Every place a name, key or literal decides something | `--sites "<name or key>"`: long, so ask it once, narrowed by `--path` | |
 | Words in a comment, a message or a document | a text search: the graph does not read them | the graph |
 
-- **A fault is told with its kind.** Before a mend is called complete, the graph names the other places that do the same,
-  and each is mended too or said why not. A review holds a change that does not name them.
+- **A fault is told with its kind, and its kind is looked for everywhere.** One sentence says what kind of fault it is,
+  not only where it showed. The graph then names every other place it could stand, in the product and in the tests: a wrong
+  test has siblings too. Each place is looked at, and the same fault is mended there in the same change.
+- **The change carries the table**, in its hand-over and its review:
+
+  | Place | The same fault? | Mended, or why not | Found by the graph or by text |
+  |---|---|---|---|
+
+  A text search serves for what the graph does not read (prompts, YAML, documents, words of a message), and where the graph
+  gave no answer, which is said. A reviewer clears no mend without the table, and looks at two or three of its places
+  alone. A sibling in somebody else's unfinished work goes to them at once.
+- **What a sibling holds up:** the change that brings the fault in or makes it worse. One that was there before is mended
+  next, by name, and is never left unsaid.
 - An extension method, or a member reached through a delegate or by reflection, may have no node of its own. Say what was
   asked and what had no answer, and search the text for that part.
 
@@ -78,3 +90,33 @@ Measured, and the reason for the rules above. Replace a line when a newer measur
 - New text given to a model was 69% of that run's cost on its larger model; what each turn read again was 9% there, and
   far more in long conversations.
 - Real runs with agents that write found, in one day, faults that thousands of green tests had not.
+
+## 6. Babysitting a run of our own orchestrator
+
+This section stands while the orchestrator is being made steady. Small parts that stand on their own are written by a run
+of the shipped `implementation` workflow with our own newest build: not always, but whenever it is possible. By hand stay a
+mend that holds a push, what is already half written, and, for now, what is surely better by hand.
+
+**The goal: taken together, the run wins over the same work by hand, and it is not considerably slower.** It is no strict
+rule for each measure alone: a little slower is fine where the rest is better.
+
+One agent babysits each run. It writes the request, starts the run, answers its questions and watches for a stall, a
+repeat and a waste. It never does the run's work, and never goes round a fault of the tool: that is a finding, with the
+record that shows it.
+
+Before the start: look whether the part is written already, and name the hand-made piece of about the same size it will be
+held against. After the end, one table:
+
+| Measure | What is counted, for the run and for the work by hand |
+|---|---|
+| Time | Minutes from the request to the finished commit, and where they went: model, builds and tests, graph, waiting |
+| Cost | Tokens and money |
+| Quality | What a reviewer still finds afterwards: how many findings, and how heavy |
+| Back and forth | Questions to the person, review rounds, steps begun again |
+| Code quality | The right owner, no second rule, tests that go red without the change, no larger than needed |
+
+- The reviewer judges both pieces without being told which came from the run, wherever that can be done.
+- No gain is claimed without both numbers. One run proves one run.
+- Where the run clearly loses on a measure, the difference is a fault of the tool. It goes on one list with its size and
+  its cause, the largest first. The largest gap of a run is mended at its root before the next larger run, and measured again.
+- The result is proven like any other change: tests red without it, a review, and the systems it touches.

@@ -816,7 +816,7 @@ public static partial class HelpTopics
         AppendWrapped(
             builder,
             "Seeding. create-agent hands the agent the main tree's uncommitted state - every path git status lists, off the "
-            + $"worktrees root, .git, .orchestrators, {HarnessLayout.MutationsDirectoryName}, .legs, .side-tasks and .downloads: "
+            + $"worktrees root, .git, .orchestrators, {HarnessLayout.MutationsDirectoryName}, .legs, .side-tasks, .downloads and .packages: "
             + "each changed file copied into its worktree, each deletion made there - and "
             + "records what it was handed, each file with its digest. An untracked directory git will not look into, a repository "
             + "of its own, is named and not handed, nor is a file changed where git was told not to look, assume-unchanged or skip-worktree: that change is "

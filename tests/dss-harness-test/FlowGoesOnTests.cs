@@ -239,7 +239,8 @@ public sealed class FlowGoesOnTests
 
     /// <summary>
     /// The waits are the retry table's, 10, 30 and 60 s, and counted over the sessions: once they are spent the step fails,
-    /// unmeasured, saying how often it was tried, and never as a new attempt. Between them it goes on in its attempt.
+    /// unmeasured, saying how often it was tried, and never as a new attempt. Between them it goes on in its attempt, and its
+    /// failure leaves the answer to the attempt that runs it again.
     /// </summary>
     [Theory]
     [InlineData(2, FlowInstanceState.Done, new[] { 10, 30 })]
@@ -256,7 +257,7 @@ public sealed class FlowGoesOnTests
 
         var step = coordinator.Instances["think"];
         Assert.Equal((ends, 1), (step.State, step.Attempt));
-        Assert.Null(step.Measure!.Attempts!.Single().Again);
+        Assert.Equal(ends is FlowInstanceState.Failed ? FlowStepAttempt.GoesOn : null, step.Measure!.Attempts!.Single().Again);
         Assert.Equal([(1, 0), .. Enumerable.Repeat((1, 1), waits.Length + 1)], steps.Asked);
         Assert.Equal(waits, clock.Waits.Select(wait => (int)wait.TotalSeconds));
 
@@ -266,8 +267,113 @@ public sealed class FlowGoesOnTests
         }
     }
 
-    private static FlowRunRecords Records(HarnessFactory harness, OrchestratorLayout layout)
-        => new(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", Definition));
+    /// <summary>What runs a failed step again.</summary>
+    public enum Again
+    {
+        /// <summary>A person answers its failure <c>retry</c>.</summary>
+        Retried,
+
+        /// <summary>Its failure ended the run, and the next session takes the run up.</summary>
+        Resumed,
+    }
+
+    /// <summary>
+    /// A step that failed with no launch begun since its answer - the machine did not answer it until its waits were spent, or
+    /// something refused it - runs again as a new attempt that goes on with that answer, and so does the one after it, in a
+    /// session that reads the run from its records: the conversation is paid for once. Once a launch of it began, the attempt
+    /// after it is a start of its own. Red where the answer is served to the attempt it was given in alone.
+    /// </summary>
+    [Theory]
+    [InlineData(Again.Retried, 4)]
+    [InlineData(Again.Retried, 0)]
+    [InlineData(Again.Resumed, 4)]
+    [InlineData(Again.Resumed, 0)]
+    public async Task AStepThatFailedBeforeALaunchOnItsAnswer_IsRunAgainWithIt(Again how, int silences)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "r1");
+        var definition = how is Again.Resumed ? Definition : WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+                onFailure: pause
+            """);
+        var ran = new List<(int, int)>();
+
+        for (var session = 1; session <= 5; session++)
+        {
+            var last = session == 5;
+            var steps = new Steps(silences: session == 2 ? silences : 0) { Refuses = session is 2 or 3, BreaksOff = session == 4, Clock = TimeProvider.System };
+            using var written = Records(harness, layout, definition);
+            var resume = session == 1 ? null : new FlowResume(harness.OrchestrationStore, layout, harness.FileSystem).Load(definition, harness.OrchestrationStore.ReadDefinition(layout)!);
+            var coordinator = TestAdvice.Coordinator(definition, steps, new RunnerFacts(), new JumpingClock(), records: written, resume: resume);
+
+            if (session > 1 && coordinator.OpenQuestions is [var open])
+            {
+                Assert.True(coordinator.TryAnswer(open.Id, session == 2 ? "more" : "retry", out var problem), problem);
+            }
+
+            var ended = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+            ran.AddRange(steps.Asked.Distinct());
+
+            var expected = last ? FlowRunStatus.Done : how is Again.Retried || session == 1 ? FlowRunStatus.Paused : FlowRunStatus.Failed;
+            Assert.Equal((session, expected), (session, ended.Status));
+
+            if (last)
+            {
+                Assert.Equal(
+                    [(1, null, null), (2, null, 1), (3, null, 1), (4, null, null)],
+                    coordinator.Instances["think"].Measure!.Attempts!.Select(entry => (entry.N, entry.Again, entry.GoesOnFrom)));
+            }
+        }
+
+        Assert.Equal([(1, 0), (1, 1), (2, 1), (3, 1), (4, 0)], ran);
+    }
+
+    /// <summary>
+    /// A step its time limit ended before a launch on its answer goes on with that answer as it runs again; one it ended after
+    /// that launch begins anew. Red where the time limit's end, which its runner is cancelled for, takes the answer away.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AStepItsTimeLimitEndedBeforeItsLaunch_IsRunAgainWithItsAnswer(bool launched)
+    {
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+                timeoutMinutes: 1
+                onFailure: pause
+            """);
+        var clock = new TimerClock();
+        var steps = new Steps(silences: 0) { Holds = true, Launches = launched, Clock = clock };
+        var coordinator = TestAdvice.Coordinator(definition, steps, new RunnerFacts(), clock);
+
+        Assert.Equal(FlowRunStatus.Paused, (await coordinator.RunAsync(Token).WaitAsync(Bound, Token)).Status);
+        Assert.True(coordinator.TryAnswer("q1", "more", out var problem), problem);
+        var session = coordinator.RunAsync(Token);
+        await steps.AtWork.Task.WaitAsync(Bound, Token);
+        await clock.WaitingAsync(TimeSpan.FromMinutes(1)).WaitAsync(Bound, Token);
+        await clock.AdvanceAsync(TimeSpan.FromMinutes(1)).WaitAsync(Bound, Token);
+        Assert.Equal(FlowRunStatus.Paused, (await session.WaitAsync(Bound, Token)).Status);
+        Assert.Equal((FlowInstanceState.Paused, HarnessExit.Incomplete), (coordinator.Instances["think"].State, coordinator.Instances["think"].Exit));
+
+        steps.Holds = false;
+        Assert.True(coordinator.TryAnswer("q2", "retry", out problem), problem);
+        Assert.Equal(FlowRunStatus.Done, (await coordinator.RunAsync(Token).WaitAsync(Bound, Token)).Status);
+        Assert.Equal([(1, 0), (1, 1), (2, launched ? 0 : 1)], steps.Asked);
+    }
+
+    private static FlowRunRecords Records(HarnessFactory harness, OrchestratorLayout layout, WorkflowDefinition? definition = null)
+        => new(harness.FileSystem, harness.OrchestrationStore, layout, FlowRunContext.Of("r1", definition ?? Definition));
 
     /// <summary>The step: at its limit first, then - answered - not answered by the machine <paramref name="silences"/> times, and done after.</summary>
     private sealed class Steps(int silences) : IFlowStepRunner, IFlowStreamAccount
@@ -281,10 +387,16 @@ public sealed class FlowGoesOnTests
         public List<string?> Handoffs { get; } = [];
 
         /// <summary>Whether a run that goes on and is answered by the machine is at work until something ends it.</summary>
-        public bool Holds { get; init; }
+        public bool Holds { get; set; }
 
         /// <summary>Whether a launch of it began by then.</summary>
         public bool Launches { get; init; }
+
+        /// <summary>Whether a run that goes on and is answered by the machine is refused before its launch.</summary>
+        public bool Refuses { get; init; }
+
+        /// <summary>Whether a run that goes on fails once its launch began.</summary>
+        public bool BreaksOff { get; init; }
 
         /// <summary>When a launch began is read from it.</summary>
         public required TimeProvider Clock { get; init; }
@@ -315,8 +427,13 @@ public sealed class FlowGoesOnTests
                 return WritesAsync();
             }
 
-            var answers = run.Answers.Count(given => given.Attempt == run.Attempt);
+            var answers = run.Answers.Count(run.Holds);
             Asked.Add((run.Attempt, answers));
+
+            if (answers == 0 && run.Attempt > 1)
+            {
+                return Task.FromResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
+            }
 
             if (answers == 0)
             {
@@ -329,6 +446,17 @@ public sealed class FlowGoesOnTests
             if (Holds && _silent >= silences)
             {
                 return HeldAsync(run, cancellationToken);
+            }
+
+            if (BreaksOff)
+            {
+                run.Events.LaunchBegan(true);
+                return Task.FromResult(FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "it broke off"));
+            }
+
+            if (Refuses && _silent >= silences)
+            {
+                return Task.FromResult(FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, "its schema does not read") with { KeepsItsAnswer = true });
             }
 
             return Task.FromResult(_silent++ < silences

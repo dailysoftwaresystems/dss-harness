@@ -449,10 +449,20 @@ public sealed record FlowStepMeasure(
     public FlowStepMeasure GoingOn(int attempt)
         => With(attempt, entry => entry with { Again = FlowStepAttempt.GoesOn });
 
-    /// <summary>This measure with attempt <paramref name="attempt"/> going on itself no more, for it failed.</summary>
-    /// <param name="attempt">The attempt.</param>
-    public FlowStepMeasure GoingOnNoMore(int attempt)
-        => With(attempt, entry => entry.Launched());
+    /// <summary>
+    /// This measure with attempt <paramref name="next"/> going on in the place of attempt <paramref name="ended"/>, which ended
+    /// with no launch begun since the answer that let it go on (<see cref="FlowStepAttempt.GoesOn"/>): the answer and the
+    /// conversation it goes on with, paid for, are the next one's (<see cref="FlowStepAttempt.GoesOnFrom"/>), and how often the
+    /// machine did not answer is counted anew.
+    /// </summary>
+    /// <param name="ended">The attempt that ended.</param>
+    /// <param name="next">The step's next attempt.</param>
+    public FlowStepMeasure TakesUp(int ended, int next)
+    {
+        var from = EntryOf(ended)?.GoesOnFrom ?? ended;
+
+        return With(ended, entry => entry.Launched()).With(next, entry => entry with { Again = FlowStepAttempt.GoesOn, GoesOnFrom = from });
+    }
 
     /// <summary>
     /// This measure with attempt <paramref name="attempt"/> going on itself once <paramref name="seconds"/> have passed
@@ -1209,6 +1219,10 @@ public sealed record FlowStepConversation(long? Tokens = null, long? Context = n
 /// The conversations a reasoning step's attempt held, in order, each begun from the compaction of the one before; null where
 /// no launch of it began.
 /// </param>
+/// <param name="GoesOnFrom">
+/// Of a reasoning step's attempt that took over the answer the one before it ended without a launch on
+/// (<see cref="FlowStepMeasure.TakesUp"/>): the attempt that answer's conversation began in. Null for one whose conversation is its own.
+/// </param>
 public sealed record FlowStepAttempt(
     int N,
     [property: JsonConverter(typeof(FlowTimeConverter)), JsonIgnore(Condition = JsonIgnoreCondition.Never)] DateTimeOffset? StartedAt = null,
@@ -1243,7 +1257,8 @@ public sealed record FlowStepAttempt(
     double? Ran = null,
     string? Again = null,
     int? Unanswered = null,
-    IReadOnlyList<FlowStepConversation>? Conversations = null)
+    IReadOnlyList<FlowStepConversation>? Conversations = null,
+    int? GoesOnFrom = null)
 {
     /// <summary>What <see cref="Again"/> says where the next attempt works as any does.</summary>
     internal const string RunsAgain = "runs";

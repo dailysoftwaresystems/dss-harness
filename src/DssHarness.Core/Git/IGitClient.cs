@@ -1199,6 +1199,12 @@ public interface IGitClient
         IReadOnlyList<string>? tagsHeld = null);
 
     /// <summary>
+    /// This client, each git of which fetches nothing it lacks (<see cref="GitOwnSettings.FetchNothing"/>): for a repository that is sent what it lacks, as a
+    /// submodule's in a copy is.
+    /// </summary>
+    IGitClient FetchingNothing { get; }
+
+    /// <summary>
     /// Where the HEAD of the repository whose top is <paramref name="directory"/> stands and, where
     /// <paramref name="wanted"/> names a commit, what of it the repository holds. Nothing is written.
     /// </summary>

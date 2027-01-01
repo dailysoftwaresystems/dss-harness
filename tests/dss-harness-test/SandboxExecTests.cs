@@ -139,9 +139,9 @@ public sealed class SandboxExecTests
                 (deny mach-lookup (xpc-service-name-prefix ""))
                 (allow file-read*)
                 (allow file-write* (literal "/dev/null") (literal "/dev/zero") (literal "/dev/tty") (literal "/dev/dtracehelper") (literal "/dev/ptmx") (regex #"^/dev/fd/[0-9]+$") (regex #"^/dev/ttys[0-9]+$"))
-                (deny file-read* file-write* (regex #"/(\.harness-config/sshItems|\.harness-config/wslDistros|\.harness-config/runner/\.env|\.harness-config/runner/\.secrets|\.harness-config/workflows/\.env)/"))
-                (allow file-read* (regex #"/(\.harness-config/sshItems|\.harness-config/wslDistros|\.harness-config/runner/\.env|\.harness-config/runner/\.secrets|\.harness-config/workflows/\.env)/\.gitkeep$"))
-                (deny file-read-data (regex #"/(\.harness-config/sshItems|\.harness-config/wslDistros|\.harness-config/runner/\.env|\.harness-config/runner/\.secrets|\.harness-config/workflows/\.env)$"))
+                (deny file-read* file-write* (regex #"/(\.[hH][aA][rR][nN][eE][sS][sS]-[cC][oO][nN][fF][iI][gG]/[sS][sS][hH][iI][tT][eE][mM][sS]|\.[hH][aA][rR][nN][eE][sS][sS]-[cC][oO][nN][fF][iI][gG]/[wW][sS][lL][dD][iI][sS][tT][rR][oO][sS]|\.[hH][aA][rR][nN][eE][sS][sS]-[cC][oO][nN][fF][iI][gG]/[rR][uU][nN][nN][eE][rR]/\.[eE][nN][vV]|\.[hH][aA][rR][nN][eE][sS][sS]-[cC][oO][nN][fF][iI][gG]/[rR][uU][nN][nN][eE][rR]/\.[sS][eE][cC][rR][eE][tT][sS]|\.[hH][aA][rR][nN][eE][sS][sS]-[cC][oO][nN][fF][iI][gG]/[wW][oO][rR][kK][fF][lL][oO][wW][sS]/\.[eE][nN][vV])/"))
+                (allow file-read* (regex #"/(\.[hH][aA][rR][nN][eE][sS][sS]-[cC][oO][nN][fF][iI][gG]/[sS][sS][hH][iI][tT][eE][mM][sS]|\.[hH][aA][rR][nN][eE][sS][sS]-[cC][oO][nN][fF][iI][gG]/[wW][sS][lL][dD][iI][sS][tT][rR][oO][sS]|\.[hH][aA][rR][nN][eE][sS][sS]-[cC][oO][nN][fF][iI][gG]/[rR][uU][nN][nN][eE][rR]/\.[eE][nN][vV]|\.[hH][aA][rR][nN][eE][sS][sS]-[cC][oO][nN][fF][iI][gG]/[rR][uU][nN][nN][eE][rR]/\.[sS][eE][cC][rR][eE][tT][sS]|\.[hH][aA][rR][nN][eE][sS][sS]-[cC][oO][nN][fF][iI][gG]/[wW][oO][rR][kK][fF][lL][oO][wW][sS]/\.[eE][nN][vV])/\.gitkeep$"))
+                (deny file-read-data (regex #"/(\.[hH][aA][rR][nN][eE][sS][sS]-[cC][oO][nN][fF][iI][gG]/[sS][sS][hH][iI][tT][eE][mM][sS]|\.[hH][aA][rR][nN][eE][sS][sS]-[cC][oO][nN][fF][iI][gG]/[wW][sS][lL][dD][iI][sS][tT][rR][oO][sS]|\.[hH][aA][rR][nN][eE][sS][sS]-[cC][oO][nN][fF][iI][gG]/[rR][uU][nN][nN][eE][rR]/\.[eE][nN][vV]|\.[hH][aA][rR][nN][eE][sS][sS]-[cC][oO][nN][fF][iI][gG]/[rR][uU][nN][nN][eE][rR]/\.[sS][eE][cC][rR][eE][tT][sS]|\.[hH][aA][rR][nN][eE][sS][sS]-[cC][oO][nN][fF][iI][gG]/[wW][oO][rR][kK][fF][lL][oO][wW][sS]/\.[eE][nN][vV])$"))
                 (allow file-read* file-write* (subpath (param "TEMP")))
                 (allow network-bind (local unix-socket (subpath (param "TEMP"))))
                 (allow network-outbound (remote unix-socket (subpath (param "TEMP"))))
@@ -549,6 +549,84 @@ public sealed class SandboxExecTests
         Assert.NotEqual(0, linked.ExitCode);
         Assert.Contains("Operation not permitted", linked.StandardError, StringComparison.Ordinal);
         Assert.False(File.Exists(Path.Combine(launch.Worktree, "hard")));
+    }
+
+    /// <summary>
+    /// A command inside reads nothing of another checkout's slot that nobody could open as it started, and whose place no profile names for that, once the slot is opened while
+    /// the command runs: every slot is denied by its name, in whatever letter case it stands on disk. What stands beside the slot it reads.
+    /// </summary>
+    /// <param name="directory">The other checkout's harness directory, as it stands on disk.</param>
+    [Theory]
+    [InlineData(".harness-config")]
+    [InlineData(".Harness-Config")]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Interoperability", "CA1416", Justification = "Skipped where this is not macOS.")]
+    public async Task ACommandInside_ReadsNoSlotOpenedWhileItRuns_WhichNoProfileNames(string directory)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        using var other = new TempDirectory();
+        var platform = RealIsolation.Platform();
+        await ProvedAsync(platform, temp.Path);
+        var launch = await RealIsolation.StepLaunchAsync(temp, home, platform);
+        var key = other.WriteFile($"{directory}/sshItems/canary/.key", "made up");
+        var beside = other.WriteFile($"{directory}/beside.txt", "beside");
+        var slot = other.Combine(directory, "sshItems");
+        var (started, opened) = (Path.Combine(launch.Worktree, "started"), Path.Combine(launch.Worktree, "opened"));
+        File.SetUnixFileMode(slot, UnixFileMode.None);
+
+        try
+        {
+            const string Reads = "cat \"$1\" && : > \"$3\" && while [ ! -e \"$4\" ]; do sleep 0.1; done; cat \"$2\"";
+            var inside = RealIsolation.InsideAsync(launch.Work, launch.Worktree, "/bin/sh", "-c", Reads, "sh", beside, key, started, opened);
+
+            await TestWaits.UntilAsync(() => File.Exists(started), Token, inside);
+
+            File.SetUnixFileMode(slot, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+            Assert.Equal("made up", await File.ReadAllTextAsync(key, Token));
+            await File.WriteAllTextAsync(opened, string.Empty, Token);
+            var read = await inside;
+
+            Assert.DoesNotContain(launch.Work.Profile.Hidden, place => place.Path.Contains(Path.GetFileName(other.Path), StringComparison.Ordinal));
+            Assert.Equal((1, "beside"), (read.ExitCode, read.StandardOutput));
+            Assert.Contains("Operation not permitted", read.StandardError, StringComparison.Ordinal);
+        }
+        finally
+        {
+            File.SetUnixFileMode(slot, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    /// <summary>
+    /// A hidden place closed to everybody as the work starts stays hidden inside a tree the work writes, where no rule over a slot's name holds: the command can neither open it up
+    /// nor read it, in whatever letter case it is asked for.
+    /// </summary>
+    [Fact]
+    [System.Diagnostics.CodeAnalysis.SuppressMessage("Interoperability", "CA1416", Justification = "Skipped where this is not macOS.")]
+    public async Task ACommandInside_OpensNoClosedPlaceUp_WhereItMayWriteAllAroundIt()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var platform = RealIsolation.Platform();
+        await ProvedAsync(platform, temp.Path);
+        var launch = await RealIsolation.StepLaunchAsync(temp, home, platform);
+        var slot = Directory.CreateDirectory(Path.Combine(launch.Worktree, "nested", ".Harness-Config", "sshItems")).FullName;
+        await File.WriteAllTextAsync(Path.Combine(slot, "key"), "made up", Token);
+        File.SetUnixFileMode(slot, UnixFileMode.None);
+        var asked = slot.Replace(".Harness-Config", ".harness-config", StringComparison.Ordinal);
+        var work = launch.Work with { Profile = launch.Work.Profile with { Hidden = [.. launch.Work.Profile.Hidden, new IsolatedPath(asked, Directory: true)] } };
+
+        try
+        {
+            var inside = await RealIsolation.InsideAsync(work, launch.Worktree, "/bin/sh", "-c", ": > \"$1/beside\"; chmod 700 \"$1/sshItems\"; cat \"$1/sshItems/key\"", "sh", Path.GetDirectoryName(slot)!);
+
+            Assert.True(File.Exists(Path.Combine(Path.GetDirectoryName(slot)!, "beside")), inside.StandardError);
+            Assert.Equal((false, string.Empty), (inside.Succeeded, inside.StandardOutput));
+            Assert.Equal(UnixFileMode.None, File.GetUnixFileMode(slot));
+        }
+        finally
+        {
+            File.SetUnixFileMode(slot, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
     }
 
     /// <summary>The sandbox the probe proved: the test skipped where this is not macOS.</summary>

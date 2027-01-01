@@ -92,6 +92,10 @@ internal class PassThroughNative(IHeldNative? system = null) : IHeldNative
 
     public virtual bool ListsStandings => _system.ListsStandings;
 
+    public virtual bool ListsLetContainersIn => _system.ListsLetContainersIn;
+
+    public virtual void CloseToContainers(SafeFileHandle parent, string name, WalkedPath path) => _system.CloseToContainers(parent, name, path);
+
     public virtual void Synced(SafeFileHandle handle, string path) => _system.Synced(handle, path);
 
     public virtual SafeFileHandle OpenLock(SafeFileHandle parent, string name, string path) => _system.OpenLock(parent, name, path);

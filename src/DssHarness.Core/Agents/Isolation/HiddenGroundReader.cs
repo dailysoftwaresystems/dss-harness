@@ -60,7 +60,7 @@ public sealed class HiddenGroundReader(IFileSystem fileSystem, IHostPlatform pla
     /// </remarks>
     /// <param name="cancellationToken">Stops the ask of the Windows machine.</param>
     public async Task<HiddenGround> OfAsync(HarnessConfig config, string mainCheckout, CancellationToken cancellationToken)
-        => OwnOf(config, mainCheckout) with { WindowsUser = windowsUser is null ? WindowsUserGround.None : await windowsUser.OfAsync(config, cancellationToken).ConfigureAwait(false) };
+        => await OwnOfAsync(config, mainCheckout, cancellationToken).ConfigureAwait(false) with { WindowsUser = windowsUser is null ? WindowsUserGround.None : await windowsUser.OfAsync(config, cancellationToken).ConfigureAwait(false) };
 
     /// <summary>
     /// <see cref="OfAsync"/>'s places of this system's own user alone: what a pull is kept from on this machine, for whoever pulls
@@ -68,12 +68,15 @@ public sealed class HiddenGroundReader(IFileSystem fileSystem, IHostPlatform pla
     /// </summary>
     /// <param name="config">The configuration, as <see cref="OfAsync"/> takes it.</param>
     /// <param name="mainCheckout">The main checkout, whose slot holds the setting.</param>
-    public HiddenGround OwnOf(HarnessConfig config, string mainCheckout)
+    /// <param name="cancellationToken">Stops the search for the person's other checkouts.</param>
+    public async Task<HiddenGround> OwnOfAsync(HarnessConfig config, string mainCheckout, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckout);
 
-        return HiddenGround.Of(ClaudeCodeOf(config, mainCheckout), [.. UserCredentials.OnMachine(config, platform, _environment), .. signIns?.Of(mainCheckout) ?? []]);
+        var others = signIns is null ? [] : await signIns.OfAsync(mainCheckout, cancellationToken).ConfigureAwait(false);
+
+        return HiddenGround.Of(ClaudeCodeOf(config, mainCheckout), [.. UserCredentials.OnMachine(config, platform, _environment), .. others]);
     }
 
     /// <summary>Every Claude Code directory there is, each once: the home's, the tool's own and the slot's.</summary>

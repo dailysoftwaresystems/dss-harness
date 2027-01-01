@@ -64,6 +64,10 @@ internal static class RepositoryBeside
         var anchor = within ?? HolderOf(path);
 
         FileHolds.DeleteDirectory(files, anchor, at, Waits.Told, TimeProvider.System, cancellationToken);
+
+        // Work may have made the place, and what stands there was then born with its access list: closed before anything is moved in beside it.
+        UnfollowedFiles.CloseToContainers(files, anchor, place, below: false, cancellationToken);
+        UnfollowedFiles.CloseToContainers(files, anchor, Path.Combine(place, GitFile.Name), below: true, cancellationToken);
         UnfollowedFiles.CreateDirectory(files, anchor, at);
 
         try

@@ -12,7 +12,8 @@ namespace DssHarness.Tests;
 /// <remarks>
 /// Moved under a lock, since the code under test creates its timers on other threads, and each timer's callback is
 /// posted to the thread pool rather than run where the clock was moved, as a real timer's is. A timer is held or the
-/// system's by the wait it is made with, whatever it is changed to after.
+/// system's by the wait it is made with, whatever it is changed to after. Where one thread moves the clock and does all
+/// else of a run (<see cref="OnItsMover"/>), each callback runs there instead, so what the run does is one order.
 /// </remarks>
 /// <param name="holds">The waits the clock holds, by their length; null where it holds every one.</param>
 internal sealed class TimerClock(IReadOnlyCollection<TimeSpan>? holds = null) : ManualClock, IHoldsTimers
@@ -26,6 +27,12 @@ internal sealed class TimerClock(IReadOnlyCollection<TimeSpan>? holds = null) : 
 
     /// <summary>What is told of each timer armed (<see cref="TellsEachArmed"/>).</summary>
     private Action? _told;
+
+    /// <summary>
+    /// Whether each timer's callback runs on the thread that moves the clock, the first due first, before the move returns:
+    /// for a run drawn from a seed, whose every order is to be the seed's and none the machine's.
+    /// </summary>
+    public bool OnItsMover { get; init; }
 
     /// <summary>Told each wait asked of the clock and held by it, by its length, before it stands: what a row does just before a wait is armed.</summary>
     public Action<TimeSpan>? BeforeArmed { get; set; }
@@ -143,12 +150,18 @@ internal sealed class TimerClock(IReadOnlyCollection<TimeSpan>? holds = null) : 
         {
             base.Advance(by);
             var now = base.GetUtcNow();
-            due = [.. _timers.Where(timer => timer.Due <= now)];
+            due = [.. _timers.Where(timer => timer.Due <= now).OrderBy(timer => timer.Due)];
 
             foreach (var timer in due)
             {
                 timer.Due = timer.Period > TimeSpan.Zero ? now + timer.Period : null;
             }
+        }
+
+        if (OnItsMover)
+        {
+            due.ForEach(timer => timer.Callback(timer.State));
+            return Task.CompletedTask;
         }
 
         var ran = new List<Task>(due.Count);

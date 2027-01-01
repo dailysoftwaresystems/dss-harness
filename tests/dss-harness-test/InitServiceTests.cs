@@ -200,6 +200,7 @@ public sealed class InitServiceTests
                 "/.legs/*", "!/.legs/.gitkeep",
                 "/.side-tasks/*", "!/.side-tasks/.gitkeep",
                 "/.downloads/*", "!/.downloads/.gitkeep",
+                "/.packages/*", "!/.packages/.gitkeep",
                 "/.harness-config/sshItems/*", "!/.harness-config/sshItems/.gitkeep",
                 "/.harness-config/wslDistros/*", "!/.harness-config/wslDistros/.gitkeep",
                 "/.harness-config/runner/.env/*", "!/.harness-config/runner/.env/.gitkeep",
@@ -276,7 +277,7 @@ public sealed class InitServiceTests
         var rules = InitService.BuildIgnoreRules(seeded, [Leg("x86_64", "debug"), Leg("arm64", "debug"), Leg("x86_64", "release")]).Select(rule => rule.Rule).ToList();
         string[] builds = ["/build/arm64-*", "/build/.arm64-*", "/build/x86_64-*", "/build/.x86_64-*"];
 
-        Assert.Equal(["!/.downloads/.gitkeep", .. builds, "/.harness-config/sshItems/*"], rules.SkipWhile(rule => rule != "!/.downloads/.gitkeep").Take(6));
+        Assert.Equal(["!/.packages/.gitkeep", .. builds, "/.harness-config/sshItems/*"], rules.SkipWhile(rule => rule != "!/.packages/.gitkeep").Take(6));
         Assert.Equal(InitService.BuildIgnoreRules(seeded).Select(rule => rule.Rule), rules.Except(builds, StringComparer.Ordinal));
     }
 
@@ -1607,6 +1608,7 @@ public sealed class InitServiceTests
             (HarnessLayout.OrchestratorsDirectoryName, "o1/agents/a1/agent.json"),
             (HarnessLayout.MutationsDirectoryName, "357e24cw-1/src/main.c"),
             (HarnessLayout.LegsDirectoryName, "357e24c/src/main.c"),
+            (HarnessLayout.PackagesDirectoryName, "nuget/a.package/1.0.0/a.package.nuspec"),
         })
         {
             Assert.Contains($"{slot}/.gitkeep", tracked);
@@ -1677,6 +1679,7 @@ public sealed class InitServiceTests
     [InlineData(HarnessLayout.OrchestratorsDirectoryName)]
     [InlineData(HarnessLayout.MutationsDirectoryName)]
     [InlineData(HarnessLayout.LegsDirectoryName)]
+    [InlineData(HarnessLayout.PackagesDirectoryName)]
     public async Task AFileInASlot_GitNoLongerIgnores_IsRefusedBySync(string slot)
     {
         using var temp = new TempDirectory();
@@ -1695,6 +1698,105 @@ public sealed class InitServiceTests
 
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
         Assert.StartsWith($"init's '{slot}' now holds files git neither ignores nor tracks.", refused.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A repository set up before the packages' slot was there is given it by the next init, by its two lines and its placeholder,
+    /// and what a person wrote in the .gitignore stays as it was.
+    /// </summary>
+    [Fact]
+    public async Task ARepositorySetUpBefore_IsGivenThePackagesSlot_ByTheNextInit()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        const string Lines = "/.packages/*\n!/.packages/.gitkeep\n";
+
+        await harness.InitializeGitRepositoryAsync(temp.Path, token);
+        await harness.InitService.InitializeAsync(temp.Path, token);
+
+        var ignore = temp.Combine(".gitignore");
+        var now = File.ReadAllText(ignore);
+        Assert.Contains(Lines, now, StringComparison.Ordinal);
+
+        File.WriteAllText(ignore, "# mine\n*.tmp\n" + now.Replace(Lines, string.Empty, StringComparison.Ordinal));
+        Directory.Delete(temp.Combine(".packages"), recursive: true);
+
+        var outcome = await harness.InitService.InitializeAsync(temp.Path, token);
+
+        Assert.True(outcome.Succeeded, outcome.Message);
+        Assert.Equal("# mine\n*.tmp\n" + now, File.ReadAllText(ignore));
+        Assert.Equal(string.Empty, File.ReadAllText(temp.Combine(".packages", ".gitkeep")));
+        Assert.DoesNotContain(outcome.Details ?? [], line => line.Contains("'.packages' holds", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A .packages a build of the repository's own restores into, which git ignores, is said once, for no agent writes there; what it
+    /// holds stays, and an init after it, whose placeholder stands, says nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task APackagesDirectoryThatHeldFiles_IsSaidOnce_AndLeftAsItWas(bool held)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        const string Said = "note    '.packages' held files before: left as they are, but the tool keeps the packages a project needs there now, and "
+            + "no agent writes there, so a build of this repository's own that restores into it is refused in an agent's worktree; have it restore into another directory";
+
+        await harness.InitializeGitRepositoryAsync(temp.Path, token);
+        temp.WriteFile(".gitignore", ".packages/\n");
+        Directory.CreateDirectory(temp.Combine(".packages"));
+
+        if (held)
+        {
+            temp.WriteFile(Path.Combine(".packages", "a.package", "1.0.0", "a.dll"), "restored");
+        }
+
+        var first = await harness.InitService.InitializeAsync(temp.Path, token);
+        var second = await harness.InitService.InitializeAsync(temp.Path, token);
+
+        Assert.True(first.Succeeded, first.Message);
+        Assert.Equal(held ? 1 : 0, (first.Details ?? []).Count(line => line == Said));
+        Assert.DoesNotContain(second.Details ?? [], line => line.Contains("held files before", StringComparison.Ordinal));
+        Assert.Equal(held, File.Exists(temp.Combine(".packages", "a.package", "1.0.0", "a.dll")));
+    }
+
+    /// <summary>
+    /// A slot that held files of the repository's own before the tool took its name is said, for no sync carries them and no agent's
+    /// change to them is folded; each file stays as it was, in git and on the disk.
+    /// </summary>
+    [Theory]
+    [InlineData(".packages", 1)]
+    [InlineData(".packages", 2)]
+    [InlineData(".legs", 2)]
+    public async Task ASlotThatHeldFilesOfTheRepositorysOwn_IsNamed_AndNoneOfThemIsChanged(string slot, int files)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        string[] own = [.. new[] { $"{slot}/a/own.txt", $"{slot}/b.txt" }.Take(files)];
+
+        await harness.InitializeGitRepositoryAsync(temp.Path, token);
+
+        foreach (var file in own)
+        {
+            temp.WriteFile(file.Replace('/', Path.DirectorySeparatorChar), "the repository's own");
+        }
+
+        await harness.CommitAllAsync(temp.Path, "own", token);
+
+        var outcome = await harness.InitService.InitializeAsync(temp.Path, token);
+
+        Assert.True(outcome.Succeeded, outcome.Message);
+        Assert.Contains(
+            $"note    '{slot}' holds {files} file(s) git keeps, '{slot}/a/own.txt' the first: left as {(files == 1 ? "it is" : "they are")}, "
+            + "but the tool keeps its own there, so no sync carries what it holds to a host and no change an agent makes there is folded; "
+            + "move what a build reads to another directory",
+            outcome.Details ?? []);
+        Assert.All(own, file => Assert.Equal("the repository's own", File.ReadAllText(temp.Combine(file.Split('/')))));
+        Assert.Equal(own, (await harness.RunGitAsync(temp.Path, ["ls-files", slot], token)).OutputLines);
     }
 
     /// <summary>

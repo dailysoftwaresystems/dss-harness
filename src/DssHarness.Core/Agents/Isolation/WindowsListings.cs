@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Results;
+using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Agents.Isolation;
 
@@ -78,7 +79,7 @@ internal sealed class WindowsListings(IFileSystem fileSystem)
         }
         else
         {
-            left.AsParallel().WithDegreeOfParallelism(LooksAtOnce).WithExecutionMode(ParallelExecutionMode.ForceParallelism).ForAll(one => _ = Look(one.Listing, one.Name));
+            _ = OwnThreads.Each(left, one => Look(one.Listing, one.Name), CancellationToken.None, LooksAtOnce);
         }
     }
 

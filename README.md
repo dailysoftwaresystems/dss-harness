@@ -1064,6 +1064,7 @@ is enforced by tests that read the built command line itself. The
 .side-tasks/<task>/children/<session>.json   ignored; on Linux and macOS: a session or process group what one of the side-task's leg tool calls starts leads while anything is in it, ended by the next run-side-task of the side-task - before anything of it runs - and by list-side-tasks, once its starter has gone, by one that runs outside it
 .downloads/                                  contents ignored, .gitkeep tracked; the files agents download with web_download, a directory for each run and each side-task, in the main checkout, never sent to a host by sync and left there when its run is deleted
 .downloads/<run>-<start>/                    ignored; the files the agents of one run downloaded, or one side-task (side-task-<task>-<start>), its own for ever: <start> is when its record says it began, in UTC, and .run says whose it is; each file named by half its content's sha256 and the name its server gave it, or its address's last part, an archive's unpacked files in a folder named by it and -files: read by every agent of the run, written by the tool alone
+.packages/                                   contents ignored, .gitkeep tracked; kept for the packages a project needs before it is built, one place for every worktree of the main checkout, which each machine has of its own: never sent to a host by sync, and written by no agent
 .m/                                          contents ignored, .gitkeep tracked; the tree's mutation workers, in every tree, never sent to a host by sync ('dssharness help mutations')
 .m/<key><mark>-<n>/                          ignored; a worker, a repository of its own, building in build/<key>, and its claim beside it
 build/<variant>/                             ignored, by the processor its name begins with; where a leg of that variant builds in the tree itself, with what the tool keeps beside it under its name after a dot - any other file under build/ is the repository's own, and no rule of init's rules on it
@@ -3402,7 +3403,7 @@ as the directory current on it, then every link, junction, mount point and short
 the system names the place opened (`IFileSystem.FinalPathAt`), only what the system says is not there
 passed over (an entry it will not open is no missing one: where it leads cannot be told; a place that is
 no whole path is never opened, for it would be read against whatever directory is current). Each hidden place is held (`PlaceSpellings`, spelt once for the pull by the isolation that hides it,
-`IAgentIsolation.Hidden`, whose spellings the mounts are judged against and nothing spells again) by its long
+`IAgentIsolation.HiddenAsync`, whose spellings the mounts are judged against and nothing spells again) by its long
 names from each place its volume is mounted at and, for each of its names with a short 8.3 form of its
 own, by the long names before it then that short one, hidden whole for a distribution, which cannot tell
 a short name from another - k such names give k + 1 spellings, all a short name holds hidden and never more

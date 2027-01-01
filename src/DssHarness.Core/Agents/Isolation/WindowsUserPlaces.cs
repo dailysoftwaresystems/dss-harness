@@ -64,6 +64,7 @@ public sealed class WindowsUserPlaces(IFileSystem fileSystem, IHostPlatform plat
 
         var told = await windows.TellAsync(cancellationToken).ConfigureAwait(false);
         var (homes, roaming, unfound) = Homes(table, told);
+        var slots = await SlotsAsync(table, homes, cancellationToken).ConfigureAwait(false);
         var places = homes
             .SelectMany(home => In(config, home, roaming))
             .OfType<HiddenPlace>()
@@ -71,7 +72,7 @@ public sealed class WindowsUserPlaces(IFileSystem fileSystem, IHostPlatform plat
             {
                 Readable = [.. place.Readable.Select(file => $"{path}/{SpeltPath.WindowsForward(file[(place.Path.Length + 1)..])}")],
             }))
-            .Concat(Slots(table, homes))
+            .Concat(slots)
             .DistinctBy(place => place.Path, StringComparer.Ordinal)
             .ToList();
 
@@ -82,7 +83,7 @@ public sealed class WindowsUserPlaces(IFileSystem fileSystem, IHostPlatform plat
     /// The credential slots of that user's checkouts: near the profile and each drive's root, and wherever a record of this tool's in the profile names one, each by every path
     /// a mount here reaches it at.
     /// </summary>
-    private IEnumerable<HiddenPlace> Slots(WindowsMountTable table, IReadOnlyList<string> homes)
+    private async Task<IEnumerable<HiddenPlace>> SlotsAsync(WindowsMountTable table, IReadOnlyList<string> homes, CancellationToken cancellationToken)
     {
         if (signIns is null)
         {
@@ -91,11 +92,14 @@ public sealed class WindowsUserPlaces(IFileSystem fileSystem, IHostPlatform plat
 
         var drives = Enumerable.Range('A', 26).Select(letter => table.Drive($@"{(char)letter}:\")).OfType<string>();
 
-        return signIns.SlotsNear(
+        var found = await signIns.SlotsNearAsync(
                 [.. drives, .. homes.SelectMany(table.PathsOf)],
                 [.. homes.Select(home => PlatformPaths.Joined(windows: true, home, ["AppData", "Local", ToolPackage.Command])).SelectMany(table.PathsOf)],
-                table.PathsOf)
-            .SelectMany(slot => table.PlaceOf(slot) is { } place ? table.PathsOf(place).Append(slot) : [slot])
+                table.PathsOf,
+                cancellationToken).ConfigureAwait(false);
+
+        return found
+            .SelectMany(slot => table.PlaceOf(slot.Path) is { } place ? table.PathsOf(place).Append(slot.Path) : [slot.Path])
             .Select(path => new HiddenPlace(path, Directory: true));
     }
 

@@ -226,7 +226,7 @@ internal sealed class NothingOutOfTurn(KeptLooks? kept = null)
     /// <summary>Holds what admission said of every step that waits to what the rules say.</summary>
     private void TheWalk(IReadOnlyList<FlowWalked> walk, FlowCoordinator.ScheduleView run, bool beside)
     {
-        var plain = new PlainSchedule(run).Walk(_barrier);
+        var plain = new PlainSchedule(run).Walk(_barrier, out var next);
 
         // The engine walked before the rules did, and either may have moved while they read: what they read then is no longer
         // the run the engine walked.
@@ -236,7 +236,7 @@ internal sealed class NothingOutOfTurn(KeptLooks? kept = null)
             beside || Same(plain, walk),
             $"admission said\n{string.Join('\n', walk.Select(Said))}\nwhere its rules say\n{string.Join('\n', plain.Select(Said))}");
 
-        _barrier = walk.FirstOrDefault(said => said.Instance.Step.Alone == true && said.WaitsOn is [FlowWaits.Quiet]).Instance;
+        _barrier = next;
         _starting.Clear();
 
         foreach (var starts in walk.Where(said => said.WaitsOn.Count == 0))

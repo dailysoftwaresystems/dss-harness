@@ -89,7 +89,10 @@ equally mandatory.
   `--filter-class` with `--filter-method` → [references/repo-map.md](references/repo-map.md) §5.
 - **Ask this repository's own codebase graph first:** who calls it, what a change reaches, which tests reach it →
   [references/working-method.md](references/working-method.md) §1.
+- **Every fault has siblings until the search says no:** kind, places, a table with the mend → same file, §1.
 - **A change is done after a real run**, with agents that write, on the systems it touches → same file, §3.
+- **Small parts go to our own orchestrator whenever possible**, babysat and held against the same work by hand → same
+  file, §6.
 - **Calls that need no other's answer go out together; a wait is one call** → same file, §2.
 - **The tests a change reaches, on Windows and on Linux, before each push; the whole suite by CI** → [references/testing-and-conventions.md](references/testing-and-conventions.md) §1.
 - **Help, README and architecture are held to the code by tests** → same file, §5.
@@ -122,7 +125,8 @@ equally mandatory.
 - New behaviour has a test that goes **red when the change is reverted**, the tests it reaches pass on Windows
   and on Linux, and CI is green.
 - A real run has used it on the systems it touches, and it is said which.
-- For a fault, the places of its kind are named, from the graph's answer.
+- For a fault, its kind is named and looked for in every other place, product and tests, and the table of those places goes
+  with the change ([references/working-method.md](references/working-method.md) §1).
 - Exit codes, `--json` documents and named records hold on every exit, early and refused ones included.
 - Help, README, `docs/architecture.md` and `docs/releasing.md` say the new behaviour in the same commit.
 - Every review finding is fixed at its cause.
@@ -136,7 +140,8 @@ The step-by-step version, recipe by recipe, is [references/recipes.md](reference
   the layering rules, the build and toolchain, how to run the suite (filters, slow classes, build tools, Linux from
   Windows), canonical examples, and which document says what.
 - Read [references/working-method.md](references/working-method.md) before any change: which question of the graph
-  answers what, how to work in few turns, the real run, and what our own runs showed.
+  answers what, how to work in few turns, the real run, what our own runs showed, and how a run of our own orchestrator is
+  babysat and measured.
 - Read [references/testing-and-conventions.md](references/testing-and-conventions.md) before writing any test or any
   code: the strict-test rules, the shared test helpers and doubles, platform skips, documents held to the code, and
   the coding conventions.

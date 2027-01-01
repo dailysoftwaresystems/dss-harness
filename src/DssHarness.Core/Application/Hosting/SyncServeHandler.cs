@@ -315,7 +315,7 @@ public sealed class SyncServeHandler(ISyncTransport transport, IAgentIsolation i
                 // Once for a pull: each of its reads then carries what is answered here, and none reads it again. The root is
                 // read here as the transport reads it for every other operation: the isolation knows whole paths alone. The
                 // short names on the way are asked again where the places are read, on this same machine (HiddenPlaces).
-                var hidden = _isolation.Hidden(new HarnessConfig(), _places.Of(root));
+                var hidden = await _isolation.HiddenAsync(new HarnessConfig(), _places.Of(root), cancellationToken).ConfigureAwait(false);
                 var answered = await _transport.HiddenAsync(root, SyncServe.HidingIn(arguments, 1, operation) ?? [], cancellationToken).ConfigureAwait(false);
 
                 return Answer(new SyncHiddenAnswer([.. hidden.Places, .. answered.Places], answered.KeepsExecutable));
@@ -395,7 +395,7 @@ public sealed class SyncServeHandler(ISyncTransport transport, IAgentIsolation i
     /// The places a pull's piece hides, which its request carries after the piece asked: what <see cref="SyncServe.Hidden"/>
     /// answered for the pull - the places the isolation hides on this host, its user's Claude Code directories and the file
     /// Claude Code keeps beside one, the places its user keeps credentials in and any credential slot the copy holds, by the
-    /// spellings it judged them by (<see cref="IAgentIsolation.Hidden"/>, read with no provider of the machine asking, which
+    /// spellings it judged them by (<see cref="IAgentIsolation.HiddenAsync"/>, read with no provider of the machine asking, which
     /// names no directory here),
     /// and those of the machine that asks this host reaches - so no piece reads them again.
     /// </summary>

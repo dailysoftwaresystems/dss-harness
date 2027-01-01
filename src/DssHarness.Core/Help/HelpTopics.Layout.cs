@@ -239,6 +239,9 @@ public static partial class HelpTopics
             "ignored; the files the agents of one run downloaded, or one side-task (side-task-<task>-<start>), its own for ever: "
             + "<start> is when its record says it began, in UTC, and .run says whose it is; each file named by half its content's sha256 and the "
             + "name its server gave it, or its address's last part, an archive's unpacked files in a folder named by it and -files: read by every agent of the run, written by the tool alone"),
+        ($"{HarnessLayout.PackagesDirectoryName}/",
+            $"contents ignored, {HarnessLayout.GitKeepFileName} tracked; kept for the packages a project needs before it is built, one place "
+            + "for every worktree of the main checkout, which each machine has of its own: never sent to a host by sync, and written by no agent"),
         ($"{HarnessLayout.MutationsDirectoryName}/",
             $"contents ignored, {HarnessLayout.GitKeepFileName} tracked; the tree's mutation workers, in every tree, never "
             + $"sent to a host by sync ('{ToolPackage.Command} help mutations')"),
@@ -365,9 +368,10 @@ public static partial class HelpTopics
         builder.AppendLine("with git's reason, and the rest are still asked. runs is ignored by name, with no");
         builder.AppendLine("trailing slash, so one kept on another disk through a link is ignored as the link");
         builder.AppendLine($"it is. The worktrees root, the orchestrators directory, {HarnessLayout.MutationsDirectoryName}, {HarnessLayout.LegsDirectoryName},");
-        builder.AppendLine($"{HarnessLayout.SideTasksDirectoryName} and {HarnessLayout.DownloadsDirectoryName} are kept in git by their placeholders, so each reads as not ignored itself while");
+        builder.AppendLine($"{HarnessLayout.SideTasksDirectoryName}, {HarnessLayout.DownloadsDirectoryName} and {HarnessLayout.PackagesDirectoryName} are kept in git by their placeholders, so each reads as not ignored itself while");
         builder.AppendLine("everything made in it is, and none can be a link: init names one it finds, and");
-        builder.AppendLine("writes nothing through it. Sync withholds each by name. Each copy in them is a");
+        builder.AppendLine("writes nothing through it. Sync withholds each by name, so init names one that held");
+        builder.AppendLine("files of the repository's own before, and changes none of them. Each copy in them is a");
         builder.AppendLine("whole copy of the tree, so a program of the repository's own that walks the tree");
         builder.AppendLine("from its root - a census, a guard over every file - must leave out what the block");
         builder.AppendLine("ignores, as git does, or it reads every file once more for each copy kept there.");

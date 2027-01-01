@@ -1355,6 +1355,57 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Assert.Equal(["the step's writes", "the step's writes", "the step's writes"], _events.All.OfType<PermissionDenied>().Select(denial => denial.Rule));
     }
 
+    /// <summary>What is moved lets no container's program write it where it is now by an access list of its own, which the work that made it may have given it, a directory with all it holds.</summary>
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public async Task MovePath_LeavesNoContainerWritingByAListOfItsOwn()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows lets a container's programs in by an entry's own access list.");
+        Write("dir/f.txt", "f");
+        var dir = new DirectoryInfo(Path.Combine(_worktree, "dir"));
+        var list = dir.GetAccessControl();
+        list.AddAccessRule(new(new System.Security.Principal.SecurityIdentifier("S-1-15-2-1"), System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit, System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
+        dir.SetAccessControl(list);
+        var runtime = Open();
+
+        Assert.True((await Call(runtime, AgentTools.MovePath, ("from", "dir"), ("to", "new/dir"))).Ok);
+
+        foreach (var moved in new[] { "new/dir", "new/dir/f.txt" })
+        {
+            Assert.DoesNotContain(";;;AC)", new FileInfo(Path.Combine(_worktree, moved)).GetAccessControl().GetSecurityDescriptorSddlForm(System.Security.AccessControl.AccessControlSections.Access), StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>What lets a container's programs write it and may not be closed by this user stays where it is, and the move is told as not done.</summary>
+    [Fact]
+    public async Task MovePath_MovesNothingItMayNotClose()
+    {
+        Write("theirs/f.txt", "f");
+        Write("plain/f.txt", "f");
+        var runtime = Open(fileSystem: new PhysicalFileSystem(DssHarness.Core.Platform.FilePermissionsFactory.Create()) { Native = new ClosingRefused("theirs") });
+
+        Assert.False((await Call(runtime, AgentTools.MovePath, ("from", "theirs"), ("to", "new/theirs"))).Ok);
+        Assert.Equal((true, false), (Directory.Exists(Path.Combine(_worktree, "theirs")), Directory.Exists(Path.Combine(_worktree, "new", "theirs"))));
+        Assert.True((await Call(runtime, AgentTools.MovePath, ("from", "plain"), ("to", "new/plain"))).Ok);
+        Assert.True(Directory.Exists(Path.Combine(_worktree, "new", "plain")));
+    }
+
+    /// <summary>The system as it is, but that it refuses to close the entry <paramref name="refused"/> to containers, as Windows does who may not write its access list.</summary>
+    private sealed class ClosingRefused(string refused) : PassThroughNative
+    {
+        public override bool ListsLetContainersIn => true;
+
+        public override void CloseToContainers(Microsoft.Win32.SafeHandles.SafeFileHandle parent, string name, WalkedPath path)
+        {
+            if (name == refused)
+            {
+                throw new UnauthorizedAccessException($"Access to '{path.Text}' is denied.");
+            }
+
+            base.CloseToContainers(parent, name, path);
+        }
+    }
+
     /// <summary>A file or a directory is moved, the directories on the way made; a file at the end is replaced only when asked, a directory never.</summary>
     [Fact]
     public async Task MovePath_MovesAFileOrADirectory()

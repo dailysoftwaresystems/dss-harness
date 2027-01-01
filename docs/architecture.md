@@ -1107,7 +1107,11 @@ the run's, kept on the attempt's entry before it begins, with how often the mach
 no launch began since the answer is on that entry from the answer on (`FlowStepAttempt.GoesOn`), taken back once the runner
 says that one did (`IFlowRunEvents.LaunchBegan`; after a crash its stream says it), so a pause, a stop or a crash anywhere
 between the two leaves the attempt to go on at the resume with the answer and the handoff it held
-(`FlowCoordinator.RunAgain`), never a new one that begins its conversation again. What a commit step asks
+(`FlowCoordinator.RunAgain`), never a new one that begins its conversation again. One that fails there all the same - its
+waits spent, refused before its launch (`FlowStepResult.KeepsItsAnswer`), or given up by the engine - is run again as a new
+attempt, for its ending is its own, and that attempt takes the answer and the conversation over (`FlowStepMeasure.TakesUp`,
+its entry's `goesOnFrom`): it asks the model for what the one before it would have. Only one whose conversation's own records
+do not read begins anew, for they would hold up every attempt that goes on with them. What a commit step asks
 git around its commit is waited for so too, as a machine step's new attempt, and so is the filling in of a project's
 `buildOutputs` where no leg is red - what the runner says of it read before the legs that are not (`FlowCoordinator.Ends`) -
 its legs and ledger kept and what a model answered kept before it is checked. On macOS, where the isolation keeps no process namespace, such a process of an
@@ -2126,7 +2130,8 @@ worktrees where nothing withholds or ignores them, and an entry would protect no
 
 **The root is kept in git by a placeholder, and everything made in it is ignored.** `init` writes
 `/<root>/*` and `!/<root>/.gitkeep` for it and creates the placeholder, as it does for the
-orchestrators directory, `.orchestrators`, for the side-tasks' records, `.side-tasks`, for what agents download, `.downloads`, for the slots
+orchestrators directory, `.orchestrators`, for the side-tasks' records, `.side-tasks`, for what agents download, `.downloads`, for the packages a
+project needs before it is built, `.packages`, for the slots
 every tree keeps its own copies in, `.m` for a sweep's workers and `.legs` for the copies its
 legs work in - the layout's one list of them, `HarnessLayout.RootSlots` - and for the harness
 directories a person fills by hand
@@ -2141,13 +2146,16 @@ was ignored whole, with no placeholder, and the costs of this shape were measure
 accepted now: a directory holding a tracked file never reads as ignored itself, so `git
 check-ignore <root>` answers *not ignored* while every worktree inside it is ignored, and the root
 can no longer be kept on another disk through a link, which git would list as an untracked entry
-and keep nothing behind; `init` names such a link and writes nothing through it. Sync does not
+and keep nothing behind; `init` names such a link and writes nothing through it. It names too a slot that held files of
+the repository's own before the tool took the name, and changes none of them: git keeps them, no sync
+carries them, and no change an agent makes to them is folded. A `.packages` that held files before, tracked or not, is said
+by itself: a build of the repository's own that restores into it is refused in an agent's worktree. Sync does not
 depend on either answer: it withholds the configured root, `.orchestrators`, `.m`, `.legs`,
-`.side-tasks` and `.downloads` by name, whatever git says, and never deletes them in a copy, and its guard against a
+`.side-tasks`, `.downloads` and `.packages` by name, whatever git says, and never deletes them in a copy, and its guard against a
 withheld path that stopped being ignored takes each placeholder, untracked until it is committed,
 as the harness's own - any other untracked file there still refuses, named as the worktrees root,
 or the slot whose ignore rule init writes, it is. The root may not be `.git`, `.orchestrators`,
-`.m`, `.legs`, `.side-tasks` or `.downloads`, or inside any of them - the never-transfer floor, built from
+`.m`, `.legs`, `.side-tasks`, `.downloads` or `.packages`, or inside any of them - the never-transfer floor, built from
 the layout's root slots (`HarnessLayout.NamedRootSlots`), so a slot the layout gains joins it. Each copy kept in `.m` or `.legs` is a whole
 copy of the tree, so a repository's own program that walks the tree from its root must leave out
 what the managed block ignores, as git does - `help layout` says so - or it reads every file again
@@ -3972,7 +3980,7 @@ an older tool reads.
 ### Seeding and folding
 
 The seed is the main tree's uncommitted state handed to the agent when it is made - every path git status lists,
-less `TreeFloor`: `.git`, `.orchestrators`, `.m`, `.legs`, `.side-tasks`, `.downloads` and the worktrees root, asserted where the copying
+less `TreeFloor`: `.git`, `.orchestrators`, `.m`, `.legs`, `.side-tasks`, `.downloads`, `.packages` and the worktrees root, asserted where the copying
 happens rather than left
 to ignore rules a repository can edit away - each changed file copied into its worktree, with the copy's SHA-256 and,
 where the platform has one, its execute bit, and each deletion made there too and recorded as absent. `seed.json` is
@@ -5842,7 +5850,9 @@ walk or a pass's end alone, for a record made between two steps of that work may
 `waitsOn` saying `an issue's triage or fix to end`, `FlowWaits.IssueWork`) - so what it
 is told of the run's issues is true when it is told; work that waits on a person, or on the session's end, is not waited
 for, and the issue is said as it stands: a pause's always steps that do not reason run over the fixes it holds back. What
-is left waiting once nothing more can run fails, saying what it waits on (`FlowCoordinator.FailStalled`): the steps that
+is left waiting once nothing more can run fails, saying what it waits on (`FlowCoordinator.FailStalled`) - never one that
+an `alone` step held back while it waits for an agent's seat itself: no quiet frees a seat, so such a step holds nothing up
+until one is free (`FlowQueueKey.AloneForASeat`): the steps that
 wait on what nothing in the run frees, and one that waits for another step to end only where every step left does, for that
 other may be the one that cannot start - an always step a resumed session runs again among them -, each
 gone over only as it may fail: one that waits so, and an always step an issue's work holds, never as each other step fails. The phase itself begins only once nothing runs and nothing is due, so no work
@@ -6662,7 +6672,7 @@ probes a mechanism, that every execution over it is refused under either mode of
 naming the variable, nothing recorded as run outside, the place it holds (`IsolationDecision.Unplaced`) said by the
 one owner of a place's words (`UnplacedPlace.Said`) with what is left unrun, as every refusal over one is; and what a pull out of the copy of a host that reaches this
 machine's files (`sync --pull` from a WSL distribution, the whole pull with it) and a host serving its copy ask it to
-keep their reads from (`IAgentIsolation.Hidden`) is refused (`Refused`) in the same words
+keep their reads from (`IAgentIsolation.HiddenAsync`) is refused (`Refused`) in the same words
 before any copy is written or read, for no read could be kept from that place - nor is the list of what the
 isolation hides (`IsolationHidden.Places`) ever built from a ground holding one, which would leave it out.
 `SpeltPath.Machine` tells a share by it, `OpenedFiles` reads a path Windows answers whole and
@@ -8747,9 +8757,11 @@ tell refusing every one of them as such a place does (`HiddenGround.Refusing`) -
 without; and the credential slots of the person's other checkouts, each checkout told by its folder `.harness-config` alone, so one cloned, copied or moved
 with no command of this tool is one too: looked for as each launch and each execution starts, in every folder above the main checkout, in the
 home and in the root of each of Windows' drives, down to two folders below each - what a folder held is kept for the process while the folder's own date stands, so the many starts of one step do not
-list it again; a walk of a disk of a million folders takes a minute, and is made for none - and
-wherever the machine's record of repositories names one. The system's folder for temporary files is not looked through, and a slot that holds nothing but its placeholder is left out, for git would find that gone in the trees the work stands in. A checkout kept elsewhere is the person's to name (`agentPolicy.hiddenPlaces`);
-macOS's sandbox keeps every checkout's slots outside the places the work writes from being read by how a path ends (`SandboxExec`), and the agent's policy does so on every system (`HarnessLayout.InASecretSlot`); hidden too, on every system, each tree's mirror place in its git
+list it again, and which of its folders are checkouts is asked anew each minute, for a folder that becomes one changes no date but its own, and its names after five, for FAT dates no folder by what comes in it; one search is made at a time in the process, on threads
+of its own (`OwnThreads`), and the starts that come while it runs share the next, so however many start at once none holds the thread pool up; a walk of a disk of a million folders takes a minute, and is made for none - and
+wherever the machine's record of repositories names one. The system's folder for temporary files is not looked through, and a slot that holds nothing but its placeholder is left out, for git would find that gone in the trees the work stands in. One closed to this user is hidden too, macOS, which opens no such folder, naming it by its
+`realpath` (`OpenedFiles.FinalPathAt`), and one whose place cannot be told has the work refused by its name under either mode. A checkout kept elsewhere is the person's to name (`agentPolicy.hiddenPlaces`);
+macOS's sandbox keeps every checkout's slots outside the places the work writes from being read by how a path ends, in any letter case (`SandboxExec`), and the agent's policy does so on every system (`HarnessLayout.InASecretSlot`); hidden too, on every system, each tree's mirror place in its git
 directory, `dssharness-mirror`, made first where it is not there, which holds the mirror of the tree, of its git
 directories and of every repository of its own below the tree - a main checkout's walks every agent tree below it: a
 command that could write the place could put there what git over a mirror opens; and, whatever trees the launch works
@@ -8966,7 +8978,7 @@ push's among them (`AgentIsolationRecord.Readable`). Where a mount does not say 
 that one may be read there; with no other mount no place is known, so none is named and no file tool is kept from one.
 That machine is asked once for the process, with the token of what first needs it (`HiddenGroundReader.OfAsync`,
 `TreeMachines.AskedAsync`), so a stop ends the wait. Not covered: a place one of that user's own variables, or GnuPG's
-`HomeDir` in the registry, moves; a hidden place that is made, or that a link at it or on its way leads elsewhere, to a command that runs as it does; a checkout of that user's further than two folders from the profile and each drive's root that no record of this tool's there names (`WindowsUserPlaces`, `KeptSignIns.SlotsNear`); and what Windows' Credential Manager keeps. The
+`HomeDir` in the registry, moves; a hidden place that is made, or that a link at it or on its way leads elsewhere, to a command that runs as it does; a checkout of that user's further than two folders from the profile and each drive's root that no record of this tool's there names (`WindowsUserPlaces`, `KeptSignIns.SlotsNearAsync`); and what Windows' Credential Manager keeps. The
 anchors cost each mechanism what its type says (`AnchorCost`): nothing under
 bubblewrap, whose mount points keep `.git`'s own files writable, nor under macOS's sandbox, which refuses a
 directory's removal alone; under MXC's container, which refuses no rename alone, an anchor is read alone, so git makes
@@ -10253,7 +10265,7 @@ before met again, and takes what stands under the name by then - a directory mad
 ends however often one goes, and one gone again left out and said. A pull alone follows a link
 along the path it names, as it is spelt, and refuses one that leads into a place the isolation hides from every
 command, decided by where what it opened stands (`ISyncTransport.PullFileAsync`, `ListFilesAsync` given the hidden
-places of `IAgentIsolation.Hidden`, the one list the profiles hide, `IsolationHidden`); a host over ssh decides it
+places of `IAgentIsolation.HiddenAsync`, the one list the profiles hide, `IsolationHidden`); a host over ssh decides it
 against its own (`SyncServe.Pull`, `SyncServe.List`). The step answers `isolation`
 (`AgentIsolationRecord.ToOutput`, in `WorkflowStepTypes`' output of each leg step). The tool's own git runs none of
 the repository's hooks (`GitHooks`: every command `GitClient` runs is given `core.hooksPath` at the null device,
@@ -10664,7 +10676,7 @@ inside its launch that its provider does not serve, said by the client alone, `F
 model, effort and fallback that move changed and takes back nothing of the launch): no session
 opened, or one opened on a model its provider served no answer of, the run's end saying it never started - and leaves the handoff its attempt was
 given standing, spent only once a launch began, whether the run then answered or raised. The
-failed attempt the engine runs again carries its backoff (`retryAfter`), as does one that goes on itself after it (`again`: `goesOn`). What an attempt spends is counted once, at the one place a token is counted
+failed attempt the engine runs again carries its backoff (`retryAfter`), as does one that goes on itself after it (`again`: `goesOn`); one that took an answer over names the attempt its conversation began in (`goesOnFrom`). What an attempt spends is counted once, at the one place a token is counted
 (`FlowCoordinator.TakeMessage`'s usage branch, `Charge`): every turn charges the attempt's entry, and the run's budget
 by what that moved the step's spend, as an advice kept on a step or on the run's own measure does
 (`FlowBudgetSpent.Charged`) - the entry replaced where the measure holds its entries, the
@@ -22190,7 +22202,7 @@ watch told of that write alone.
 The watch goes only as deep as the inputs: each directory holding one is watched for its
 own files only, and each directory above one - the root among them - for the names of the
 directories in it alone. A directory tracked for a placeholder, as init keeps the
-worktrees root, `.orchestrators`, `.m`, `.legs`, `.side-tasks` and `.downloads`, costs one shallow watch, and
+worktrees root, `.orchestrators`, `.m`, `.legs`, `.side-tasks`, `.downloads` and `.packages`, costs one shallow watch, and
 other trees building below it - an agent's worktree, a sweep's worker, a leg's copy - are
 never heard. Measured: watched all the way down, an agent's build below the
 worktrees root overflowed the operating system's buffer, and a run in the main tree that
@@ -24927,7 +24939,7 @@ directory holding only what `sync.neverTransfer` keeps is renamed before a write
   same directory, and only one of them deleted somebody's files; the marker is the only thing left
   that can say so.
 - **What survives an adoption is narrower than it looks.** Its `.git` and so every commit, branch
-  and tag in it, its `.orchestrators`, `.m`, `.legs`, `.side-tasks` and `.downloads`, the rest of `.harness-config` save
+  and tag in it, its `.orchestrators`, `.m`, `.legs`, `.side-tasks`, `.downloads` and `.packages`, the rest of `.harness-config` save
   the runner's actions, the worktrees root and whatever `sync.neverTransfer` names are protected
   from the deletion — though `config.json` and the actions there are replaced with this tree's,
   and its git HEAD is moved, detached, to this tree's commit where it names another, both of which the refusal says. The ignore list is *not* read from that host: it is this tree's, listed by asking
@@ -25029,7 +25041,9 @@ directory holding only what `sync.neverTransfer` keeps is renamed before a write
     submodule the tree no longer has - a clone's, taken over - may hold what is nowhere else: the sync is refused (`13`)
     naming it, asked before anything is written, and nothing is deleted. One that no index records, as a leg's work leaves
     one, or 0.7.2, 0.7.3 and 0.8.0 carried whole, is left to stand; where the tree has one too, its HEAD and index are brought to
-    the tree's, its branches left.
+    the tree's, its branches left. No git of a sync's fetches what a submodule's repository in a copy lacks, whatever
+    its own settings say (`IGitClient.FetchingNothing`): it is sent, and with a commit new to a clone made with a filter, all
+    that the filter left out of what that commit names.
   - *Through the copy's own door to git* (`LocalSyncTransport.RepositoryOf`): a `.git` that is a link, or a file, is refused
     there, but for a file naming a git directory the copy's own `.git/modules` keeps, told by where its links lead, as git
     keeps a submodule's in a clone.
@@ -25173,7 +25187,7 @@ directory holding only what `sync.neverTransfer` keeps is renamed before a write
   describes a tree that no longer exists.
 - **The never-transfer floor is also a never-delete floor.** `.git` - the tree's own and that of any repository in it,
   a submodule's or one no index records - `.orchestrators`,
-  `.m`, `.legs`, `.side-tasks`, `.downloads`, the worktrees root, everything under `sync.neverTransfer`, and all of
+  `.m`, `.legs`, `.side-tasks`, `.downloads`, `.packages`, the worktrees root, everything under `sync.neverTransfer`, and all of
   `.harness-config` but `config.json` and the runner's actions are neither written nor deleted. A
   path the harness will not write is one it cannot know the source lacks, so deleting it would
   remove the host's own state rather than a file the source gave up — including the build
@@ -25453,7 +25467,7 @@ directory holding only what `sync.neverTransfer` keeps is renamed before a write
   be told is held by every spelling told so far and as given (`HiddenSpelt.Untold`), and refused, naming
   it and why, by the one owner of what the isolation can hide from nothing (`AgentIsolation`, asked at
   its start - so every launch and execution - and by every pull, local or through mounts, through
-  `IAgentIsolation.Hidden`). That owner spells each place once for the pull and hands back the spellings
+  `IAgentIsolation.HiddenAsync`). That owner spells each place once for the pull and hands back the spellings
   it judged, which the mounts are judged against and the host is handed: nothing spells them again here,
   so this machine spells each of its places once for a pull, however many hosts and files it reads. Where the host reaches
   them is judged here, which alone can ask Windows where a place really is (`WindowsMountReach`): the

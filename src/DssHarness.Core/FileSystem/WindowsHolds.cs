@@ -270,7 +270,7 @@ internal static class WindowsHolds
     internal const int FileNotFound = 2;
 
     /// <summary>ERROR_PATH_NOT_FOUND.</summary>
-    private const int PathNotFound = 3;
+    internal const int PathNotFound = 3;
 
     /// <summary>Whether <paramref name="access"/> of <paramref name="path"/> is denied this user: a file being deleted, which refuses every open in the same words, denies nothing of a right (<see cref="WindowsHeld.DeletePending"/>).</summary>
     private static bool Denies(string path, uint access) => WindowsHeld.Asked(path, access) == AccessDenied;

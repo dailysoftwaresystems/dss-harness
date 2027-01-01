@@ -276,10 +276,17 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     public const string DownloadsDirectoryName = ".downloads";
 
     /// <summary>
+    /// The directory at the root of the main checkout for the packages a project needs before it is built, one place for every
+    /// worktree and copy of the checkout on this machine. What it holds belongs to the machine: git ignores it, and no sync
+    /// carries it.
+    /// </summary>
+    public const string PackagesDirectoryName = ".packages";
+
+    /// <summary>
     /// The directories at the root of a tree whose contents git ignores while a <see cref="GitKeepFileName"/> keeps
     /// each in git, relative to the root with forward separators: where worktrees are made, where orchestrators keep
-    /// what they hold, where its side-tasks keep their records, where what agents download is kept, and where the tree's own
-    /// copies are kept - its mutation workers, and the copies its legs work in. A clone then arrives with each in place, and nothing made in them is
+    /// what they hold, where its side-tasks keep their records, where what agents download is kept, where the packages a project
+    /// needs stand, and where the tree's own copies are kept - its mutation workers, and the copies its legs work in. A clone then arrives with each in place, and nothing made in them is
     /// ever committed.
     /// </summary>
     /// <param name="worktreesRoot">The configured worktrees root.</param>
@@ -292,11 +299,11 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
 
     /// <summary>
     /// The root slots (<see cref="RootSlots"/>) the layout names itself - every one but the worktrees root, which the
-    /// configuration places: what orchestrators and side-tasks keep, what agents download, and the tree's own copies. The one list each reader
+    /// configuration places: what orchestrators and side-tasks keep, what agents download, the packages a project needs, and the tree's own copies. The one list each reader
     /// of them is made from, so a slot the layout gains joins every one of them - the never-transfer floor among them -
     /// the day it is added.
     /// </summary>
-    public static IReadOnlyList<string> NamedRootSlots { get; } = [OrchestratorsDirectoryName, MutationsDirectoryName, LegsDirectoryName, SideTasksDirectoryName, DownloadsDirectoryName];
+    public static IReadOnlyList<string> NamedRootSlots { get; } = [OrchestratorsDirectoryName, MutationsDirectoryName, LegsDirectoryName, SideTasksDirectoryName, DownloadsDirectoryName, PackagesDirectoryName];
 
     /// <summary>
     /// The credential slots that hold connection data, relative to the harness directory: one

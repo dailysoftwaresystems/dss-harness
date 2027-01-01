@@ -41,6 +41,7 @@ namespace DssHarness.Core.Git;
 /// tool's, but those an agent's tools ask and those of a process an agent's tool started, which run none
 /// (<see cref="GitOwnSettings.NoFilters"/>).
 /// </param>
+/// <param name="fetchesLacked">Whether a git may fetch an object it lacks as it reads one, where its command does not say otherwise (<see cref="FetchingNothing"/>).</param>
 public sealed partial class GitClient(
     IProcessRunner processRunner,
     IHarnessOutput output,
@@ -51,7 +52,8 @@ public sealed partial class GitClient(
     IHostPlatform? platform = null,
     GitDirectoryPins? pins = null,
     GitMirrors? mirrors = null,
-    bool filtersRun = true) : IGitClient
+    bool filtersRun = true,
+    bool fetchesLacked = true) : IGitClient
 {
     internal const string GitExecutable = "git";
 
@@ -100,6 +102,10 @@ public sealed partial class GitClient(
 
     /// <summary>Whether the filters the configuration names run where the repository's attributes name them.</summary>
     internal bool FiltersRun => filtersRun;
+
+    /// <inheritdoc/>
+    public IGitClient FetchingNothing
+        => fetchesLacked ? new GitClient(_processRunner, _output, windows, _filePermissions, _localVariables, _fileSystem, platform, pins, _mirrors, filtersRun, fetchesLacked: false) : this;
 
     public bool IsInstalled() => _processRunner.Locate(GitExecutable).Found != ProgramFound.Nowhere;
 
@@ -2500,7 +2506,17 @@ public sealed partial class GitClient(
 
     /// <inheritdoc/>
     public Task<GitCommandResult> MakeRepositoryAsync(string directory, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
-        => RunCoreAsync(directory, arguments, echoOutput: false, indexFile: null, standardInput: null, cancellationToken, makes: true);
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+
+        // Work may have made the directory: what git makes in it takes its access list, and is to be written by the tool alone.
+        if (Path.GetDirectoryName(Path.TrimEndingDirectorySeparator(Path.GetFullPath(directory))) is { } above)
+        {
+            UnfollowedFiles.CloseToContainers(_fileSystem, above, directory, below: false, cancellationToken);
+        }
+
+        return RunCoreAsync(directory, arguments, echoOutput: false, indexFile: null, standardInput: null, cancellationToken, makes: true);
+    }
 
     /// <inheritdoc/>
     public void Laid(string tree, string lender)
@@ -2920,7 +2936,7 @@ public sealed partial class GitClient(
                 environment["GIT_WORK_TREE"] = placed;
             }
 
-            if (nested is not null || !fetches)
+            if (nested is not null || !fetches || !fetchesLacked)
             {
                 GitOwnSettings.FetchNothing(environment);
             }

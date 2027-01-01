@@ -916,6 +916,86 @@ public sealed class SyncSubmoduleTests
     }
 
     /// <summary>
+    /// A submodule's repository in a copy is brought to the tree's commit, whatever its own settings say, and nothing is fetched for a commit it lacks: the one a sync made, and
+    /// one that came to stand in the empty directory of a submodule not checked out here before.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ASubmodulesRepositoryItsWorkWroteTo_IsBroughtToTheTreesCommit_AndStartsNothingItNames(bool made)
+    {
+        using var scene = await SceneAsync();
+        using var elsewhere = new TempDirectory();
+        var ran = elsewhere.Combine("ran.txt");
+        var program = $"sh '{elsewhere.WriteFile("run.sh", $"echo ran >> '{ran.Replace('\\', '/')}'\nexit 1\n").Replace('\\', '/')}'";
+
+        if (!made)
+        {
+            await scene.TreeGitAsync("submodule", "--quiet", "deinit", "--force", "tool");
+        }
+
+        await scene.SyncAsync();
+
+        if (!made)
+        {
+            await scene.CopyGitAsync("init", "--quiet", "tool");
+            await scene.TreeGitAsync("-c", "protocol.file.allow=always", "submodule", "--quiet", "update", "--init", "tool");
+        }
+
+        foreach (var (name, value) in new[]
+        {
+            ("core.repositoryformatversion", "1"),
+            ("extensions.partialclone", "origin"),
+            ("remote.origin.url", "./none"),
+            ("remote.origin.promisor", "true"),
+            ("remote.origin.uploadpack", program),
+            ("protocol.allow", "always"),
+        })
+        {
+            await scene.CopyGitAsync("-C", "tool", "config", name, value);
+        }
+
+        await File.WriteAllTextAsync(Path.Combine(scene.Copy, "tool", ".git", "HEAD"), new string('1', 40) + "\n", Token);
+        await scene.Harness.ProcessRunner.RunAsync(new Core.Processes.ProcessRequest { FileName = "git", Arguments = ["rev-parse", "--verify", "HEAD^{commit}"], WorkingDirectory = Path.Combine(scene.Copy, "tool") }, Token);
+        Assert.True(File.Exists(ran), "git starts nothing here for a commit it lacks: nothing is shown.");
+        File.Delete(ran);
+
+        await scene.SyncAsync();
+
+        Assert.False(File.Exists(ran));
+        Assert.Equal(await scene.TreeGitAsync("-C", "tool", "rev-parse", "HEAD"), await scene.CopyGitAsync("-C", "tool", "rev-parse", "HEAD"));
+        Assert.False(File.Exists(ran));
+    }
+
+    /// <summary>
+    /// The submodule of a clone taken over that was made with a filter is sent every object a commit new to it names, all behind it among them, and what its remote would give is asked of none: it is
+    /// not there any more.
+    /// </summary>
+    [Fact]
+    public async Task ACloneTakenOverWhoseSubmoduleWasMadeWithAFilter_IsSentAllItLacks_AndAsksNoRemote()
+    {
+        using var scene = await SceneAsync(config: new HarnessConfig { Sync = new SyncConfig { History = GitHistoryWanted.Full } });
+        using var from = new TempDirectory();
+        var tool = Path.Combine(scene.Copy, "tool");
+
+        await scene.CommitInToolAsync("more.sh");
+        await scene.TreeGitAsync("-C", "tool", "rm", "--quiet", "tool.sh");
+        await scene.TreeGitAsync("-C", "tool", "commit", "--quiet", "-m", "gone");
+        await scene.TreeGitAsync("clone", "--quiet", "--bare", Path.Combine(scene.Tree, "tool"), from.Combine("tool.git"));
+        await scene.TreeGitAsync("--git-dir", from.Combine("tool.git"), "config", "uploadpack.allowFilter", "true");
+        await scene.TreeGitAsync("clone", "--quiet", scene.Tree, scene.Copy);
+        Directory.Delete(tool);
+        await scene.TreeGitAsync("clone", "--quiet", "--filter=blob:none", new Uri(from.Combine("tool.git")).AbsoluteUri, tool);
+        scene.Harness.FileSystem.DeleteDirectory(from.Combine("tool.git"));
+        await scene.CommitInToolAsync("last.sh");
+
+        await scene.SyncAsync(options: new SyncOptions(Adopt: ["local"]));
+
+        Assert.Equal(await scene.TreeGitAsync("-C", "tool", "rev-parse", "HEAD"), await scene.CopyGitAsync("-C", "tool", "rev-parse", "HEAD"));
+        Assert.Equal("echo", await scene.CopyGitAsync("-C", "tool", "show", "HEAD~2:tool.sh"));
+    }
+
+    /// <summary>
     /// A <c>.git</c> file of a copy's submodule that names a repository anywhere but among the copy's own modules leads git
     /// out of the copy, and is refused with nothing done in the repository it names.
     /// </summary>
