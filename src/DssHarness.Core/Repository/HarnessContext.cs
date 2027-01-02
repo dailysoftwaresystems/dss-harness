@@ -120,6 +120,7 @@ public interface IHarnessContextLoader
 /// <param name="copyTool">Tells a command typed in a synced copy whether its DssHarness trails the newest.</param>
 /// <param name="secrets">Reads the hosts' items, for what each declares that is no credential.</param>
 /// <param name="origin">Who the command runs for: on a host, what the machine that sent its legs told of its items.</param>
+/// <param name="repositories">Records that a command ran in the repository, for <c>free-disk</c> to find it; none where it is not kept.</param>
 public sealed class HarnessContextLoader(
     IRepositoryLocator repositoryLocator,
     IConfigStore configStore,
@@ -129,7 +130,8 @@ public sealed class HarnessContextLoader(
     Output.IHarnessOutput output,
     SyncedCopyToolCheck copyTool,
     Secrets.IHostSecretsStore secrets,
-    CommandOrigin origin) : IHarnessContextLoader
+    CommandOrigin origin,
+    Space.MachineRepositories? repositories = null) : IHarnessContextLoader
 {
     private readonly IRepositoryLocator _repositoryLocator = repositoryLocator;
     private readonly IConfigStore _configStore = configStore;
@@ -258,6 +260,7 @@ public sealed class HarnessContextLoader(
     /// </summary>
     private async Task<HarnessContext> CheckedAsync(HarnessContext context, CancellationToken cancellationToken)
     {
+        repositories?.Seen(context.Layout.MainCheckoutRoot);
         await _copyTool.WarnWhenBehindAsync(context, cancellationToken).ConfigureAwait(false);
         return context;
     }

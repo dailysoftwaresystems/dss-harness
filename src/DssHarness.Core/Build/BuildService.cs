@@ -240,6 +240,7 @@ public sealed record BuildResult(
         Detail = Verdict.Detail,
         Named = Verdict.Named,
         Lacks = Verdict.Lacks,
+        Mend = Verdict.Mend,
         Duration = duration,
         Emulated = emulated,
         TimingNotes = Notes,
@@ -730,7 +731,7 @@ public sealed partial class BuildService(
         // by its caller's time limit, still leaves objects compiled from this tree: dated against an
         // earlier record, every change made before it would look like one a build system could miss,
         // and a build stopped for running long would start from clean every time and never finish.
-        var recorded = Began(request, given, tree, last, guards.Opening);
+        var recorded = Began(request, given, tree, last, guards.Opening) with { Configuration = (adapter as CMakeAdapter)?.ConfigurationTold(config, request.Variant) };
 
         // And, for tests that run without building, what this build of this project is of: others can be built there too.
         var proof = adapter.DefinitionKinds is null ? null : new BuildProof(request.Project.Name, Asked(request, given)) { Defined = tree?.Defined };
@@ -740,6 +741,7 @@ public sealed partial class BuildService(
         var ranThrough = false;
         var recordWritten = false;
         var cameTo = BuildRecord.BytesIn(_fileSystem, buildDirectory);
+        var wentTo = BuildRecord.DeepestIn(_fileSystem, buildDirectory);
 
         // When this build began touching the directory, so that what it wrote there can be told from what
         // it found. A directory kept between builds can hold objects of targets that no longer exist - a test
@@ -754,13 +756,13 @@ public sealed partial class BuildService(
         // Stopped, it says nothing about the code, and what it built is left as any build stopped part way leaves it, for
         // clean.
         await using var floor = request.Floor is { } least
-            ? RoomFloorWatch.Start(
+            ? await RoomFloorWatch.StartAsync(
                 _fileSystem,
                 least,
                 buildDirectory,
                 _floorWait,
                 message => _output.Warn(CommandName, $"{request.Leg}: {message}"),
-                cancellationToken)
+                cancellationToken).ConfigureAwait(false)
             : null;
         using var building = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, floor?.Stopping ?? CancellationToken.None);
         CompilerQuestion? asked = null;
@@ -803,6 +805,9 @@ public sealed partial class BuildService(
 
         // What the stop of a phase for want of room could not end: that phase has no result to say it.
         IReadOnlyList<int> unended = [];
+
+        // What the build recorded that its objects read, once it has run for the last time.
+        (NinjaDependencyReport? Report, string? Unreadable) recordedReads = (null, null);
 
         var toRun = new Queue<PhaseRequest>(adapter.Phases(config, request, buildDirectory, overlay, environment));
 
@@ -861,14 +866,14 @@ public sealed partial class BuildService(
                 // say it.
                 unended = (KnownCauses.FirstEnd(stopped) as ProcessStoppedException)?.Unended ?? [];
 
-                return (await FinishAsync(ReachedVerdict.Of(LegVerdict.Stopped, StoppedLeavingException.Told(KnownCauses.StopWords(why, stopped), stopped)), null).ConfigureAwait(false))
+                return (await FinishAsync(UnderItsFloor(StoppedLeavingException.Told(KnownCauses.StopWords(why, stopped), stopped)), null).ConfigureAwait(false))
                     with { EndsTheRun = KnownCauses.RefusalAmong(stopped) };
             }
             catch (Exception ex) when (floor is not null && Filled(ex))
             {
                 // What the phase wrote - its log - failing on a filesystem under its floor, filled between two readings,
                 // failed for want of room: stopped, as the next reading would have stopped it.
-                return await FinishAsync(ReachedVerdict.Of(LegVerdict.Stopped, floor.Explains(ex, readings)), null).ConfigureAwait(false);
+                return await FinishAsync(UnderItsFloor(floor.Explains(ex, readings)), null).ConfigureAwait(false);
             }
             catch (ProcessSlotRefusedException refused)
             {
@@ -905,7 +910,7 @@ public sealed partial class BuildService(
                 }
                 catch (Exception ex) when (floor is not null && Filled(ex))
                 {
-                    return await FinishAsync(ReachedVerdict.Of(LegVerdict.Stopped, floor.Explains(ex, readings)), null).ConfigureAwait(false);
+                    return await FinishAsync(UnderItsFloor(floor.Explains(ex, readings)), null).ConfigureAwait(false);
                 }
             }
 
@@ -930,7 +935,7 @@ public sealed partial class BuildService(
                 // reading would have stopped it.
                 if (floor?.Now(readings) is { } full)
                 {
-                    return await FinishAsync(ReachedVerdict.Of(LegVerdict.Stopped, full), null).ConfigureAwait(false);
+                    return await FinishAsync(UnderItsFloor(full), null).ConfigureAwait(false);
                 }
 
                 var buildPhase = string.Equals(phase.Phase, BuildAdapters.BuildPhase, StringComparison.Ordinal);
@@ -991,7 +996,7 @@ public sealed partial class BuildService(
                     }
                     catch (Exception ex) when (floor is not null && Filled(ex))
                     {
-                        return await FinishAsync(ReachedVerdict.Of(LegVerdict.Stopped, floor.Explains(ex, readings)), null).ConfigureAwait(false);
+                        return await FinishAsync(UnderItsFloor(floor.Explains(ex, readings)), null).ConfigureAwait(false);
                     }
 
                     fromClean.Why = clean;
@@ -1002,6 +1007,17 @@ public sealed partial class BuildService(
                 seen = holds?.Files;
 
                 if (again && built)
+                {
+                    toRun.Enqueue(made);
+                }
+            }
+
+            // What an assembler takes in is told by nothing the build recorded: asked once the build has settled, and what is not known to be of it is made again.
+            if (toRun.Count == 0 && string.Equals(phase.Phase, BuildAdapters.BuildPhase, StringComparison.Ordinal))
+            {
+                (recordedReads, var assembledAgain) = await SettleAssembledAsync(request, buildDirectory, environment, making, cancellationToken).ConfigureAwait(false);
+
+                if (assembledAgain)
                 {
                     toRun.Enqueue(made);
                 }
@@ -1018,7 +1034,7 @@ public sealed partial class BuildService(
         }
         catch (Exception ex) when (floor is not null && Filled(ex))
         {
-            return await FinishAsync(ReachedVerdict.Of(LegVerdict.Stopped, floor.Explains(ex, ending)), null).ConfigureAwait(false);
+            return await FinishAsync(UnderItsFloor(floor.Explains(ex, ending)), null).ConfigureAwait(false);
         }
 
         // Said of every build that passes, and never its verdict: what it left to is its own only where nothing else made
@@ -1098,6 +1114,12 @@ public sealed partial class BuildService(
         }
 
         var expected = told?.Files.Select(path => SpeltPath.WholeOrThrow(path, buildDirectory)) ?? ExpectedOutputs(request, buildDirectory);
+
+        if (told is null && adapter is CMakeAdapter && AnothersOutputs(config, request, buildDirectory) is { } anothers)
+        {
+            return await FinishAsync(ReachedVerdict.Of(LegVerdict.Unwitnessed, anothers), null).ConfigureAwait(false);
+        }
+
         var missing = expected.Where(path => !_fileSystem.IsFileOrRaise(path)).ToList();
 
         if (missing.Count > 0)
@@ -1116,8 +1138,7 @@ public sealed partial class BuildService(
                 .ConfigureAwait(false);
         }
 
-        var (dependencies, unreadable) = await ReadDependenciesAsync(request, buildDirectory, environment, cancellationToken)
-            .ConfigureAwait(false);
+        var (dependencies, unreadable) = recordedReads;
 
         if (unreadable is not null)
         {
@@ -1140,8 +1161,7 @@ public sealed partial class BuildService(
             return await FinishAsync(
                 ReachedVerdict.Of(
                     LegVerdict.Failed,
-                    $"{ReportText.Counted(dependencies.WithoutHeaders.Count, "object")} recorded no header dependencies: "
-                    + Names.All(dependencies.WithoutHeaders)),
+                    dependencies.Said),
                 dependencies)
                 .ConfigureAwait(false);
         }
@@ -1201,7 +1221,13 @@ public sealed partial class BuildService(
             var left = Survey(buildDirectory, began, dead);
 
             ContentionWarnings.Write(_output, CommandName, request.Leg, seen.Contention!, config.Contention);
-            WarnWhenDeeperThanTheReserve(request, left, config.Worktrees.PathBudgetReserve, phases);
+
+            // Where none is declared there is no number to hold the build to: what it left is what the next check of a path counts.
+            if (config.Worktrees.PathBudgetReserve is { } declared)
+            {
+                WarnWhenDeeperThanTheReserve(request, left, declared, phases);
+            }
+
 
             // Recorded again whatever the verdict, with the newest file the build left: the next build
             // dates its changes against that, not against the directory as it stands by then, which
@@ -1241,6 +1267,11 @@ public sealed partial class BuildService(
                         Unordered = recorded.Unordered ?? Unordered(phases, seen, guards.Opening) ?? witness?.MadeOfAnother(),
                         Newest = left.Newest,
                         Bytes = ranThrough ? left.Bytes : cameTo is { } whole && left.Bytes is { } part ? Math.Max(whole, part) : null,
+
+                        // As long as the names are now, once the build ran through: a longer one an earlier build recorded is no measure of this one.
+                        Deepest = left.Unreadable is not null ? null
+                            : Math.Max(left.Deepest.Length, left.Leftover.Length) is var longest && ranThrough ? longest
+                            : wentTo is { } before ? Math.Max(before, longest) : null,
                         Unsaid = holds is null ? making.Unsaid : Kept(making.Unsaid, holds.Files).ToDictionary(StringComparer.Ordinal),
                     });
                     (proof is null ? null : proof with { Verdict = Verdicts.Display(verdict.Verdict), Configured = recorded.Configured, NotKept = shared })
@@ -1298,7 +1329,8 @@ public sealed partial class BuildService(
     /// What keeps the reserve honest. It is a number somebody measured once, against whatever the
     /// build produced then; headers grow deeper and generators rename what they write, and nothing
     /// else would notice until a worktree's build failed with compile errors in files it never
-    /// touched. Measured after every build, from the files the build itself left, and said when it
+    /// touched. A check of a path counts the longer of the two (<see cref="Worktrees.PathReserves"/>), but on this machine
+    /// alone, where the build was made: the number declared is what every other goes by. Measured after every build, from the files the build itself left, and said when it
     /// could not be measured rather than taken as fine.
     /// </remarks>
     private void WarnWhenDeeperThanTheReserve(BuildRequest request, Left left, int reserve, IReadOnlyList<PhaseResult> phases)
@@ -1770,6 +1802,9 @@ public sealed partial class BuildService(
         /// </summary>
         public HashSet<string> MadeFor { get; } = new(paths);
 
+        /// <summary>Each object of an assembler's source it has had made again once its build had run, whole, with what each file its assembler takes in held right before.</summary>
+        public Dictionary<string, IReadOnlyDictionary<string, string>> Assembled { get; } = new(paths);
+
         /// <summary>What <see cref="BuildRecord.Unsaid"/> is now.</summary>
         public Dictionary<string, HeldContent> Unsaid { get; } = new(StringComparer.Ordinal);
 
@@ -1910,6 +1945,8 @@ public sealed partial class BuildService(
                     + "of them may include or ask for, and what they read is told where ninja or make built it, and CMake's cache "
                     + "says so", [], null);
             }
+
+            doubted = [.. doubted.Concat(await AssembledOtherwiseAsync(request, buildDirectory, making, cancellationToken).ConfigureAwait(false)).DistinctBy(one => one.Output, StringComparer.Ordinal)];
 
             var (clean, again) = await OutdatedByTreeAsync(request, environment, now, tree, came, gone, edited, making, cancellationToken).ConfigureAwait(false);
             RunAgain? since = null;
@@ -2255,7 +2292,11 @@ public sealed partial class BuildService(
     /// that each project ExternalProject builds on the way to it is built. <see langword="null"/> where nothing is known to:
     /// it is not in the leg's build directory, or another step runs the build that made it.
     /// </param>
-    private sealed record Doubt(string Output, string How, IReadOnlyList<string>? Again);
+    private sealed record Doubt(string Output, string How, IReadOnlyList<string>? Again)
+    {
+        /// <summary>What would have its build tool see to it, as a clause; null where nothing is known to.</summary>
+        public string? Remedy { get; init; }
+    }
 
     /// <summary>Removes each of <paramref name="doubted"/>, for its build to make again, and adds it to what <paramref name="making"/> says was.</summary>
     private void Remove(BuildRequest request, string buildDirectory, IReadOnlyList<Doubt> doubted, Making making)
@@ -2268,7 +2309,8 @@ public sealed partial class BuildService(
         _output.Info(
             CommandName,
             $"{request.Leg}: making {ReportText.Counted(doubted.Count, "output")} again that a build tool can miss, "
-            + $"'{Below(buildDirectory, doubted[0].Output)}' among them: {doubted[0].How}, which it may be made otherwise by");
+            + $"'{Below(buildDirectory, doubted[0].Output)}' among them: {doubted[0].How}, which it may be made otherwise by"
+            + (doubted.FirstOrDefault(one => one.Remedy is not null) is { } told ? $"; {told.Remedy}" : string.Empty));
 
         // What says that something stands goes first: where this is stopped, what is left is in doubt for the next build too.
         BuildProof.Remove(_fileSystem, request.TreeRoot, buildDirectory);
@@ -3394,6 +3436,9 @@ public sealed partial class BuildService(
 
     private static string Hashed(string text) => FileContentHash.OfText(text);
 
+    /// <summary>A build stopped for the room it left: a person's to free, though its verdict is that of one stopped from outside.</summary>
+    private static ReachedVerdict UnderItsFloor(string why) => ReachedVerdict.Of(LegVerdict.Stopped, why) with { Mend = new EndMend(EndMendedBy.Person) };
+
     /// <summary>
     /// Whether <paramref name="raised"/>, met by the work of a build under a floor, is what want of room may explain, asked of
     /// the room (<see cref="RoomFloorWatch.Explains"/>): a write that failed - or several raised together, each one, as a
@@ -3578,7 +3623,8 @@ public sealed partial class BuildService(
         }
 
         // Adds each file that counts, of the tree's own repository or of one nested in it, and of every repository git lists
-        // in that as one name: each submodule, and any other.
+        // in that as one name: each submodule, and any other that has a .git directory of its own. The checkout of a repository
+        // that stands elsewhere (OtherCheckouts) is no part of the tree, and git says one no index records by a separator after it.
         async Task AddFilesAsync(NestedRepository? nested, Func<string, bool> counts)
         {
             var below = nested is null ? string.Empty : Below(request.TreeRoot, nested.WorkTree) + "/";
@@ -3623,7 +3669,8 @@ public sealed partial class BuildService(
                 else if (WorktreeInspector.HoldsOwnGitOrUnlooked(_fileSystem, whole)
                     && UnfollowedFiles.LinkOnTheWay(_fileSystem, request.TreeRoot, whole, itself: true) is null
                     && await NestedRepository.AtAsync(_fileSystem, whole, cancellationToken).ConfigureAwait(false) is var found
-                    && !await IsTheTreesAsync(found).ConfigureAwait(false))
+                    && !await IsTheTreesAsync(found).ConfigureAwait(false)
+                    && !(path.EndsWith('/') && found.IsNamedByAFile && OtherCheckouts.Is(_fileSystem, _gitClient.Pins, request.TreeRoot, await SharedAsync().ConfigureAwait(false), found)))
                 {
                     await AddFilesAsync(found, counts).ConfigureAwait(false);
                 }
@@ -3649,12 +3696,14 @@ public sealed partial class BuildService(
                 return lends is var (checkout, objects) && checkout.Length > 0 && mark.IsMadeFrom(_fileSystem, nested.WorkTree, checkout, objects);
             }
 
-            shared ??= await _gitClient.GetLocationAsync(request.TreeRoot, cancellationToken).ConfigureAwait(false) is { } own
+            return nested.IsLinkedWorktreeOf(_fileSystem, _gitClient.Pins, await SharedAsync().ConfigureAwait(false));
+        }
+
+        // The git directory this tree's repository shares with its worktrees; nothing where git finds none.
+        async Task<string> SharedAsync()
+            => shared ??= await _gitClient.GetLocationAsync(request.TreeRoot, cancellationToken).ConfigureAwait(false) is { } own
                 ? NestedRepository.SharedBy(own.GitDirectory)
                 : string.Empty;
-
-            return nested.IsLinkedWorktreeOf(_fileSystem, shared);
-        }
 
         // Whether what is in a directory of the tree counts: git goes through a link to one, as it does a junction on
         // Windows, and lists what it leads to and not itself.
@@ -3748,6 +3797,42 @@ public sealed partial class BuildService(
     /// <param name="buildDirectory">The directory the paths are relative to.</param>
     private static IEnumerable<string> ExpectedOutputs(BuildRequest request, string buildDirectory)
         => request.Project.DeclaredOutputs(request.PlatformKey).Select(path => Path.Combine(buildDirectory, path));
+
+    /// <summary>
+    /// Why the outputs <paramref name="request"/>'s project declares are no evidence of its build: some are made by another configuration of its build directory alone (<see cref="CMakeToolchainReader.OfAnother"/>), so that what stands
+    /// there an earlier build left. With what to write. Null where none is.
+    /// </summary>
+    private string? AnothersOutputs(HarnessConfig config, BuildRequest request, string buildDirectory)
+    {
+        var declared = request.Project.DeclaredOutputs(request.PlatformKey).ToLookup(path => SpeltPath.WholeOrThrow(path, buildDirectory), PathCase.In(_fileSystem, buildDirectory));
+        var (built, others) = _toolchainReader.OfAnother(buildDirectory, [.. declared.Select(path => path.Key)]);
+
+        if (others.Count == 0)
+        {
+            return null;
+        }
+
+        var said = others.OrderBy(other => other.Key, StringComparer.Ordinal).SelectMany(other => declared[other.Key].Select(path =>
+        {
+            var parts = path.Split('/');
+            var at = Array.FindIndex(parts, part => string.Equals(part, other.Value, StringComparison.OrdinalIgnoreCase));
+
+            if (at >= 0)
+            {
+                parts[at] = BuildOutput.ConfigDirectoryPlaceholder;
+            }
+
+            return $"'{path}', which '{other.Value}' makes" + (at >= 0 ? $": write '{string.Join('/', parts)}'" : string.Empty);
+        }));
+
+        // Without a generator's name there {configDir} names nothing.
+        if (new CMakeAdapter().GeneratorOf(config, request.Variant.Toolchain) is null)
+        {
+            said = said.Append($"name '{_buildDirectoryGuard.Read(buildDirectory)?.Generator}' as the generator of toolchain '{request.Variant.Toolchain}', without which {BuildOutput.ConfigDirectoryPlaceholder} names nothing");
+        }
+
+        return $"project '{request.Project.Name}' declares buildOutputs of another configuration than the '{built}' this leg builds, so what stands there is another build's - {ReportText.Clauses(said)}";
+    }
 
     /// <summary>
     /// The tracked files whose content decides whether this variant's build directory can be kept,

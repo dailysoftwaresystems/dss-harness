@@ -31,7 +31,7 @@ internal static class CodebaseAffectedLoaded
             }
 
             var (was, made) = (Given(then), Given(now));
-            var otherwise = was.Keys.Union(made.Keys).Where(name => !Said(was, name).SequenceEqual(Said(made, name), StringComparer.Ordinal)).ToHashSet();
+            var otherwise = was.Keys.Union(made.Keys).Where(name => !Values(was, name).SequenceEqual(Values(made, name), StringComparer.Ordinal)).ToHashSet();
 
             if (otherwise.Count == 0)
             {
@@ -40,10 +40,13 @@ internal static class CodebaseAffectedLoaded
 
             var members = new ExtractMembers(now.Nodes, now.References);
 
+            // What only gives it one meets the one it had in some languages alone.
+            var meets = otherwise.Where(member => after.Files[file.Key].Language is { } language && CodeGraphExtractors.OfThisBuild.Find(language) is { } reader && members[member].Any(reader.GivingMeets)).ToHashSet();
+
             // One of a type's, reached through what the file says no type of, is told by its name.
             var reached = otherwise.Where(member => member.On is not null).Select(member => member.Name).ToHashSet(StringComparer.Ordinal);
             var readers = Work.Each(now.References)
-                .Where(reference => !reference.Gives && (members.Of(reference).Any(otherwise.Contains) || (reference.Qualifier is { Kind: CodeQualifierKinds.Value, Name: null } && reached.Contains(reference.Name))))
+                .Where(reference => members.Of(reference).Any((reference.Gives ? meets : otherwise).Contains) || (!reference.Gives && (reference.Qualifier is { Kind: CodeQualifierKinds.Value, Name: null } && reached.Contains(reference.Name))))
                 .Select(reference => reference.From.Whole())
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
@@ -57,7 +60,7 @@ internal static class CodebaseAffectedLoaded
 
         return reading;
 
-        static IEnumerable<string> Said(Dictionary<ExtractMember, List<(string Node, string Said)>> given, ExtractMember name) => (given.GetValueOrDefault(name) ?? []).Select(one => one.Said);
+        static IEnumerable<string> Values(Dictionary<ExtractMember, List<(string Node, string Of)>> given, ExtractMember name) => (given.GetValueOrDefault(name) ?? []).Select(one => one.Of);
     }
 
     /// <summary>
@@ -65,9 +68,9 @@ internal static class CodebaseAffectedLoaded
     /// order of the groups and the classes, with what holds it: its own, then those of each function it calls, one once however many
     /// call it. What a test's own code does it does as the test runs, never then.
     /// </summary>
-    private static Dictionary<ExtractMember, List<(string Node, string Said)>> Given(FileExtract extract)
+    private static Dictionary<ExtractMember, List<(string Node, string Of)>> Given(FileExtract extract)
     {
-        var given = new Dictionary<ExtractMember, List<(string Node, string Said)>>();
+        var given = new Dictionary<ExtractMember, List<(string Node, string Of)>>();
         var groups = Work.Each(extract.Nodes).Where(node => node.AtLoad is not null && (node.SubKind == "testGroup" || node.Kind == CodeNodeKinds.Type)).ToList();
 
         if (groups.Count == 0)
@@ -77,14 +80,14 @@ internal static class CodebaseAffectedLoaded
 
         var members = new ExtractMembers(extract.Nodes, extract.References);
 
-        foreach (var node in Walks.Walk.Visit(groups, node => node.Id.Whole(), node => node.AtLoad!.Where(does => does.Said is null).SelectMany(does => members[new(does.On, does.Name)]).Where(called => called.AtLoad is not null), comparer: StringComparer.Ordinal))
+        foreach (var node in Walks.Walk.Visit(groups, node => node.Id.Whole(), node => node.AtLoad!.Where(does => does.Of is null).SelectMany(does => members[new(does.On, does.Name)]).Where(called => called.AtLoad is not null), comparer: StringComparer.Ordinal))
         {
             foreach (var does in Work.Each(node.AtLoad!))
             {
-                if (does.Said is { } said)
+                if (does.Of is { } of)
                 {
                     var name = new ExtractMember(does.On, does.Name);
-                    (given.TryGetValue(name, out var statements) ? statements : given[name] = []).Add((node.Id.Whole(), $"{said}\n{does.Of}"));
+                    (given.TryGetValue(name, out var statements) ? statements : given[name] = []).Add((node.Id.Whole(), of));
                 }
             }
         }

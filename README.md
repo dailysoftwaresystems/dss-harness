@@ -108,9 +108,10 @@ it. `init` seeds such a file only where MSBuild on its legs' system takes it for
 | `read-orchestrator-state <run> [--item <name> [--transcript [--follow] \| --diff [<file>]]] [--steps <instance>... \| --all] [--raw status\|plan\|steps\|events\|stream\|affected\|output\|handoff\|notes] [--from <cursor>] [--lines <n>] [--json]` | What a run is doing now, read from its records: its plan by status, and each step that runs or waits - or those named, or every one - with how long, by the clock, the last thing it said, whole (its agent's last message, or the newest event that tells of it in words), its agent's tool calls in flight with how far each is, how long legs its calls ran were held back by their machine, the legs it or a call runs with their tests and the ones running now, and which of its output, handoff and notes it keeps; what a step's own record does not tell is said untold, with why, and hides no other step; where the run's engine has gone without recording how it ended, how long the run and its running steps have run is untold, and no call is in flight. `--raw` gives one record as written instead: the run's own (`status`, `plan`, `steps`, `events` - of the steps named alone, where some are) or one step's (`stream`, `affected` - the tests it chose for its work item's changes, each with the change that brought it - `output`, `handoff`, `notes`), a log going on with `--from` from where the reading before ended (`next` in `--json`), refused (13) where the log was made again since. A control character in what an agent said or a file holds is shown as its escape, never handed to the terminal; `--json` holds it as it is. `--item` shows a person one work item instead, named whole: what it is to do, its steps in order and the files it changed; with `--transcript` what its agents said and thought, each tool call as one line and each edit with its file, a call under way by how far it is, `--follow` telling it as it is written until the item ends (0), its run is paused, stopped or left by its engine (21), or you interrupt it (130); with `--diff` its code so far, new files among it, secrets masked; an agent deleted with work it had not folded is said. A part of a name, or a name several items have, is refused (10) with the names. The run is required; no such run, or one made by hand that no workflow runs, is refused (13). Reads only: nothing of the run is written |
 | `read-orchestrator-report <run> [--steps <instance>...] [--by step\|agent\|model\|provider\|type] [--top <n>] [--markdown] [--json]` | The run's report, built from its records alone - the same bytes for the same records and the same state of its engine, which names each open question's next step, never a model's words: what the run was and how it stands with its sessions, its active time (the union of its steps' runs), its pauses between sessions (each from a session's end - its last record, or where a crash ended it its last event - to the next session's own first event, whatever its kind, by the session each event names; what is written between two sessions ends none, and a log whose events name none, which only a release older than 0.7.2 wrote, does not read), its waits for a person and its budget; the totals of its tokens and dollars - its dollars the run's `spent`, by the one sum of it the resume makes, what a build that kept no measures recorded among them, and each step's its measure's spend, each written to four places - the dollars grouped by the model that served each part of each attempt (or as `--by` asks, in every form); one row per step in the run's order with its waits by cause, its run, its error, its handler and why it did not run; the critical path a faster run must shorten, read through each `forEach`, `repeat` and visit again; what ended each attempt of a step that ran more than one, and what it spent (an attempt an engine's death or a stop cut off among them, which failed nothing); each leg a step ran in shards, with each shard's time, verdict and units, the slowest and the fastest; every failed attempt with its cause, its exception, its digest's first error and the question its ending raised, each its own; every attempt's answer kept nowhere in the run's record of affected tests - or what it would keep, where its runner did not end within the 90 s a stop or its time limit waits - with why, each its own; every question a person answered; what its reviews converged to; the tests each work item affected, entry by entry, with what the graph missed - a unit a check named that no change chose and that failed - and what ran besides its choice, one that did not, the units named and run nowhere, and the totals, with what the choice saved: the units run of those listed - by the newest visit of a step visited again -, how long they worked and an estimate for all listed, a choice whose tests no step timed counted by itself; who broke each red test the run's test steps proved - its verdict, what `run.red` says of it, its owner or not known and how it came out in each run of its proof - with each proof's count of each verdict, its runs, the views of a copy it made and whether it ended, and the totals; and the deterministic signals a reader starts from (their thresholds keys of `defaults.report`, which every report of the run reads) - every row of a list with an id of its own, and notes for what the records could not give (a torn events line, a definition, a record of affected tests or a step's `proof.json` that does not read, or that this process could not read at all, a step's record that names no step of the definition; and where a link stands on the way to an agent's place, that agent's closure ledger, not read, and whether its test steps kept a proof, not looked at; steps whose codebase graph figures are partial, which make the run's graph totals so, as `totals.graph.partial` names them). A run still going is said so at the time of its last record, marked partial; the command only reads, and `report.json` the session's end writes is this same report with the session's line, code, end and handoffs beside it. `--steps` keeps the rows of the instances it names, refusing (10) one the run does not hold; `--markdown` answers for a pull request, a ticket or the clipboard; `--json` answers `exitCode`, `summary` and `report` on every exit, the report null where the read stopped early |
 | `analyze-orchestrator-report <run> [--markdown] [--json]` | Have one agent read a run's report and bring its pain points - run only where a person calls for it, never by a run, a session's end or a view. The analyst is the tool's own (`report-analyst`, shipped beside the reporter and run by the same runner), given the report and, beside it, the path of the directory each step's records are kept in and a copy of the repository's `config.json` - whatever release began the run, an earlier release's own step in the dotted directory that release made - with its name: it only reads, narrowed to the run's records, is tried again where it fails as the run's reasoning steps are, and its answer is held by the structured-output gate in its own conversation, under one count of repairs, to the schema the tool ships and to the report's own values - each citation names a section, the row by its id, the member by its path and the value the report holds there, read for its value where it is a number; each step a point names is a row of the report's steps; and no member of the analysis but its recommendation states a number of its own: its impact - the time and dollars it cost - is a template whose every figure is a placeholder naming one of its citations by its place in the evidence (`{1}` the first), which the tool writes as the cited value with the unit the report holds that member in, as the report writes it (a time in seconds, `412.3 s`; the budget's reasoning in minutes, `90.0 minutes`; a cost in dollars, `0.0200 USD`; a cache share in percent, `28.0%`; tokens, `180000 tokens`; any other count with what it counts, `2 tries`; a number that is no amount after its label, `exit 20`); a placeholder a letter, a number, a currency's sign, `%` or another placeholder touches, or a sign before it (`${1}`, `{1}h`, `{1}%`, `{1}{2}`, `-{1}`), is refused, as are one past its evidence and one whose citation holds no number the report measures; a digit anywhere else - in the impact, the summary, a point's title or cause, or what was noted and why - is refused but inside an id: a word that starts with a letter, holds a digit and the report holds - a name of its rows, sections and members (`c@1`, a step named `build2`), or a word of its texts, whole between white space (`Sizes/ParserTest.ReadsItsForm/1`, `src/3rdparty/zlib/inflate.c`, `C++20`) or a piece of one between the characters no id is written with, a quote, a parenthesis, a colon, a slash, a plus or a comma among them (`CS0246` and `Parser2.cs` of `src/Parser2.cs(12,5): error CS0246`), each read from its first letter or digit to its last - or a path a citation writes (`c@1.exit`), any citation's in the summary and what was noted, its own point's in a title, a cause and an impact; a word of the analysis is read whole first, its ends read off the same way, and where no id is it whole, each id standing whole inside it is read as one; a word that starts with a digit - a time, a date, a version - is never one; the recommendation is not read: it states the values it proposes - a key's exact text - and is never a measurement; an answer the report does not hold is asked again for twice and then refused - so the summary, the titles, the causes, the impacts and what was noted cannot invent a measurement: their only figures are the citations, the report's own, and the impacts', written by the tool. Each point names its steps, evidence, impact, cause and the exact change to make, the best for the long term and never a workaround, with the days of a person's work it takes (`days`, 0 where nothing is to be changed) and, where a sensible one exists, one quick win said to be a workaround, with its days and what it leaves unsolved (`workaround`: `does`, `days`, `leaves`; else null); a run with nothing to change is analysed as such. What a run of the analyst leaves is kept under the run's `analysis/<stamp>/` whatever it answered - `report.json`, the very bytes it read, whose hash it names; `analysis.json`, the analysis - each impact as the tool wrote it, its template beside it as `impactTemplate` - or why it was refused, with what the analyst wrote before its run ended, and what it cost; `analysis.md` where an analysis was given; its stream - and named on every exit with what it cost and the model that served it - refused, failed or interrupted (130) - which is the person's, never the run's; an interrupt before a launch of it began spent nothing, and ends 130 all the same, no cost or model said, whatever record of the call stands named. Runs on the tier `reporting` names in tierConfig, which `init` seeds as it seeds every other tier, with Claude Sonnet 5.6, then GLM 5.3 Flash, the person's to change - refused (12), saying which key to set, where a configuration names none |
-| `run-side-task [--prompt <text> \| --prompt-file <path>] [--resume <task>] [--name <task>] [--model <code> \| --tier <tier>] [--client <client>] [--effort <level> \| --effort <code>=<level>]... [--json]` | An agent outside every workflow: a conversation with a person over the repository's main tree, with no step and no limit of a run's - every action still decided by the engine before it runs and recorded, the built-in refusals kept (no agent while the tool runs elevated, no file tool's read or write of a credential slot, a Claude Code directory or a place the user keeps credentials in, git's own files, the tool's state, no verb of this tool's that reads a credential slot or writes its state, and `run-side-task` itself, which refuses itself started under any agent - told by its mark and by the process tree, a process of this tool's among the ones that started it, parent by parent, a process that took a freed id never read as a parent, the tool's own runtime told by the file it runs where the table gives one (the installed tool, a build's program, the runtime running the tool's assembly) and by its name only where it gives none, so a launcher of the tool's name - a script, another program's shim - is none; one detached from the agent's tree (`at`, a `tmux` server, a double fork) told by the mark alone, and a tree that could not be read refused saying why, each refusal naming what made it an agent's (the mark, the process of this tool's by its name and id - one any process of this tool's starts among them - or why the tree could not be read) and a shell of the person's own, which no process of this tool's started and which carries no mark, as where one starts) - a policy of what a call names, not a sandbox: a build, test or runner the leg tools run over the main tree is the repository's own code, and reads what it opens, held beneath the policy by the operating system's isolation alone (below); its `web_search` asks every configured source turned on and one more - `native`, the provider's own search: a request of the harness's own on the Claude API, asked with the model and key serving the side-task when the agent asks and through that key's gate as every request is, asking for a quarter of the most a reply of that model holds - twice as much, up to the most, where its answer was cut off before the search returned anything - and naming no number of searches, its cost - each search among it - counted then to that model and key and a failure of it - a gate held past the longest wait among them - one failed part saying why, Claude Code's own `WebSearch` kept in its tools, none on Z.AI. A chat in the terminal by default - the agent's text streamed, each action one line as it is decided, Ctrl+C interrupting a turn where it stands - on a client that stores its conversations what was said kept up to its last whole turn and what the cut request used kept as the turn's - and a second ending the chat as `/exit` does - a turn under way cut and its result read within 10 s, the lines the agent had not taken dropped, so what the turn used, cost and spent is kept, a launch that ended on its own as the person left saying how - its error in a line - and what the end of a cut one left a line of the chat as it ends, what a cut turn left, on a client that stores its conversations, and what a stop of the command left in the chat's last words - and a launch still waiting its turn at the gate, its wait said, never begun - each interrupt saying whether a turn of the agent's was under way to cut, or none was and nothing is cut - a first one while a launch waits at the gate among them, the launch begun once the wait passes - a move to a later model of its tier going on from the conversation so far - a turn moved at its first failure, decline, limit, refused key or model that cannot be started, and a one shot's turn and each message to a client that stores its conversations whose agent failed on every model it moved through tried again - after 30 s, the wait doubled each time up to 5 minutes, each wait said - for as long as it fails in a new way and ended, said, once a try fails as an earlier one did on the same model, no count of tries ending it, a failure of the provider's service past its client's own tries and a refused key never tried again, a chat's launch held open never tried again - and where no turn runs, while it is set up or a model made ready, an interrupt stopping it, a one shot's first and a chat's second - a line ending in `\` going on to the next, `/exit`, `/model`, `/effort` (a level, `<code>=<level>`, or `default`) - a new model keeping only the levels that name it and the one for the rest, a launch at work giving way as the person leaving does and the lines it never took, or took only once the person had left - its turn cut at once - going on to the new one - `/records`, `/help` - or one message with `--prompt`/`--prompt-file`, answered once with the agent's final text, what its launches left and could not take away said once in the line it ends on where no line of a wait told it (`--json` its one document, that line its `summary`, all they left its `left` and what it used, cost and did every try's together however it ended, and a usage error without a prompt), Ctrl+C there cutting its turn - a Claude Code launch's at that turn's result, an API client's request left where it stands, what the provider had said it used counted and a cost it had said nothing of unknown - what it used kept, and ending it interrupted (130), a launch still waiting its turn at the gate or to be tried again never begun. Named by when it began - with its first words in one shot; a chat, named before its first message is typed, by the time alone - unless `--name` names it, a name another side-task holds refused (13) and that one's records named as its; a derived name others hold from the same second freed by the smallest suffix none of them holds, however many do, and a name of any length taken, only one the file system itself refuses refused (13), another name advised only where the name is what is refused: an owner file that cannot be written for anything else, a full disk among them, ends the command in that failure's code, saying that no claim of the side-task is taken while it cannot be. `--resume` opens one again, going on with its stored conversation - or from the conversation so far where its model's client is handed none - on what the person last set it to run on, its tier with the tier's later models or the model named outright, unless `--model` or `--tier` names another; refused (13) where it names no side-task or another process holds it open, and `--name` beside it a usage error; what it spends is counted against its key. Exits 0 ended as asked - a chat 0 however the person leaves it once it has begun, but for a file of it that could not be written as it ended, 130 where the command itself is stopped from outside it once it has begun, and where interrupts stop it before it began, while it is set up or opened again - 10 usage (an effort a model does not take among them), 12 the configuration (in one shot an agent the configuration keeps from starting among it), 13 refused (a name taken, a record of what an earlier process of it left running that holds the command itself, an unignored `.side-tasks`, started under an agent or its starting processes unread, an update of Claude Code refused, and in one shot a key missing or the tool running elevated), 14 a client that cannot start where the entry that would serve first is on it - a later entry on it passed over, 16 an owner file that cannot be written, which refuses it before anything is written, and a file of it that could not be read or written - a full disk, a file another program holds - which a chat says in a line of the chat where a turn or a launch met it, going on; one met before the chat began ends it, its records named, and one met as it ended is said after the chat's own ending, which it makes 16 where that was 0 - 21 the install of Claude Code could not reach the registry - an install waited for to its end, told every 5 minutes; in one shot besides, 20 the model failed past its retries and fallback, 21 cut short by the account's limit, a stall or the clock, 130 interrupted; the records under `.side-tasks/<task>/` are named on every exit - or said to be none where it stopped before any were written - and kept until a person removes them (`help side-tasks`); on Linux and macOS what a leg tool call of a side-task it names - opened again, or begun by `--name` - left running once the process that started it had gone (`.side-tasks/<task>/children/`) is ended before anything of it runs, as every command over an orchestrator ends what its steps left, said in a line and in `--json`'s `ended` |
+| `run-side-task [--prompt <text> \| --prompt-file <path>] [--resume <task>] [--name <task>] [--model <code> \| --tier <tier>] [--client <client>] [--effort <level> \| --effort <code>=<level>]... [--edit-checkout <folder>]... [--json]` | An agent outside every workflow: a conversation with a person over the repository's main tree, with no step and no limit of a run's - every action still decided by the engine before it runs and recorded, the built-in refusals kept (no agent while the tool runs elevated, no file tool's read or write of a credential slot, a Claude Code directory or a place the user keeps credentials in, git's own files, the tool's state, no verb of this tool's that reads a credential slot or writes its state, and `run-side-task` itself, which refuses itself started under any agent - told by its mark and by the process tree, a process of this tool's among the ones that started it, parent by parent, a process that took a freed id never read as a parent, the tool's own runtime told by the file it runs where the table gives one (the installed tool, a build's program, the runtime running the tool's assembly) and by its name only where it gives none, so a launcher of the tool's name - a script, another program's shim - is none; one detached from the agent's tree (`at`, a `tmux` server, a double fork) told by the mark alone, and a tree that could not be read refused saying why, each refusal naming what made it an agent's (the mark, the process of this tool's by its name and id - one any process of this tool's starts among them - or why the tree could not be read) and a shell of the person's own, which no process of this tool's started and which carries no mark, as where one starts) - a policy of what a call names, not a sandbox: a build, test or runner the leg tools run over the main tree is the repository's own code, and reads what it opens, held beneath the policy by the operating system's isolation alone (below); its `web_search` asks every configured source turned on and one more - `native`, the provider's own search: a request of the harness's own on the Claude API, asked with the model and key serving the side-task when the agent asks and through that key's gate as every request is, asking for a quarter of the most a reply of that model holds - twice as much, up to the most, where its answer was cut off before the search returned anything - and naming no number of searches, its cost - each search among it - counted then to that model and key and a failure of it - a gate held past the longest wait among them - one failed part saying why, Claude Code's own `WebSearch` kept in its tools, none on Z.AI. A chat in the terminal by default - the agent's text streamed, each action one line as it is decided, Ctrl+C interrupting a turn where it stands - on a client that stores its conversations what was said kept up to its last whole turn and what the cut request used kept as the turn's - and a second ending the chat as `/exit` does - a turn under way cut and its result read within 10 s, the lines the agent had not taken dropped, so what the turn used, cost and spent is kept, a launch that ended on its own as the person left saying how - its error in a line - and what the end of a cut one left a line of the chat as it ends, what a cut turn left, on a client that stores its conversations, and what a stop of the command left in the chat's last words - and a launch still waiting its turn at the gate, its wait said, never begun - each interrupt saying whether a turn of the agent's was under way to cut, or none was and nothing is cut - a first one while a launch waits at the gate among them, the launch begun once the wait passes - a move to a later model of its tier going on from the conversation so far - a turn moved at its first failure, decline, limit, refused key or model that cannot be started, and a one shot's turn and each message to a client that stores its conversations whose agent failed on every model it moved through tried again - after 30 s, the wait doubled each time up to 5 minutes, each wait said - for as long as it fails in a new way and ended, said, once a try fails as an earlier one did on the same model, no count of tries ending it, a failure of the provider's service past its client's own tries and a refused key never tried again, a chat's launch held open never tried again - and where no turn runs, while it is set up or a model made ready, an interrupt stopping it, a one shot's first and a chat's second - a line ending in `\` going on to the next, `/exit`, `/model`, `/effort` (a level, `<code>=<level>`, or `default`) - a new model keeping only the levels that name it and the one for the rest, a launch at work giving way as the person leaving does and the lines it never took, or took only once the person had left - its turn cut at once - going on to the new one - `/records`, `/help` - or one message with `--prompt`/`--prompt-file`, answered once with the agent's final text, what its launches left and could not take away said once in the line it ends on where no line of a wait told it (`--json` its one document, that line its `summary`, all they left its `left` and what it used, cost and did every try's together however it ended, and a usage error without a prompt), Ctrl+C there cutting its turn - a Claude Code launch's at that turn's result, an API client's request left where it stands, what the provider had said it used counted and a cost it had said nothing of unknown - what it used kept, and ending it interrupted (130), a launch still waiting its turn at the gate or to be tried again never begun. Named by when it began - with its first words in one shot; a chat, named before its first message is typed, by the time alone - unless `--name` names it, a name another side-task holds refused (13) and that one's records named as its; a derived name others hold from the same second freed by the smallest suffix none of them holds, however many do, and a name of any length taken, only one the file system itself refuses refused (13), another name advised only where the name is what is refused: an owner file that cannot be written for anything else, a full disk among them, ends the command in that failure's code, saying that no claim of the side-task is taken while it cannot be. `--resume` opens one again, going on with its stored conversation - or from the conversation so far where its model's client is handed none - on what the person last set it to run on, its tier with the tier's later models or the model named outright, unless `--model` or `--tier` names another; refused (13) where it names no side-task or another process holds it open, and `--name` beside it a usage error; what it spends is counted against its key. Exits 0 ended as asked - a chat 0 however the person leaves it once it has begun, but for a file of it that could not be written as it ended, 130 where the command itself is stopped from outside it once it has begun, and where interrupts stop it before it began, while it is set up or opened again - 10 usage (an effort a model does not take among them), 12 the configuration (in one shot an agent the configuration keeps from starting among it), 13 refused (a name taken, a record of what an earlier process of it left running that holds the command itself, an unignored `.side-tasks`, started under an agent or its starting processes unread, an update of Claude Code refused, and in one shot a key missing or the tool running elevated), 14 a client that cannot start where the entry that would serve first is on it - a later entry on it passed over, 16 an owner file that cannot be written, which refuses it before anything is written, and a file of it that could not be read or written - a full disk, a file another program holds - which a chat says in a line of the chat where a turn or a launch met it, going on; one met before the chat began ends it, its records named, and one met as it ended is said after the chat's own ending, which it makes 16 where that was 0 - 21 the install of Claude Code could not reach the registry - an install waited for to its end, told every 5 minutes; in one shot besides, 20 the model failed past its retries and fallback, 21 cut short by the account's limit, a stall or the clock, 130 interrupted; the records under `.side-tasks/<task>/` are named on every exit - or said to be none where it stopped before any were written - and kept until a person removes them (`help side-tasks`); on Linux and macOS what a leg tool call of a side-task it names - opened again, or begun by `--name` - left running once the process that started it had gone (`.side-tasks/<task>/children/`) is ended before anything of it runs, as every command over an orchestrator ends what its steps left, said in a line and in `--json`'s `ended` |
 | `list-side-tasks [--json]` | The repository's side-tasks, newest first: each by its name, when it began and last spoke, its model, its turns and cost (so far, while a turn of it runs: in `--json`, `costUsd` is what its ended launches cost - a chat's launch stays open over many turns -, and `costSoFar` - `usd`, `atLeast` where part of it is not known, `uncounted` why - that with what the launch under way has, or null), and whether it is open now; on Linux and macOS what a leg tool call of each left running once the process that started it had gone is ended once each side-task's owner is read, said in a line and in `--json`'s `ended`; one that does not read is named with why and the way on beside the others (`unreadable` in `--json`), the listing then ending in its code (13) |
 | `validate-workflow [<workflow>] [--json]` | Check the workflows `workflows` in config.json declares: that each yml definition reads, holds and names files that are there, each step's schema one the engine reads (`help workflows`). A remote use is resolved - its ref to a commit, read from the workflow cache where it holds that commit and fetched into it where not - and each resolution printed with its source; under the line saying a workflow holds, one names each `test` step that asks for more `shards` than the `maxParallelProcesses` it counts against; one whose `shards` nothing says how to split, in a workflow with no `shard-form` step to keep a way, does not hold, and the problem gives the step to add; wherever the check went to resolve a remote use, the line it ends on names the workflow cache's directory, whether the workflows hold or not, and `--json` names it as `cache` on every exit. Nothing is run |
+| `check [<workflow>] [--json]` | Say whether this repository is ready to start a run - of one declared workflow, or of each - and everything that is missing where it is not, each with what mends it: the configuration, the workflow, git's state, `init`'s ignore rules, the keys of its models, Claude Code, whether the remote would take the branch and `gh` is signed in. It pays, installs and changes nothing. `0` ready, the first fault's own code where it is not, `21` where something could not be asked; `run-orchestrator` refuses by the same faults in the same words |
 | `export-workflow <workflow> --to <dir> [--shipped] [--json]` | Copy a workflow - its yml, every file it names and each a schema of it takes definitions from, a used workflow's where it sits under the folder - into `<dir>/<workflow>/`: a declared one once it holds (12 where it does not), byte for byte, or with `--shipped` one this tool ships (`implementation`, `shard-tests`), to make a version of your own. Refused (13) where that folder is there, or where the workflow uses one outside its folder or a remote one; a file that cannot be written ends it 16 and takes back what was written |
 | `export-workflow --from <use> --to <dir> [--json]` | Vendor a remote workflow, as a use names it (`owner/repo/path/workflow.yml@ref`), at its resolved commit: every file of its directory and a note of where it came from, for review, so a team can use it as `./`; a workflow name or `--shipped` beside it, or a `--from` that names no remote workflow, is a usage error (10), and the folder is looked at before anything is fetched. The workflow cache it was fetched into is named in text and in `--json` (`cache`) |
 | `workflow-cache list [--json]` / `workflow-cache prune --unused-days N [--json]` | The hash cache of remote workflows, its directory named in text and `--json`: each entry it holds - where it came from, its commit, its files and bytes, the refs whose newest resolution it is - and every file of its own that does not read as it writes it, ending incomplete (21) where one does not; and the removal of the entries no run used for N days (required, 0 or more), the resolutions that named them and the blobs no entry left holds, ending incomplete (21) where a file of its own does not read or the cache could not be named, and in the code of a file failure the harness met (16) where a file could not be removed, whatever else went unread; a record of the cache's the disk would not give ends either 16 |
@@ -131,6 +132,7 @@ it. `init` seeds such a file only where MSBuild on its legs' system takes it for
 | `read-ci-failures [--commit c \| --run n] [--json]`<br>`read-ci-failures --item <job>/<item>` | Say what a commit's red CI checks failed by, as they stand: how the checks stand, then each cause once: a failed test with its message, its place, how many rows of it and the jobs it failed in, and a job no test of which failed by its errors, the signal that ended it, or what its failed step said; each red job's log is kept whole in the tree. `--item` reads one failure whole; the three cannot be combined (`help ci`) |
 | `legs [--legs a,b]` | Measure the hosts and show where each leg can run, or why it cannot |
 | `install-missing-tools [--legs a,b] [--dry-run]` | Install or update what each configured leg's host is missing; `--dry-run` names each command and runs none |
+| `prebuild --dry-run [--json]` | Say of each project whether the packages it needs are installed here, due - and why, with the command - or cannot be installed and what is in the way; it changes nothing |
 | `update-tool [--wait] [--tool-path <directory>]` | Update this machine's installed DssHarness to the newest release, only while no other `dssharness` process runs here: refused naming each (13), or waited for with `--wait`; refused while another update changes the same directory (13, with `--wait` or not); on Windows run it from beside the installed tool, as above (`help legs`) |
 | `sync` | Put a host's copy of this tree in step with it, deletions included: each worktree has a copy of its own, and a copy whose marker names another tree - a separate clone's sync into the main checkout's - is refused, naming that tree, while one checkout synced from Windows and from its WSL is one tree of one machine, told by its MachineGuid and never by a name; a copy a run works in, or another sync writes, is refused (13), naming its holder, nothing changed, for the sync holds each copy it writes as a run's legs do, its place held in the record of the system whose files the copy lies on, as that system spells it - from Windows a copy under `\\wsl$` or `\\wsl.localhost` in the record its WSL distribution keeps, asked through `wsl.exe` where that user's records live and which machine-id names it, from WSL a copy in the mount of a Windows drive in the record its Windows machine keeps - so Windows and its WSL holding one copy meet, one reached through a junction, a link, a short name or a drive letter standing for a folder or a share being the copy it leads to, and refused (13) naming the copy and why, nothing changed, where that record cannot be named; each write into a copy holds its place as it writes, so a worktree's deletion holding it refuses the sync (13) part way, naming the deletion, what was written before staying and no dry run seeing it, and on a disk with no room to record the place, where nothing holds it, the write goes on unheld, warned; a copy that cannot be made for what stands in its way - git not answering in the tree or failing on the copy (making it a repository, taking its history, its index), a link or something of the other kind in the copy, a tree spelling one place two ways the copy's file system finds as one - in case alone where it finds names in any case, or the two Unicode forms of a name where it takes them for one, as macOS does -, a copy not holding what was read - is refused (13) naming it, a refusal of a run's legs on it too, never their failure (20, a wrapped command's alone), a run's artifacts carried (`--artifact`) whose names a host's machine takes for others - a Linux `a\b.txt` on Windows - are refused (13) naming the first, every host asked before anything is written on any, a tree that moved while `sync` read it is refused (13) naming where it moved, while a run's legs on it are `inputs-moved` (3), and a pack of the tree's history the disk cannot hold where the harness writes it ends in the code of a file failure the harness met (16), naming the file, never git's; one that ends at a host - lost, refused, interrupted - still says what it did for the hosts before it, a carry's and a pull's alike; `--dry-run` lists what it would write and delete, and each directory it would rename to the tree's spelling, and exits as the sync would - 13 with each refusal of a host whose directory the harness did not create or whose deletions are over the bound, also where a later host ended the dry run, said after them, any other refusal ending it at that host as it ends the sync - but a copy a run works in, or another sync writes, asked of every host first, which ends it before any host is listed, naming each holder; `--pull <path>` instead brings a file back from it, or every file below a directory named with a `/` at its end (on Windows a `\` too), each path spelt plainly below the copy's root, name by name - one holding a `.`, `..` or empty name (`out//x.bin`), or naming the whole copy, refused (10) before any host is asked; two files of a pull that would land on one place - two spellings of a name the file system they land on finds as one, two hosts' `out/x.bin`, or one host's file `out/a` where another's `out/a/b.bin` needs a directory, or a path `--pull` names as a file where a host lists files below it - are refused (13) before any crosses, a host's own two first, each by whoever spelt it, while different files below two spellings of a directory all land; `--pull-by-host` lifts two hosts' clashes alone, landing each host's under its kind and name in the tree (`<kind>/<name>/<path>`: `ssh/pi/out/x.bin`, `wsl/pi/out/x.bin`), while a host's own two spellings of a name the file system finds as one, or a path named in another such spelling than its host lists it, stay refused; a path the copy cannot give - nothing there, a directory where a file is named or a file where a directory is, a link on the way where none is followed, a directory holding no file, a place the isolation hides, a file that changed while it was read - is refused (13) naming what stood in the way, never a failure (20) |
 | `build [--legs a,b] [--time] [--keep-going]` | Build every selected leg, in its own variant-keyed build directory; `--keep-going` has each build go on past the units that fail to build, so a red leg names every one (`help legs`) |
@@ -139,10 +141,11 @@ it. `init` seeds such a file only where MSBuild on its legs' system takes it for
 | `check-mutations [--legs a,b] [--arms a,b] [--self-test] [--list] [--pending]` | Prove each selected leg's tests can fail: in worker copies of its tree, mutate each arm the registry declares, build it, witness every object depending on the site rebuilt, run its test binary whole and judge what reddened; `--self-test` sweeps the fixture the tool carries instead, through each leg's toolchain; `--list` says, without sweeping, each arm's last verdict on each leg and whether anything it was judged on has moved - of what a test binary reads at run time, only the files `mutations.runReads` names for its runner; `--pending` sweeps only the arms with no passed that still holds, and with nothing pending passes, sweeping nothing (`help mutations`) |
 | `prove-affected-tests [--legs a,b] [--arms a,b] [--json]` | Prove that the tests a work item's changes select miss none its changes break: for each selected leg and each arm of the registry, make the arm's change in the leg's own copy, select its tests as a run's test step selects an item's - the codebase graph's view of the copy, the walk, the leg's runner choosing among what it lists - run them, then every test, and judge whether every test the arm reddened ran in the selection, each held to what ran by the names its runner lists it by - never its name alone, which two files may share. An arm whose selection ran the leg whole, or whose whole run's reds are not all seen - a report not read whole, a crash, a failure no test names, a hook's - is unjudged, saying why. A miss names each such test with where the graph knows it and what the change reached, with the walk's path; the leg's line carries each arm's proof, each note on the walk's paths that widened its selection (where a delegate went that the graph cannot follow) and the seconds of both runs, and its records keep the proof's own graph, each arm's sides, ask and runs. An arm only this command reads leaves out its target, runner, cases and diag, and runs nowhere else; a leg another machine runs is proved there, in a copy of the leg's own as `check-mutations` sweeps one, its arms' proofs on its line here and their records kept there; asked for `--json`, the leg ledger on every exit, each leg's line carrying its arms' proofs, holding no leg where it stops before one has a line (`help prove-affected-tests`) |
 | `read-run-state <run> [--legs a,b] [--hosts] [--json]`<br>`read-run-state <run> --raw run\|log\|affected [--legs a,b] [--phase <leg>/<phase>] [--hosts] [--from <next>] [--lines n] [--json]` | Read what a `build`, `test`, `run` or `check-mutations` run is doing, or what it came to, while it runs and after, typed in the tree that ran it: each leg's state and verdict, and how long its machine held it back before it was let start, by what it waited on; its tests passed, failed, skipped and in all, those running now and for how long; each running or failed phase with the last line it printed and its log. A count or a time nothing tells is said untold, with why, and never 0; the tool adds nothing to a test command, and `help verdicts` says what makes a runner print each test. `--raw` answers the run's own record, `run.jsonl`, or a phase's log as written, or the tests each leg chose for its changes ([Only the tests you affected](#only-the-tests-you-affected)), and where to read on from. A control character a log holds is shown as its escape, never handed to the terminal; `--json` holds it as it is. A leg a host ran is told by its line here, and by what the host keeps with `--hosts`, which asks each such host; one that does not answer leaves the rest told, exit 15, and one that answers why it tells nothing leaves it told in its own words and code. It changes nothing, and exits 0 whatever the run came to |
-| `stop-run <run> [--now] [--json]` | Stop a `build`, `test`, `run` or `check-mutations` run from another terminal, typed in the tree that ran it: asked of its dispatcher, which stops every leg where it stands as an interrupt does and writes its ledger, and waited for while it lives, said every five minutes - said stopped only where its dispatcher took the stop, and said not known (16) where the record of that cannot be read; what it is doing, or what it came to, `read-run-state` reads; `--now` ends the dispatcher's process where it stands, with all it started - only on this machine, and only the process its owner file names by its start. On Windows a dispatcher that ends in any way, a kill among them, ends its local legs with it |
-| `query-codebase-graph [<run>] (--find <query> \| --node <symbol> \| --related <symbol> --relation <relation> [--depth <n>] \| --outline [<path, directory or symbol>] \| --around <symbol> \| --impact <symbol> \| --body <symbol>... \| --sites <data>) [--path <path>] [--page <n>] [--agent <agent>] [--json]` | Ask a codebase graph by hand: with no run the checkout's own, kept in its `.harness-config/graph/` and synced before it answers ([The codebase graph on any checkout](#the-codebase-graph-on-any-checkout)), or with one that run's, the base or an agent's view. It runs one of the `graph` tool's read operations, printing the answer an agent would be given - each node with its handle and `path:start-end #hash` (a declaration only generated code declares that something names or that runs code of the repository's, a C# type or member a generator wrote, a node of the kind `generated` in no file, named by its assembly and its compiler's id of it, which each reference to it leads to, a written override of it (`overrides`) among them, and which leads to each written member that answers it (`dispatches`), each only generated code declares (`calls`, to a node of that kind too) and what its own code names, said once by its own project), in pages of whole entries with any page asked by `--page`; `--outline` of a directory gives every file under it, a section for each directory, each file with the language that read it, its lines, whether it is a test and what it tests, and its top declarations; `--around` gives a node's place - what it is declared in (its file, namespace and type), its siblings, its members, the declarations just before and after it, its callers and callees; `--impact` gives what a change of a node reaches - what calls or makes it at every distance, what reads, writes or names it, what it overrides and what overrides it, its implementations, dispatchers and derived types, what reads, imports or takes in a file, and every test that reaches any of them, of a type with what reaches each member it declares, each with the path it reaches by, by the walk the change-first pack leads with; `--node` gives what names a node by its references - how many, by project, then each line with its code, by file and by the declaration that makes it - and what it names and is built on by kind; `--related` gives one relation of them so, one hop off, and follows any relation of `help codebase-graph`, `bases`, `overrides`, `overriddenBy`, `dispatchers`, `users`, `uses`, `readers`, `reads`, `parts` and `tested` among them, to any depth - what calls, uses, names or tests a member it overrides, an interface's member it answers or a member a type declares listed with its callers, users, references and tests, each line ending `| through` and that member; `--node` and `--related` take a declaration outside the repository too, by its name (`System.IO.Directory.EnumerateFiles`, `msvcrt.getwch`); `--sites` joins every place that decides a datum - a symbol by its handle, its id, a `path:line` or a name, a key path (dotted - a name holding a dot or a bracket quoted in brackets, `Logging.LogLevel["Microsoft.AspNetCore"]` or `Logging.LogLevel['Microsoft.AspNetCore']`, or with its names' own dots as they are, asking of every key it may mean - or as .NET's configuration writes one: `Payments:TimeoutSeconds`, `Payments__TimeoutSeconds`), a rule's selector or a quoted value asked by its value alone: what defines, calls, uses, makes, references, inherits, implements or overrides it, every literal that holds it and every key it names, each place one card saying every way it decides, its lines beneath it on the page it stands on, grouped by file kind and tier - with every file the graph does not answer of it searched by text (not held, held unread, its extract no longer held, unsure, outlined, holding a reference of its name bound to nothing, every file for a quoted value), the coverage lines that say so, and one line that names what the languages of its files do not see (`help codebase-graph-languages` says each), none of a language it shows nothing of - or with `--json` the same in one document holding the digest of the graph answered from, the directory it is kept in (`graphDirectory`), the page, the pages, the total and the page's entries. Each call counts its page on the graph as it stands and keeps nothing, so a script reading page after page compares the digest. A run's graph is read only: no sync - but of an agent's view left standing on a base that is gone, made again by the workflow as the run froze it and the agent's worktree, or refused (13) naming which of the two is not there or does not read -, no gate, nothing else written but an extract found that does not read, taken out and said, which the graph's next sync makes again - or said with why it could not be taken out, and marked for the graph's next sync to make again where the mark could be written (said why where it could not), as a stop (Ctrl+C) leaves it where its take-out waits while another program holds its file, each wait told - and its name among the graph's syncs under way while it reads, so no sync's sweep takes out what it reads; a view not made yet is said and the base answered; `--page` and `--depth` are whole numbers as JSON writes them (`2.0` is page 2), held as whole numbers and to the `graph` tool's bounds, `--relation` to its choices, `--path` to the operations that read one, and `--relation` and `--depth` to `--related`, which needs `--relation`, in the words an agent's call meets (`$.page: 3000000000 is more than 2147483647, the most it may be`, `$.page: "abc" is not an integer`, `$.relation: "siblings" is not one of "callers", ...`, `op 'related' needs relation: ...`, `op 'node' does not read depth: ...`), a usage error (10); 13 where the run has no graph |
-| `query-codebase-graph --serve` | Serve the checkout's own codebase graph to your own agent as an MCP server over standard input and output: one tool, `graph`, with the read operations above ([The codebase graph on any checkout](#the-codebase-graph-on-any-checkout)) |
+| `stop-run <run> [--now] [--json]` | Stop a `build`, `test`, `run` or `check-mutations` run from another terminal, typed in the tree that ran it: asked of its dispatcher, which stops every leg where it stands as an interrupt does and writes its ledger, and waited for while it lives, said every five minutes. It then says how far each leg it left had come: how long its tests ran, how many had ended, which were red by then and where the log is - of a leg on a host too, whose log is brought back once it has ended there. That is no verdict: such a leg is left unfinished, and counts nowhere as passed. A run is said stopped only where its dispatcher took the stop, and said not known (16) where the record of that cannot be read; what it is doing, or what it came to, `read-run-state` reads; `--now` ends the dispatcher's process where it stands, with all it started - only on this machine, and only the process its owner file names by its start. On Windows a dispatcher that ends in any way, a kill among them, ends its local legs with it |
+| `query-codebase-graph [<run>] (--uses <name>... [--also <name>...] \| --find <query> \| --node <symbol> \| --related <symbol> --relation <relation> [--depth <n>] \| --outline [<path, directory or symbol>] \| --around <symbol> \| --impact <symbol> \| --body <symbol>... \| --sites <data>) [--path <path>] [--page <n>] [--agent <agent>] [--json]` | Ask a codebase graph by hand: with no run the checkout's own, kept in its `.harness-config/graph/` and synced before it answers ([The codebase graph on any checkout](#the-codebase-graph-on-any-checkout)), or with one that run's, the base or an agent's view. It runs one of the `graph` tool's read operations, printing the answer an agent would be given - each node with its handle and `path:start-end #hash` (a declaration only generated code declares that something names or that runs code of the repository's, a C# type or member a generator wrote, a node of the kind `generated` in no file, named by its assembly and its compiler's id of it, which each reference to it leads to, a written override of it (`overrides`) among them, and which leads to each written member that answers it (`dispatches`), each only generated code declares (`calls`, to a node of that kind too) and what its own code names, said once by its own project), in pages of whole entries with any page asked by `--page`; `--outline` of a directory gives every file under it, a section for each directory, each file with the language that read it, its lines, whether it is a test and what it tests, and its top declarations; `--around` gives a node's place - what it is declared in (its file, namespace and type), its siblings, its members, the declarations just before and after it, its callers and callees; `--impact` gives what a change of a node reaches - what calls or makes it at every distance, what reads, writes or names it, what it overrides and what overrides it, its implementations, dispatchers and derived types, what reads, imports or takes in a file, and every test that reaches any of them, of a type with what reaches each member it declares, each with the path it reaches by, by the walk the change-first pack leads with; `--node` gives what names a node by its references - how many, by project, then each line with its code, by file and by the declaration that makes it - and what it names and is built on by kind; `--related` gives one relation of them so, one hop off, and follows any relation of `help codebase-graph`, `bases`, `overrides`, `overriddenBy`, `dispatchers`, `users`, `uses`, `readers`, `reads`, `parts` and `tested` among them, to any depth - what calls, uses, names or tests a member it overrides, an interface's member it answers or a member a type declares listed with its callers, users, references and tests, each line ending `| through` and that member; `--node` and `--related` take a declaration outside the repository too, by its name (`System.IO.Directory.EnumerateFiles`, `msvcrt.getwch`); `--sites` joins every place that decides a datum - a symbol by its handle, its id, a `path:line` or a name, a key path (dotted - a name holding a dot or a bracket quoted in brackets, `Logging.LogLevel["Microsoft.AspNetCore"]` or `Logging.LogLevel['Microsoft.AspNetCore']`, or with its names' own dots as they are, asking of every key it may mean - or as .NET's configuration writes one: `Payments:TimeoutSeconds`, `Payments__TimeoutSeconds`), a rule's selector or a quoted value asked by its value alone: what defines, calls, uses, makes, references, inherits, implements or overrides it, every literal that holds it and every key it names, each place one card saying every way it decides, its lines beneath it on the page it stands on, grouped by file kind and tier - with every file the graph does not answer of it searched by text (not held, held unread, its extract no longer held, unsure, outlined, holding a reference of its name bound to nothing, every file for a quoted value), the coverage lines that say so, and one line that names what the languages of its files do not see (`help codebase-graph-languages` says each), none of a language it shows nothing of - or with `--json` the same in one document holding the digest of the graph answered from, the directory it is kept in (`graphDirectory`), the page, the pages, the total and the page's entries. Each call counts its page on the graph as it stands and keeps nothing, so a script reading page after page compares the digest. A run's graph is read only: no sync - but of an agent's view left standing on a base that is gone, made again by the workflow as the run froze it and the agent's worktree, or refused (13) naming which of the two is not there or does not read -, no gate, nothing else written but an extract found that does not read, taken out and said, which the graph's next sync makes again - or said with why it could not be taken out, and marked for the graph's next sync to make again where the mark could be written (said why where it could not), as a stop (Ctrl+C) leaves it where its take-out waits while another program holds its file, each wait told - and its name among the graph's syncs under way while it reads, so no sync's sweep takes out what it reads; a view not made yet is said and the base answered; `--page` and `--depth` are whole numbers as JSON writes them (`2.0` is page 2), held as whole numbers and to the `graph` tool's bounds, `--relation` to its choices, `--path` to the operations that read one, and `--relation` and `--depth` to `--related`, which needs `--relation`, in the words an agent's call meets (`$.page: 3000000000 is more than 2147483647, the most it may be`, `$.page: "abc" is not an integer`, `$.relation: "siblings" is not one of "callers", ...`, `op 'related' needs relation: ...`, `op 'node' does not read depth: ...`), a usage error (10); 13 where the run has no graph |
+| `query-codebase-graph --serve` | Serve the checkout's own codebase graph to your own agent as an MCP server over standard input and output: `graph`, with the read operations above, and beside it `free_disk_list` and `free_disk_delete` ([Freeing the disk](#freeing-the-disk); [The codebase graph on any checkout](#the-codebase-graph-on-any-checkout)) |
 | `clean [--legs a,b] [--dry-run] [--gone-copies]` | Remove each selected leg's build directory, the mutation workers its sweeps and self-tests keep in its tree, and the copies of its tree it works in (`.legs`), wherever the leg runs, so a full disk can be freed; `--dry-run` says what each holds and exits as the clean would; `--gone-copies` removes only the copies hosts keep of worktrees gone from this machine, told by the tree this machine's record names and never by name - a worktree here bearing a gone one's name, a live agent's among them, keeps its own, and a tree that cannot be looked at is never taken for gone, its copies kept recorded and refused - each measured and removed at the path that record names, on every host that record names one on, whether or not a leg runs there, a line for each host (`--legs` narrows it to the hosts the selected legs can run on; a host that cannot be reached keeps its copies recorded for a later clean) (`help space`) |
+| `free-disk [<folder>...] [--machines here\|all\|<host>,...] [--older-than <days>] [--keep <repository>] [--unkeep <repository>] [--listing <listing> --delete <id>,...] [--json]` | List what this machine's repositories hold that can go - records of runs that are over, builds, copies, worktrees, orchestrators whose run is done, graphs, what a build left that git ignores - each with its size, its last use and whether it is recommended, and at a terminal delete what you choose, after one `yes` to the total. What something holds, work not committed, and a run a resume goes on with cannot be chosen; a repository you `--keep` is listed and never recommended. With nobody at a terminal it lists alone, and `--delete` takes the ids `--json` gave ([Freeing the disk](#freeing-the-disk)) |
 | `up <name> [--input name=value] [--json]` | Bring a set-up up on this machine: run the `up` commands `setUp` declares for it, in turn, each at the root of the tree or at its own `workingDirectory` - each a list of words, its program and then its arguments, with no shell (`["docker", "compose", "up", "-d"]`), or an object of `command`, `workingDirectory` and `env` (`{ "command": ["./seed.sh"], "workingDirectory": "e2e" }`), or a list of such commands, each run once the one before it exited 0; a command per platform where they differ; its declared inputs filled in with what `--input` gives over their defaults (`help setups`); a command that cannot start (14), is not let start (7) or is stopped (130) ends the commands with that code, naming it, each command that ran before it - what those brought up stays up - and each not run; a line of it that cannot be written - its own, or one a command of it prints, once that command has ended - ends it there, with that failure's code, `16` where the output failed, for one line or several; each such line of that command's said with it, a place first; a command whose own output could be read no more ends it there with `3`, unmeasured - the code every command shares (`help exit-codes`) - what ran said; a command whose process slot cannot be given back, or a line of which met a place this tool cannot see past once it ended, ends it there too, said by how it exited and then what was met - where it exited `0`, with the code of what was met, `13` for such a place, `70` for a defect of this tool's; where it exited otherwise, `20`, a place among what was met included - `70` where what was met holds a defect of this tool's - what was met said after it; with `--json`, on every exit, each command that ran - `command`, its words as a list, `exitCode` (`null` where it was stopped before it exited), `durationSeconds` - under `ran`, and the words of each not run under `notRun`, where the commands stopped, or a line could not be written or a slot given back, after the `exitCode` and `summary` that say why, and a refusal with every member there, holding nothing |
 | `down <name> [--input name=value] [--json]` | Bring a set-up down: run its `down` commands there, with the values it was brought up with; refused (13) while a leg of a run on this machine still uses it in that tree - in any of the repository's, for one the machine shares - whose last leg brings it down; a line of it that cannot be written, or a process slot a command of it held that cannot be given back, leaves none of its commands unrun: each such is said, with why, after what ran, a place first, the code `16` where every command exited `0` - `13` where a place this tool cannot see past kept it from being written or given back, `70` where a defect of this tool's is among them whatever the commands came to - and `--json` with that `exitCode` and `summary` first; a command whose own output could be read no more ends it there with `3`, unmeasured - the code every command shares (`help exit-codes`) - what ran said, what bringing it down had met said after it, `13` where that holds a place this tool cannot see past |
 | `host-exec --ssh <name> \| --wsl [<distro>] -- <command>` | Run a DssHarness command on an ssh host or in a WSL distribution |
@@ -342,7 +345,11 @@ an outcome - a leg run as one process lists none - nothing its applications read
 line, their configuration file, their variables, their project's own - asks for a least count of
 tests, coverage or a deadline, and their builds register no extension but those shown unable to end
 a session, read of the entry point a build generates and never of a project's own, as the build
-said it before the tests started - a test failed ends it 2 before it asks of any of those; `dart
+said it before the tests started - a test failed ends it 2 before it asks of any of those;
+VSTest, by `dotnet test` ending 1 where each test it was dealt reported an outcome - a leg run as one
+process lists none -, each test project it started wrote a TRX, each of them that
+says its run failed holds a red test, none names an error beside its tests - a clean-up that threw, a
+host that died - and MSBuild printed none; `dart
 test` and `flutter test`, by their exit code 1 where the JSON report their command has them write to
 a file ends by saying that every test ended and one did not pass, of the releases whose code was
 read, Flutter given nothing that collects coverage;
@@ -357,7 +364,7 @@ PHPUnit, by its exit codes 1 and 2 where it counts at its end nothing but tests,
 and failures, as many as its report.
 A red read back that names red tests and not `told`, which every line this release writes holds, is read
 as one whose run may have failed beyond them.
-Every other runner leaves it untold, naming why - VSTest ends 1 wherever its run failed, and jest's
+Every other runner leaves it untold, naming why - jest's
 and vitest's reports say one success, false wherever a test failed - and `dssharness help legs`
 lists which runners say it and how. A leg whose run may have failed beyond its named tests is never
 held as red before a work item's changes.
@@ -465,8 +472,8 @@ next reading the room once it has. Its line says what it removed, whose tree it 
 before and after, and that tree's next build says its directory was removed as it starts from
 nothing.
 
-A leg's tests can be split into shards: `test --shards 4`, and `shards` on a workflow's `test` step,
-run them in four processes at once, over the leg's one build, its one tree and one instance of its
+A leg's tests can be split into shards: `test --shards 4`, and `shards: 4` on a workflow's `test` step
+(or `shards: auto`, as many as the `maxParallelProcesses` the step counts against), run them in four processes at once, over the leg's one build, its one tree and one instance of its
 set-ups. The runner lists the tests the leg's command chooses, running none, and each unit it lists - a
 test for ctest, GoogleTest, Catch2 3, doctest, Boost.Test, mocha, jasmine, pytest and unittest; a test
 class for `dotnet test`, on VSTest or on Microsoft.Testing.Platform, for xUnit v3's own executable and
@@ -627,8 +634,19 @@ reading tells, is heavy by its spelling, where the confinement refuses it; one w
 command refused, naming it (exit 13). A leg's set-up's down command whose reading meets such a place only as the
 set-up is brought down - every command was read before any came up - is heavy by its program's name instead, so its
 set-up still comes down.
-.NET's listings do not say which tests may not
-run beside each other, so those can overlap across shards. Run `dssharness help shards` for the rules.
+What an author marks never to run beside another test - an xUnit collection, a group of pytest-xdist's, NUnit's
+`NonParallelizable`, MSTest's `DoNotParallelize`, TUnit's `NotInParallel`, ctest's `RESOURCE_LOCK` and `RUN_SERIAL` -
+stays apart across shards too; the order a runner keeps with no such mark does not. Run `dssharness help shards` for the rules.
+
+A test invocation's `ownIsolation` names, in the words its `excludeArg` takes, the tests that start an
+isolation of the operating system's own. A leg that itself runs inside one, as every leg of an agent's
+work does under `agentPolicy.isolation`, leaves them out, for the system makes none inside another. Its
+line and its entry (`notRunIsolated`) name each of those tests, as its runner lists it, as not run, never as
+passed: of a leg that runs what changes choose, those the changes reach. A run says how many in its last
+line, and leaves them for a person and in its pull request: they are owed to a run outside every isolation,
+as CI's is. Whoever runs them by hand runs the agents' code with rights of their own, so read it first. What
+a run's own work adds to the list takes no test out: its legs are refused until a person adds it to the main
+checkout's.
 
 A test invocation's `shard` form says how its tests are split, in its runner's own terms: what has the
 runner list its tests (`list`), what gives a shard the ones it runs (`run`, `env`), and what has it write
@@ -709,9 +727,12 @@ An entry may name `{configDir}`, the directory the project's build system names 
 build configuration, filled as the leg is placed: a .NET build's configuration in lower case
 (`bin/App/{configDir}/App.dll` is `bin/App/debug/App.dll` on a debug leg), the start of the
 pivot its artifacts layout names each project's output by - a project that sets `TargetFrameworks`,
-even to one, adds `_<framework>` after it. One a build system names no such directory for (CMake,
-Dart), and any other placeholder, is refused when the file is read. A test invocation and a runner's
-line may name it too, as in `{buildDir}/bin/App/{configDir}/App.dll`. `init` seeds a .NET project's
+even to one, adds `_<framework>` after it. A CMake build whose toolchain names a generator that holds
+several configurations in one directory - Ninja Multi-Config, Visual Studio, Xcode - has one too, the
+leg's `cmakeBuildType` (`{configDir}/app` is `Release/app` on a release leg). One a build system names
+no such directory for (CMake with any other generator, Dart), and any other placeholder, is refused when
+the file is read. A test invocation and a runner's line may name it too, as in
+`{buildDir}/bin/App/{configDir}/App.dll`. `init` seeds a .NET project's
 outputs so: each C#, F# or Visual Basic project its solution names, at its assembly, read from the
 project file and the `Directory.Build.props` MSBuild imports for it - one whose output only an
 evaluation could place (a property set twice, under a condition or through another; an output path,
@@ -833,7 +854,13 @@ response files, a property after
 
 **A leg's tests run on the build that leg made.** Their settings point the runner there, and `init`
 writes it: ctest at its directory, `--test-dir {buildDir}`, without which it starts at the tree's root
-and finds no test; `dotnet test` with `{buildProject} --no-build {buildArgs}`, and on
+and finds no test. Where a generator holds several configurations - Ninja Multi-Config, Visual Studio,
+Xcode - the leg builds its own, its `cmakeBuildType`, and ctest is told it, `-C`, where the arguments name
+none; they may name it themselves, as `"-C", "{buildType}"`. A leg whose ctest arguments, or all of whose
+`buildOutputs`, name another, as `Debug` on a release leg, is refused when `config.json` is read. Where only CMake can
+say it - the toolchain names no generator, or one output of several is another configuration's - the leg is
+`unwitnessed` once it is built. Each says what to write.
+`dotnet test` is pointed there with `{buildProject} --no-build {buildArgs}`, and on
 Microsoft.Testing.Platform `--no-launch-profile`, without which what a project's first launch profile
 says to debug one test leaves the others out. Given nothing,
 `dotnet test` builds again — in its default configuration, beside the leg's build — and tests that, so
@@ -976,6 +1003,15 @@ there is none of it, left as it stands, and said once, where one is there still,
 what it found ends - never in one that starts from clean at any point, which makes all again. So does what says
 a build's outputs are not its leg's alone.
 
+**What an assembler's source takes in has its object made again.** No compiler records the file that a `.s` or a
+`.S` takes in by `.include`, `.incbin` or a macro, so ninja leaves the old object standing once that file changes.
+So where ninja builds the leg - what it builds itself, not a project `ExternalProject` builds there - the
+assembler, gcc's or clang's, is asked which files it reads, for each source that may take one in; an object of a
+file that holds something else since is removed ahead of the build, which makes it and all that is made of it
+again. The build says so, with the line of CMake's that has ninja see to it by itself:
+`set_source_files_properties(a.s PROPERTIES OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/a.inc")`. A leg fails for it only
+where the assembler does not say what it reads, or the build writes such a file after each making of the object.
+
 **A CMake build that finds it cannot go on starts again from clean, in the same run and once.** No build
 tool removes what its rules no longer make, such as the old library after a target is renamed, and what
 reads, runs or looks for it would take it. So where ninja or make built, what the rules made as this
@@ -1004,7 +1040,9 @@ what the legs built in `build`: a second leg compiled what the first had generat
 **Refuse early, with the arithmetic.** `create-worktree` will not create a worktree
 whose files or build paths cannot fit inside Windows' path limit, because that failure
 otherwise appears as compile errors in files the worktree never touched. It says how
-long a name would fit instead. A name's length is the budget's to decide, measured against the
+long a name would fit instead. How deep a build goes is what this machine's last builds of it
+left, or what `worktrees.pathBudgetReserve` declares where that is longer; before the first build it
+is a guess, and a refusal says so. A name's length is the budget's to decide, measured against the
 real path of each tree, unless `worktrees.maxNameLength` sets a longest name of the repository's
 own; that and both sides of the budget are set
 in `config.json`.
@@ -1044,6 +1082,7 @@ is enforced by tests that read the built command line itself. The
 .orchestrators/<o>/temp/advisor-tests[-<n>]/ ignored; the copy an advisor that asked for one runs tests in: gone once it ends, or with the run
 .orchestrators/<o>/temp/rerun[-<agent>]/     ignored; the copy of the main tree, or of an agent's tree, that red tests are run again in without one work item's changes: a repository of its own at the commit the tree stands on, borrowing this checkout's objects as an agent's tree does, moved to it in place where that moves - made again only where it cannot be, saying why - holding what git ignores only as its own runs leave it; kept between runs and moves so its builds stay incremental, and taken away with its agent and with the run
 .orchestrators/<o>/temp/sweep-<step-key>/    ignored; the copy a check-mutations step sweeps its arms on: a repository of its own at the commit its base names, borrowing this checkout's objects as an agent's tree does, the item's own newest where it names the item, made as the step starts and taken away as its legs end, however they end, both under the main tree's write lock; one an earlier attempt of the step left - a stop, a pause or a crash - taken away as it runs again, and made again where it was: under the step's dotted instance id where an earlier release left it there
+.orchestrators/<o>/listed/<digest>.json      ignored; a leg's tests as a list_tests call of the run listed them, one file for each leg and each state of a tree - its commit and what differs from it -, which answers the next such call with nothing built; taken away with the run
 .orchestrators/<o>/committed/<digest>/       ignored; each commit's .harness-config the run's leg tool calls read and run_runner offers from, one copy for each address of it - a digest of what it holds and of the build of the tool that writes it: written once, by the first call whose commit holds it, into a part beside it moved into place whole, and read by every call after it - so a build is handed one path while that directory is unchanged - never rewritten, its files read-only, so no one edits it, and handed to no step - read by the tool, and by a build it hands a CMake toolchain's file or a value of its host's env there; a step whose program, start, word or env value lies in it started at, in and handed a copy of the call's own in the call's records, made from what the commit wrote; kept for the run's life and taken away with the run's directory
 .orchestrators/<o>/artifacts/                ignored; the run's artifacts, made with the run and kept for its life: read and copied wherever they are asked for while it runs, and taken away with the run's directory
 .orchestrators/<o>/inputs/<input>/           ignored; the file one of the run's own file inputs named, copied as the run starts and kept for its life: what every step of every session reads for that input, whatever became of the file since, and every agent of the run reads; taken away with the run's directory
@@ -1055,15 +1094,18 @@ is enforced by tests that read the built command line itself. The
 .orchestrators/<o>/analysis/                 ignored; one directory for each call of analyze-orchestrator-report whose analyst ran: the report it read (report.json, the bytes its hash names), the repository's configuration it was given beside it (config.json), the files of its analyst's attempt (its stream), the conversations its client stores (sessions/), its claude-code launch's own temporary directory (claude-tmp/) where a mechanism holds it, analysis.json - the analysis, each impact as the tool wrote it with its template beside it, or why it was refused, with the report's hash and what it cost - and analysis.md where an analysis was given; the engine never reads it
 .orchestrators/<o>/web/searches.jsonl        ignored; a run's web search: what each source found once for the run, and each query it answered, which the same query again is answered from; written by every client whose step searches
 .orchestrators/<o>/refused-keys.jsonl        ignored; each key a provider refused in the run, by its name and never its value, with the session of the run it was refused in: every step that starts later in that session passes it over, and a run resumed asks it again
+.orchestrators/<o>/spend.jsonl               ignored; what each turn of an agent at work in a run spent, one to a line as it ends, so list-orchestrator says the spend up to its last turn
 .orchestrators/.web-index/<source>/          ignored; the harness's own index of a sitemap search source's site: its state, its pages and the pages it could not read, and its fill's record of each address it asked
 .orchestrators/.key-spend/<week>.jsonl       ignored; what each key spent, by its name and never its value: a file for each week, named by its first day, a line appended for each key and model of each entry of a step's order or of a side-task's turn that ran, however it ended, a week's file dropped whole once its week ended seven days before an entry is recorded, read where balanceKeyUsage chooses a key ('dssharness help agent-clients')
 .orchestrators/.step-work.json               ignored; how long each step of the workflows worked in the newest 10 runs that ended, by its model and effort: written as a run ends, read as the next begins, which starts the longest of the steps it may start together first; removed, the workflow's order holds
 .side-tasks/                                 contents ignored, .gitkeep tracked; the side-tasks' records, in the main checkout, and never sent to a host by sync ('dssharness help side-tasks')
 .side-tasks/<task>/                          ignored; one side-task: its task.json and turns, stored stream, transcript, denials and web, its conversation where its client stores one, and its own codebase graph (graph/, its map and each call of the graph tool) where it was given one, and graph-pages/ (the whole result of each ask of more than one page its graph tool answered, and where each page of a call's whole result read_result reads begins, which their later pages read); <task>.owner.json beside it while a side-task holds it open
+.side-tasks/<task>/listed/<digest>.json      ignored; a leg's tests as a list_tests call of the side-task listed them, one file for each leg and each state of a tree - its commit and what differs from it -, which answers the next such call with nothing built; taken away with the side-task
 .side-tasks/<task>/committed/<digest>/       ignored; each commit's .harness-config the side-task's leg tool calls read, one copy for each address of it - a digest of what it holds and of the build of the tool that writes it - written once and read by every call whose commit holds it, never rewritten, its files read-only and handed to no step - read by the tool, and by a build it hands a CMake toolchain's file or a value of its host's env there; a step whose program, start, word or env value lies in it is started at, in and handed a copy of the call's own, in the call's records
 .side-tasks/<task>/children/<session>.json   ignored; on Linux and macOS: a session or process group what one of the side-task's leg tool calls starts leads while anything is in it, ended by the next run-side-task of the side-task - before anything of it runs - and by list-side-tasks, once its starter has gone, by one that runs outside it
 .downloads/                                  contents ignored, .gitkeep tracked; the files agents download with web_download, a directory for each run and each side-task, in the main checkout, never sent to a host by sync and left there when its run is deleted
 .downloads/<run>-<start>/                    ignored; the files the agents of one run downloaded, or one side-task (side-task-<task>-<start>), its own for ever: <start> is when its record says it began, in UTC, and .run says whose it is; each file named by half its content's sha256 and the name its server gave it, or its address's last part, an archive's unpacked files in a folder named by it and -files: read by every agent of the run, written by the tool alone
+.packages/                                   contents ignored, .gitkeep tracked; kept for the packages a project needs before it is built, one place for every worktree of the main checkout, which each machine has of its own: never sent to a host by sync, and written by no agent
 .m/                                          contents ignored, .gitkeep tracked; the tree's mutation workers, in every tree, never sent to a host by sync ('dssharness help mutations')
 .m/<key><mark>-<n>/                          ignored; a worker, a repository of its own, building in build/<key>, and its claim beside it
 build/<variant>/                             ignored, by the processor its name begins with; where a leg of that variant builds in the tree itself, with what the tool keeps beside it under its name after a dot - any other file under build/ is the repository's own, and no rule of init's rules on it
@@ -1124,9 +1166,16 @@ run asking for the other.
 A leg says what it needs, never where it runs: an operating system, a processor, and
 optionally the emulator it runs through, which rules out running it natively. Hosts are
 measured before anything starts: this machine first, then WSL distributions and ssh hosts
-only for the legs this machine cannot take, and a WSL distribution only for a Linux leg.
+only for the legs this machine cannot take or would keep waiting, and a WSL distribution only for a Linux leg.
 Each leg runs on the first host that can take it - its operating system, its processor and
 its emulator - and is turned away there when that host lacks a program its command requires.
+
+A leg that names no host and builds or tests leaves that first host only for one where it ends sooner: where it would wait
+there for a slot, every host that can take it is weighed by the legs that hold and wait for its slots and by how long the leg took there
+before, a build from nothing counted as such. Its line, and `placed` in `--json`, say which host was chosen and each one's estimate; a time
+taken from another host is said as a guess, and the leg's next run there corrects it. A command that uses what an earlier one left -
+`test --no-build`, `clean`, `--use-staged`, `sync --pull` - goes to the host that holds it, and is refused, naming that host, why, and
+the command that builds it elsewhere (or, for `clean`, the host to wait for), where that host cannot take it: an older build is never tested in its place.
 
 ```json
 {
@@ -1320,8 +1369,11 @@ and each WSL host's distribution, which a run line writes as `{distribution}` on
 
 Every WSL distribution and ssh host runs DssHarness itself, installed from nuget.org at
 this machine's exact version: a host that is behind is updated, never downgraded. Betas are
-released on GitHub rather than nuget.org, so only a stable build can bring a host to its
-version. A leg whose host's DssHarness fails as a defect (exit 70) with no line for it is
+released on GitHub rather than nuget.org, so a host is handed one as any build not from nuget.org:
+a build you packed yourself and installed from the folder it is packed to is copied to the host over
+the connection and kept there beside the installed release, which it leaves as it is (`help legs`).
+It keeps its records there in its own folder, so the two do not count each other's heavy legs.
+A leg whose host's DssHarness fails as a defect (exit 70) with no line for it is
 `poisoned` - the harness failing, never a host that could not be reached - naming the host, the
 code and what it said; where it failed so before anything ran there, the leg is started there once
 more first, and the line says what the failed start said (`retried once: ...`), whatever the leg
@@ -1382,7 +1434,11 @@ found changed for it. A submodule is a repository of its own in a host's copy, a
 is at here, and `git status` there shows it changed only where it is. It is given as much of its history as the tree's
 own is. One the tree no longer has goes with its repository, where a sync made that; one somebody else made there is
 refused (13), naming it, and nothing is deleted. A linked worktree of the tree's own repository
-kept in it is left behind, and named. Any other repository in the tree that no index records - a clone kept there -
+kept in it is left behind, and named, and so is the checkout of a repository that stands elsewhere: a linked worktree
+of another repository, or a clone made with `--separate-git-dir`. Neither counts among a build's inputs, and no agent is
+handed one's files. While isolated work writes the tree, a clone of that second kind put there since is not believed:
+its files cross as plain files, and the sync says so. Any other repository in the tree that no index records - a clone
+with a `.git` directory of its own -
 is carried with every commit behind its HEAD and every tag, whole the first time and what is new after that, and
 `git status` there shows it untracked, as here; a shallow one crosses as shallow, and one cloned with a filter that
 lacks objects of its history with its HEAD's commit alone, and the sync says either. One a sync did not make is left to stand once the tree has none there. With `"history": "full"` the tags
@@ -1390,9 +1446,11 @@ of the tree and of its submodules cross too, and a tag made in a copy a sync mad
 here is an empty directory there, and `git submodule update --init` there clones it from its address in `.gitmodules`,
 a relative one read from the copy's own place.
 Deleting a worktree removes its copies from the hosts that hold one, and fails, naming it, while one
-stays. A file of any size crosses, either way: one larger than 8 MiB a piece at a time, each
-piece checked against the hash taken where it was read, and put in place only once all of it has
-arrived as it was read. The files a sync deletes there go in as few requests as their paths fill, 8 MiB
+stays. A file of any size crosses, either way: one larger than 8 MiB a piece at a time, all of them over
+one connection, each piece checked against the hash taken where it was read, and put in place only once
+all of it has arrived as it was read. A connection that is lost is made again after 5, 10 and 30 seconds, and the
+file goes on where it stood, each piece that arrived proved by its hash; so does the next command, where all three
+tries failed or you stopped it. Small files share requests both ways. The files a sync deletes there go in as few requests as their paths fill, 8 MiB
 each, and each is said as it is deleted; one that cannot be is named, with the others deleted all the same. An
 emulator counts only once its witness proves it runs programs for its processor.
 
@@ -1400,16 +1458,60 @@ emulator counts only once its witness proves it runs programs for its processor.
 a WSL distribution or an ssh host installs or updates DssHarness there, as `config.json` declares. That is the
 trust building the repository already asks for. Run `dssharness help legs` for the rules.
 
+## Freeing the disk
+
+What nothing uses any more goes by itself: a slice's agent, with its worktree and builds, as it is folded in or given up; and as
+a run ends, on this machine and on each host this repository's records name, the copies finished runs kept, the copies hosts keep
+of worktrees that are gone, and the copies and workers of variants no leg names any more. Builds of such variants in a tree of yours
+are left, for a file of yours may lie in one: one line says how many and how large, and `free-disk` removes those you choose. The run's end says what was freed, where and how
+much, what stayed and why, and which older runs stand unfinished, with the command that gives one up. For all the rest:
+
+`dssharness free-disk` lists what this machine's repositories hold that can go, and deletes what you choose of it:
+
+```bash
+dssharness free-disk                                  # list, ask, delete what you choose
+dssharness free-disk ~/work --older-than 30           # also the repositories below ~/work
+dssharness free-disk --machines all                   # this machine and every host configured
+dssharness free-disk --keep ~/work/app                # never recommend anything of this one
+dssharness free-disk --json                           # list alone, each item with its id
+dssharness free-disk --listing <listing> --delete <id>,<id>
+```
+
+It looks in the repositories a command of the tool ran in on this machine and in those below the folders you name, and
+nowhere else. The first time it meets a repository it asks whether you keep it; nothing of one you keep, or have not
+decided on, is ever recommended. Then it lists the records of runs, builds, copies, worktrees, orchestrators, codebase
+graphs and what a build left that git ignores (`bin`, `obj`, `target`, `node_modules`), each with its size, when it was last
+written and why it is recommended or not. A whole repository is listed too, never recommended, and can be chosen only where nothing is
+lost with it, or with a submodule of it: it says how many files are not committed, how many commits no remote has, or what else it alone holds. So are worktrees git
+records that DssHarness did not make, and copies a sync left on this machine that no settings name any more.
+It tells the largest as it meets them. The list then has the largest first, a line each, and one line for the smaller ones of
+each kind together; `--json` has every one. You choose numbers and ranges, or `recommended`, and type one `yes` to the total.
+
+What a run holds, a worktree with work not committed or on no branch, and an orchestrator a resume goes on with cannot be
+chosen. Each item is looked at again right before it goes; one that was taken meanwhile is left and said. With nobody at a
+terminal it lists and asks nothing, and a deletion takes only ids of a listing made on that machine less than a day before. An
+agent may list, and neither deletes nor marks. `--machines` looks at your ssh hosts and WSL distributions too, side by side,
+each by the DssHarness there: every item says its machine, a choice may span them, and one that does not answer is said. `dssharness help space` has the rules.
+
+Your own Claude Code can do it with you: the server you give it the codebase graph by
+([below](#the-codebase-graph-on-any-checkout)) also has `free_disk_list`, which only reads, and `free_disk_delete`, which takes
+ids of a listing and deletes only what you tick in the form your client then shows you. A client that cannot ask you deletes
+nothing and gives you the command to type. The agents of a run have neither tool.
+
 ## The codebase graph on any checkout
 
 The graph the workflows' agents navigate by - who calls a member, what a change reaches, where a value is decided -
 answers you too, with no run:
 
 ```bash
+dssharness query-codebase-graph --uses OrderService IOrderStore.Save
 dssharness query-codebase-graph --find OrderService
-dssharness query-codebase-graph --related OrderService.Place --relation callers
 dssharness query-codebase-graph --impact OrderService.Place
 ```
+
+`--uses` gives every use of all the names at once: each file, the declarations in it that use one with their own lines, and each
+line that calls, makes, reads or names it, with its text. A type is asked with its members. A name in a comment or a text is counted, never taken for a use. With
+`--also IOrderStore.Load` only the members that use that too are given, each with its uses in the order of its lines.
 
 An answer begins with `this answer may be partial` where code that is not bound could add to it - its language's tool is not
 installed here, or one project's is not, a build ran without what its generators write, a file in no build writes the name, a
@@ -1428,7 +1530,8 @@ To give the same graph to your own Claude Code, type once in the checkout:
 claude mcp add --transport stdio dssharness -- dssharness query-codebase-graph --serve
 ```
 
-It then has one tool, `graph`, with the read operations alone: it edits nothing and needs no run. The server serves the
+It then has `graph`, with the read operations alone: it edits nothing and needs no run. Beside it stand the two tools of
+[`free-disk`](#freeing-the-disk). The server serves the
 checkout it is started in, or the one `-C` names, loads the graph once, at the first call, and syncs it before each
 answer. A client that asks for a call's progress (MCP's `progressToken`) is told how many files are read, of how many,
 while the first call makes the graph. `dssharness help codebase-graph` says what each operation answers.
@@ -1454,20 +1557,26 @@ code or of its project file runs every test of what is built on that project, an
 of ctest's may be a program of its own, with a `main` and no framework: it runs where that `main` comes to what changed,
 as CMake says which files each program is compiled from and links - its `main` may be a library's - and ctest which
 program each test starts. Of several definitions of one function a program runs the one its linker takes, and it runs
-what a shared library it links does as it loads. A changed `CMakeLists.txt`, `.cmake`, preset or `.in` file,
+what a shared library it links does as it loads. Where the changes come to what a test file runs as it is loaded, as a
+`describe`'s body, and to none of its tests, the first of them that is not skipped runs, for a file that does not load
+fails them all alike. A changed `CMakeLists.txt`, `.cmake`, preset or `.in` file,
 or another CMake says it configured from, chooses by the build itself, configured as it was before the change beside the leg's own and held against it: a test
 that is new or registered otherwise, and each whose program is compiled or linked otherwise; every test runs, saying
 why, where neither ninja nor make builds the leg or the tree as it was cannot be configured. A changed schema or grammar that a custom
 command takes in, or a changed program of your own that one runs, runs the tests of what is made by it, as the steps of ninja or make say it, or what MSBuild recorded where
 Visual Studio's generator builds the leg, and every test, saying why, where that is not all there; any other generator's leg runs every test for each changed file that is no source. A file a link takes in, or a command after it copies, as `POST_BUILD` copies data,
-runs the tests of that program. A program that runs its own tests, as GoogleTest's, and is no test of ctest's, runs
+runs the tests of that program; so does one an assembler's source takes in, where ninja builds the leg. A program that runs its own tests, as GoogleTest's, and is no test of ctest's, runs
 all of them where a command or a CMake file changed makes it otherwise. A test of ctest's whose command names a changed file by its path runs
 too. A leg whose changes reach no test is skipped and does not fail the command; one nothing can choose on - its runner
 is one no shard way serves, as cargo's and go's, or could not list its tests - runs whole, its line saying why.
 `--exclude`, `--label` and `--shards` work beside it; `--filter`, `--prove-shards` and `--use-staged` are refused.
 
-Each leg's line says how many units were chosen of how many it listed and how many tests they hold, or that it ran whole
-and why. The run's directory holds all of it: `affected-ask.json` each test reached, by what path, and each change that
+Of a class of tests the .NET runners are given the tests a change reaches, and those the plan names, alone; the plan names a
+whole class by its own name. A unit runs whole where its runner is given no less - a file for jest, vitest, Playwright, Cypress, Dart
+and `node --test`, a class for PHPUnit and Pest - and the line says so.
+
+Each leg's line says how many units were chosen of how many it listed, how many of its tests run and which units run whole for
+some of their tests, or that it ran whole and why. The run's directory holds all of it: `affected-ask.json` each test reached, by what path, and each change that
 reaches none; `<leg>/affected.json` each unit the leg chose and the changes that chose it (`<leg>/host-ledger.json` for a
 leg another machine ran). `--json` gives each leg's choice as `affected`. `dssharness help affected` says the rest.
 
@@ -1514,8 +1623,11 @@ repository, and the main repository's branch records the commit. You merge both.
 
 1. **The plan names it.** A work item owns a path in the submodule, such as `libs/parser/src/**`. A pattern that does not
    spell the submodule's path, such as `**/*.c`, names none. The question that approves the plan shows each repository
-   the run changes, by its remote, and your answer approves those alone. Where work made later names another - a further
-   round's, the recovery's, a plan update's - the run asks you before anything is written there: `yes`, `no`, which fails
+   the run changes, by the address its remote is pushed to, and your answer approves those alone. Where that address is
+   over ssh, the question also says what your ssh configuration makes of it: the server and port the push really goes to
+   where that is another, and the host it goes by way of (`ProxyJump`). git's own ssh is asked (`ssh -G`), which connects
+   to nothing. Where a `ProxyCommand` leads there, or ssh does not say, the question tells you that the server cannot be
+   told. What a `ProxyCommand` reaches is not followed. Where work made later names another - a further round's, the recovery's, a plan update's - the run asks you before anything is written there: `yes`, `no`, which fails
    that step, or `abort`. An approval given beforehand - by `preapproved`, by the request's own words or by an answer in the
    configuration - approves no submodule, for nobody saw which repository it is: **an unattended run stops and asks at the first step that names one**.
 2. **The plan's check finds what would stop it,** before an agent is started: the submodule must stand in the main
@@ -1537,8 +1649,8 @@ repository, and the main repository's branch records the commit. You merge both.
 6. **The pull-request step opens the submodule's first.** The main one lists them in the order to merge them. A
    submodule whose remote is on no forge has its branch alone.
 
-No step commits, pushes or opens a pull request in a submodule nobody approved, or whose remote has changed since. What
-the harness writes there names nothing of your main repository: no name, branch, path or address, for others may read it.
+No step commits, pushes or opens a pull request in a submodule nobody approved, or whose remote, or the server ssh takes
+its push to, has changed since. What the harness writes there names nothing of your main repository: no name, branch, path or address, for others may read it.
 The pull request's title and the commit messages go there as they are written, so a workflow that names your repository in
 them says it there too.
 
@@ -1610,12 +1722,15 @@ for such a run the same. A run started in the moment between that look and the w
 A step that says `on` is a handler, raised by another step's ending: what depends on a step that failed waits for every
 handler of that ending to end - one that failed once its failure is decided, never while it asks, the recovery works on
 it or a run it stopped is still to resume - while what depends on a step that ended done starts beside the handlers its
-success raised. A handler that is a group runs as any group does - with `forEach` once for each item, with `repeat` round
+success raised. A handler with handlers of its own has ended once those have, so its `then` sends the run back only
+after them. A handler that is a group runs as any group does - with `forEach` once for each item, with `repeat` round
 after round until its `until` holds or its bound is met - and has ended once all of it has; in each of its steps no other
 ending raised, `visit` is the handler's own visit and `source` the step whose ending raised it. One answered `retry` is a
 new visit raised by the same ending, which waits on it, and a step run again as a new attempt raises its handlers anew,
 for that attempt's own ending. A `fail` answer at a handler's bound after a failure gives that ending up: the failure
-stands, and the ending waits on none of its handlers any more.
+stands, and the ending waits on none of its handlers any more. Where the run is sent back over the step
+itself - by another step's `then`, an amended request or an answer - what its ending raised is left with it, and what such a
+handler asked is asked no more; one raised once that is decided is not begun.
 
 A step gives a failure nothing handles to the workflow's `recover` by saying `onFailure: recover`,
 itself or through a group around it: steps written once that find what went wrong and put it right.
@@ -1635,7 +1750,11 @@ nothing depends on it. The implementation workflow's recovery declares one (`tak
 workflow's. A step
 that fails again comes back by its own `onFailure`, until it passes or a person is asked; past
 `maxVisits` the run asks, with the advisor's recommended fix - counted for each step's failures and
-each issue on its own, so the recovery takes any number of them. A loop stops at its own bound - a
+each issue on its own, so the recovery takes any number of them. What a fix brings about is counted
+with that fix, too: a failure or an issue met where `maxVisits` fixes stand one behind the other, whatever each of
+them was for, is asked about in the same way, the question naming what was fixed before it, in order. `more`, or `fix`, gives
+one fix, and what is met behind that is asked about again; a configured `more` is counted along that line, never anew for each
+issue. Fixes that stand beside each other, none brought about by another, are any number. Nothing begins the count again: not a new round, not a plan update. A loop stops at its own bound - a
 repeat's, a handler's `maxVisits`, the recovery's - and those bounds, `amend.maxAddedIterations` (the
 iterations and rounds plan updates add over the run, but for one a person's own answer to a `disagreement` opens) and `maxInstances` are the only ones: a step visited
 again for what is no loop, a triage for each issue reported among them, is refused only where it would
@@ -1664,8 +1783,9 @@ pre-existing-issue triage - which that measurement never served: raised outside 
 graph only once a raised step was given the run's as the recovery is, where a graphify step of the run has ended done -
 the reviewers, the self-audit, the diagnosis and
 the steps that verify and fix starting their packs from their changes (`graphFrom: changes`); the
-request triage, whose work is text the map does not light, asks none, having measured costlier with
-no quality gained; the plan audit and the item audit, the plan audit's agent on a later round's items,
+request triage and the plan of a fix, which read the code to answer, are given the tool by default too: the triage
+measured costlier with the graph while a map and a pack were pushed at the head of each step, and neither is any
+more; the plan audit and the item audit, the plan audit's agent on a later round's items,
 say `graph: tools` - measured with no graph before the graph's `sites` was
 built, they are given the tool, for a class's sites they search are what `sites` answers, beside their
 own text search; the prioritiser and a review's scope are given the map alone
@@ -1682,15 +1802,36 @@ time and raises quality, so the tool's `map` and `pack` serve their pages when a
 step that wants its pack pushed says `graphPromptTokens`; a step at `graph: map`, which has no tool, is
 still pushed both, for push is its only way to see the graph. A side-task, whose agent has the tool wherever it has its graph, is
 pushed none of it either, on every client: each message reaches the agent as the person typed it, its pack made from it for
-the tool's `pack` and `find`'s ties, and the map made at its opening asked of `map`. What a graphed step is given never cuts: the repository map of its ground of reads is paged
-whole under `codebaseGraph.mapTokens`, made once and read as it is by every step of the ground - page 1
+the tool's `pack` and `find`'s ties, both made as they are first asked, and the map asked of `map`. What a graphed step is given never cuts: the repository map of its ground of reads is paged
+whole under `codebaseGraph.mapTokens`, made once - as it is first pushed or asked for, never at the
+start of a step pushed none - and read as it is by every step of the ground - page 1
 the header and the whole lines that fit that size, and, where more pages follow, a last line naming
 which page of how many and where the rest is, asked of the tool's `map` - and the pack is paged the same way, under
 `graphPromptTokens` where a step pushes it and 3,000 tokens a page where a step with the tool pushes none,
-every page's last line naming the total, its pages asked of the tool's `pack`, and the changes a
+the pack made and each page laid when it is first asked of the tool's `pack` - its last line says that more follows,
+never how many pages, for a prompt's words match most of a large repository - and of the graph as the step
+began with it, whatever was edited or synced since; and the changes a
 conversation gone on with is told of its `changes`.
 
-What `config.json` lacks, no recovery is paid for. Where a step of a run builds a project that
+A recovery is paid for what a change of the code can mend, and for nothing else: a build or a test that
+failed, a mutation arm that survived, an output the build should have made. What no change of the code
+mends is a person's, and is asked of one at once (`failure`), with no agent set to it and no model asked for advice: what this tool
+itself refused, a file or a disk that refused, a tool that is not installed, a configuration that does not
+read, a defect of this tool. The question says what refused, and is answered `retry` once it is put
+right, `fix` to have an agent mend it after all, where the workflow has a recovery that reads what you say, or `abort`. A recovery of your own that only asks - each step a
+`pause` with `person: true` - takes it instead, in your words. What goes by itself - a lock or a place another run
+holds, a file another program has open - the run waits for and tries again by itself, first after 2 minutes, then twice as long each
+time up to 15, its question open beside the waiting, for you to answer sooner. A build or a test stopped part way, by something outside or for the room
+it left on the disk, is run once more after 30 seconds, and where that is stopped too, you are asked. A file of the
+repository that was refused - `config.json`, an action - is the code's only where the work item whose
+step met it changed that file itself; broken before, it is asked of a person. Files that moved while the
+tests ran are tried once more, and go to the recovery where they move again. Where one leg is red and another was refused, the red
+goes to the recovery, which is told of the other. A leg's line in `--json` says it where its verdict does not (`mend`: `by` is `code`, `person` or `time`, and `file`
+the file refused), and so does a run that ended before its legs did. An agent whose own call of a leg tool is refused
+so is told it in the same words (`mend`), and a problem it reports that nothing but such calls shows begins no
+triage; the run's events say which.
+
+What `config.json` lacks, no recovery is paid for either. Where a step of a run builds a project that
 declares no `buildOutputs`, and nothing told what its build makes, the run fills the entry in: a
 model of the `fast` tier is asked once which file it is, out of the files the build left and by what
 the repository's build files say; each file it names is checked against that list - one the build tool
@@ -1713,10 +1854,11 @@ step, at the flow's top level, says `raised: preExisting` - raised once per issu
 same title at the same place raises nothing while a triage of it holds the issue, the run's records
 saying so, unless it stops the work of a step that triage will not run again; one whose triage
 failed, or met again after its fix was done, is raised anew), never scheduled, as the recovery is not - and
-`onAddress: recover`: it reproduces the issue on the run's base commit,
-gives the recovery one that is in a step's way or critical (below), has a person asked about any
-other worth a decision, and lists the rest, proven, with a title and a description, in the run's `pre-existing-issues.jsonl`,
-shown in the pull request's body and the handoff. The question (`olderIssue`), one for each issue, is made of the triage's
+`onAddress: recover`: the red tests that the measurements an issue cites as its evidence showed, the engine runs on the
+run's base commit, twice, before any model is asked - none red there, and the issue ends `unproven` with nothing paid; its agent
+is told what the runs showed otherwise, and an issue that cites none is asked about at once. It reproduces the issue on the run's base commit,
+gives the recovery one whose mend is small, and has a person asked about any other (below). What stays open is listed, proven, with a
+title and a description, in the run's `pre-existing-issues.jsonl`, shown in the pull request's body and the handoff. The question (`olderIssue`), one for each issue, is made of the triage's
 answer alone - what is wrong and where, the best long-term solution and what it costs a person in working days, its size,
 and, where one is sensible, a workaround, said to be one, with its days and what it leaves unsolved. It takes `fix`, on
 which the recovery builds that solution, or the one the answer gives; `workaround`, on which it builds the workaround, the
@@ -1736,7 +1878,26 @@ it is closed; where the repository keeps no registry its files cite, the run's o
 stops paused on the question, as on any other; `answers: { olderIssue: fix }`, or another of its answers, on the triage step or
 the workflow answers it beforehand.
 
-An issue in a step's way, or critical, is fixed at once and nobody is asked, always by its long-term solution, which the
+How large the mend is decides whether you are asked. The triage judges it, in the answer that says the cause: `small` is minutes to
+two hours of a person's work, one cause in one place, with nothing users see, no file format and no dependency changed and nothing
+to measure first; `big` is a piece of work of its own; `medium` is any other, and one the triage is not sure of. A small one is
+mended at its root and you are not asked: by the agent that found its cause, in the same conversation, with the others its visit
+judged small, up to five, as one work item with one review. The run's report says each and what it cost. A medium or a big one you are
+asked about (`olderIssue`), with the reason. Where such a one stops a step it has to be mended, so you are asked how, not whether: `fix` builds the
+solution shown, and with a text the other one shown or your own. Where the agent finds a small mend larger as it makes it, it leaves
+that one, makes the others, and says why by the problem's id; one it says nothing of counts as left too. You are asked about it as about any
+medium one, a step it stops waits for that, and the report never tells it as mended. The check and the mend of a problem that stops a step go before every other step that waits for an agent's seat. One whose mend did not hold is diagnosed as a failure is. A
+workflow does so where its step that mends says `fromTriage` and its recovery reads `source.smallMends`; in any other an issue goes the course its triage names.
+
+The shipped workflow judges your request the same way. One that is a single mend at a single owner is written at once by the agent that read
+it, after another agent has looked for places it missed; no plan is made and you are not asked, and the report says what was judged
+small and why. Where either agent finds it larger, nothing of it is kept in your tree and you get a plan to approve. With
+`preapproved=no` among the inputs there is always a plan.
+
+No test is skipped, loosened or taken out in silence: each item's change is compared with the commit the run began at, a builder that
+did such a thing without your request asking for it is sent back, and the reviewers and the report are told each one by name.
+
+A small issue in a step's way, or critical, is fixed at once and nobody is asked, always by its long-term solution, which the
 triage gives with its days. The run says so plainly where the fix begins, in its status, its report and their `--json`
 (`blocking`): that it blocks the work and has to be fixed before the run can go on, which step it holds and why, and the
 solution with its days - for as long as the run cannot go past that step. Of one that is critical and holds no step it says
@@ -1767,7 +1928,7 @@ it, its title and where it is - and reports one again only where it stops its ow
 prompt, and no shipped prompt of such a step but the handoff's, which says the issues once at the run's end, reads them.
 
 What a step reports of an issue says what it reaches today (`reaches`: `nothing`, `rare` or `more`). Where it is `nothing` or
-`rare` and stops no step, the issue is small, and one visit of the triage checks up to five of them: as the triage of one
+`rare` and stops no step, or the engine reports it of red tests that stop nothing, the issue is small, and one visit of the triage checks up to five of them: as the triage of one
 starts, those that could start at that moment go with it, and nothing waits for a fifth. It gives each a verdict of its
 own, with a proof of its own, and each issue is then listed, asked about, joined or fixed by itself; an issue the visit finds larger than
 it was told, and each that waited on a visit that failed, has a visit of its own - at once, while the failure waits for your
@@ -1775,6 +1936,16 @@ answer; and a visit you let begin anew checks its own issue alone. What the visi
 the run's events, its status while an issue waits and the report's steps (`checkedIn`) say which visit checked it. A
 workflow's own triage is asked so where its prompt reads `{issue.beside}`, which names the others; else each issue has
 its own visit.
+
+A step that reports an issue also says which open problem of the run it is part of (`belongsTo`: its id, or `none`): the run
+shows it the open ones, with their titles and places, as it answers, once an attempt. Where the two stand at one place, the issue
+joins that problem and no agent is asked. Where it names another place, the agent that triaged that problem is asked, in its own
+conversation: it takes the issue as part of the same mend, or gives it back with its reason and with the course it has by itself. What
+joined a problem is listed with it (`{source.joined}`) and is mended and checked with it.
+
+The first triage of a kind closes it: beside the cause its answer says the kind the issue is one place of, every place of it with the
+searches that found them, and the places it judged not the same (`kind`). An answer without them is sent back. The question says the
+places, one mend settles them all (`{source.kind}`), and an issue reported later at one of them joins.
 
 The triage looks up those taken before its own, and names by its id the issue its own repeats or whose root
 cause it shares - never one taken after it, which is triaged after it and names it where it repeats it, so of two
@@ -1836,7 +2007,9 @@ joined to it, or that repeats it - waits for a fix at work on that issue too, an
 that issue by where its triage ended, whichever was asked for first. Where an issue stops a step of a fix, that fix
 stays open until the issue is settled, and the step then goes on in its agent: nothing of the stopped work is folded,
 committed or pushed before, and the issue it fixes is not told as fixed. Where two fixes wait for each other so, the step that closes the circle fails, and its `onFailure`
-decides - in the shipped workflow a person is asked. While it is being fixed, the
+decides - in the shipped workflow a person is asked. Their question offers `goOn` in the place of `retry`: the step runs again without
+waiting for that fix, which is made after its work, and its agent is told so. No later visit of the step waits for that fix while it is still to come, in
+whatever words its agent tells the issue, where the triage of it names the same fix. While it is being fixed, the
 issue holds the files its triage names (never a command it names) and, once its diagnosis is checked, the files its
 remedy items own: a work item that has not begun and owns one of them, or names the issue under `needs` - the fix it
 builds on - starts once that fix is done, building on the tree it leaves, and `ask-orchestrator-status` says what it
@@ -1900,12 +2073,14 @@ word - and the first that did not is asked, the question saying so; both shipped
 account a step could use at its limit, and a provider's service failing past the client's own tries,
 pause the run safely instead - never a failure - and the resume runs that very step. What a step
 spends is charged to the run's `budget` turn by turn as its agent works - every token of every kind,
-and its cost at the configuration's prices for the model serving it - and each launch is held to
-what is left of the run's dollars before its reserve where that is less than its agent's own
-`maxBudgetUsd`, or where it names none: a launch that bound ended has reached the run's reserve, not
-the step's own budget, so the workflow's answers may allow more and the step runs again given its
-handoff, or else the run pauses for its budget - and a launch whose share was reckoned before more was
-granted runs again given its handoff, its share reckoned anew. A turn whose cost could not be counted
+and its cost at the configuration's prices for the model serving it. No reason step under way is cut for the budget:
+a step is bounded by its own agent's `maxBudgetUsd` alone, and the run asks before it starts one more -
+where the reserve is reached, and where what is left cannot carry the step that starts next, by what
+the dearest instance of that very step came to in this run, what those under way may still come to
+taken off. Nothing starts beside the reason steps under way then, and the question is asked as the
+last of them ends: it names the step, what the dearest like it came to and what is left, or says that
+no like step was measured in this run, so that what it will come to is not known. A `yes` allows each
+amount once again and starts that step. A turn whose cost could not be counted
 leaves the run's dollars known only as at least what was counted: status, the report, `flow.json` and
 every `--json` say so, `uncounted` beside `usd` naming why. So does an answer that a stop, a time
 limit or a crash cut before its provider had said all it used: what was said of it is counted, and
@@ -1913,7 +2088,7 @@ nobody is asked for the rest, which is that one answer's at most. What Claude Co
 model beside its agent is counted at that model's price, and nobody is asked for one it has none of.
 In a run budgeted in dollars a turn no price counts
 reaches the run's reserve for the grant that stands, so the run asks, and a grant of more lets it go
-on, each launch held to what is left as far as the dollars were counted. Where an agent
+on. Where an agent
 gave no handoff of its own - a limit ended its run, a crash cut the attempt off, its handoff turn
 passed its bound or failed - the engine writes one from the stored stream of the step, its first
 line saying why: where the work stood as the agent last kept it (`keep_standing`), the files the attempt wrote, every command and leg tool call it ran and how each ended, its last
@@ -1939,7 +2114,7 @@ where the reading step is one of its, and the run's where none between them decl
 the shipped flow declares its `recommendations`, its `closure`, its `done`, its `issuesBefore`, its `fixes` and its `baseline`
 there, `closure.md` being the
 repository's own from the day init writes it: the universe its decisions range over, and what else
-judges them. The planner's, the plan audit's, the item audit's and the builders' prompts read
+judges them. The triage's, the planner's, the plan audit's, the item audit's, the builders' prompts and that of the second look at a small request read
 `{text.closure}`, and the file says so: what a repository writes there weighs on what they
 decide a class covers. A class's universe answers every axis the file lists by its structure -
 the plan's schema holds a member for each (`kinds`, `targets`, `configurations`, `formats`,
@@ -2153,7 +2328,8 @@ What is recommended is the best solution for the long term, never a workaround, 
 makes work says how many of a person's working days it takes (`days`). A question about something to
 put right - a step's failure, a bound a loop, a handler or the recovery met, what kept a fold from
 applying - offers `fix`, which carries the solution out: `fix` alone the one recommended, with `--text`
-your own. An agent's step starts over told it at its prompt's end; a loop goes round once more and a
+your own. An agent's step starts over told it at its prompt's end - save a triage's, whose issue is fixed by it, no agent
+asked of it again; a loop goes round once more and a
 handler runs once more, their agents told it; any other step's failure goes to the recovery with it,
 whatever the step's `onFailure`, past `maxVisits` too where a visit of the recovery itself failed, and
 the step runs again. Where nothing could carry one out - no agent works there, no recovery reaches the
@@ -2316,8 +2492,8 @@ was raised among the reasons - the question says
 why, and the person is asked all the same. The advisor is not asked where the recommendation is
 there already: an agent's own questions carry theirs within them - a step's own agent's, and a
 `pause` step's that shows an upstream step's questions - the engine gives its own to
-`buildOutputs`, `compilerId`, `submodule`, `submoduleKept` and the `failure` of a step the configuration is to put right, and a
-`disagreement` has that of the step that judged it; nor is it asked where the run's input or its
+`buildOutputs`, `compilerId`, `submodule`, `submoduleKept`, `pathTooLong`, `launchElsewhere` and the `failure` of a step the configuration is to put right, a
+`disagreement` has that of the step that judged it, and an `olderIssue` that of its triage: its best solution, with its days; nor is it asked where the run's input or its
 configuration answers, which no person is asked. A `test` step's
 `filter` names the tests it runs, as units, read by who wrote them. A list written out in the flow
 configuration is a person's: each unit is given to every leg's runner as written, after the
@@ -2442,7 +2618,7 @@ as it was in its tree nobody is blamed for it, and the proof says why. It then r
 with the item's own changes taken out (`.orchestrators/<o>/temp/rerun-<agent>`), built there, then
 on that build - a build is built there once. Each red test gets one verdict: `own`, it passed
 without the item's changes twice, or built without them; `before`, it was red without them too,
-twice, or its build failed there with the same first error (its code in its file); `changing`, a
+twice, or its build failed there with the same first error (its code in its file, or its message where the tool gives no code); `changing`, a
 result that changes from run to run; `untold`, saying why it could not be told - as where nothing of
 the item's changes is in the tree, or the copy's build fails with another first error, both named -
 never "not mine". A leg another machine runs is proved there, in a copy of that copy on its host; where
@@ -2452,14 +2628,40 @@ record selected it, whose folded changes alone, taken out, made it pass twice, a
 alone - every other work item's folded changes taken out, the item's own too - make it red. Needing
 an item is not being red with it alone: where its changes alone pass, each other work item whose
 folded changes the tree may hold is tried, and every item the test needs is named with it; where two
-or more are needed, none is named alone, for it is red only with their changes together. Each red entry's `tests`
-in the step's output says each verdict, the step keeps the proof in its directory (`proof.json`,
-each run's ledger under `proof/<n>/`), and `run.red` says each after its leg. `mend` is given only
-what is `own`, `changing` or `untold`: a leg whose every red test is `before` fails nothing, as
+or more are needed, none is named alone, for it is red only with their changes together. A test red by its
+time limit alone counts only once it was red with less beside it: it runs with the red tests alone and then,
+red by its limit again, with none but those that were too; passed there, its verdict is `load`, no finding of
+the code. Each red entry's `tests`
+in the step's output says each verdict but a `before` that is not in the item's way, the step keeps the proof in its directory (`proof.json`,
+which names every one, each run's ledger under `proof/<n>/`), and `run.red` says each after its leg. `mend` is given only
+what is `own`, `changing` or `untold`, or `before` and in the item's way, and how many others are `before` (the entry's
+`olderTests`): neither its rows, nor its digest, nor the first problem it starts from is one of those. A leg whose every red test is such a `before` or `load` fails nothing, as
 `failOn: never` holds a red leg - the step ends done, its output's `passed` false, its red said and
 in the item's checkpoint's known red - and the round's gate runs it again on everyone's code
-together, where the self-audit judges it. A leg whose run may have failed beyond the tests it named
-is never held so: its entry's `beyond` says why, and it fails as any red leg does. It costs one more run of what is red in the tree, a build
+together, where the self-audit judges it. Where the step names an `onPreExisting`, as the shipped ones do, such red tests are not
+left at that: those no other work item is found to need are reported as older problems, one for each cause - the tests that
+fail with the same words, whatever paths and numbers are in them, at the same place - with all its tests, and each has its
+triage. A cause met again by another item is the same problem, and its fix is done once every test any item met of it was seen to
+pass. Where it is not known of one of them whether another item broke it, the report says so, and the triage looks at the commit the run began at. A leg whose run may have failed beyond the tests it named
+is never held so: its entry's `beyond` says why, and it fails as any red leg does. Nor is a leg that holds an
+older failure that blocks the item (its entry's `blocks`): one red at its build, whoever broke it, for no test ran there, or
+one with a red test the item's own step names. The item does not fold on such a leg. A broken build the engine reports to the
+run's triage as `mend` ends (the step's `older`), and asks no agent where such failures are all that is red; the run fixes it at
+its root before it tests the item again. A red test the item itself names is that item's work first: its builder is asked, and
+mends it, or says in `preExisting` that its cause is not the item's, and then it is an older failure as a build is. One failure
+is fixed once, however many items meet it at the same time: the first mends it or has it triaged, the others wait for that fix -
+or for that item's work to be folded - each saying whom it waits for in `read-orchestrator-state`, and each is tested again on
+its own after it; a fix that did not hold is made again once, for them all. Where other items' folded changes are proved to have
+broken it, the report names them; a cause outside the repository is put to a person, once, with the failure's own error. A visit
+the engine answers so counts for none of `mend`'s `maxVisits`: each follows a fix, and the fixes have their own bound. A fix
+sends a step back so once: red of the same failure still, its worktree having taken nothing in since, that step's agent is asked,
+told that the worktree was not brought up to date, and why. Where one fix of a failure is done and another is still to come, an item whose
+worktree lacks the one that is done is given that one, and waits for no other. A fix is
+tested as an item is: what it is there to fix is its own builder's to mend, and it is folded beside a leg another failure keeps
+red only where its own failure is gone on every leg that showed it - the very test ran there and passed, the leg whose build failed was built, or the leg
+whose run failed and named no test ran whole, whatever the fix's changes choose; a diagnosis of several items names in their `mends` which of them turns what green, and is told where it leaves one out - and every other red there is one the engine proved older and
+reported, however the fix of that one stands. No item is folded so. A fix an item's worktree cannot take in, for both changed the same path, is
+put to the item's builder with the paths. It costs one more run of what is red in the tree, a build
 of the copy (incremental after the first) and two runs there, for each other item tried a view, a
 build and two runs, and where items are needed one more of each for their changes alone, and for
 each other item tried for a test they alone do not make red; the step holds its tree until it is
@@ -2760,7 +2962,13 @@ not read inside, and Maven's local repository has none, so a Maven build names a
 `-Dmaven.repo.local`. Moving `XDG_CACHE_HOME` moves what the user installed under it too: on Linux
 Playwright's browsers are read where they are (`PLAYWRIGHT_BROWSERS_PATH` at the user's `ms-playwright`, where it is there and the
 variable names none already), so a browser installed inside fails; everything else there - Hugging
-Face's models, pre-commit's environments - is fetched again into the scope's own. Every child inside is
+Face's models, pre-commit's environments - is fetched again into the scope's own. NuGet's packages are not:
+before a scope's first work that starts `dotnet`, each package the user has and the main checkout names - what its
+restores resolved, or what its projects write where one was not restored, with its tools, its SDKs that are packages and
+what each needs - is copied into the scope's folder (`PersonsPackages`), from the folder `NUGET_PACKAGES`
+names, else a `nuget.config`'s `globalPackagesFolder`, else `~/.nuget/packages`, where nothing is written. So a build
+there fetches only what the user lacks, and one with no source it may ask restores from what they have. Where they cannot
+be copied, as on a full disk, the work goes on and says why. Every child inside is
 started with `DOTNET_ADD_GLOBAL_TOOLS_TO_PATH=false` and `DOTNET_GENERATE_ASPNET_CERTIFICATE=false`
 (`DotnetFirstRun`), so `dotnet` does not try to change the user's PATH or make a certificate at the first
 command of an SDK.
@@ -2796,7 +3004,12 @@ out of a host reaching this machine's files and a host serving its copy alike, e
 spellings of a place one on Windows alone, both kept elsewhere, where a volume may hold both - each
 read as a place the user keeps credentials in is, below:
 `CLAUDE_CONFIG_DIR=C:\x\claude..`, or the slot's, refuses every one of them, naming it,
-`C:\x\claude.` is `C:\x\claude`, and one that is no whole path is refused too) - with
+`C:\x\claude.` is `C:\x\claude`, and one that is no whole path is refused too), this tool's own sign-ins outside that checkout (`KeptSignIns`: the
+credential slots that hold anything in the person's other checkouts - each folder with a `.harness-config`, whether or not a command of this tool
+ever ran in it, looked for at each start in every folder above the main checkout, in the home and on Windows in each drive's root, down to two folders below each, and wherever
+the machine's record of repositories names one, the system's folder for temporary files not looked through; the Claude Code directories the person's checkouts sign in from are hidden too, each recorded for the account by the launches for its own checkout; a checkout kept elsewhere is yours to name in
+`agentPolicy.hiddenPlaces`, though macOS's sandbox keeps every such slot outside the places the work writes from being read by how its path ends, and an agent's file tools do so on every system - and the folder `hosts` of this tool's directory for its user, both where `DSSHARNESS_USER_STATE` puts
+it and where it is without) - with
 `~/.claude.json` beside each, each tree's
 place for its mirror,
 `dssharness-mirror` in its git directory, made first where it is not there - which holds the mirror of
@@ -2920,7 +3133,7 @@ own spelling alone where no mount was made anew without it, which is said, and u
 further command starts with one of this user's own read so. A drive mounted while the work runs is met by the next command as
 well. One that leads by then to what holds the work's tree has no rule, for that would hide the tree: it is said, and under
 `required` no further command starts. An agent's file tools refuse each where it leads as the call begins. The names a drive's mount
-is made anew with stay those of the work's start, and open nothing: what came since is not there inside. Not covered either: the credential slots of other checkouts; and what Windows' Credential Manager keeps.
+is made anew with stay those of the work's start, and open nothing: what came since is not there inside. Hidden with them are that user's sign-ins of this tool and the credential slots of their own checkouts that hold anything, looked for two folders down from the profile and each drive mounted whole, and wherever this tool's record there names one; one kept elsewhere is yours to name. Not covered either: what Windows' Credential Manager keeps.
 Written by nobody, inside what is written, are git's code-running files and its pointers to its own
 directories and to other content: the hooks git runs and the common directory's `hooks/` beside them,
 which git runs again once `core.hooksPath` is gone; the common directory's `config`,
@@ -3211,7 +3424,10 @@ never another process's arguments or environment - a terminal, the network, the 
 resolve names and trust certificates, every file read and no Unix socket but the name resolver's and
 those under the child's own temporary directory, each place ruled at its real spelling (`/var` is
 `/private/var` there); it is no mechanism where this tool already runs inside a sandbox, for macOS
-starts none inside another. MXC's container grants nothing it is not told to: every fixed drive is
+starts none inside another. Nor does Windows make a container inside one, nor bubblewrap another inside
+this tool's own, and each is said as that. Started inside another program's isolation that closes the account's folder
+to it, this tool runs no git where a record it keeps there is denied, and says so (exit 16): run it
+outside that isolation. MXC's container grants nothing it is not told to: every fixed drive is
 read, each writable root written, each place written by nobody read, each hidden place denied
 outright. It meets a place by its path alone and refuses no rename alone, so each directory above a
 guarded place whose own holder is written is read alone, every file and directory it holds written
@@ -3261,9 +3477,9 @@ The container is judged by what the work at hand starts, never by what other wor
 program of Git Bash's are asked to answer inside it, once per process, only for work that starts one, and work
 that starts none runs there. A leg starts the programs its configuration names, a commit or a push
 a shell only for a hook of its own that is there or configured. Claude Code's own process is not held there: it answers in the container, but may keep the person's sign-in in Windows' Credential Manager, which no program inside reaches, and a renewal it could not keep may sign them out. So on Windows it runs outside, given this tool's tools alone - a side-task's its own two web tools beside them - its hooks off, but an administrator's, and ended where its first message names any other; what those tools build, test and run is held inside. Where work of the agents' ran without the isolation under `preferred`, a leg after it runs so too while that command runs, if the main checkout has linked worktrees, whose records it may have written; `required` refuses it.
-MXC 1.3.0 ends every program of Git Bash's with `0xC0000142`, for Windows loads each program in the
-container at a new address, where their library does not start, so
-what needs one is refused alone, naming what starts it, and a build that starts one by itself fails saying so; from WSL 2, bubblewrap isolates. No program in the
+No program of Git Bash's runs there: Windows loads each program in the container at a new address,
+where the library they start by does not start, so the container is given no read of it, nor of
+MSYS2's or Cygwin's, and each ends `0xC0000135`: what needs one is refused alone, naming what starts it, and a build that starts one by itself fails saying so; from WSL 2, bubblewrap isolates. No program in the
 container opens a named pipe that is kept to its user, so a leg that builds with MSVC and keeps a program
 database, or runs `dotnet test` on Microsoft.Testing.Platform, is refused before it starts, with what would
 let it run; nor does Flutter's start script end there, which waits for a lock in its own folder.
@@ -3341,7 +3557,7 @@ listed by `help agent-clients`): `init`, `create-worktree`,
 `run-orchestrator`, `resume-orchestrator`, `answer-orchestrator`, `amend-orchestrator-request`, `note-agent`,
 `pause-orchestrator`, `stop-orchestrator`, `ask-orchestrator-status`, `ask-orchestrator`,
 `analyze-orchestrator-report`, `create-agent`, `seed-agent`, `refresh-agent`, `rebase-agent`, `fold-agent`, `delete-agent`, `legs`,
-`install-missing-tools`, `update-tool`, `sync`, `build`, `test`, `run`, `check-mutations`,
+`install-missing-tools`, `prebuild`, `update-tool`, `sync`, `build`, `test`, `run`, `check-mutations`,
 `prove-affected-tests`, `stop-run`, `clean`, `host-exec`, `up`, `down` and `workflow-cache`, and the steps nobody types
 (`host-agent`, `sync-serve`, `host-hold`, `host-keeper`, `contain-exec`, `isolate-exec`, `graph-read`); it serves those that read
 local state alone (`HarnessReadVerbs.Served`), and leaves out the rest, each with why
@@ -3394,7 +3610,7 @@ as the directory current on it, then every link, junction, mount point and short
 the system names the place opened (`IFileSystem.FinalPathAt`), only what the system says is not there
 passed over (an entry it will not open is no missing one: where it leads cannot be told; a place that is
 no whole path is never opened, for it would be read against whatever directory is current). Each hidden place is held (`PlaceSpellings`, spelt once for the pull by the isolation that hides it,
-`IAgentIsolation.Hidden`, whose spellings the mounts are judged against and nothing spells again) by its long
+`IAgentIsolation.HiddenAsync`, whose spellings the mounts are judged against and nothing spells again) by its long
 names from each place its volume is mounted at and, for each of its names with a short 8.3 form of its
 own, by the long names before it then that short one, hidden whole for a distribution, which cannot tell
 a short name from another - k such names give k + 1 spellings, all a short name holds hidden and never more
@@ -3593,7 +3809,7 @@ the runtime offers its step and no other, each served by the engine's tool serve
 `mcp__dssharness__web_fetch`, `mcp__dssharness__web_download`, `mcp__dssharness__web_search`; where the run gives them, by their
 capability, `run`: `mcp__dssharness__measure`, `mcp__dssharness__list_tests`,
 `mcp__dssharness__build_leg`, `mcp__dssharness__run_runner`,
-`mcp__dssharness__run_program`, `mcp__dssharness__run_programs`; `read`: `mcp__dssharness__list_slices`; `write`: `mcp__dssharness__note_slice`, `mcp__dssharness__file_issue`,
+`mcp__dssharness__run_program`, `mcp__dssharness__run_programs`; with any of these `mcp__dssharness__wait_call`; `read`: `mcp__dssharness__list_slices`; `write`: `mcp__dssharness__note_slice`, `mcp__dssharness__file_issue`,
 `mcp__dssharness__amend_issue`, `mcp__dssharness__close_issue`; the run's `mcp__dssharness__graph`, `mcp__dssharness__request_test_tree`,
 `mcp__dssharness__search_issues` and `mcp__dssharness__keep_standing` wherever the run gives them, whatever the step's capabilities; and
 `mcp__dssharness__read_result` to every step, whatever its capabilities and whether it takes any other
@@ -3738,12 +3954,11 @@ verb runs meets a tree an isolated agent works over through its mirror, by the p
 recorded, and runs no filter the configuration names. In a step
 that has a codebase
 graph the reads answer from it, so the step learns the structure in the calls it makes anyway: each
-hit `search_files` finds inside a declaration of a file the graph parsed is given under that
-declaration's line - its handle, kind, signature and `path:start-end #hash`, the innermost that holds
-the hit - with its hits and their context indented beneath it, a page of the answer that begins among
-them beginning with the declaration's line again, marked `… goes on` and counted as no result, a range
-`view_file` gives is headed by the declarations its lines meet - a head that passes a page with the range's first line given with
-it a page at a time by `read_result`, never over a page - each checked against the file as it stands, and where the step's
+hit `search_files` finds inside a declaration of a file the graph parsed is given beneath that
+declaration's name and lines, the innermost that holds the hit, a range `view_file` gives says first
+which declarations it is a part of, by their names and lines - no signature, summary or hash of any,
+which are asked of the graph by that name - each checked against the file as it stands, and where
+the step's
 reads are narrowed (`graphReads: narrow`, the default) a whole `view_file` of a file the graph parsed
 over 200 lines is answered with the file's outline in its place, with how to read its lines - no
 wasted turn (`help codebase-graph`). A replace or an insert needs
@@ -3759,7 +3974,7 @@ agent's work can write and, on Windows, every `.cmd` and `.bat` (`npx` among the
 words by its own grammar) but `npm`'s and those `npm` and `pnpm` write for a package's program (`node_modules/.bin/eslint`), whose script is started with Node.js instead, are refused, each saying what to do; an installed script a shell runs on Linux and macOS -
 pyenv's `python`, `mvn` - is run. A path among its arguments must lead where the agent may read. The program runs in the
 isolation, environment and masking the builds of agents' work have, and with their network: **the `web` capability and
-the `Web(...)` rules do not hold what a program does**. An agent that only reads and has no tree of its own, or one that writes named paths alone, has the tree read-only there;
+the `Web(...)` rules do not hold what a program does**. An agent that only reads and has no tree of its own, or one that writes named paths alone, has the tree read-only there but for `.temp`, as the tools' own words tell it beforehand;
 where the machine has no isolation, the first is not given the two, and the second, in a worktree of its own, runs its programs under `preferred`, what one changed outside those paths
 put back and named to the agent - only that worktree is looked at, for with no isolation nothing holds a program from writing elsewhere, as nothing holds a build; any agent's program is refused there, but one its
 tree holds or this tool knows to do its own work (`python`, `gcc`, `dotnet`, `cargo`, `go`, `pytest`, `ruff`). There `npm` from npm 11 on, and `composer` from 2.2.0 on, install
@@ -3770,11 +3985,14 @@ downloaded, under `.downloads`, is data: read, and given to the agent's own scri
 ([Agent tools](docs/tools.md#run_program)). No tool runs a command line. The leg tools - `measure`, `list_tests`, `build_leg` and `run_runner`, under `run`, given where the
 repository declares legs - build, test and run only what `config.json` declares, through the
 harness's own services as a leg step does, each bounded as a leg step is - its legs' own bounds, the
-step's `stallSeconds`, `timeoutMinutes` and budget.
+step's `stallSeconds`, `timeoutMinutes` and budget. A call of theirs, or of `run_program` or `run_programs`, whose program
+still runs after four minutes is answered then with how far it is, and `wait_call` gives its own answer as it ends, or ends it where the agent asks: a later
+answer would have the whole conversation written to the provider's cache again, which keeps it five minutes.
 The environment of `harness_read`'s child, and the `claude` child's, loses every
 name the configuration appoints and every secret-shaped name (ending `_API_KEY`, `_SECRET`,
 `_SECRET_KEY`, `_ACCESS_KEY`, `_PRIVATE_KEY`, `_PASSWORD` or `_TOKEN`) but those
-`agentPolicy.keepEnvironment` gives back. A page
+`agentPolicy.keepEnvironment` gives back. So does what a leg of a workflow's run builds, tests and runs, but for
+what `config.json` sets for it, and a leg that failed names what it ran without. A page
 is fetched by the harness's own fetch: `http` and `https` alone, its redirects followed to their end or their first
 revisit, read for as long as it moves - the step's `stallSeconds` a silence, never a time an answer takes - and whole,
 text alone (`text/*`, `application/json`, `application/xml`, `application/xhtml+xml`,
@@ -3822,8 +4040,7 @@ read for a message not kept is no
 event, the messages before it are kept, and every later ask of one not kept is told that line and why - or, where the
 stream's reader refused it in words of its own, that its reader refused it - the stream never read again. Its
 pages are laid once from the file, kept in the step's `graph-pages/` for the conversation's life,
-and laid again, saying so, where the file changed since; a result whose lines head blocks - a search's
-hits beneath their declaration's line - keeps them beside its file (`.blocks.jsonl`), written with it
+and laid again, saying so, where the file changed since; a result whose lines head blocks - a search's hits beneath their file's path, and their declaration's name - keeps them beside its file (`.blocks.jsonl`), written with it
 and read only while its bytes are the ones they were written beside, and a page that begins inside
 one begins with its head again, said as going on, counted as no result and held within the page.
 
@@ -4048,8 +4265,8 @@ a login's own hour - a Claude subscription's main conversation caches an hour by
 at the hour's rate - is never paid for requests that come seconds apart.
 
 The requests of one provider and one key go through one lane of the gate: at most
-`agentClients.<client>.maxParallel` of them under way at once (3 for claude-code, 4 for claude-api and 2 for glm where
-the entry says none; a client that signs in with a login is one lane by its client, and two keys of one provider two
+`agentClients.<client>.maxParallel` of them under way at once (no bound of the lane's own where
+the entry says none, so that a run's `maxReasoningAgents` alone says how many work; a client that signs in with a login is one lane by its client, and two keys of one provider two
 lanes, keyed by a hash of the key). The API clients enter the lane for each request they send, its input counted as
 it enters (estimated, its bytes over 4); `claude-code`, whose requests the engine cannot see one by one, is held in the
 lane for each launch. Beside it the API clients' optional buckets pace a lane's minute - `requestsPerMinute`,
@@ -4062,7 +4279,7 @@ web search enters the lane too. A wait at the gate is said as it is waited, and 
 past the client's `maxRetryWaitSeconds` is waited by no client - an API client meets it as the limit it is, which moves
 the step as a 429 naming that wait does, and a `claude-code` launch it holds is not begun, the step moved to an entry
 the cool-down does not hold. Left out, the provider's answers pace
-the client; the orchestrator's `maxReasoningAgents` bounds agents beside the gate, and both apply
+the client; the orchestrator's `maxReasoningAgents` bounds agents beside the gate, and where both are said both apply
 (`help agent-clients`).
 
 A reason step's prompt says `{skill.<name>}` where a skill's text goes, and the engine puts the
@@ -4228,14 +4445,16 @@ and the run goes on in words the same way, that run alone; of several texts an a
 format writes, the last is the answer; the `glm` client, whose wire holds no answer to a schema, says it in words in a message
 of its own after the step's first, in every conversation the step begins, and asks an answer that read as no JSON again in JSON alone - no tool offered,
 `response_format` a JSON object. An answer that does not read is sent back in the same conversation,
-twice at most, and the step is then `InvalidOutput`. An answer to one sent back gives only the
+while its model has one of the step's retries left, and the step is then `InvalidOutput`. Those retries are one count for a
+model: an answer sent back because it does not read, one sent back that is no better, and a launch begun anew once the
+agent failed each take one, so with retries: 3 a model gives a first answer and three more at most that are no better, however they fail. An answer to one sent back gives only the
 members of its output that change, each whole: one it leaves out keeps its last value, as the message
 that sends it back says, on every client, and for a step taken up between two answers. An answer that reads, but that a check the
 engine runs on it next finds wrong - a plan check over the items it gives, a class closure over its
 record, each by that check's own rules - is sent back in the same conversation with what the check
-found, no repair counted, for as long as each answer is new; one that gives again an output it was
-sent back with is taken as given, for the check to record what is still wrong. An output that does not read whole is held to
-those checks by its members that do, and what they find goes back in that same message.
+found, for as long as each answer has fewer problems than the best before it; one that has not is sent back where the step still has one of its retries, and else, as one that gives again an output it was sent back with, is taken as given, for the check to record what is still wrong.
+One that still cites a call that was never made ends the attempt as an answer that does not read, naming it, unless the check reads that itself.
+An output that does not read whole is held to those checks by its members that do, and what they find goes back in that same message. A triage's answer the run cannot act on is sent back so too, told why.
 
 `web_search` is the harness's own search, made by dssharness itself over HTTP: it asks the sources
 `agentWebSearch` in `config.json` declares - search APIs that answer JSON, feeds, OpenSearch
@@ -4266,6 +4485,7 @@ source a later page, from 1, each a request counted against `maxPerStep`. `help 
 every kind's keys and every built-in source.
 
 ```bash
+dssharness check                             # is this repository ready to start a run, and what is missing
 dssharness validate-workflow                 # check every declared workflow
 dssharness validate-workflow implementation  # check one
 dssharness list-agent-providers              # each provider, client, tier and key, present or missing
@@ -4515,7 +4735,7 @@ directory, in text and in `--json`. Every record of an entry, a use or a resolut
 made under one lock, held for one record or one batch of blobs at a time - a fetch's blobs are
 written before its entry, outside it, and the entry only once every blob it names is there - so a
 pruning never takes a blob an entry holds and never holds a fetch off for longer than a moment; a
-wait for the lock lasts while the process holding it lives, told every five minutes, and a lock
+wait for the lock lasts while the process holding it lives, told after five seconds and then every five minutes, and a lock
 that could not be opened ends a fetch, which writes the cache, in the code its opening gives, never
 said as a problem of the use's, while a use the cache already holds is warned of, its date and
 resolution unkept, and the use stands; a cache that could not be named ends
@@ -4674,8 +4894,8 @@ where the schema is read - the check, a run, a path typed by it - the definition
 `$defs`, so the shipped plan, self-audit and diagnosis schemas hold one work-item definition between them; and where
 the repository declares legs, a step whose agent runs (its capabilities hold `run`) is given the leg tools on every
 client - a side-task's agent alike, over the main tree - and first the `measure` tool: one call takes a leg, the
-`tests` to run (each exactly as `list_tests` gives it, a unit's name or a test's, never a runner's filter, the unit
-that holds each run whole, and every test of the leg where it names none) and the cell of a universe being measured,
+`tests` to run (each exactly as `list_tests` gives it, a unit's name or a test's, never a runner's filter: a
+test's runs that test alone where the leg's runner can be given one, else the unit that holds it; and every test of the leg where it names none) and the cell of a universe being measured,
 runs those tests of that leg, built as its own configuration declares, through the test service as a `test` step's
 legs are run - in the agent's worktree where it has one (an agent that only reads measures
 its own tree, at the main checkout's HEAD or the commit its step names), in a local copy of the main tree where it does
@@ -4708,7 +4928,9 @@ none of its tests run - on a host's leg, by the host - each unit answered with t
 as `off`, those its runner runs none of (skipped or disabled, or run only where that is asked for), a
 member and a name to a line so a page of a long listing holds each name whole, and a leg whose runner no shard strategy
 lists, or whose build or listing failed, answered why, a failed build's or listing's `red` entry as `measure` gives it, its records in
-`listings/<call id>/` of the step's directory. Beside them, `build_leg` builds the legs a call names
+`listings/<call id>/` of the step's directory. A leg the run listed on a tree that held the same - the same commit, with
+the same changes - is answered from that listing and nothing is built, two calls at once making it once; and a call that
+gives a `name`, or part of one, is answered the units and tests that hold it alone. Beside them, `build_leg` builds the legs a call names
 as a `build` step builds them, and - where the repository declares runners - `run_runner` runs one as a `run` step
 runs it, on the legs and with the values of its action's inputs the call gives, never a command of the agent's - a
 leg among the runner's own where it names them, a value only for an input that declares a `kind`, held to that kind -
@@ -4854,7 +5076,8 @@ two remotes are refused); and
 on the repository the remote's address names - a remote whose address names none refuses it, 13, nothing opened - `gh`
 given that repository by name and started in the step's own directory, never the main checkout, with git told to find
 no repository there, so no git of its reads one a work may have written - its
-body the workflow's file filled where the step starts, and answers an
+body the workflow's file filled where the step starts, a title or a body longer than GitHub takes cut, the body
+saying so and holding the title whole at its head, and answers an
 open one as it is (`created` false) so a step run again opens no second, and never one from a fork's branch of the same
 name; the run never merges it, and its end leaves each pull request, and each folded path git ignores, for a person. A check that finds red
 fails its step under `failOn: red`, every check's default but `ci-read`'s. Every text a step hands on is filled where it
@@ -4924,7 +5147,7 @@ integration runners do, to have them fail instead.
 Those that run another test runner's shards need that runner: GoogleTest or Catch2 3 where CMake
 finds it, the headers of doctest or of Boost where they are installed or in the directory `DSSHARNESS_TESTS_DOCTEST`
 or `DSSHARNESS_TESTS_BOOST` names (`doctest/doctest.h`, `boost/test/`), Node.js and npm, Dart, Flutter, Python - with pytest for pytest's, the interpreter `DSSHARNESS_TESTS_PYTHON`
-names or the one on the `PATH` -, or PHP with a PHPUnit of 11.5 or later as `phpunit.phar`
+names, which then must have it, or the one on the `PATH` -, or PHP with a PHPUnit of 11.5 or later as `phpunit.phar`
 or `phpunit`, or with Composer, whose cache holds Pest's packages. A machine lacking one, or the packages of the project it runs over, skips its test;
 set `DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS=1`, as the one continuous integration runner that
 installs them all does, to have those tests fetch the packages and fail instead.

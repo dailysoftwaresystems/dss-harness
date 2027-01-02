@@ -49,6 +49,10 @@ public sealed class PlaywrightShards : ITestShardStrategy
 
     private const string ListName = "playwright-list.json";
     private const string NeededName = "playwright-needed.txt";
+    private const string WorkersName = "playwright-workers.json";
+
+    /// <summary>What parts two reporters of one <c>--reporter</c>.</summary>
+    private const char AlsoReporter = ',';
     private const string Test = "test";
     private const string TestList = "--test-list";
     private const string Output = "--output";
@@ -92,6 +96,9 @@ public sealed class PlaywrightShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public string Runner => "Playwright";
+
+    /// <inheritdoc/>
+    public string? TakesWhole => "Playwright is given files here, never one test of them";
 
     /// <summary>The releases of Playwright whose own code was read for what a run of it ends with.</summary>
     private static readonly RunnerReleases Releases = RunnerReleases.Lines("Playwright", new Version(1, 59), new Version(1, 60), new Version(1, 62), new Version(1, 65));
@@ -232,7 +239,17 @@ public sealed class PlaywrightShards : ITestShardStrategy
         var start = StartOf(tests, tests.Command)!;
         var words = Options.Read(start.Own);
         var sources = new SourceFiles(tests.Files, tests.Start);
-        var listed = await FilesAsync([]).ConfigureAwait(false);
+        var limits = Path.Combine(tests.Results, WorkersName);
+        var reporter = Path.Combine(tests.Results, "playwright-workers.cjs");
+        var most = 0;
+
+        tests.Write(reporter, ShardReporters.TextOf(ShardReporters.PlaywrightWorkers), cancellationToken);
+        tests.Delete(limits);
+
+        var listed = await FilesAsync([], limited: !reporter.Contains(AlsoReporter)).ConfigureAwait(false);
+
+        // The projects its configuration limits to one worker, whose files never run beside each other; null where nothing says them.
+        var alone = tests.Wrote(limits) ? ShardReporters.NamesIn(tests.ReadText(limits)) : null;
         var projects = listed.DistinctBy(file => file.Project, StringComparer.Ordinal).ToList();
         var needed = new HashSet<string>(StringComparer.Ordinal);
 
@@ -250,19 +267,34 @@ public sealed class PlaywrightShards : ITestShardStrategy
         return new TestListing(
         [
             .. listed.Where(file => !needed.Contains(file.Project))
-                .Select(file => new TestUnit(NameOf(file.Project, file.Source), [.. file.Tests]) { Source = file.Source, Given = file.Lines() }),
+                .Select(file => new TestUnit(NameOf(file.Project, file.Source), [.. file.Tests])
+                {
+                    Source = file.Source,
+                    Given = file.Lines(),
+                    Together = alone?.Contains(file.Project, StringComparer.Ordinal) == true ? $"project {file.Project}" : null,
+                }),
         ])
         {
+            OneAtATime = most == 1 ? "its command or its configuration gives Playwright one worker, which runs its files one at a time"
+                : alone is null ? "which of its projects Playwright limits to one worker could not be read of its configuration"
+                : null,
             Needed = listed.Where(file => needed.Contains(file.Project)).SelectMany(file => file.Tests).Select(test => test.Name).ToHashSet(StringComparer.Ordinal),
         };
 
-        async Task<IReadOnlyList<ProjectFile>> FilesAsync(IReadOnlyList<string> added)
+        async Task<IReadOnlyList<ProjectFile>> FilesAsync(IReadOnlyList<string> added, bool limited = false)
         {
             var list = Path.Combine(tests.Results, ListName);
 
             tests.Delete(list);
 
-            var asked = Reporting(start, tests.Command, words.With([.. added, "--list", $"{Reporter}={Json}"], null, Reporter, "--add-reporter"), list);
+            var asked = Reporting(start, tests.Command, words.With([.. added, "--list", $"{Reporter}={(limited ? $"{reporter}{AlsoReporter}" : string.Empty)}{Json}"], null, Reporter, "--add-reporter"), list);
+
+            if (limited)
+            {
+                asked = ShardReporters.ManyProcessors(tests, asked, cancellationToken);
+                asked = asked with { Environment = new EnvironmentVariables(asked.Environment) { [ShardReporters.ReportVariable] = limits } };
+            }
+
             var answer = await tests.Ask(asked, cancellationToken).ConfigureAwait(false);
 
             if (answer.ExitCode != 0 || !tests.Wrote(list))
@@ -280,7 +312,7 @@ public sealed class PlaywrightShards : ITestShardStrategy
 
                 file.Defined.Add(test.Defined);
                 file.Tests.Add(new ListedTest(NameOf(test.Project, file.Source, test.Title), string.Empty) { Off = test.Skipped });
-            });
+            }, workers => most = limited ? workers : most);
 
             if (problem is not null)
             {

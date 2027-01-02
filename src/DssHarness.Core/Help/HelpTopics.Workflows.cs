@@ -77,7 +77,7 @@ public static partial class HelpTopics
         builder.AppendLine("code keep the tool - the implementer and the pre-existing-issue triage say nothing and are given it");
         builder.AppendLine("and their task's seeds by default, as the planner is, which the measurement left as it was, and the");
         builder.AppendLine("reviewers, the self-audit, the diagnosis and the steps that verify and fix say graphFrom: changes -");
-        builder.AppendLine("the request triage, whose work is text the map does not light, asks none, the plan audit and the");
+        builder.AppendLine("the request triage and the plan of a fix are given it by default too, the plan audit and the");
         builder.AppendLine("item audit, the plan audit's agent on a later round's items, say graph: tools - the tool, for a");
         builder.AppendLine("class's sites they search are what its sites answers, beside their own text search - the");
         builder.AppendLine("prioritiser and a review's scope are given the map alone, and the scribe's steps, which write the");
@@ -150,7 +150,8 @@ public static partial class HelpTopics
         builder.AppendLine("the schedule never starts it. What depends on a step that failed waits for each handler its");
         builder.AppendLine("failure raised to end - one that failed once its failure is decided, never while it asks,");
         builder.AppendLine("the recovery works on it or the run it stopped is still to resume - while what depends on a");
-        builder.AppendLine("step that ended done starts beside the handlers its success raised. A handler that is a group");
+        builder.AppendLine("step that ended done starts beside the handlers its success raised. A handler with handlers of its");
+        builder.AppendLine("own has ended once those have, so its then sends the run back only after them. A handler that is a group");
         builder.AppendLine("runs as any group does - with forEach once for each item, with repeat round after round until");
         builder.AppendLine("its until holds or its bound is met - and has ended once all of it has; in each of its steps");
         builder.AppendLine("no other ending raised, visit is the handler's own visit and source the step whose ending");
@@ -175,7 +176,10 @@ public static partial class HelpTopics
         builder.AppendLine("onFailure, until it");
         builder.AppendLine($"passes, a person is asked, or maxVisits is met (absent, {FlowRecover.MostVisits} visits of one step's");
         builder.AppendLine("failures, or of one issue's, each counted on its own); past it the run asks (recoveryBound),");
-        builder.AppendLine("with the advisor's recommendation of a fix:");
+        builder.AppendLine("with the advisor's recommendation of a fix. So it does of a new failure or issue met where");
+        builder.AppendLine("maxVisits fixes stand one behind the other, each brought about by the one before it, whatever each");
+        builder.AppendLine("was for: the question names them in order, and more or fix gives one more fix. Neither a round");
+        builder.AppendLine("nor a plan update begins that count again; fixes beside each other are any number. The answers:");
         builder.AppendLine("fix, one more recovery told the solution; more, one more; skip, where the");
         builder.AppendLine("step is skippable - an older issue is then told as being fixed no more, and what is left for");
         builder.AppendLine("a person at the run's end names it, with its solution; or abort.");
@@ -188,7 +192,17 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
-            "What config.json lacks no recovery is paid for. Where a build, test or run step in the main checkout, none of its legs red, has "
+            "A recovery is paid for what a change of the code can mend, and for nothing else. What this tool refused, a file or a disk that refused, a tool "
+            + "that is not installed, a configuration that does not read and a defect of this tool are a person's: the step asks at once (failure), no agent "
+            + "set to it, answered retry, abort, or fix to have an agent mend it after all. What goes by itself - a lock or a place another run holds, a file "
+            + "another program has open - the run waits for and tries again, after 2 minutes at first and 15 at most, its question open beside the waiting. Work stopped part way is run once more, and then it is a person's. A file of the repository "
+            + "that was refused, config.json or an action, is the code's only where the step's own work item changed it. Files that moved while the tests ran are tried "
+            + "once more, and are the recovery's where they move again. A red leg beside a refused one goes to the recovery, which is told of the other. A problem an agent "
+            + "reports that only its own refused calls show begins no triage.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "What config.json lacks no recovery is paid for either. Where a build, test or run step in the main checkout, none of its legs red, has "
             + "one whose project declares no buildOutputs and nothing told what its build makes, a model of the fast tier is asked once in the run which file "
             + "that is, out of the files the build left and by what the repository's build files say. Each file it names is checked: it is in the "
             + "list of every leg of that system, as one the build tool says the build makes and that build wrote - never an object, a cache or another "
@@ -369,6 +383,30 @@ public static partial class HelpTopics
         builder.AppendLine("a visit that failed, has a visit of its own. The visit's cost is counted once, and the run's events,");
         builder.AppendLine("the status while one waits and the report's steps (checkedIn) say which visit checked it. A triage is");
         builder.AppendLine("asked so where its prompt reads {issue.beside}, which names the others; else each has its own visit.");
+        builder.AppendLine("A report says in belongsTo which open problem of the run its issue is part of, by its id, or none: the");
+        builder.AppendLine("step is shown the open ones as it answers, once an attempt. At the same place as that problem the issue");
+        builder.AppendLine("joins it and no agent is asked; at another, the agent that triaged that problem takes it or gives it");
+        builder.AppendLine("back with its reason, its prompt told so by {issue.partOf}. A triage whose schema has kind says every");
+        builder.AppendLine("place of the kind its issue is one place of, with the searches that found them: one mend settles them");
+        builder.AppendLine("all ({source.kind}), and an issue met later at one of them joins.");
+        builder.AppendLine();
+        builder.AppendLine("How large the mend of an issue is, its triage judges as it finds the cause (size.judged): small is");
+        builder.AppendLine("minutes to two hours, one cause in one place, with nothing users see, no file format and no");
+        builder.AppendLine("dependency changed and nothing to measure first; big is a piece of work of its own; medium is any");
+        builder.AppendLine("other, and one not sure of. Small ones are mended at once and nobody is asked: the recovery makes one");
+        builder.AppendLine("work item of those one visit judged small (source.smallMends), and the step that says fromTriage: true");
+        builder.AppendLine("builds it with that visit's conversation. It answers for each by the id the run gave it, in a member");
+        builder.AppendLine($"the run adds to its schema ({FlowMendAnswers.Member}): mended, or left with why; one it says nothing of counts as left,");
+        builder.AppendLine("is triaged again and asked about. A person is asked about every other (olderIssue) - of one");
+        builder.AppendLine("that stops a step how it is mended, not whether. A workflow with no such step goes by the course its");
+        builder.AppendLine("triage names.");
+        builder.AppendLine();
+        builder.AppendLine("A request its triage judged small (size.judged) is built the same way, by a step that says");
+        builder.AppendLine("fromTriage: true outside the recovery: it goes on with the conversation of the run's triage.");
+        builder.AppendLine();
+        builder.AppendLine("A work item's test step that names an onPreExisting reports the red tests that were red without the");
+        builder.AppendLine("item's changes, stop nothing of it and are no other item's, one issue for each cause; a fix of one is");
+        builder.AppendLine("done once each of its tests was seen to pass.");
         builder.AppendLine();
         builder.AppendLine("An issue a reasoning step meets that was there before the run, it reports in its answer");
         builder.AppendLine($"(preExisting) and never fixes itself; onPreExisting names the step of the flow's top level");
@@ -376,8 +414,10 @@ public static partial class HelpTopics
         builder.AppendLine("repeat of the same title at the same place raises nothing while a triage of it holds the issue, the");
         builder.AppendLine("run's records saying so, unless it stops the work of a step that triage will not run again, and one");
         builder.AppendLine("whose triage failed, or met again after its fix was done, is raised anew; and it is never scheduled, as the");
-        builder.AppendLine("recovery is not - and onAddress: recover: it reproduces the issue on the");
-        builder.AppendLine("run's base commit, gives the recovery one that is in a step's way or critical, to fix at its");
+        builder.AppendLine("recovery is not - and onAddress: recover. The red tests that the measurements an issue cites as its evidence showed,");
+        builder.AppendLine($"the engine runs on the run's base commit, twice ({ReportedReds.FileName}), before any model is asked: none red");
+        builder.AppendLine("there, and the issue ends unproven with nothing paid. Else the triage reproduces the issue on the");
+        builder.AppendLine("run's base commit, gives the recovery one whose mend is small, or in a step's way, to fix at its");
         builder.AppendLine("root (a step it was in the way of runs again from where it stopped, and nothing goes on past that");
         builder.AppendLine("step before: what depends on it waits, and the work item or loop it is of stays open, its agent with");
         builder.AppendLine("it - paused: it keeps its worktree and its conversation and holds no seat of maxOpenAgents, which");
@@ -395,7 +435,7 @@ public static partial class HelpTopics
         builder.AppendLine("ignored it. No workaround is ever recommended, nor taken by the run itself. A repeat of an issue");
         builder.AppendLine("answered so asks nobody again, in the run or - of one ignored - in a later one, whose triage finds");
         builder.AppendLine("it by its lookup of the issues that were there before, which names each earlier run whose list could");
-        builder.AppendLine("not be read, whatever was looked for. An issue that stops a step or is critical is");
+        builder.AppendLine("not be read, whatever was looked for. A small one that stops a step or is critical is");
         builder.AppendLine("fixed at once, asking nobody, by its long-term solution, which its triage must give: where the fix");
         builder.AppendLine("begins, in the status, the report and their --json (blocking) the run says that it blocks the work,");
         builder.AppendLine("which step it holds and why, and the solution with its days, for as long as the run cannot go past");
@@ -470,7 +510,9 @@ public static partial class HelpTopics
         builder.AppendLine("A visit of the recovery stays open while an issue stops a step of it: that issue is fixed beside");
         builder.AppendLine("it, and the step then goes on in its agent, so nothing of the stopped work is folded, committed");
         builder.AppendLine("or pushed before, and the issue it fixes is not told as fixed. Where two fixes wait for each other so, the step that closes the circle fails, and its");
-        builder.AppendLine("onFailure decides: under pause a person is asked.");
+        builder.AppendLine("onFailure decides: under pause a person is asked, and goOn stands in the place of retry: the");
+        builder.AppendLine("step runs again, told so, and waits no more for that fix, which is made after it - nor does a later");
+        builder.AppendLine("visit of the step while that fix is still to come.");
         builder.AppendLine("From the moment it is sent to fix until its visit ends, the issue holds the files its triage's where");
         builder.AppendLine("names - each a path from the repository's root, never a command - and, once a check of its");
         builder.AppendLine("visit has read the remedy items its diagnosis gives, the paths those items own: an instance of");
@@ -629,7 +671,7 @@ public static partial class HelpTopics
             + "told nothing by the copy, nobody is blamed for it, and its why says so. It then runs twice in "
             + "that copy with the item's own changes taken out ('help space'), built there, then on that build; a build is built "
             + "there once. Each red test gets one verdict - own, passed without them twice, or built without them; before, red "
-            + "without them too, twice, or its build failed there with the same first error, its code in its file; changing, a "
+            + "without them too, twice, or its build failed there with the same first error, its code in its file or, where it has none, its message; changing, a "
             + "result that changes from run to run; untold, saying why it could not be told, as where nothing of the item's "
             + "changes is in the tree, or the copy's build fails with another first error - and an owner only where it is proved: "
             + "the item, where all that was taken out is known to be its own; or, for a test red before its changes, the one other "
@@ -637,11 +679,22 @@ public static partial class HelpTopics
             + "changes alone - every other work item's folded changes taken out, the item's own too - make it red. Where they do "
             + "not, the test needs another's changes as well: each other work item whose folded changes the tree may hold is "
             + "tried, and every item it needs is named with it; where two or more are needed, none is named alone, for it is red "
-            + "only with their changes together. Each red entry's tests says each verdict, the step keeps the proof in its "
+            + "only with their changes together. A test red by its time limit alone counts only once it was red with less beside it: "
+            + "it is run with the red tests alone and then, red by its limit again, with none but those that were too; passed there, its "
+            + "verdict is load, no finding of the code. Each red entry's tests says each verdict but a before that is not in the item's way, whose tests are counted (olderTests) "
+            + "and in no row, digest or first problem of the entry, so a mend is handed the item's own reds alone; the step keeps the proof in its "
             + $"directory ({OrchestratorLayout.ProofFileName}, each run's ledger under {OrchestratorLayout.ProofDirectoryName}/), "
-            + "and run.red says each after its leg. A leg whose every red test is before fails nothing, as failOn never holds "
+            + "which names every one, and run.red says each after its leg, the older ones by their number. A leg whose every red test is before or load fails nothing, as failOn never holds "
             + "one: the step ends done, its output's passed false, its red said - unless its run may have failed beyond them, "
-            + "as its entry's beyond says why ('help legs'), and then it fails as any red leg does. It costs one more run of what is red in the "
+            + "as its entry's beyond says why ('help legs'), and then it fails as any red leg does. So does a leg that holds "
+            + "an older failure that blocks the item: its build, whoever broke it, for no test ran there, or a test the step's own filter "
+            + "names. older lists each, with the work items whose folded changes broke it, and onlyOlder says whether they are all that "
+            + "fails the step: a reason step that answers it and names an onPreExisting has each reported by the engine as an issue that "
+            + "stops it, asks no agent where they are all, and runs again once they are fixed, each once however many items meet it. A test the "
+            + "step's own names chose is asked of the item's own agent first, and is reported once that agent says its cause is not the item's; "
+            + "another item that names the same test waits for that one's work to be folded. A visit the engine answers itself counts for none "
+            + "of the handler's maxVisits. A fix has a step's tests run again without its agent once: red of the same failure still, the worktree "
+            + "having taken nothing in since, the agent is asked, and source.leftOut says that it was not brought up to date, and why. It costs one more run of what is red in the "
             + "tree, one in the copy with every change still in it, a build of the copy - incremental after the first - and two runs there, for each other item tried a view, a "
             + "build and two runs, and where items are needed one more of each for their changes alone, and for each other item "
             + "tried for a test they alone do not make red; the step holds its tree until it is done.");
@@ -771,7 +824,7 @@ public static partial class HelpTopics
             + "context - what the shipped planner sizes its items by, as a plan update does by {update.work}, which says the same of this run's own. "
             + "graphify-codebase syncs the run's one codebase graph with the main checkout, reading only what changed, and answers "
             + "what it kept, read, reused and removed and what it could not read ('help codebase-graph'). "
-            + "validate-plan checks the work items its items yields and answers ok, problems, the items and existingTests - the test units the items name that are there before any is built, every one but those an item lists in newTests - with submodules, each the items change and the repository its branch is pushed to, which the plan's approval shows - never a failure. Where something you alone can put right keeps the run from changing one - it is not here, stands at another commit, has no remote or one of more than one repository, or its remote cannot be reached, takes no push from you or names no default branch - the check asks you (submoduleKept): retry, once it is put right, without, which makes it a problem of the plan, or abort ('help orchestrator'); at "
+            + "validate-plan checks the work items its items yields and answers ok, problems, the items and existingTests - the test units the items name that are there before any is built, every one but those an item lists in newTests - with submodules, each the items change, the repository its branch is pushed to and where ssh takes that push where the address does not say it (path, repository, ssh), which the plan's approval shows - never a failure. Where something you alone can put right keeps the run from changing one - it is not here, stands at another commit, has no remote or one of more than one repository, or its remote cannot be reached, takes no push from you or names no default branch - the check asks you (submoduleKept): retry, once it is put right, without, which makes it a problem of the plan, or abort ('help orchestrator'); at "
             + "least one item, and as many as the work needs - no count is refused, for a round runs its items in waves of the "
             + "run's maxOpenAgents; each with a name in lowercase letters, digits and single "
             + "hyphens, used once - and, where the list opens a round, no item the round builds but an owed one under the name "
@@ -869,8 +922,8 @@ public static partial class HelpTopics
             + "refused otherwise where the workflow is checked and again before any client is asked - the step's output. Where the "
             + "repository declares legs, a step whose agent runs (its capabilities hold run) is given the leg tools on every "
             + "client - a side-task's agent alike, over the main tree - among them the measure tool: one call takes a leg, the "
-            + "tests to run - each exactly as list_tests gives it, a unit's name or a test's, never a runner's filter, the unit "
-            + "that holds each run whole, and every test of the leg where it names none - and the cell of a universe being "
+            + "tests to run - each exactly as list_tests gives it, a unit's name or a test's, never a runner's filter: a test's "
+            + "runs that test alone where the leg's runner can be given one, else the unit that holds it; and every test of the leg where it names none - and the cell of a universe being "
             + "measured, runs those tests of that leg, built as its own configuration declares, through the test service as a "
             + "test step's legs are run, in the agent's worktree "
             + "where it has one - an agent that only reads measures its own tree, at the main checkout's HEAD or the commit its step "
@@ -901,7 +954,7 @@ public static partial class HelpTopics
             + "run only where that is asked for), a member and a name to a line so a page of a long listing holds "
             + "each name whole, and a leg whose runner no shard strategy lists, or whose build or listing failed, answered why, a "
             + "failed build's or listing's red entry as measure gives it, its records in listings/<call id>/ of the step's "
-            + "directory. Beside them, "
+            + "directory. A leg the run listed on a tree that held the same - the same commit, with the same changes - is answered from that listing and nothing is built, two calls at once making it once; and a call that gives a name, or part of one, is answered the units and tests that hold it alone. Beside them, "
             + "build_leg builds the legs a call names through the build service as a build step builds them, and - "
             + "where the repository declares runners - run_runner runs one through the runner service as a run step runs it, "
             + "on the legs and with the values of its action's inputs the call gives, never a command of the agent's; a runner "
@@ -944,18 +997,14 @@ public static partial class HelpTopics
             + "not is asked, saying so -; every account at a limit, and a provider's "
             + "service failing past the client's own tries, pause the run safely, and the resume runs that very step. What a "
             + "step spends is charged to the run's budget turn by turn as its agent works - every token of every kind, and its "
-            + "cost at the configuration's prices for the model serving it - and each launch is held to what is left of the "
-            + "run's dollars before its reserve where that is less than its agent's own maxBudgetUsd, or where it names none: a "
-            + "launch that bound ended has reached the run's reserve, not the step's own budget, so the workflow's answers may "
-            + "allow more and the step runs again given its handoff, or else the run pauses for its budget - and a launch whose "
-            + "share was reckoned before more was granted runs again given its handoff, its share reckoned anew. A turn whose cost "
+            + "cost at the configuration's prices for the model serving it. No reason step under way is cut for the budget: a step is bounded by its own agent's maxBudgetUsd alone, and the run asks before it starts one more. It asks where the reserve is reached, and where what is left cannot carry the step that starts next - by what the dearest instance of that very step came to in this run, what those under way may still come to taken off -; nothing starts beside the reason steps under way then, and the question is asked as the last of them ends. It names the step, what the dearest like it came to and what is left, or says that no like step was measured in this run, so that what it will come to is not known. A yes allows each amount once again and starts that step. A turn whose cost "
             + "could not be counted leaves the run's dollars known only as at least what was counted: status, the report, "
             + "flow.json and every --json say so, uncounted beside usd naming why. So does an answer that a stop, a time limit or "
             + "a crash cut before its provider had said all it used: what was said of it is counted, and nobody is asked for the "
             + "rest, which is that one answer's at most. What Claude Code asks of another model beside its agent is counted at "
             + "that model's price, and nobody is asked for one it has none of. In a run budgeted in dollars a turn no price counts "
-            + "reaches the run's reserve for the grant that stands, so the run asks, and a grant of more lets it go on, each "
-            + "launch held to what is left as far as the dollars were counted. A safe pause asks each reason step still at "
+            + "reaches the run's reserve for the grant that stands, so the run asks, and a grant of more lets it go "
+            + "on. A safe pause asks each reason step still at "
             + "work for its handoff in its own conversation, all at once - one whose runner has answered already is left to that "
             + "answer - and waits for the agent's answer within the "
             + "workflow's handoffSeconds; an agent that has not answered by then is ended, and its step is recorded stopped, "
@@ -1008,8 +1057,8 @@ public static partial class HelpTopics
             + "whether to spend more, so no advisor is asked about it: it says so, and is put to the person as it is; an idea a person types meanwhile, to it or to another, is weighed, the answer saying first that this costs beyond the budget. "
             + "The advisor is not asked where the recommendation is there "
             + "already: an agent's own questions carry theirs within them - a step's own agent's, and a pause step's that shows an upstream step's questions - "
-            + $"the engine gives its own to {FlowQuestions.BuildOutputs}, {FlowQuestions.CompilerId}, {FlowQuestions.Submodule}, {FlowQuestions.SubmoduleKept} and the failure of a step the configuration is to put right, "
-            + $"and a {FlowQuestions.Disagreement} has that of the step that judged it; "
+            + $"the engine gives its own to {FlowQuestions.BuildOutputs}, {FlowQuestions.CompilerId}, {FlowQuestions.Submodule}, {FlowQuestions.SubmoduleKept}, {FlowQuestions.PathTooLong}, {FlowQuestions.LaunchElsewhere} and the failure of a step the configuration is to put right, "
+            + $"a {FlowQuestions.Disagreement} has that of the step that judged it, and an {FlowQuestions.OlderIssue} that of its triage, its best solution with its days; "
             + "nor is it asked where the run's input or its configuration answers, which no person is asked. "
             + "A question has a type. yesNo asks whether one thing is done, and is answered yes or no, each saying what it does: "
             + "the run's budget (runBudget), a redirect that would leave agents open (openAgents), a compiler CMake found "
@@ -1022,12 +1071,12 @@ public static partial class HelpTopics
             + "Those endsTheLoop names end the loop the step is directly in as it stands, its until false: what its leftover names is what it left. The shipped flow asks so where a round's last check is red "
             + "and its audit names nothing that would mend it: what is red, its logs and what was tried are shown, no agent works on "
             + "meanwhile, and the person's words become the work of a further round. "
-            + "A pause step's options that approves names let the run change each submodule its submodules yields - a plan check's - and its question ends with each and the repository it is. "
+            + "A pause step's options that approves names let the run change each submodule its submodules yields - a plan check's - and its question ends with each, the repository it is and where ssh takes its push. "
             + "Only a person's answer does that: one the run's input or its configuration gives approves none. "
             + "What is recommended is the best solution for the long term, never a workaround, and an answer that makes work says "
             + "how many of a person's working days it takes (days). A question about something to put right - a step's failure, a "
             + "bound a loop, a handler or the recovery met, what kept a fold from applying - offers fix, which carries the solution out: "
-            + "fix alone the one recommended, with --text your own. An agent's step starts over told it at its prompt's end; a loop goes round once more "
+            + "fix alone the one recommended, with --text your own. An agent's step starts over told it at its prompt's end - save a triage's, whose issue is fixed by it, no agent asked of it again; a loop goes round once more "
             + "and a handler runs once more, their agents told it; any other step's failure goes to the recovery with it, whatever "
             + "the step's onFailure, past maxVisits too where a visit of the recovery itself failed, and the step runs again. Where "
             + "nothing could carry one out - no agent works there, no recovery reaches the step, it is one of the recovery's own or runs at the run's "
@@ -1213,7 +1262,7 @@ public static partial class HelpTopics
             + "anything answering passed: the call cited or a later one for passed, one whose record was written after the "
             + "failing call's for failed-fixed, the run's own test steps in the worktree counting as its calls do, a run of a tree edited since "
             + $"({OrchestratorLayout.StepTreeFileName} beside its ledger holds what it ran on) counting for nothing, "
-            + "a test or a unit shown only by its whole name, as the leg's reports or its listing give it (a test told by its file and its title by both, by the title alone where one file of a whole run gives it), where the run says it ran and passed - one written in part refused with the whole names of the newest run that end so, a unit never by a run under a filter as written, which may have left tests of it - never one skipped, nor any of a run that does not say which ran - and a pass taken back by a later failed run that does not say what is red, and a cell nothing ran yet waiting, at the answer, on the tests to come - or reasoned why not, every test of the pin declared (one a run of the tree as it is told is there, by the name the run gave it, passed, red or skipped, and at the answer any other waits on the tests to come; the refusal of one nothing told says what its runs leave to do: run it once more where only a run of a tree edited since told it, name it as its source writes it where a run does not say which tests it ran, else write it whole and run it once with measure; one no file read writes is "
+            + "a test or a unit shown only by its whole name, as the leg's reports or its listing give it (a test told by its file and its title by both, by the title alone where one file of a whole run gives it), where the run says it ran and passed - one written in part refused with the whole names of the newest run that end so, a unit never by a run under a filter as written, which may have left tests of it, nor by one that ran some tests of it alone - never one skipped, nor any of a run that does not say which ran - and a pass taken back by a later failed run that does not say what is red, and a cell nothing ran yet waiting, at the answer, on the tests to come - or reasoned why not, every test of the pin declared (one a run of the tree as it is told is there, by the name the run gave it, passed, red or skipped, and at the answer any other waits on the tests to come; the refusal of one nothing told says what its runs leave to do: run it once more where only a run of a tree edited since told it, name it as its source writes it where a run does not say which tests it ran, else write it whole and run it once with measure; one no file read writes is "
             + "untold where a file its name was sought in was not read - refused, as it is looked at or as it is opened, changed "
             + "while it was read, or no text the graph reads - or the agent changed one its own file tools may not read, naming each such file and why), the arm one of the registry its "
             + "worktree holds and mutating "
@@ -1435,7 +1484,8 @@ public static partial class HelpTopics
             + "of that item whose searches its newest class-closure check could not tell had looked for it, 'none' where there is none. "
             + "{run.earlierItems} says each work item the rounds before this one were given, its name with its definition of done alone, one to a "
             + "line, 'none' in a first round. "
-            + "{run.toReview} says what the step it fills the prompt of reads of the change it reviews, as the review-delta step beside its review told it.");
+            + "{run.toReview} says what the step it fills the prompt of reads of the change it reviews, as the review-delta step beside its review told it. "
+            + "{run.toAudit} says the work items the step it fills the prompt of audits, as the plan check beside it passed them: whole, or, where the step ended in an earlier iteration of its loop, what it found the last time and what the items changed since.");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -1462,7 +1512,8 @@ public static partial class HelpTopics
             + "and its name, else "
             + "the remote's default branch, with its title filled and its body the file it names in the workflow's directory, "
             + "read and filled where the step starts as a template is and written to the step's directory "
-            + $"({OrchestratorLayout.StepPullRequestBodyFileName}) for gh to read. One already open from that branch to that base "
+            + $"({OrchestratorLayout.StepPullRequestBodyFileName}) for gh to read. A title or a body longer than GitHub takes "
+            + "is cut, the body saying so and holding the title whole at its head. One already open from that branch to that base "
             + "is answered as it is, created false, and never edited: a step run again opens no second. One open from a fork's "
             + "branch of the same name is none of the run's, as gh says of each (isCrossRepository). It answers number, url "
             + "and created, and submodules, the pull request of each submodule the run changed, opened before it. "
@@ -1534,6 +1585,18 @@ public static partial class HelpTopics
             + "plan, self-audit, diagnosis and shard builder's schemas hold is one definition among them; a reference nothing beside the schema "
             + "answers is refused where the schema is checked, naming the file. Where config.json declares no workflow there is nothing to check, and it is "
             + $"refused ({HarnessExit.Refused}), saying that \"workflows\": [\"{WorkflowTemplates.ShippedWorkflowName}\"] declares the implementation workflow, whose files init writes.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            $"'{ToolPackage.Command} {CheckService.CommandName} [<workflow>]' says whether this repository is ready to start a run, and everything that is "
+            + "missing where it is not: the configuration and the workflow, what init makes, another run, the branch checked out and what is "
+            + "staged, a key for each agent's first model, Claude Code, and - where the workflow pushes or opens a pull request - whether the remote "
+            + "would take the branch and gh is signed in to its forge. It pays, installs and changes nothing, and asks of a key only whether it is "
+            + "there, never whether it works. Each finding is a fault, which a run would not start with or would stop at; not known, where it could not "
+            + "be asked; due, which the start does or asks for itself; or a warning. It exits 0 where the repository is ready, with the first fault's "
+            + $"code where it is not, and {HarnessExit.Incomplete} where nothing is a fault and something is not known. A run's start refuses by the same faults, "
+            + "in the same words, before anything is made or paid, and a resume or an answer by those of the steps still to come. "
+            + "It does not look at the legs' machines, their programs, the isolation or the room there.");
         builder.AppendLine();
         builder.AppendLine("Worked examples, each a whole workflow as a file holds it: the two ways a step is raised");
         builder.AppendLine("by another step's ending - a repair that goes back to what failed, and a check that runs");

@@ -202,6 +202,92 @@ public sealed partial class LegStepRunnerTests : IDisposable
     }
 
     /// <summary>
+    /// A step whose leg's own copy would hold a path too long for this machine fails no run: its person is asked, told what the refusal says, and the step runs again once they answer. Any other
+    /// refusal ends the step as it did.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALegsCopyTooDeepForTheMachine_IsAskedOf_AndAnyOtherRefusalEndsTheStep(bool deep)
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        var legs = Substitute.For<IBuildLegs>();
+        legs.RunAsync(Arg.Any<BuildLegsRequest>(), Arg.Any<RunId>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<LegRunResult>(new HarnessException(HarnessExit.Refused, "Its build needs paths of 270 characters. Nothing was run.") { PathTooLong = deep }));
+        var runner = new BuildStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs);
+        var run = Run(new WorkflowStep { Name = "checks", Type = "build" }, repository.Path);
+
+        if (!deep)
+        {
+            Assert.Equal(HarnessExit.Refused, (await Assert.ThrowsAsync<HarnessException>(() => runner.RunAsync(run, Token))).ExitCode);
+            return;
+        }
+
+        var asked = (await runner.RunAsync(run, Token)).Asked;
+
+        Assert.NotNull(asked);
+        Assert.Equal((FlowQuestions.PathTooLong, "retry, abort"), (asked.Kind, string.Join(", ", asked.Options)));
+        Assert.StartsWith("'checks': a leg's copy of its tree cannot be made, for a path in it would be too long for its machine. Its build needs paths of 270 characters. Nothing was run. Put it right by ", asked.Problem, StringComparison.Ordinal);
+        Assert.Contains("; or have the leg work in the tree itself, as --in-place does for a command, by its localCopy, or defaults.localCopy, false. Then answer retry", asked.Problem, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A sweep that ran nothing for no worker of it can be made within the machine's path limit asks its person, told which path; one with no room on the disk is run again as before, and one red as well ends red. Red where it
+    /// ends as any skipped leg does, its retries spent on what no time frees.
+    /// </summary>
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    public async Task ASweepNoWorkerOfWhichFitsTheMachine_IsAskedOf(bool deep, bool red, bool asks)
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        IReadOnlyList<LegEntry> lines =
+        [
+            new LegEntry { Leg = "native", Verdict = LegVerdict.SkippedUnavailable, Detail = "worker 1 needs paths of 300 characters", PathTooLong = deep },
+            .. red ? new[] { new LegEntry { Leg = "other", Verdict = LegVerdict.Survived } } : [],
+        ];
+        var legs = new FakeLegs { Answer = Result(lines, HarnessExit.Incomplete, "incomplete") };
+        var runner = new SweepStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.WorktreeService, harness.GraphSyncs);
+
+        var result = await runner.RunAsync(Run(new WorkflowStep { Name = "arms", Type = "check-mutations" }, repository.Path, instance: "arms"), Token);
+
+        Assert.Equal(asks ? FlowQuestions.PathTooLong : null, result.Asked?.Kind);
+        Assert.Equal(lines.Count, result.Legs.Count);
+
+        if (asks)
+        {
+            Assert.StartsWith("'arms': no mutation worker of leg 'native' can be made, for a path in it would be too long for its machine. Worker 1 needs paths of 300 characters. Put it right by ", result.Asked!.Problem, StringComparison.OrdinalIgnoreCase);
+        }
+    }
+
+    /// <summary>
+    /// A leg step stopped by a git this tool would not run where it was asked - for its repository, or for what its legs work
+    /// on - ends at its first attempt, in the refusal's own words and code (16): the rule that refused it refuses it again,
+    /// and four attempts over a minute and a half told nothing the first did not. Red where the refusal is read as a git
+    /// that did not answer, which is run again.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALegStepWhoseGitThisToolWouldNotRun_EndsAtItsFirstAttempt_InTheRefusalsWords(bool first)
+    {
+        const string Said = "Could not list the worktrees: 'git worktree list' is refused in '/w/own', in a repository whose git directory the work writes.";
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        var refused = DssHarness.Core.Git.GitFailure.Of(Said, met: new DssHarness.Core.Git.GitCommandResult(128, string.Empty, "refused", TimedOut: false) { NotAsked = true });
+        var loader = Substitute.For<IHarnessContextLoader>();
+        loader.LoadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call => first ? Task.FromException<HarnessContext>(refused) : harness.ContextLoader.LoadAsync(call.Arg<string>(), call.Arg<CancellationToken>()));
+        var legs = Substitute.For<IBuildLegs>();
+        legs.RunAsync(Arg.Any<BuildLegsRequest>(), Arg.Any<RunId>(), Arg.Any<CancellationToken>()).Returns(Task.FromException<LegRunResult>(refused));
+        var runner = new BuildStepRunner(loader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs);
+
+        var (step, waits) = await RunOfOneStep.EndsAsync("name: flow\nsteps:\n  - name: checks\n    type: build\n", runner, repository.Path, "r1");
+
+        Assert.Equal((FlowInstanceState.Failed, HarnessExit.FileFailed, Said), (step.State, step.Exit, step.Error));
+        Assert.Empty(waits);
+    }
+
+    /// <summary>
     /// What a leg told stands whatever the machine does not answer after it: a step whose leg was red ends red (20), its
     /// ledger kept, though git finds no room to start as the tree its legs left is read, though the proof's own run finds
     /// none, and though git does not answer as the copy the legs ran on is taken away - never unmeasured, which would run
@@ -288,7 +374,7 @@ public sealed partial class LegStepRunnerTests : IDisposable
         var (step, waits) = await RunOfOneStep.EndsAsync("name: flow\nsteps:\n  - name: checks\n    type: build\n", runner, repository.Path, "r1");
         Assert.Equal((FlowInstanceState.Failed, LegExit.InputsMoved, "after 4 attempts: git could not say where HEAD is. It says nothing of the work."), (step.State, step.Exit, step.Error));
         Assert.Equal([10, 30, 60], waits);
-        Assert.Equal([("native", LegVerdict.Unwitnessed)], step.Legs.Select(leg => (leg.Leg, leg.Verdict)));
+        Assert.Equal("""[{"leg":"native","verdict":"unwitnessed"}]""", step.Output!["verdicts"]!.ToJsonString());
     }
 
     /// <summary>
@@ -708,6 +794,92 @@ public sealed partial class LegStepRunnerTests : IDisposable
         Assert.Equal(["src/Store.cs", "src/Other.cs"], asked);
         Assert.Equal([null, "type src/Other.cs h1"], ran.Result!.Report.Lines.Single().Digest!.Diagnostics.Select(diagnostic => diagnostic.Symbol));
         Assert.Equal(1, holding.Disposed);
+    }
+
+    /// <summary>
+    /// A tree whose own configuration has a leg inside an isolation leave out a test that the same leg of the main checkout's runs is refused before any leg starts, naming
+    /// the test and the leg, however the leg comes by it: by the list itself, by another system's, as the leg's own test section is taken out, or as it is moved to another
+    /// project. One that leaves out what the main checkout's does runs, and so does a new leg of a project that leaves it out there. Red where a run's own work may take
+    /// its red test out of what is run.
+    /// </summary>
+    /// <param name="project">The project the tree's leg builds.</param>
+    /// <param name="list">What that project leaves out in the tree.</param>
+    /// <param name="leg">The tree's leg.</param>
+    /// <param name="os">Its system.</param>
+    /// <param name="left">What is refused; null where the legs run.</param>
+    [Theory]
+    [InlineData("listed", "*.ContainerTests", "plain", "windows", null)]
+    [InlineData("listed", "*.ContainerTests", "new", "windows", null)]
+    [InlineData("listed", "*.RedTests", "plain", "windows", "*.RedTests")]
+    [InlineData("listed", "*.ContainerTests", "plain", "linux", "*.ContainerTests")]
+    [InlineData("listed", "*.ContainerTests", "own", "windows", "*.ContainerTests")]
+    [InlineData("listed", "*.ContainerTests", "elsewhere", "windows", "*.ContainerTests")]
+    [InlineData("unknown", "*.ContainerTests", "new", "windows", "*.ContainerTests")]
+    public async Task ATreesOwnListOfTestsThatNeedAnIsolation_LeavesOutNoMoreThanTheMainCheckouts(string project, string list, string leg, string os, string? left)
+    {
+        using var tree = new TempDirectory();
+        var harness = new HarnessFactory();
+        tree.WriteFile(
+            HarnessLayout.ConfigFileRelative,
+            $$"""
+            {
+              "projects": [ { "name": "{{project}}", "type": "cmake", "test": { "all": { "runner": "ctest", "successPattern": "ok", "excludeArg": "-LE", "excludeJoin": "|", "ownIsolation": ["{{list}}"] } } } ],
+              "buildConfigs": { "debug": { "cmakeBuildType": "Debug" } },
+              "legs": { "{{leg}}": { "os": "{{os}}", "processor": "x86_64", "config": "debug", "project": "{{project}}" } }
+            }
+            """);
+        LegConfig Leg(string builds, string on, TestConfig? test = null) => new() { Os = on, Processor = "x86_64", Config = "debug", Project = builds, Test = test };
+        var main = new HarnessConfig
+        {
+            Projects =
+            [
+                new ProjectConfig { Name = "listed", Type = "cmake", Test = new TestConfig { All = new TestInvocation(), Windows = new TestInvocation { OwnIsolation = ["*.ContainerTests"] } } },
+                new ProjectConfig { Name = "other", Type = "cmake", Test = new TestConfig { All = new TestInvocation() } },
+            ],
+            Legs = new()
+            {
+                ["plain"] = Leg("listed", os),
+                ["own"] = Leg("listed", os, new TestConfig { All = new TestInvocation() }),
+                ["elsewhere"] = Leg("other", os),
+            },
+        };
+        var request = new FlowStepLegsRequest(main, tree.Path, tree.Path, tree.Combine("step"), tree.Combine("step"), RedLogs: false, "'checks'", "test");
+        var started = false;
+
+        var ran = await new FlowStepLegs(harness.FileSystem, harness.Output, harness.ChildSessions, new TestIsolation(), configs: new JsonConfigStore(harness.FileSystem)).RunAsync(
+            request,
+            watch: null,
+            (_, _) =>
+            {
+                started = true;
+                return Task.FromResult(Result([], HarnessExit.Success, "passed"));
+            },
+            Token);
+
+        Assert.True(started == (left is null) && (ran.Refusal is null) == (left is null), ran.Refusal);
+        Assert.Equal(left is not null, ran.Refusal?.Contains($"leave out '{left}' (leg '{leg}') (ownIsolation), and the main checkout's does not", StringComparison.Ordinal) ?? false);
+    }
+
+    /// <summary>A tree whose configuration cannot be read has no leg started: whether it leaves out more than the main checkout's is not known, and its failure is the one its legs would meet.</summary>
+    [Fact]
+    public async Task ATreeWhoseConfigurationCannotBeRead_StartsNoLeg()
+    {
+        using var tree = new TempDirectory();
+        var harness = new HarnessFactory();
+        tree.WriteFile(HarnessLayout.ConfigFileRelative, "{ \"legs\": ");
+        var started = false;
+
+        await Assert.ThrowsAsync<ConfigException>(() => new FlowStepLegs(harness.FileSystem, harness.Output, harness.ChildSessions, new TestIsolation(), configs: new JsonConfigStore(harness.FileSystem)).RunAsync(
+            new FlowStepLegsRequest(new HarnessConfig(), tree.Path, tree.Path, tree.Combine("step"), tree.Combine("step"), RedLogs: false, "'checks'", "test"),
+            watch: null,
+            (_, _) =>
+            {
+                started = true;
+                return Task.FromResult(Result([], HarnessExit.Success, "passed"));
+            },
+            Token));
+
+        Assert.False(started);
     }
 
     /// <summary>What an answer of the graph holds, counting each time it is let go.</summary>
@@ -1732,6 +1904,35 @@ public sealed partial class LegStepRunnerTests : IDisposable
             legs.Asked.Select(asked => (asked switch { BuildLegsRequest => "build", TestLegsRequest => "test", RunnerLegsRequest => "run", _ => "check-mutations" }, asked.Priority)));
 
         static WorkflowStep StepOf(IFlowStepTypeRunner runner) => new() { Name = runner.Type, Type = runner.Type, Runner = runner.Type == "run" ? "probe" : null };
+    }
+
+    /// <summary>
+    /// A test step that says <c>shards: auto</c> splits its legs' tests into as many shards as the processes it counts
+    /// against: the run's, or those of the use that governs it; into one where nothing says how many, and never past the most.
+    /// </summary>
+    [Theory]
+    [InlineData(null, null, null)]
+    [InlineData(6, null, 6)]
+    [InlineData(6, 3, 3)]
+    [InlineData(100, null, ShardDealer.Most)]
+    public async Task ATestStepOfAutomaticShards_SplitsIntoAsManyAsItMayRunAtOnce(int? run, int? use, int? shards)
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        var legs = new FakeLegs();
+        var runner = new TestStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs, harness.ItemAffected, legs, harness.RedProof);
+        var step = new WorkflowStep { Name = "suite", Type = "test", ShardsAuto = true };
+        var items = new WorkflowStep
+        {
+            Name = "items",
+            Steps = [step],
+            Use = new FlowUse("./pipeline/pipeline.yml", "flow/pipeline", "fingerprint", [], [], [], null, [], new FlowUseOwn(MaxParallelProcesses: use)),
+        };
+        var place = new FlowRunPlace(repository.Path, "r1", null, Flow with { MaxParallelProcesses = run, Steps = [items] });
+
+        var result = await runner.RunAsync(Run(step, repository.Path) with { Place = place, Declared = place.Definition.PlaceOf("items.suite") }, Token);
+
+        Assert.True(result.Passed, result.Error);
+        Assert.Equal(shards is { } count ? new ShardSplit(count) : null, Assert.IsType<TestLegsRequest>(Assert.Single(legs.Asked)).Split);
     }
 
     /// <summary>
@@ -3207,6 +3408,210 @@ public sealed partial class LegStepRunnerTests : IDisposable
 
         Assert.Empty(request.Filters);
         Assert.Null(request.Affected);
+    }
+
+    /// <summary>
+    /// A remedy's test step that is there to mend a leg's build runs though its changes choose no test: that leg is built, and the output says it was seen to
+    /// build - and of a test it is there to mend, whether it ran and passed. Red where such a step is skipped, or where a leg that passed says so of a test its reports do not name.
+    /// </summary>
+    [Fact]
+    public async Task ARemedysTestStep_BuildsTheLegWhoseBuildItMends_AndSaysWhetherWhatItMendsRanAndPassed()
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        var legs = new FakeLegs { Answer = Result([new LegEntry { Leg = "native", Verdict = LegVerdict.SkippedNotSelected }], HarnessExit.Success, "skipped") };
+        var step = new WorkflowStep { Name = "verify", Type = "test", FilterFrom = WorkflowStep.FilterFromBoth };
+        var asked = new GivenAsk(new AffectedAsk("items[0]", "a", [], AffectedAnswer.None));
+
+        var built = await TestRunner(harness, legs, asked).RunAsync(Run(step, repository.Path, instance: "items[0].verify") with { ToMend = [new("native", null, null, Build: true)] }, Token);
+
+        Assert.Null(built.Skipped);
+        Assert.Equal(["native"], Assert.IsType<TestLegsRequest>(Assert.Single(legs.Asked)).Affected!.Builds);
+        Assert.Equal("""[{"leg":"native","test":null,"came":"passed"}]""", built.Output![FlowOlderFailure.Mended]!.ToJsonString());
+
+        legs = new FakeLegs { Answer = Result([new LegEntry { Leg = "native", Verdict = LegVerdict.Passed, Reported = new DssHarness.Core.Testing.LegReported(["Cart.Adds"]) }], HarnessExit.Success, "passed") };
+        var ran = await TestRunner(harness, legs, new GivenAsk(null)).RunAsync(Run(step, repository.Path) with { ToMend = [new("native", "Cart.Adds", "Cart"), new("native", "Cart.Rounds", "Cart")] }, Token);
+
+        Assert.Equal("""[{"leg":"native","test":"Cart.Adds","came":"passed"},{"leg":"native","test":"Cart.Rounds","came":"notRun"}]""", ran.Output![FlowOlderFailure.Mended]!.ToJsonString());
+    }
+
+    /// <summary>
+    /// The test step of a remedy that is there to mend a leg whose run failed and named no test runs that leg whole, though its changes or its item choose nothing there, and what
+    /// it is given on another leg stays as it was. The failure is gone only where the leg's tests ran: never where it was built and ran none.
+    /// </summary>
+    /// <param name="chosen">What chooses the step's tests.</param>
+    [Theory]
+    [InlineData("changes")]
+    [InlineData("names")]
+    [InlineData("filter")]
+    [InlineData("items")]
+    public async Task ARemedysTestStep_RunsTheLegWholeWhoseRunNamedNoTest_AndABuildAloneMendsNothingThere(string chosen)
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        var step = new WorkflowStep { Name = "verify", Type = "test" };
+        step = chosen switch
+        {
+            "changes" => step with { FilterFrom = WorkflowStep.FilterFromChanges },
+            "filter" => step with { Filter = new FlowList(["Smoke*"], Expression: null) },
+            _ => step,
+        };
+        var run = Run(step, repository.Path, instance: "items[0].verify") with
+        {
+            ToMend = [new("native", null, null)],
+            Names = chosen == "names" ? ["Plan.1"] : [],
+            Together = chosen == "items" ? FlowAffectedTestsFile.Together([]) : null,
+        };
+        var asked = new GivenAsk(chosen == "changes" ? new AffectedAsk("items[0]", "a", [], AffectedAnswer.None) : null);
+
+        foreach (var (verdict, came) in new[] { (LegVerdict.Passed, "passed"), (LegVerdict.SkippedNotSelected, "notRun") })
+        {
+            var legs = new FakeLegs { Answer = Result([new LegEntry { Leg = "native", Verdict = verdict }], HarnessExit.Success, "it ended") };
+            var ended = await TestRunner(harness, legs, asked).RunAsync(run, Token);
+            var request = Assert.IsType<TestLegsRequest>(Assert.Single(legs.Asked));
+
+            Assert.Null(ended.Skipped);
+            Assert.Empty(request.Filters);
+            Assert.Equal($$"""[{"leg":"native","test":null,"came":"{{came}}"}]""", ended.Output![FlowOlderFailure.Mended]!.ToJsonString());
+
+            if (chosen == "changes")
+            {
+                Assert.Equal("mended: its run as a whole is what failed, naming no test, and this work is there to mend it", AffectedTests.WholeBy(request.AskOn("native")!)!.Said);
+                Assert.Null(AffectedTests.WholeBy(request.AskOn("other")!));
+            }
+            else
+            {
+                var (own, other) = (request.Together!("native"), request.Together("other"));
+
+                Assert.Equal((true, null), (own.Whole, own.Problem()));
+                Assert.Null(own.Line("native")!.Problem());
+                Assert.Equal((false, chosen == "items"), (other.Whole, other.RunsNothing));
+                Assert.Equal(chosen == "names" ? ["Plan.1"] : [], other.Named);
+                Assert.Equal(chosen == "filter" ? ["Smoke*"] : [], other.Filters);
+            }
+        }
+    }
+
+    /// <summary>
+    /// The test step of a remedy whose <c>legs</c> leave out the leg that showed the red runs that leg too, for what it is there to mend there alone, and the leg's line says why. What
+    /// its own legs are given stays as it was, and its item's record holds no choice of the other. Red where the step runs the legs it names: the test is never seen.
+    /// </summary>
+    /// <param name="chosen">What chooses the step's own tests.</param>
+    [Theory]
+    [InlineData("changes")]
+    [InlineData("names")]
+    [InlineData("filter")]
+    [InlineData("items")]
+    [InlineData("nothing")]
+    public async Task ARemedysTestStepThatNamesOtherLegs_RunsTheLegThatShowedTheRed_ForThatAlone(string chosen)
+    {
+        var config = Config(localCopy: false);
+        config.Legs["other"] = config.Legs["native"];
+        config.Legs["third"] = config.Legs["native"];
+        var (harness, repository) = await RepositoryAsync(config);
+        var step = new WorkflowStep { Name = "verify", Type = "test", Legs = ["native"], SkipBuild = true };
+        step = chosen switch
+        {
+            "changes" => step with { FilterFrom = WorkflowStep.FilterFromChanges },
+            "filter" => step with { Filter = new FlowList(["Smoke*"], Expression: null) },
+            _ => step,
+        };
+        var run = Run(step, repository.Path, instance: "items[0].verify") with
+        {
+            ToMend = [new("other", "Cart.Adds", "Cart"), new("third", null, null, Build: true), new("gone", "Cart.Adds", "Cart")],
+            Names = chosen == "names" ? ["Plan.1"] : [],
+            Together = chosen == "items" ? FlowAffectedTestsFile.Together([new FlowAffectedTests("kept", ["Kept.1"], "named", default)]) : null,
+        };
+        var ask = new AffectedAsk("items[0]", "a", [new AffectedNamed("Cart", AffectedNamers.Plan)], AffectedAnswer.None);
+        var native = new AffectedLeg("native", 1, [], [], Whole: false) { Unlisted = ["Cart"] };
+        var other = new AffectedLeg("other", 1, [], [], Whole: false);
+        var legs = new FakeLegs
+        {
+            Answer = Result(
+                [
+                    new LegEntry { Leg = "native", Verdict = LegVerdict.Passed, Affected = native },
+                    new LegEntry { Leg = "other", Verdict = LegVerdict.Passed, Affected = other, Reported = new DssHarness.Core.Testing.LegReported(["Cart.Adds"]) },
+                    new LegEntry { Leg = "third", Verdict = LegVerdict.SkippedNotSelected },
+                ],
+                HarnessExit.Success,
+                "passed"),
+        };
+
+        var ended = await TestRunner(harness, legs, new GivenAsk(chosen == "changes" ? ask : null)).RunAsync(run, Token);
+
+        var request = Assert.IsType<TestLegsRequest>(Assert.Single(legs.Asked));
+        Assert.Equal(["native", "other", "third"], request.LegNames!);
+        Assert.False(request.SkipBuild);
+        Assert.Empty(request.Filters);
+
+        // The leg that showed the red: that test alone, and why.
+        var beside = request.AskOn("other")!;
+        Assert.Equal((null, null), (beside.Problem(), request.TogetherOn("other")));
+        Assert.Equal(["Cart"], beside.Named.Select(one => one.Unit));
+        Assert.Empty(beside.Filters);
+        Assert.Null(AffectedTests.WholeBy(beside));
+        Assert.EndsWith(
+            "; its step names other legs, and this one ran only for what this work is there to mend there: the test 'Cart.Adds'",
+            new AffectedLeg("other", 1, [], beside.Answer.Doubts, Whole: false).Describe());
+
+        // The one whose build failed: that build, and no test.
+        Assert.Equal(["third"], request.AskOn("third")!.Builds);
+        Assert.True(request.AskOn("third")!.SelectsNothing);
+
+        // The step's own leg: what it was given before.
+        Assert.Equal(chosen == "changes" ? "items[0]" : null, request.AskOn("native")?.Item);
+        IReadOnlyList<string> named = chosen switch { "names" => ["Plan.1"], "items" => ["Kept.1"], _ => [] };
+        IReadOnlyList<string> filters = chosen == "filter" ? ["Smoke*"] : [];
+        Assert.Equal(named, request.TogetherOn("native")?.Named ?? []);
+        Assert.Equal(filters, request.TogetherOn("native")?.Filters ?? []);
+
+        Assert.Equal(
+            """[{"leg":"other","test":"Cart.Adds","came":"passed"},{"leg":"third","test":null,"came":"passed"},{"leg":"gone","test":"Cart.Adds","came":"notRun"}]""",
+            ended.Output![FlowOlderFailure.Mended]!.ToJsonString());
+
+        if (chosen == "changes")
+        {
+            Assert.Equal(["native"], ended.Affected!.Legs!.Select(leg => leg.Leg));
+            Assert.Empty(ended.Affected.Nowhere);
+        }
+    }
+
+    /// <summary>
+    /// A leg nothing is kept for is never built, so one whose build a remedy is there to mend runs all the same: a build nobody made is never seen to pass.
+    /// </summary>
+    [Fact]
+    public async Task ARemedysTestStep_RunsTheLegWhoseBuildItMends_WhereNothingIsKeptForIt()
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        var legs = new FakeLegs();
+        var step = new WorkflowStep { Name = "verify", Type = "test" };
+
+        _ = await TestRunner(harness, legs, new GivenAsk(null)).RunAsync(Run(step, repository.Path) with { Together = FlowAffectedTestsFile.Together([]), ToMend = [new("native", null, null, Build: true)] }, Token);
+
+        var request = Assert.IsType<TestLegsRequest>(Assert.Single(legs.Asked));
+
+        Assert.Equal((false, true), (request.Together!("native").RunsNothing, request.Together("other").RunsNothing));
+    }
+
+    /// <summary>
+    /// A test step that runs what the run's work items kept runs the red test a remedy is there to mend beside it, by its unit, on the leg that showed it alone: also where no item
+    /// kept it, or anything, there. Red where the step is handed what the items kept and no more: the test does not run.
+    /// </summary>
+    /// <param name="kept">Whether the items kept something.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ARemedysTestStep_OfTheRunsWorkItems_RunsTheTestItMendsBesideWhatTheyKept(bool kept)
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        var legs = new FakeLegs();
+        var step = new WorkflowStep { Name = "gate", Type = "test", FilterFrom = WorkflowStep.FilterFromItems };
+        var together = FlowAffectedTestsFile.Together(kept ? [new FlowAffectedTests("kept", ["Named.1"], "named", default)] : []);
+
+        _ = await TestRunner(harness, legs, new GivenAsk(null)).RunAsync(Run(step, repository.Path) with { Together = together, ToMend = [new("native", "Cart.Adds", "Cart")] }, Token);
+
+        var request = Assert.IsType<TestLegsRequest>(Assert.Single(legs.Asked));
+
+        Assert.Equal(kept ? ["Named.1", "Cart"] : ["Cart"], request.Together!("native").Named);
+        Assert.Equal(kept ? ["Named.1"] : [], request.Together("other").Named);
     }
 
     /// <summary>

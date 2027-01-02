@@ -531,42 +531,32 @@ public sealed class SystemsClaimTests
         using var mutex = MutexOf(record);
         var claimPath = SystemsClaim.Of(record);
         var told = new List<string>();
-        var clock = new Passing();
 
         Left(claimPath, new ClaimHolder(Machine, 200, "stamp-200", ThisSystem, Told: true));
         var going = PhysicalFileSystemTests.DeletedOnceClosed(claimPath);
+        var clock = new Passing { OnTheThird = going.Dispose };
 
         using (new SystemsClaim(TestFiles.Here, new Processes(100, ThisSystem)).Take(
             mutex,
-            wait =>
-            {
-                told.Add(wait.Line());
-
-                if (told.Count == 3)
-                {
-                    going.Dispose();
-                }
-            },
+            wait => told.Add(wait.Line()),
             clock,
             TestContext.Current.CancellationToken))
         {
             Assert.True(File.Exists(claimPath));
         }
 
-        Assert.Equal(3, told.Count);
-        Assert.All(
-            told,
-            line => Assert.StartsWith(
-                $"waits for the claim '{claimPath}' on '{record}' to be let go: another program holds it (its claim '{claimPath}' is being deleted, and keeps its name until every program that has it open closes it)",
-                line,
-                StringComparison.Ordinal));
+        // Told once as it begins: the next line is due only five seconds on.
+        Assert.StartsWith(
+            $"waits for the claim '{claimPath}' on '{record}' to be let go: another program holds it (its claim '{claimPath}' is being deleted, and keeps its name until every program that has it open closes it)",
+            Assert.Single(told),
+            StringComparison.Ordinal);
         Assert.Equal([FileHolds.FirstWait, FileHolds.FirstWait * 2, FileHolds.FirstWait * 4], clock.Waited);
     }
 
     /// <summary>
     /// A claim let go as it was read, and taken by another before it is looked at again, is read again at once and waited on as its new
     /// holder's; and a link at its name that leads to no file is waited on longer each time, never asked again without a rest. Red
-    /// where the first rests and is said let go, or the second does not rest (SystemsClaim.LetGo).
+    /// where the first rests, or its new holder is not named in the next line, or the second does not rest (SystemsClaim.LetGo).
     /// </summary>
     /// <param name="link">Whether a link that leads nowhere stands at the claim's name; else another takes it as it was let go.</param>
     [Theory]
@@ -579,7 +569,7 @@ public sealed class SystemsClaimTests
         using var mutex = MutexOf(record);
         var claimPath = SystemsClaim.Of(record);
         var told = new List<string>();
-        var clock = new Passing();
+        var clock = new Passing { OnTheThird = () => { if (link) { File.Delete(claimPath); } } };
         Directory.CreateDirectory(Path.GetDirectoryName(claimPath)!);
 
         if (link)
@@ -600,7 +590,7 @@ public sealed class SystemsClaimTests
             {
                 told.Add(wait.Line());
 
-                if (told.Count == 3)
+                if (!link && told.Count == 2)
                 {
                     File.Delete(claimPath);
                 }
@@ -608,21 +598,21 @@ public sealed class SystemsClaimTests
             clock,
             TestContext.Current.CancellationToken))
         {
-            Assert.Equal(3, told.Count);
+            Assert.Equal(link ? 1 : 2, told.Count);
         }
 
-        var let = $"waits for the claim '{claimPath}' on '{record}' to be let go: another program holds it (";
+        var let = $"the claim '{claimPath}' on '{record}' to be let go: another program holds it (";
 
         if (link)
         {
-            Assert.All(told, line => Assert.StartsWith($"{let}a link stands at its claim '{claimPath}' and leads to no file)", line, StringComparison.Ordinal));
+            Assert.StartsWith($"waits for {let}a link stands at its claim '{claimPath}' and leads to no file)", told[0], StringComparison.Ordinal);
             Assert.Equal([FileHolds.FirstWait, FileHolds.FirstWait * 2, FileHolds.FirstWait * 4], clock.Waited);
         }
         else
         {
-            Assert.StartsWith($"{let}its claim '{claimPath}' was let go as it was read)", told[0], StringComparison.Ordinal);
-            Assert.All(told.Skip(1), line => Assert.DoesNotContain("was let go as it was read", line, StringComparison.Ordinal));
-            Assert.Equal([FileHolds.FirstWait, FileHolds.FirstWait * 2], clock.Waited);
+            Assert.StartsWith($"waits for {let}its claim '{claimPath}' was let go as it was read)", told[0], StringComparison.Ordinal);
+            Assert.StartsWith($"has waited 5s for {let}pid 200 in another system holds its claim '{claimPath}'", told[1], StringComparison.Ordinal);
+            Assert.Equal([FileHolds.FirstWait, FileHolds.FirstWait * 2], clock.Waited.Take(2));
         }
     }
 
@@ -648,10 +638,19 @@ public sealed class SystemsClaimTests
     {
         public List<TimeSpan> Waited { get; } = [];
 
+        /// <summary>What happens as the third wait passes, for a row that asks how often and how long a wait rests, not what is told of it.</summary>
+        public Action? OnTheThird { get; init; }
+
         public override ITimer CreateTimer(TimerCallback callback, object? state, TimeSpan dueTime, TimeSpan period)
         {
             Waited.Add(dueTime);
             Advance(dueTime);
+
+            if (Waited.Count == 3)
+            {
+                OnTheThird?.Invoke();
+            }
+
             return TimeProvider.System.CreateTimer(callback, state, TimeSpan.Zero, period);
         }
     }
@@ -1550,7 +1549,7 @@ public sealed class SystemsClaimTests
             }
         });
 
-        // What each wait says of the claim it meets: the one read, as its hold or its absence is met; then the other system's, read.
+        // What each line says of the claim it meets: the one read, as its hold or its absence is met; then, five seconds on, the other system's, read.
         string[] waited = others
             ? [$"its claim '{claimPath}' was let go as it was read)", $"pid 300 in another system holds its claim '{claimPath}' ("]
             : [$"pid 100 holds its claim '{claimPath}')"];
@@ -1570,14 +1569,14 @@ public sealed class SystemsClaimTests
                     File.Delete(claimPath);
                 }
             },
-            TimeProvider.System,
+            new Passing(),
             TestContext.Current.CancellationToken))
         {
             Assert.All(stood, Assert.True);
             Assert.Equal(waited.Length, told.Count);
             Assert.All(
-                told.Zip(waited),
-                line => Assert.StartsWith($"waits for the claim '{claimPath}' on '{record}' to be let go: another program holds it ({line.Second}", line.First, StringComparison.Ordinal));
+                told.Zip(waited, ["waits for", "has waited 5s for"]),
+                line => Assert.StartsWith($"{line.Third} the claim '{claimPath}' on '{record}' to be let go: another program holds it ({line.Second}", line.First, StringComparison.Ordinal));
         }
     }
 

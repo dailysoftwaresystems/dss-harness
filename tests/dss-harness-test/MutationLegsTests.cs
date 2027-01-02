@@ -148,13 +148,14 @@ public sealed class MutationLegsTests
     /// <summary>
     /// A sweep's request carries nothing its use case would let pass without a word: check-mutations takes no timing, no
     /// set-ups and no say in where a leg works, so its request has no member for any of them, and none can be given; the
-    /// run's priority it carries is the one each of its arms asks the dispatch queue at.
+    /// run's priority it carries is the one each of its arms asks the dispatch queue at, and whether it brings back what a stop
+    /// left is what the sweep's run of its legs is asked.
     /// </summary>
     [Fact]
     public void ASweepsRequest_CarriesNothingItsUseCaseWouldIgnore()
     {
         Assert.Equal(
-            ["ArmNames", "Directory", "ForceLock", "Held", "Here", "Isolation", "Json", "LegNames", "List", "Pending", "Priority", "SelfTest", "UseStaged", "WaitsForLocks", "Watch"],
+            ["ArmNames", "BringsLeftBack", "Directory", "ForceLock", "Held", "Here", "Isolation", "Json", "LegNames", "List", "Pending", "Priority", "SelfTest", "UseStaged", "WaitsForLocks", "Watch"],
             typeof(MutationLegsRequest).GetProperties().Select(property => property.Name).Order(StringComparer.Ordinal));
     }
 
@@ -168,6 +169,13 @@ public sealed class MutationLegsTests
         Assert.Equal(3, MutationLegs.Request(new MutationLegsRequest { Directory = "tree", Priority = 3 }).Priority);
         Assert.Equal(1, MutationLegs.Request(new MutationLegsRequest { Directory = "tree" }).Priority);
     }
+
+    /// <summary>Whether a stopped sweep brings back what it left on its hosts is asked of the sweep as it was asked of the request.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void WhatAStoppedSweepBringsBack_ReachesTheSweep(bool brings)
+        => Assert.Equal(brings, MutationLegs.Request(new MutationLegsRequest { Directory = "tree", BringsLeftBack = brings }).BringsLeftBack);
 
     private static async Task<HarnessException> SweptAsync(MutationLegsRequest request)
     {

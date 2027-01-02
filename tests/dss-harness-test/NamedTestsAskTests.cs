@@ -17,6 +17,8 @@ public sealed class NamedTestsAskTests
 {
     private static readonly NamedTestsAsk Named = new(["Shop.CartTests.Adds", "Shop.BoxTests"]);
 
+    private static readonly ITestShardStrategy Xunit = new XunitShards();
+
     private static readonly TestListing Listing = new(
     [
         new TestUnit("Shop.AlphaTests", [new ListedTest("Shop.AlphaTests.One", "1")]) { Together = "g" },
@@ -156,12 +158,12 @@ public sealed class NamedTestsAskTests
         Assert.Equal(["Shop.CartTests.Adds", "Shop.CartTests.Waits", "Shop.CartTests.Holds", "Shop.CartTests.Ends"], listed.Tests);
         Assert.Equal(["Shop.CartTests.Waits", "Shop.CartTests.Ends"], listed.Off);
 
-        var runs = AffectedTests.Asked("linux", new NamedTestsAsk(["Shop.CartTests.Adds", "Shop.CartTests.Holds", "Shop.CartTests"]), listing);
+        var runs = AffectedTests.Asked("linux", new NamedTestsAsk(["Shop.CartTests.Adds", "Shop.CartTests.Holds", "Shop.CartTests"]), Xunit, listing);
 
         Assert.Equal([("Shop.CartTests", "Shop.CartTests.Adds|Shop.CartTests.Holds|Shop.CartTests")], runs.Units.Select(chosen => (chosen.Name, string.Join('|', chosen.Tests))));
         Assert.Empty(runs.Off);
 
-        var refused = AffectedTests.Asked("linux", new NamedTestsAsk(["Shop.CartTests.Ends", "Shop.CartTests.Holds", "Shop.CartTests.Waits"]), listing);
+        var refused = AffectedTests.Asked("linux", new NamedTestsAsk(["Shop.CartTests.Ends", "Shop.CartTests.Holds", "Shop.CartTests.Waits"]), Xunit, listing);
 
         Assert.Empty(refused.Units);
         Assert.Equal(["Shop.CartTests.Ends", "Shop.CartTests.Waits"], refused.Off);
@@ -174,7 +176,7 @@ public sealed class NamedTestsAskTests
     [Fact]
     public void EachName_IsMatchedAsWritten_AgainstAUnitsNameOrItsTests()
     {
-        var chosen = AffectedTests.Asked("linux", new NamedTestsAsk(["Shop.CartTests.Adds", "Shop.BoxTests", "Shop.CartTests.Adds"]), Listing);
+        var chosen = AffectedTests.Asked("linux", new NamedTestsAsk(["Shop.CartTests.Adds", "Shop.BoxTests", "Shop.CartTests.Adds"]), Xunit, Listing);
 
         Assert.Equal(
             [("Shop.AlphaTests", ""), ("Shop.BoxTests", "Shop.BoxTests"), ("Shop.CartTests", "Shop.CartTests.Adds")],
@@ -182,7 +184,33 @@ public sealed class NamedTestsAskTests
         Assert.All(chosen.Units, unit => Assert.Equal(AffectedSources.Asked, unit.Source));
         Assert.Empty(chosen.Absent);
         Assert.Equal((4, true, false, false), (chosen.Listed, chosen.Asked, chosen.Again, chosen.Whole));
-        Assert.Equal("ran the 3 of its 4 unit(s) that hold the tests it was asked to run", chosen.Describe());
+        Assert.Equal("ran the 3 of its 4 unit(s) that hold the tests it was asked to run, running 3 of its 4 test(s)", chosen.Describe());
+        Assert.Null(chosen.Problem());
+    }
+
+    /// <summary>
+    /// A test named runs alone where its runner can be given one, with each other named of its unit; all of the unit where the
+    /// unit is named too, which is what was asked, or where the runner is given no less, which is said.
+    /// </summary>
+    [Theory]
+    [InlineData("Shop.CartTests.Adds", true, false, "Shop.CartTests.Adds", ", running 1 of its 4 test(s)")]
+    [InlineData("Shop.CartTests.Adds|Shop.CartTests.Drops", true, false, "Shop.CartTests.Adds|Shop.CartTests.Drops", ", running 2 of its 4 test(s)")]
+    [InlineData("Shop.CartTests.Adds|Shop.CartTests", true, false, null, ", running 3 of its 4 test(s)")]
+    [InlineData("Shop.CartTests", true, false, null, ", running 3 of its 4 test(s)")]
+    [InlineData("Shop.CartTests.Adds", false, false, null, ", running 3 of its 4 test(s); 1 unit(s) whole, for some of the tests alone: its runner cannot be given that test alone by a name it reads as written")]
+    [InlineData("Shop.CartTests.Adds", true, true, null, ", running 3 of its 4 test(s); 1 unit(s) whole, for some of the tests alone: jest is given files, never one test of one")]
+    public void ATestNamed_RunsAlone_AndAllOfItsUnitOnlyWhereThatIsSaid(string named, bool alone, bool files, string? only, string said)
+    {
+        ListedTest Test(string name) => new($"Shop.CartTests.{name}", name) { Alone = alone ? $"Shop.CartTests.{name}" : null };
+        var listing = new TestListing([new TestUnit("Shop.CartTests", [Test("Adds"), Test("Drops"), Test("Holds")]), new TestUnit("Shop.BoxTests", [new ListedTest("Shop.BoxTests.Fills", "1")])]);
+        ITestShardStrategy strategy = files ? new JestShards() : Xunit;
+
+        var chosen = AffectedTests.Asked("linux", new NamedTestsAsk(named.Split('|')), strategy, listing);
+        var unit = Assert.Single(chosen.Units);
+
+        Assert.Equal((only, named), (unit.Only is { } part ? string.Join('|', part) : null, string.Join('|', unit.Tests)));
+        Assert.Equal("ran the 1 of its 2 unit(s) that hold the tests it was asked to run" + (files ? said.Replace("jest is given files, never one test of one", strategy.TakesWhole, StringComparison.Ordinal) : said), chosen.Describe());
+        Assert.Equal((only ?? "Shop.CartTests.Adds|Shop.CartTests.Drops|Shop.CartTests.Holds").Split('|'), Assert.Single(AffectedTests.Dealt(chosen, listing)).Names);
         Assert.Null(chosen.Problem());
     }
 
@@ -197,6 +225,7 @@ public sealed class NamedTestsAskTests
         var chosen = AffectedTests.Asked(
             "linux",
             new NamedTestsAsk(["Shop.BoxTests.Fills", "-Shop.BoxTests", "@tests.rsp", "shop.boxtests", "Shop.*", "Shop.Box", "-Shop.BoxTests"]),
+            Xunit,
             Listing);
 
         Assert.Empty(chosen.Units);
@@ -219,7 +248,7 @@ public sealed class NamedTestsAskTests
                 ]);
                 var asked = new NamedTestsAsk([.. Enumerable.Range(0, count).SelectMany(at => new[] { at % 2 == 0 ? $"U{at}" : $"U{at}.t", $"U{at}" })]);
 
-                return () => Assert.Equal(count, AffectedTests.Asked("linux", asked, listing).Units.Count);
+                return () => Assert.Equal(count, AffectedTests.Asked("linux", asked, Xunit, listing).Units.Count);
             },
             16,
             "names matched against a listing");
@@ -241,7 +270,7 @@ public sealed class NamedTestsAskTests
                 var listing = OneUnit(count);
                 var asked = new NamedTestsAsk([.. Enumerable.Range(0, count).Where(at => at % 3 != 0).Select(at => $"U.t{at}")]);
 
-                return () => Assert.Equal(count - ((count + 2) / 3), Assert.Single(AffectedTests.Asked("linux", asked, listing).Units).Tests.Count);
+                return () => Assert.Equal(count - ((count + 2) / 3), Assert.Single(AffectedTests.Asked("linux", asked, Xunit, listing).Units).Tests.Count);
             },
             16,
             "names matched in one unit of many tests");
@@ -267,7 +296,7 @@ public sealed class NamedTestsAskTests
     [Fact]
     public void AChoiceOfTestsNamed_ThatCannotBe_IsSaidSo_AndOneMadeReadsBack()
     {
-        var chosen = AffectedTests.Asked("linux", Named, Listing);
+        var chosen = AffectedTests.Asked("linux", Named, Xunit, Listing);
         var unit = new AffectedUnit("Shop.BoxTests", AffectedSources.Asked, ["Shop.BoxTests"], [], []);
 
         Assert.Equal(

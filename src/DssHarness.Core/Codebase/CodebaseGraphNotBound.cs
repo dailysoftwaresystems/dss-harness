@@ -51,6 +51,7 @@ internal sealed class CodebaseGraphNotBound
     private readonly Lazy<IReadOnlyList<(string Path, string Why)>> _partly;
     private readonly ConcurrentDictionary<string, IReadOnlySet<string>?> _families = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _hiding = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, bool> _hasAlone = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, bool> _written = new(StringComparer.Ordinal);
 
     /// <summary>A lack, with the languages of its files, the files an ask reaches it by, and whether it is of code no implementation reads.</summary>
@@ -101,8 +102,8 @@ internal sealed class CodebaseGraphNotBound
         => [.. _lacks.Value.Where(lack => Reads(lack, mayRead)).Select(lack => ReportText.Printable(lack.Lacking.Lack.Of)).Distinct(StringComparer.Ordinal)];
 
     /// <summary>
-    /// Whether a node no caller is known of may yet have one: something hides a use of its language without its name, or a file bound to nothing, or code no build compiles, writes it. No file is read for it, for each
-    /// card of a node with no caller asks it.
+    /// Whether a node no caller is known of may yet have one: something hides a use of its language without its name, or a file bound to nothing, or code no build compiles, writes it; or code may run it by no
+    /// name (<see cref="IsRunUnnamed"/>) and a file is bound to nothing. No file is read for it but the node's own, for each card of a node with no caller asks it.
     /// </summary>
     public bool MayHide(string id, string kind, string? subKind, string path, string name)
     {
@@ -117,8 +118,16 @@ internal sealed class CodebaseGraphNotBound
         {
             var family = FamilyOf(language);
             return (_alone.Value.Count > 0 && _queries.FilesNaming(name).Any(file => _alonePaths.Value.Contains(file) && IsOf(family, file))) || _queries.FilesLeavingOut(name).Any(file => IsOf(family, file));
-        });
+        }) || (HasAlone(language) && IsRunUnnamed(id));
     }
+
+    /// <summary>Whether a file whose code may name what one of <paramref name="language"/> declares is bound to nothing.</summary>
+    private bool HasAlone(string? language)
+        => _hasAlone.GetOrAdd(language ?? string.Empty, _ =>
+        {
+            var family = FamilyOf(language);
+            return _alone.Value.Any(file => IsOf(family, file.Path));
+        });
 
     /// <summary>What <paramref name="ask"/>'s answer may miss, a line each reason, with what to do about it; none where nothing could add to it.</summary>
     public IReadOnlyList<string> Of(GraphNotBoundAsk ask)
@@ -217,8 +226,9 @@ internal sealed class CodebaseGraphNotBound
 
     private readonly Lazy<ILookup<string, string>> _macros;
 
-    /// <summary>Whether code that runs <paramref name="id"/> writes no name of it: an operator, or what ends a value.</summary>
-    private bool IsRunUnnamed(string id) => _queries.PartsOf(id).Any(part => part.Node.SubKind is "operator" or "destructor");
+    /// <summary>Whether code that runs <paramref name="id"/> may write no name of it, as its language says (<see cref="ICodeGraphExtractor.RunsUnnamed"/>).</summary>
+    private bool IsRunUnnamed(string id)
+        => CodeGraphExtractors.OfThisBuild.Find(CodebaseAffectedIndex.LanguageOf(id)) is { } language && _queries.PartsOf(id).Any(part => language.RunsUnnamed(part.Node));
 
     /// <summary>What writes a name asked of and is bound to nothing, or in error there, each reason once; and, where the answer is none, how many files bound to nothing write none.</summary>
     private IEnumerable<string> Writing(GraphNotBoundAsk ask, Func<string, bool> mayName)

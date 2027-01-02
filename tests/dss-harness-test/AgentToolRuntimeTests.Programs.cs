@@ -40,6 +40,89 @@ public sealed partial class AgentToolRuntimeTests
         Assert.Matches(@"\Aexit 0:\n\d+\.\d+\.\d+\S*\z", text);
     }
 
+    /// <summary>
+    /// A program that waits is told from one that works, on every system: after four minutes the call says when it last wrote
+    /// and what the processors gave it and all it started since, and wait_call with end ends it and gives what it wrote. Red
+    /// where a call holds its agent for as long as the program waits.
+    /// </summary>
+    [Fact]
+    public async Task RunProgram_OneThatWaits_IsToldSo_AndEndedWhereItIsAsked()
+    {
+        var clock = new TimerClock([AgentToolRuntime.AnswersWithin]);
+        await using var runtime = Open(clock: clock, legs: Programs(), processes: new AsAChild(_harness.ProcessRunner, "say-pid-and-sleep"));
+
+        var asked = Call(runtime, AgentProgramCalls.ToolName, "p1", ("program", AProgram("waits")), ("args", new[] { "600000" }));
+        await TestWaits.UntilAsync(() => Directory.Exists(_step) && Directory.EnumerateFiles(_step, "*", SearchOption.AllDirectories).Any(file => file.EndsWith(AgentCallRecords.PhaseLogExtension, StringComparison.Ordinal) && Written(file).Contains("pid=", StringComparison.Ordinal)), Token, asked, () => "the program wrote nothing");
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, Token);
+        clock.Advance(AgentToolRuntime.AnswersWithin);
+        var first = await asked.WaitAsync(TestBound.Hang, Token);
+
+        Assert.True(first.GoesOn, first.Text);
+        Assert.Matches(@"\Arun_program still runs, 4m00s in: agent run_program; it wrote its last line 4m00s ago, and it used \d+\.\d s of the processor in the last 4m00s", first.Text);
+
+        var waited = Call(runtime, AgentTools.WaitCall, "w1", ("id", "p1"));
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, Token);
+        clock.Advance(AgentToolRuntime.AnswersWithin);
+
+        Assert.Contains("it used 0.0 s of the processor in the last 4m00s: it waits for something", (await waited.WaitAsync(TestBound.Hang, Token)).Text, StringComparison.Ordinal);
+
+        var ended = await Call(runtime, AgentTools.WaitCall, "w2", ("id", "p1"), (AgentToolRuntime.EndMember, true)).WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal((false, "p1"), (ended.Ok, ended.AnswerOf?.Id));
+        Assert.Matches(@"\Aended as you asked, .* in, having used \d+\.\d s of the processor:\npid=\d+", ended.Text);
+
+        static string Written(string file)
+        {
+            using var read = new StreamReader(new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+            return read.ReadToEnd();
+        }
+    }
+
+    /// <summary>
+    /// The two tools tell the agent beforehand what a program may write of its tree and where its temporary files go, by what this step's programs are given: the tree, or the scratch of it alone. An agent that is not told makes a
+    /// temporary folder in the tree, which Python on Windows tries without end.
+    /// </summary>
+    [Theory]
+    [InlineData(true, "A program may write your tree; its temporary files go where its language puts them by itself, or below .temp/.")]
+    [InlineData(false, "Of your tree a program writes .temp/ alone and only reads the rest, whatever your other tools may write")]
+    public void RunProgram_SaysBeforehandWhatAProgramMayWrite(bool writes, string said)
+    {
+        var tools = AgentTools.Offered(
+            PolicyGrounds.Of(_worktree, [_main], [_worktree], [], [], []),
+            new AgentToolOffer { Programs = true, ProgramsWriteTree = writes });
+
+        Assert.All([AgentProgramCalls.ToolName, AgentProgramCalls.ListToolName], name => Assert.Contains(said, Assert.Single(tools, tool => tool.Name == name).Description, StringComparison.Ordinal));
+        Assert.Equal(writes, new AgentToolOffer { ProgramsWriteTree = Programs(writes: writes).Programs!.WritesTree }.ProgramsWriteTree);
+    }
+
+    /// <summary>
+    /// A program that only reads the tree, works all the while and writes nothing is answered, as it is ended, with how long it ran, what it used and what may keep it: a place it may not write, tried again. Of one that writes the tree that
+    /// last is not said. Nothing of ours ended it before it was asked.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RunProgram_OneThatWorksWithoutAWord_IsToldWhatMayKeepIt(bool writes)
+    {
+        var clock = new TimerClock([AgentToolRuntime.AnswersWithin]);
+        var child = new AsAChild(_harness.ProcessRunner, "work-in-silence");
+        await using var runtime = Open(clock: clock, legs: Programs(writes: writes), processes: child);
+
+        var asked = Call(runtime, AgentProgramCalls.ToolName, "p1", ("program", AProgram("works")));
+        await TestWaits.UntilAsync(() => child.Started.Count > 0, Token);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, Token);
+        clock.Advance(AgentToolRuntime.AnswersWithin);
+        Assert.Matches(@"it wrote nothing yet, and it used \d+\.\d s of the processor", (await asked.WaitAsync(TestBound.Hang, Token)).Text);
+
+        // Ended once what it used is more than half of the time it ran, by enough that the seconds its end takes leave it so.
+        await TestWaits.UntilAsync(() => child.Worked() is { } used && used >= (child.Runs / 2) + TimeSpan.FromSeconds(3), Token, seen: () => $"it used {child.Worked()} in {child.Runs}");
+        var ended = await Call(runtime, AgentTools.WaitCall, "w1", ("id", "p1"), (AgentToolRuntime.EndMember, true)).WaitAsync(TestBound.Hang, Token);
+
+        Assert.Matches(@"\Aended as you asked, .* in, having used \d+\.\d s of the processor", ended.Text);
+        Assert.EndsWith("; it printed nothing", ended.Text, StringComparison.Ordinal);
+        Assert.Equal(!writes, ended.Text.Contains("as one that tries again what it may not do: Of your tree a program writes .temp/ alone", StringComparison.Ordinal));
+    }
+
     /// <summary>The program's exit code is carried, and one other than 0 fails the call; one that prints nothing says so.</summary>
     [Fact]
     public async Task RunProgram_TheExitCode_IsCarried()
@@ -52,6 +135,10 @@ public sealed partial class AgentToolRuntimeTests
         Assert.Equal(
             (true, "exit 0; it printed nothing"),
             Said(await Call(Open(legs: Programs(), processes: new AsAChild(_harness.ProcessRunner, "echo-args")), AgentProgramCalls.ToolName, ("program", program))));
+
+        // One something outside it ended says so, with how long it ran.
+        Assert.Matches(@"\Aexit 137: as something outside a program ends one, \S+ in(, having used \d+\.\d s of the processor)?:\n", Said(await Call(
+            Open(legs: Programs(), processes: new AsAChild(_harness.ProcessRunner, "say-and-exit")), AgentProgramCalls.ToolName, ("program", program), ("args", new[] { "out", "err", "137" }))).Text);
 
         // The two streams reach the log in the order the machine hands them over.
         static (bool Ok, string Text) Sorted((bool Ok, string Text) said) => (said.Ok, said.Text.Replace("err\nout", "out\nerr", StringComparison.Ordinal));
@@ -284,9 +371,18 @@ public sealed partial class AgentToolRuntimeTests
         File.WriteAllText(Path.Combine(lib, "other.c"), "kept\n");
         await _harness.CommitAllAsync(lib, "its file", Token);
         await _harness.InitializeGitRepositoryAsync(_worktree, Token);
-        await _harness.RunGitAsync(_worktree, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", lib, "lib"], Token);
+        await _harness.AddSubmoduleAsync(_worktree, lib, "lib", Token);
         await _harness.CommitAllAsync(_worktree, "the submodule", Token);
         Write("lib/was.o", "there before\n");
+        var was = Path.Combine(_worktree, "lib", "was.o");
+        var dated = new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+        File.SetLastWriteTimeUtc(was, dated);
+
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(was, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
         var ground = PolicyGrounds.Of(_worktree, [_main], [_worktree], [], [], [], writes: ["lib/src/**"]) with { MendedSubmodules = [Path.Combine(_worktree, "lib")] };
         var start = (await AgentStepStart.OfAsync(_harness.FileSystem, _harness.GitClient, ground, _worktree, _step, _harness.Platform.PathComparison, Token))!;
         Assert.Equal(["lib/was.o"], start.Untracked);
@@ -298,13 +394,37 @@ public sealed partial class AgentToolRuntimeTests
 
         await beyond.LookAsync(Token);
         Write("lib/other.c", "otherwise\n");
-        File.Delete(Path.Combine(_worktree, "lib", "was.o"));
+        File.WriteAllText(Path.Combine(_worktree, "lib", "was.o"), "written by a program that has it open still\n");
         Write("lib/new.o", "made\n");
+
+        // Who has the file open, as a program that runs has its library mapped, goes on with what it opened: a new one is put in its place, and none is cut.
+        using var opened = new StreamReader(new FileStream(Path.Combine(_worktree, "lib", "was.o"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
         Assert.Equal(
             "outside the paths your step writes it changed 'lib/other.c', 'lib/was.o', which are put back as before and no part of your work; "
                 + "outside the paths your step writes it made 'lib/new.o', which no fold takes: take back with delete_file or delete_directory what you need no more, all of it before your step ends",
             await beyond.PutBackAsync());
         Assert.Equal(("kept", "there before", "made"), (Read("lib/other.c").TrimEnd(), Read("lib/was.o").TrimEnd(), Read("lib/src/gen.c").TrimEnd()));
+        Assert.Equal("written by a program that has it open still\n", await opened.ReadToEndAsync(Token));
+        Assert.Equal(dated, File.GetLastWriteTimeUtc(was));
+
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute, File.GetUnixFileMode(was));
+            return;
+        }
+
+        // One a program holds so that nothing takes its place is not waited for: it is said, and put back once it is let go.
+        await beyond.LookAsync(Token);
+        File.WriteAllText(was, "changed and held\n");
+
+        using (new FileStream(was, FileMode.Open, FileAccess.Read, FileShare.Read))
+        {
+            Assert.Contains("it is put back before your next program", await beyond.PutBackAsync(), StringComparison.Ordinal);
+            Assert.Equal("changed and held", Read("lib/was.o").TrimEnd());
+        }
+
+        await beyond.LookAsync(Token);
+        Assert.Equal("there before", Read("lib/was.o").TrimEnd());
     }
 
     /// <summary>
@@ -583,7 +703,7 @@ public sealed partial class AgentToolRuntimeTests
         await _harness.CommitAllAsync(_worktree, "the tracked files", Token);
 
         // The one place each text names after "under".
-        var named = DssHarness.Core.Orchestration.Flow.WorkflowTemplates.Files.Where(file => file.EndsWith("/implement.md", StringComparison.Ordinal) || file.EndsWith("/remedy.md", StringComparison.Ordinal)).Select(file => DssHarness.Core.Orchestration.Flow.WorkflowTemplates.TextOf(file)!).Append(AgentProgramCalls.Told).Append(AgentProgramCalls.Asked)
+        var named = DssHarness.Core.Orchestration.Flow.WorkflowTemplates.Files.Where(file => file.EndsWith("/implement.md", StringComparison.Ordinal) || file.EndsWith("/remedy.md", StringComparison.Ordinal)).Select(file => DssHarness.Core.Orchestration.Flow.WorkflowTemplates.TextOf(file)!).Append(AgentProgramCalls.Told(writesTree: false)).Append(AgentProgramCalls.Asked)
             .Select(text => System.Text.RegularExpressions.Regex.Match(text, @"(a script you wrote under `|outputs under |such as )(?<place>\.[^`/]+)/").Groups["place"].Value).ToList();
         Assert.Equal(Enumerable.Repeat(AgentScratch.DirectoryName, 4), named);
 
@@ -1222,8 +1342,18 @@ public sealed partial class AgentToolRuntimeTests
 
         public Action? Starting { get; init; }
 
+        /// <summary>How long ago the last one was asked for.</summary>
+        public TimeSpan Runs => TimeProvider.System.GetElapsedTime(_asked);
+
+        private ChildrenTake? _takes;
+        private long _asked;
+
+        /// <summary>The processors' time of the call whose program was asked for last, as the call itself reads it; null where it cannot be read.</summary>
+        public TimeSpan? Worked() => _takes?.Worked();
+
         public Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
         {
+            (_takes, _asked) = (ChildrenTake.Current, TimeProvider.System.GetTimestamp());
             Started.Add(request);
             Starting?.Invoke();
 

@@ -7,6 +7,7 @@ using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
 
@@ -47,6 +48,12 @@ public sealed record FlowStepLegsRequest(HarnessConfig Config, string MainChecko
     /// builds, whose leavings are no edit of it.
     /// </summary>
     public bool KeepsTree { get; init; }
+
+    /// <summary>
+    /// The commit whose configuration the legs are read from in place of the tree's file (<see cref="LegRunRequest.Committed"/>), so what is asked of it
+    /// before they start is asked of what they run; null where they read the tree's.
+    /// </summary>
+    public CommittedHarness? Committed { get; init; }
 
     /// <summary>
     /// What a leg's work writes inside the tool's state beside its tree and its records, by the tree the leg works in -
@@ -94,8 +101,44 @@ public sealed record FlowStepLegsRan(LegRunResult? Result, string? Refusal, Json
 /// <param name="children">Records in the step's directory the group of what its legs start bound, while anything is in it.</param>
 /// <param name="isolation">Decides the isolation the work of the step's legs is held inside.</param>
 /// <param name="git">Reads what the tree holds, where a request keeps it; null where none is asked to.</param>
-public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, ChildSessions children, IAgentIsolation isolation, Git.IGitClient? git = null)
+/// <param name="configs">Reads the tree's own configuration, whose legs are to leave out no test the main checkout's does not; null where the two are not compared.</param>
+public sealed class FlowStepLegs(
+    IFileSystem fileSystem,
+    IHarnessOutput output,
+    ChildSessions children,
+    IAgentIsolation isolation,
+    Git.IGitClient? git = null,
+    IConfigStore? configs = null)
 {
+    /// <summary>
+    /// Why no leg of <paramref name="request"/> is run: the configuration its legs are read from has a leg inside an isolation leave out a test
+    /// (<see cref="TestInvocation.OwnIsolation"/>) that the main checkout's has it run. A leg left without its red test passes, so what the run's own work
+    /// changed of that list is a person's to take: in the main checkout, where they see it. <see langword="null"/> where it leaves out no more, and where the tree has no
+    /// configuration of its own, whose legs are read from the main checkout's. One that cannot be read is raised as its legs would raise it, and none of them starts.
+    /// </summary>
+    private string? LeavesOutMore(FlowStepLegsRequest request)
+    {
+        if (configs is null)
+        {
+            return null;
+        }
+
+        var tree = request.Tree;
+        var file = Path.Combine(tree, HarnessLayout.ConfigFileRelative.Replace('/', Path.DirectorySeparatorChar));
+
+        if ((request.Committed?.Config ?? (fileSystem.IsFileOrUnlooked(file) ? configs.Load(file) : null)) is not { } read)
+        {
+            return null;
+        }
+
+        var more = Testing.TestInvocationResolver.LeftOutMore(request.Config, read);
+
+        return more.Count > 0
+            ? $"the {HarnessLayout.ConfigFileRelative} of '{tree}' has a leg inside an isolation leave out {string.Join(", ", more.Select(left => $"'{left.Test}' (leg '{left.Leg}')"))} (ownIsolation), and the main checkout's does not: "
+                + "a run's own work takes no test out of what its legs run. Where those tests do start an isolation of their own, a person adds them to the main checkout's; else take them out of the list"
+            : null;
+    }
+
     /// <summary>
     /// Runs a step's legs by <paramref name="legs"/>, handed the isolation each leg this machine runs is held inside and the
     /// watch its use case tells of the legs: the isolation decided first, the legs under the step's process scope, the
@@ -118,6 +161,11 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
         if (held.Refusal(request.Refused) is { } refused)
         {
             return new FlowStepLegsRan(null, $"{refused}. Nothing was run.", held.Record.ToOutput());
+        }
+
+        if (LeavesOutMore(request) is { } more)
+        {
+            return new FlowStepLegsRan(null, $"{more}. Nothing was run.", held.Record.ToOutput());
         }
 
         LegRunResult result;
@@ -385,7 +433,7 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
     /// <summary>
     /// Writes the ledger a step keeps as its legs' run claims its directory of records: the run, that directory and the step's attempt named, no
     /// leg, as <c>--json</c> gives a run something other than its legs ended
-    /// (<see cref="LedgerReport.ToJson(int, string, string?, Func{string, string}?, RunId?, string?, IReadOnlyList{string}?, HarnessException?, int?)"/>) -
+    /// (<see cref="LedgerReport.ToJson(int, string, string?, Func{string, string}?, RunId?, string?, IReadOnlyList{string}?, HarnessException?, int?, IReadOnlyList{System.Text.Json.Nodes.JsonObject}?, Results.EndMend?)"/>) -
     /// what it is where a crash leaves it, and enough: what each leg reached is the run's own record's
     /// (<see cref="RunLog"/>), a line as each ends, so nothing here is written again until the run's end writes the ledger
     /// whole over it. Everything it is told goes on to the step's own watch, as it was told.

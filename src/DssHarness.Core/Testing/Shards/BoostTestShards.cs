@@ -154,6 +154,9 @@ public sealed class BoostTestShards : ITestShardStrategy, IOwnOptions, IReadsIts
     public string Runner => "Boost.Test";
 
     /// <inheritdoc/>
+    public string? TakesWhole => null;
+
+    /// <inheritdoc/>
     /// <remarks>Its console prints no summary of a shard's: the report it is given is written where its results reporter would print it.</remarks>
     public bool PrintsItsSummary => false;
 

@@ -160,38 +160,42 @@ public sealed class InputFingerprint
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
         ArgumentNullException.ThrowIfNull(inputs);
 
-        var files = new List<FileFingerprint>();
-        var unreadable = new List<UnreadableInput>();
+        // Read beside each other, as many at once as this machine has processors - each is a wait for the disk and then one
+        // processor's work - and told in the order of their names, whichever ended first.
+        string[] ordered = [.. inputs.Distinct(Comparer).OrderBy(input => input, Comparer)];
+        var read = new (FileFingerprint? File, UnreadableInput? Unread)[ordered.Length];
 
-        foreach (var input in inputs.Distinct(Comparer).OrderBy(input => input, Comparer))
+        await Parallel.ForEachAsync(
+            Enumerable.Range(0, ordered.Length),
+            new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount, CancellationToken = cancellationToken },
+            async (at, token) => read[at] = await ReadAsync(ordered[at], token).ConfigureAwait(false)).ConfigureAwait(false);
+
+        return new InputSnapshot([.. read.Select(one => one.File).OfType<FileFingerprint>()], [.. read.Select(one => one.Unread).OfType<UnreadableInput>()]);
+
+        async Task<(FileFingerprint? File, UnreadableInput? Unread)> ReadAsync(string input, CancellationToken token)
         {
-            cancellationToken.ThrowIfCancellationRequested();
-
             var relative = Normalize(input);
             var full = Path.Combine(root, input);
 
             try
             {
-                files.Add(await FingerprintAsync(relative, full, cancellationToken).ConfigureAwait(false));
+                return (await FingerprintAsync(relative, full, token).ConfigureAwait(false), null);
             }
             catch (Exception ex) when (KnownCauses.FileFailure(ex) || ex is NotSupportedException)
             {
                 // Whether a file is there is asked only of what could not be read, so each that is there is looked up once.
                 if (!_fileSystem.IsFileOrUnlooked(full))
                 {
-                    files.Add(new FileFingerprint(relative, AbsentLength, AbsentContent));
-                    continue;
+                    return (new FileFingerprint(relative, AbsentLength, AbsentContent), null);
                 }
 
                 // Recorded, never passed over. An input that could not be read is what makes the
                 // whole snapshot unusable, and a snapshot short of one file would otherwise compare
                 // equal to another snapshot short of the same file. One that leads past a place the
                 // walk could not see past is no unread input: it is raised, naming the place.
-                unreadable.Add(new UnreadableInput(relative, ex.Message));
+                return (null, new UnreadableInput(relative, ex.Message));
             }
         }
-
-        return new InputSnapshot(files, unreadable);
     }
 
     /// <summary>

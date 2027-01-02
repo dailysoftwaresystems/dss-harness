@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Git;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 
@@ -151,7 +152,7 @@ public sealed record WorkflowCachePruning(
 /// <remarks>
 /// One machine-wide lock orders what a pruning decides against what a fetch and a use record, and it is held for one
 /// record, or one batch of a pruning's removals, at a time - never across a fetch's blobs or a whole pruning, so another
-/// process waits for it a moment, and a wait that lasts is told every five minutes while its holder lives. A blob is named
+/// process waits for it a moment, and a wait that lasts is told after five seconds and then every five minutes while its holder lives. A blob is named
 /// by its content, so it is written outside the lock, before its entry; the entry is written under the lock only once
 /// every blob it names is there, written again where a pruning took it meanwhile - so a pruning, which reads under the
 /// lock which blobs the entries hold before it removes one, never takes a blob an entry holds. A use is recorded under
@@ -892,9 +893,7 @@ public sealed class WorkflowCache
     {
         ArgumentNullException.ThrowIfNull(content);
 
-        var header = Encoding.ASCII.GetBytes($"blob {content.Length.ToString(System.Globalization.CultureInfo.InvariantCulture)}\0");
-
-        return Convert.ToHexStringLower(SHA1.HashData([.. header, .. content]));
+        return GitBlobId.Of(content);
     }
 
     /// <summary>The git hash of a text's UTF-8 bytes, with no byte order mark (<see cref="BlobSha(byte[])"/>).</summary>
@@ -1186,7 +1185,7 @@ public sealed class WorkflowCache
     /// <summary>
     /// Runs <paramref name="work"/> under the cache's one machine-wide lock, which every record of an entry, a use or a
     /// resolution, and every removal of a pruning's, takes - for one record or one batch, never for bulk work. A lock
-    /// another process holds is waited for while that process lives, the wait told every five minutes, with no bound of
+    /// another process holds is waited for while that process lives, the wait told after five seconds and then every five minutes, with no bound of
     /// the cache's own (<see cref="MachineWideFile.Window"/>): so no lock is ever not taken in its time, and the lock is no
     /// failure of the cache's own. A lock that could not be opened - another user's, one the system refused - ends in the
     /// code its opening gives (<see cref="DssHarness.Core.Platform.MachineWideMutex.Open(string, string)"/>), and what the

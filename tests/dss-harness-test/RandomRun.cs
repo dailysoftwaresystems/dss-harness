@@ -50,7 +50,7 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
     private readonly WorkflowDefinition _definition;
     private readonly Met _met;
     private readonly Random _chance;
-    private readonly TimerClock _clock = new();
+    private readonly TimerClock _clock = new() { OnItsMover = true };
 
     /// <summary>The steps the engine asked its runner for, in the order asked, those that ended taken out as a pass ends.</summary>
     private readonly List<Asked> _asked = [];
@@ -61,14 +61,18 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
     /// <summary>What was done to the run, a line each.</summary>
     private readonly StringBuilder _done = new();
 
+    /// <summary>What was done to the run and what it did - each thing its schedule did, and what its records say of each change - in the order of both, a line each.</summary>
+    private readonly StringBuilder _told = new();
+
     /// <summary>What chance decides of the launches of steps that go on with an answer, apart from what drives the rest of the run.</summary>
     private readonly Random _launching;
 
     /// <summary>
     /// The attempt of each reasoning step a session ended, or git did not answer, since an answer let it go on, and whether a
     /// launch of it began since: what its next run is held to - that very attempt where none did, a later one where one did.
+    /// Steps asked for their handoffs each write theirs on a thread of the pool, side by side.
     /// </summary>
-    private readonly Dictionary<string, (int Attempt, bool Began, string How)> _leftGoing = new(StringComparer.Ordinal);
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (int Attempt, bool Began, string How)> _leftGoing = new(StringComparer.Ordinal);
 
     /// <summary>When a launch of each attempt last began, as its stream would say it.</summary>
     private readonly Dictionary<(string Instance, int Attempt), DateTimeOffset> _launched = [];
@@ -232,13 +236,15 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
     /// <summary>Drives the run of <paramref name="seed"/> to its end, or for as many sessions as a run is driven.</summary>
     /// <param name="seed">The seed.</param>
     /// <param name="met">What the run met is added to it.</param>
-    public static async Task DriveAsync(int seed, Met met)
+    /// <returns>What was done to the run and what it did, in order: the same for a seed however its machine is loaded.</returns>
+    public static async Task<string> DriveAsync(int seed, Met met)
     {
         var run = new RandomRun(seed, met);
 
         try
         {
             await run.DriveAsync().ConfigureAwait(false);
+            return run._told.ToString();
         }
         catch (Exception failed) when (!Token.IsCancellationRequested)
         {
@@ -382,6 +388,7 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
     private void Scheduled(FlowTurn turn, FlowCoordinator.ScheduleView run)
     {
         _met.Add(turn, run);
+        _ = _told.Append(turn.Kind).Append(' ').Append(turn.Instance?.Spelling).Append('\n');
         _sentAgain |= turn.Kind == FlowTurnKind.CheckSentAgain;
 
         if (turn is { Kind: FlowTurnKind.Started, Instance: { } started })
@@ -404,7 +411,7 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
             this,
             _clock,
             inputs: new Dictionary<string, string>(StringComparer.Ordinal) { ["request"] = "build the tool" },
-            records: new PassEnds(records, APassEnds, Updated),
+            records: new PassEnds(records, APassEnds, Updated, said => _told.Append(said).Append('\n')),
             resume: resume,
             runName: "r1",
             updates: updates,
@@ -531,6 +538,14 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
     private void APassEnds()
     {
         Volatile.Write(ref _passes, _passes + 1);
+
+        // A reason step asked for its handoff answers it as the pass that asked ends, before the engine waits for it: here, on
+        // the engine's own thread, in the order they were asked for, never as threads come to it.
+        foreach (var handsOff in _asked.Where(asked => asked is { HandsOff: true, HasEnded: false }).ToList())
+        {
+            Left(handsOff);
+        }
+
         _ = _asked.RemoveAll(asked => asked.HasEnded);
         ReadTheAnswers();
 
@@ -826,10 +841,10 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
             answer = FlowStepResult.AtLimit("turns", "12 turns") with { StoredConversation = true };
         }
 
-        if (_leftGoing.Remove(run.Instance, out var left))
+        if (_leftGoing.TryRemove(run.Instance, out var left))
         {
             // Said as the session ends (DriveAsync): what a runner raises is the engine's to end the step with.
-            if (!(left.Began ? run.Attempt > left.Attempt : run.Attempt == left.Attempt && run.Answers.Any(given => given.Attempt == run.Attempt)))
+            if (!(left.Began ? run.Attempt > left.Attempt : (run.Attempt == left.Attempt || run.GoesOnFrom <= left.Attempt) && run.Answers.Any(run.Holds)))
             {
                 _wrong ??= $"'{run.Spelling}' runs attempt {Number(run.Attempt)} after its attempt {Number(left.Attempt)}, which went on with an answer, was ended by {left.How} {(left.Began ? "once" : "before")} a launch of it began";
             }
@@ -839,7 +854,7 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
             }
         }
 
-        var goesOn = run.Step.Type == "reason" && run.Answers.Any(given => given.Attempt == run.Attempt);
+        var goesOn = run.Step.Type == "reason" && run.Answers.Any(run.Holds);
 
         if (goesOn && FlowUse.RetriesOf(_definition, run.DeclaredIn(_definition), run.Step) > 0 && _launching.Next(3) == 0 && _silenced.Add((run.Instance, run.Attempt, run.Answers.Count)))
         {
@@ -866,12 +881,6 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
         if (run.Step.Type == "reason" || chance.Next(12) != 0)
         {
             _ = cancellationToken.Register(() => Left(asked));
-        }
-
-        // A reason step asked for its handoff answers it at once: the engine waits for it inside the pass.
-        if (run.Telling is { } telling)
-        {
-            _ = telling.Handoff.WhenAsked.ContinueWith(_ => Left(asked), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         }
 
         return asked.Ending;
@@ -1052,7 +1061,11 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
 
     private bool Once(int of) => _chance.Next(of) == 0;
 
-    private void Did(string what) => _ = _done.Append("- ").Append(what).Append('\n');
+    private void Did(string what)
+    {
+        _ = _done.Append("- ").Append(what).Append('\n');
+        _ = _told.Append("- ").Append(what).Append('\n');
+    }
 
     private static string Said(FlowStepResult result)
         => result.Asked is { } asked ? $"asking {asked.Kind}"

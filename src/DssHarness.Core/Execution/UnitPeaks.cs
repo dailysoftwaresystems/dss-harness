@@ -25,7 +25,17 @@ public sealed record PeakHistory(PeakName Name, IReadOnlyList<PeakRan> Ran);
 /// <param name="Tree">The tree it ran in, on this machine.</param>
 /// <param name="EndedUtc">When its work ended.</param>
 /// <param name="Bytes">The most its processes held at once.</param>
-public sealed record PeakRan(string Tree, DateTimeOffset EndedUtc, long Bytes);
+/// <param name="Run">
+/// The run it is of, where one run does such work many times - a sweep its arms: they are one here, the most of any; <see langword="null"/>, and not written, for a leg, which
+/// a run does once.
+/// </param>
+public sealed record PeakRan(string Tree, DateTimeOffset EndedUtc, long Bytes, string? Run = null);
+
+/// <summary>What a leg about to start is weighed by.</summary>
+/// <param name="Bytes">The most memory it is expected to take at once, in bytes.</param>
+/// <param name="Said">What says so, as a line ends with it.</param>
+/// <param name="Guess">Whether no run of its own work does, and it is taken from what other work took.</param>
+public sealed record PeakWeight(long Bytes, string Said, bool Guess);
 
 /// <summary>
 /// What a heavy leg is expected to take of its machine's memory: the most any of its newest runs in its own tree did, and,
@@ -34,8 +44,8 @@ public sealed record PeakRan(string Tree, DateTimeOffset EndedUtc, long Bytes);
 /// </summary>
 /// <remarks>
 /// The most and never the middle: it is what the next leg's start is weighed by, and too little lets two legs start where one
-/// fits. A run that was stopped or failed may have taken less than its work does, so it is kept only where it took more than a run
-/// kept before it, and never as the first. A
+/// fits. A run that was stopped, or failed before its work's end, may have taken less than its work does, so it is kept only where it took
+/// more than a run kept before it, and never as the first; one whose tests ended red did the work, and is kept as one that passed. A
 /// record that cannot be read is said, and the leg is weighed as one that never ran.
 /// </remarks>
 /// <param name="fileSystem">Reads and writes the records.</param>
@@ -67,6 +77,39 @@ public sealed class UnitPeaks(IFileSystem fileSystem, IHarnessOutput output, str
     }
 
     /// <summary>
+    /// What the work <paramref name="name"/> names is weighed by in <paramref name="tree"/>: its own runs; where none is kept, the most any other work of its leg and
+    /// variant took, and where none of that is either, the most any leg of its repository did - a guess, both; <see langword="null"/> where nothing of its repository is kept.
+    /// </summary>
+    /// <remarks>Only a guess reads the other records, each once: linear in the names kept on the machine.</remarks>
+    /// <param name="name">Whose.</param>
+    /// <param name="tree">The tree it runs in.</param>
+    public PeakWeight? Weighed(PeakName name, string tree)
+    {
+        if (Expected(name, tree) is { } own)
+        {
+            return new PeakWeight(own, "by its runs before", Guess: false);
+        }
+
+        if (name.Repository.Length == 0 || !_fileSystem.IsDirectoryOrUnlooked(_directory))
+        {
+            return null;
+        }
+
+        // One that does not read is said where its own leg is weighed, and guesses nothing here.
+        var kept = _fileSystem.EnumerateFiles(_directory, recursive: false)
+            .Where(file => file.EndsWith(".json", StringComparison.Ordinal))
+            .Select(file => MachineWideFile.TryRead<PeakHistory>(_fileSystem, file, out var history, out _) ? history : null)
+            .Where(history => history?.Name.Repository == name.Repository && history.Ran.Count > 0)
+            .Select(history => (history!.Name, Most: history.Ran.Max(run => run.Bytes)))
+            .ToList();
+        var leg = kept.Where(of => of.Name.Unit == name.Unit && of.Name.Variant == name.Variant).ToList();
+
+        return leg.Count > 0 ? new PeakWeight(leg.Max(of => of.Most), "at a guess, as other work of the leg did", Guess: true)
+            : kept.Count > 0 ? new PeakWeight(kept.Max(of => of.Most), "at a guess, as the largest leg of its repository did", Guess: true)
+            : null;
+    }
+
+    /// <summary>
     /// Keeps that the work <paramref name="name"/> names took <paramref name="bytes"/> at most in <paramref name="tree"/>:
     /// its tree's newest <see cref="Kept"/> runs, and those of each other tree that is still there, with the newest
     /// <see cref="Kept"/> whatever their tree. One that did not end <paramref name="whole"/> is kept only where it took more
@@ -75,9 +118,10 @@ public sealed class UnitPeaks(IFileSystem fileSystem, IHarnessOutput output, str
     /// <param name="name">Whose.</param>
     /// <param name="tree">The tree it ran in.</param>
     /// <param name="bytes">The most it held at once.</param>
-    /// <param name="whole">Whether its work ran to its end and passed.</param>
+    /// <param name="whole">Whether its work ran to its end, its tests red or not.</param>
     /// <param name="endedUtc">When its work ended.</param>
-    public void Record(PeakName name, string tree, long bytes, bool whole, DateTimeOffset endedUtc)
+    /// <param name="run">The run it is one of several alike of (<see cref="PeakRan.Run"/>); null for one a run does once.</param>
+    public void Record(PeakName name, string tree, long bytes, bool whole, DateTimeOffset endedUtc, string? run = null)
     {
         ArgumentNullException.ThrowIfNull(name);
 
@@ -85,16 +129,19 @@ public sealed class UnitPeaks(IFileSystem fileSystem, IHarnessOutput output, str
 
         try
         {
-            MachineWideFile.Update(_fileSystem, path, MachineWideFile.Window, () =>
+            MachineWideFile.Keep<PeakHistory>(_fileSystem, path, $"The record of the memory '{name.Unit}' took '{path}'", "Its next run is weighed by the runs kept before.", history =>
             {
-                var kept = MachineWideFile.TryRead<PeakHistory>(_fileSystem, path, out var history, out _) && history?.Name == name ? history.Ran : [];
+                var kept = history?.Name == name ? history.Ran : [];
 
                 if (!whole && !(bytes > Expected(kept, tree)))
                 {
-                    return 0;
+                    return null;
                 }
 
-                List<PeakRan> ran = [.. kept.Append(new PeakRan(tree, endedUtc, bytes)).OrderBy(run => run.EndedUtc)];
+                // Of several alike of one run, the most stands for all: else its last few would be all that is kept of it.
+                bool Its(PeakRan of) => run is not null && of.Run == run && of.Tree == tree;
+                var most = Math.Max(bytes, kept.Where(Its).Select(of => of.Bytes).DefaultIfEmpty().Max());
+                List<PeakRan> ran = [.. kept.Where(of => !Its(of)).Append(new PeakRan(tree, endedUtc, most, run)).OrderBy(of => of.EndedUtc)];
                 var newest = ran.TakeLast(Kept).ToHashSet();
 
                 foreach (var of in ran.GroupBy(run => run.Tree, StringComparer.Ordinal).Where(of => of.Key == tree || _fileSystem.IsDirectoryOrUnlooked(of.Key)))
@@ -102,13 +149,7 @@ public sealed class UnitPeaks(IFileSystem fileSystem, IHarnessOutput output, str
                     newest.UnionWith(of.TakeLast(Kept));
                 }
 
-                MachineWideFile.Written($"The record of the memory '{name.Unit}' took '{path}'", "Its next run is weighed by the runs kept before.", () =>
-                {
-                    _fileSystem.CreateDirectory(_directory);
-                    JsonStateFile.Write(_fileSystem, path, new PeakHistory(name, ran.FindAll(newest.Contains)), CancellationToken.None);
-                });
-
-                return 0;
+                return new PeakHistory(name, ran.FindAll(newest.Contains));
             });
         }
         catch (HarnessException ex) when (KnownCauses.Answerable(ex))

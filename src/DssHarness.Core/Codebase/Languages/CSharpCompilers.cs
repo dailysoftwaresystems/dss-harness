@@ -2,7 +2,6 @@ using System.Globalization;
 using System.Reflection;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
-using System.Reflection.PortableExecutable;
 using System.Runtime.Loader;
 using DssHarness.Core.Build;
 using DssHarness.Core.FileSystem;
@@ -358,10 +357,11 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
             return CSharpCompiler.Unfit(sdk, place, $"SDK '{sdk.Version}''s compiler is not loaded to bind C# with: {kept}");
         }
 
+        // Read before the lock is taken: a slow read of one sync's makes no other ask wait, as an agent's read of one file beside it.
+        var decides = Decides(place);
+
         lock (_loaded)
         {
-            var decides = Decides(CompilerBelow(Path.Combine(sdk.Folder, Targets)));
-
             if (!_loaded.TryGetValue(sdk.Folder, out var loaded) || loaded.Decides != decides)
             {
                 Loads++;
@@ -505,7 +505,7 @@ internal sealed class CSharpCompilers(IProcessRunner runner, IFileSystem fileSys
         ArgumentNullException.ThrowIfNull(part);
 
         using var stream = fileSystem.OpenRead(image);
-        using var reader = new PEReader(stream);
+        using var reader = CSharpAssemblyIds.MetadataOf(stream) ?? throw new BadImageFormatException("the part has no metadata");
         var metadata = reader.GetMetadataReader();
         var module = part.ManifestModule;
         var lacking = new List<string>();

@@ -35,6 +35,9 @@ internal static class FlowSourceFacts
 
     private static readonly JsonSchemaSubset.Reading Text = JsonSchemaSubset.Reading.Of("string");
 
+    /// <summary>The fact that holds the work item of the small mends a visit of the recovery makes.</summary>
+    public const string SmallMends = "smallMends";
+
     /// <summary>Every fact, in the order a source holds them.</summary>
     public static IReadOnlyList<Fact> All { get; } =
     [
@@ -51,15 +54,19 @@ internal static class FlowSourceFacts
         // or an empty text where nothing was.
         new("builtBefore", JsonSchemaSubset.Reading.Of("string", "object"), Standing.Always),
 
-        // The best solution a triage gave of its issue and its size, whether a person's answer - or the configuration's -
+        // The best solution a triage gave of its issue, its size and the kind the issue is one place of, whether a person's answer - or the configuration's -
         // approved that fix, and, where what was approved is a workaround, what it leaves; and, where the
         // solution is built after a workaround was, the id what that one left was filed under: empty, and false, where the
         // source gives none.
         new("solution", Text, Standing.WhereNone),
         new("size", JsonSchemaSubset.Reading.Of("string", "object"), Standing.WhereNone),
+        new("kind", JsonSchemaSubset.Reading.Of("string", "object"), Standing.WhereNone),
         new("approved", JsonSchemaSubset.Reading.Of("boolean"), Standing.WhereNone),
         new("leaves", Text, Standing.WhereNone),
         new("filedAs", Text, Standing.WhereNone),
+
+        // The one work item made of the older issues whose triage judged their mend small, for the visit that mends them; empty for every other.
+        new(SmallMends, JsonSchemaSubset.Reading.Of("array"), Standing.Always),
         new("red", JsonSchemaSubset.Reading.Of("array"), Standing.WhereNone),
         new("findings", JsonSchemaSubset.Reading.Of("array"), Standing.WhereNone),
         new("runDirectory", Text, Standing.WhereNone),
@@ -67,6 +74,12 @@ internal static class FlowSourceFacts
         .. new[] { "outcome", "code", "error", "question" }.Select(name => new Fact(name, WorkflowExpressions.StepFactReadings[name], Standing.Always)),
         new("step", Text, Standing.Always),
         new("direction", Text, Standing.Always),
+
+        // What the last take-in of the source's tree left out of it, both sides of each path shown; or that the tree was not brought up to date at all, and why; empty where it took all in.
+        new("leftOut", Text, Standing.Always),
+
+        // The work item whose folded work mended what the source was raised to mend; empty where none did.
+        new("mendedBy", Text, Standing.Always),
 
         // The question a step that makes a plan was raised for, as the person read it; empty for every other.
         new("problem", Text, Standing.Always),

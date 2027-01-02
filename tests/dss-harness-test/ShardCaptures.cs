@@ -97,21 +97,34 @@ internal sealed class ShardCaptures : IDisposable
                 "./units|--allow-running-no-tests",
                 "report.xml",
                 (command, _) => Written("list.xml", command.Arguments.First(argument => argument.StartsWith("--reporter=xml::out=", StringComparison.Ordinal))["--reporter=xml::out=".Length..], Text(folder, "list.xml"))),
-            "jest" => new(new JestShards(), ShardProjects.Jest, "npx|jest", "report.json", (_, _) => Said("list.txt")),
+            "jest" => new(new JestShards(), ShardProjects.Jest, "npx|jest", "report.json", (command, _) => command.Arguments.Contains("--showConfig")
+                ? new ShardAnswer(0, "{\n  \"configs\": [{ \"runner\": \"/t/node_modules/jest-runner/build/index.js\" }],\n  \"globalConfig\": { \"maxWorkers\": 63 }\n}\n", string.Empty)
+                : Said("list.txt")),
             "vitest" => new(
                 new VitestShards(),
                 ShardProjects.Vitest,
                 "npx|vitest|run",
                 "report.json",
 
-                // Its version, every file, and those the path of a.test.js chooses.
-                (command, at) => at == 0 ? Said("version.txt") : Written(at == 1 ? "list.json" : "chosen.json", After(command, "--json="))),
+                // Its version, no project of one worker, every file, and those the path of a.test.js chooses.
+                (command, at) => at == 0 ? Said("version.txt")
+                    : !command.Arguments.Any(argument => argument.StartsWith("--json=", StringComparison.Ordinal)) ? NoneLimited(command.Environment[ShardReporters.ReportVariable]!)
+                    : Written(command.Arguments.Any(argument => argument.EndsWith("a.test.js", StringComparison.Ordinal)) ? "chosen.json" : "list.json", After(command, "--json="))),
             "playwright" => new(
                 new PlaywrightShards(),
                 ShardProjects.Playwright,
                 "npx|playwright|test",
                 "report.json",
-                (command, at) => Written(at == 0 ? "list.json" : $"list-{ProjectOf(command)}.json", command.Environment["PLAYWRIGHT_JSON_OUTPUT_FILE"])),
+                (command, at) =>
+                {
+                    // The first asks which projects have one worker too, by the reporter beside.
+                    if (command.Environment.TryGetValue(ShardReporters.ReportVariable, out var limits) && limits is not null)
+                    {
+                        NoneLimited(limits);
+                    }
+
+                    return Written(at == 0 ? "list.json" : $"list-{ProjectOf(command)}.json", command.Environment["PLAYWRIGHT_JSON_OUTPUT_FILE"]);
+                }),
             "dart" => new(new DartShards(), ShardProjects.Dart, "dart|test", "report.jsonl", Loaded) { Here = true },
             "flutter" => new(new FlutterShards(), ShardProjects.Flutter, "flutter|test", "report.jsonl", Loaded) { Here = true },
             "phpunit" => new(new PhpUnitShards(), ShardProjects.PhpUnit, "php|vendor/bin/phpunit", "report.xml", (command, _) => Written("list.xml", After(command, "--list-tests-xml="))),
@@ -126,6 +139,12 @@ internal sealed class ShardCaptures : IDisposable
         {
             File.WriteAllText(path, Text(folder, capture));
             return new ShardAnswer(0, printed, string.Empty);
+        }
+
+        ShardAnswer NoneLimited(string path)
+        {
+            File.WriteAllText(path, "[]");
+            return new ShardAnswer(0, string.Empty, string.Empty);
         }
 
         // What follows an option, the last time it is given.

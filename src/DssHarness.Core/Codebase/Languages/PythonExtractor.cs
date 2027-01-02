@@ -19,14 +19,23 @@ public sealed class PythonExtractor : ICodeGraphExtractor, IPythonModuleTops
     /// <inheritdoc/>
     public int Version => Reading;
 
+    /// <inheritdoc/>
+    public bool BodiesRun => true;
+
+    /// <inheritdoc/>
+    public bool GivingMeets(ExtractNode variable) => true;
+
     /// <summary>What it reads a file as, told from every other reading of one text (<see cref="Version"/>).</summary>
-    internal const int Reading = 11;
+    internal const int Reading = 12;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".py", ".pyi", ".pyw");
 
     /// <inheritdoc/>
     public bool Outlines => false;
+
+    /// <inheritdoc/>
+    public bool RunsUnnamed(ExtractNode node) => PythonReading.RunsUnnamed(node);
 
     /// <inheritdoc/>
     public IEnumerable<CodeOutsideNaming> OutsideNamesOf(FileExtract extract, ILookup<int, string> imported)

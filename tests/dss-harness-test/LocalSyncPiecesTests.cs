@@ -149,6 +149,7 @@ public sealed class LocalSyncPiecesTests
         from.Host.Returns(vps);
         from.PieceBytes.Returns(2);
         from.PullFileAsync("/srv/copy", "out/big.bin", Arg.Any<long>(), 2, Arg.Any<IReadOnlyList<IsolatedPath>>(), token).Returns(call => Piece(call.ArgAt<long>(2)));
+        from.PullFilesAsync("/srv/copy", Arg.Any<IReadOnlyList<string>>(), 2, Arg.Any<IReadOnlyList<IsolatedPath>>(), token).Returns([Piece(0)]);
         from.ReadFileAsync("/srv/copy", "out/big.bin", Arg.Any<long>(), 2, token).Returns(call => Piece(call.ArgAt<long>(2)));
 
         var said = $"'out/big.bin' changed on {vps} while it was read a piece at a time to be copied to {HostId.Local}: it was {read}, 4 byte(s), as its "
@@ -235,7 +236,7 @@ public sealed class LocalSyncPiecesTests
         var path = Path.Combine(root, "big.bin");
         var token = TestContext.Current.CancellationToken;
 
-        await transport.WritePieceAsync(root, "big.bin", 0, "abcd"u8.ToArray(), token);
+        await transport.WritePieceAsync(root, "big.bin", FileContentHash.Of("abcX"u8), 0, "abcd"u8.ToArray(), token);
         await File.WriteAllTextAsync(path, "old", token);
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => transport.PlacePiecesAsync(root, "big.bin", new FileContent(4, FileContentHash.Of("abcX"u8)), token));
@@ -267,18 +268,18 @@ public sealed class LocalSyncPiecesTests
         var root = temp.Combine("copy");
         var token = TestContext.Current.CancellationToken;
 
-        await transport.WritePieceAsync(root, "big.bin", 0, new byte[] { 1, 2, 3 }, token);
+        await transport.WritePieceAsync(root, "big.bin", SyncKit.AnyContent, 0, new byte[] { 1, 2, 3 }, token);
 
-        var kept = Assert.Single(Directory.GetDirectories(Path.Combine(root, LocalSyncTransport.PiecesDirectory)));
+        var kept = Assert.Single(Directory.GetDirectories(Assert.Single(Directory.GetDirectories(Path.Combine(root, LocalSyncTransport.PiecesDirectory)))));
         Assert.SkipUnless(TestLinks.FileByBytes([.. Encoding.UTF8.GetBytes(kept + "/"), 0x30, 0xFF], [9]), "This file system refuses a name that is no UTF-8, as macOS's does.");
 
         var said = $"What is kept of 'big.bin' in '{root}' until the rest of it arrives is no file sent: '0\\xFF' is named as no piece is. "
             + "Send it again from its start.";
 
-        var writing = await Assert.ThrowsAsync<HarnessException>(() => transport.WritePieceAsync(root, "big.bin", 9, new byte[] { 4 }, token));
+        var writing = await Assert.ThrowsAsync<HarnessException>(() => transport.WritePieceAsync(root, "big.bin", SyncKit.AnyContent, 9, new byte[] { 4 }, token));
         Assert.Equal(said, writing.Message);
 
-        var placing = await Assert.ThrowsAsync<HarnessException>(() => transport.PlacePiecesAsync(root, "big.bin", new FileContent(3, "unread"), token));
+        var placing = await Assert.ThrowsAsync<HarnessException>(() => transport.PlacePiecesAsync(root, "big.bin", new FileContent(3, SyncKit.AnyContent), token));
         Assert.Equal(said, placing.Message);
         Assert.False(File.Exists(Path.Combine(root, "big.bin")));
     }

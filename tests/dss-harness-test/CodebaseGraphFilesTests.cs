@@ -207,9 +207,9 @@ public sealed class CodebaseGraphFilesTests
             .Where(one => one.By is not null)
             .Select(one => $"{one.Id} {CodebaseContextPack.Phrase(one.By!, "it")}");
 
-        static bool Listed(GraphCard card)
+        static bool Listed(string id)
         {
-            Assert.NotEqual(CodeNodeKinds.Files, card.Kind);
+            Assert.NotEqual(CodeNodeKinds.Files, Tree.Queries.Card(id).Kind);
             return true;
         }
     }

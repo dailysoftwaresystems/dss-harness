@@ -195,6 +195,14 @@ internal sealed class CSharpSdkResolver(IProcessRunner runner, IFileSystem fileS
     }
 
     /// <inheritdoc/>
+    public async Task<bool> LentAsync(CodeGraphTree tree, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(tree);
+        var by = await HeldAsync(tree, cancellationToken).ConfigureAwait(false);
+        return await by.Resolver.LentAsync(tree, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <inheritdoc/>
     public async Task<Func<string, CodeGraphUnits>> UnitsOfAsync(CodeGraphTree tree, Func<string, FileExtract?> held, IReadOnlySet<string> changed, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(tree);

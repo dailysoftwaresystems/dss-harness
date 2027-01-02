@@ -14,7 +14,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <remarks>
 /// <para>
 /// An incomplete step is one thing; a failed one is another. The table names the endings whose remedy is to try again
-/// the same step - an incomplete run (21), a leg's inputs that moved or could not be measured (3), a build directory
+/// the same step - an incomplete run (21, once more where its work was stopped part way), a leg's inputs that moved (3, once more where they moved while its tests read them) or could not be measured (3), a build directory
 /// another process used (4), a leg not admitted (7), and a refusal whose typed cause ends by itself (13 with a cause
 /// <see cref="OutcomeCauses.IsWaited"/> names: a held lock, a dry run that met a run holding a tree the step takes among
 /// them, or files of a worktree another program holds open). Every
@@ -61,8 +61,14 @@ public static class FlowRetry
 
         var waits = exit switch
         {
-            // Incomplete: again at once, then after 5 s, 10 s.
+            // A leg's work stopped part way, by something outside or for the room it left: once more, for the whole of it is done again, and then a person is asked.
+            HarnessExit.Incomplete when cause == OutcomeCause.APersons => [TimeSpan.FromSeconds(30)],
+
+            // Incomplete otherwise: again at once, then after 5 s, 10 s.
             HarnessExit.Incomplete => [TimeSpan.Zero, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)],
+
+            // Files moved while the tests read them: once more, and where they move again what runs there writes them, which the code mends.
+            LegExit.InputsMoved when cause == OutcomeCause.OfTheWork => [TimeSpan.FromSeconds(10)],
 
             // A leg's inputs moved or could not be measured, or the machine did not answer (Unanswered): after 10 s, 30 s, 60 s - the tree settles.
             LegExit.InputsMoved => [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60)],

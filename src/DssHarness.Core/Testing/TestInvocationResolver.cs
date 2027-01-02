@@ -1,3 +1,4 @@
+using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
@@ -229,7 +230,7 @@ public static class TestInvocationResolver
         RefuseBlank(labels ?? [], "A label");
 
         var (args, exclusions) = Excluding(invocation, excludes ?? [], preset);
-        var arguments = new List<string>(args);
+        List<string> arguments = [.. args, .. Ctest.ConfigurationOf(invocation.Runner, args, paths?.BuiltConfiguration)];
 
         if (filters is { Count: > 0 })
         {
@@ -808,6 +809,32 @@ public static class TestInvocationResolver
             : PlatformNames.Same(platformKey, PlatformNames.MacOs) ? settings.Macos
             : null;
 
+    /// <summary>
+    /// What a leg of <paramref name="changed"/> inside an isolation leaves out (<see cref="TestInvocation.OwnIsolation"/>) that the same leg of <paramref name="config"/>
+    /// runs: each leg by what its tests resolve to (<see cref="SettingsFor"/>), so a list it comes by as its own test section goes, as it moves to another project or to
+    /// another system is as one written for it. A leg <paramref name="config"/> has none of is held to what the project it builds has there, and to nothing where that
+    /// has no such project either.
+    /// </summary>
+    /// <param name="config">The configuration that says what may be left out.</param>
+    /// <param name="changed">The one that is held to it.</param>
+    internal static IReadOnlyList<(string Leg, string Test)> LeftOutMore(HarnessConfig config, HarnessConfig changed)
+        => [.. changed.Legs
+            .SelectMany(named =>
+            {
+                var (name, leg) = named;
+                var project = VariantKey.ProjectFor(changed, leg);
+                var allowed = config.Legs.TryGetValue(name, out var stood)
+                    ? Of(SettingsFor(config, stood, VariantKey.ProjectFor(config, stood)), stood.Os)
+                    : Of(config.Projects.FirstOrDefault(one => string.Equals(one.Name, project?.Name, StringComparison.Ordinal))?.Test, leg.Os);
+
+                return Of(SettingsFor(changed, leg, project), leg.Os).Except(allowed, StringComparer.Ordinal).Select(test => (Leg: name, Test: test));
+            })
+            .Order()];
+
+    /// <summary>What a leg on <paramref name="system"/> with these settings leaves out inside an isolation.</summary>
+    private static IReadOnlyList<string> Of(TestConfig? settings, string system)
+        => settings is null ? [] : InvocationFor(settings, system).OwnIsolation ?? [];
+
     private static ResolvedTestInvocation Merge(TestInvocation? all, TestInvocation? platform)
         => new(
             platform?.Runner ?? all?.Runner ?? string.Empty,
@@ -831,7 +858,8 @@ public static class TestInvocationResolver
             platform?.Results ?? all?.Results ?? [],
             FilterJoin: platform?.FilterJoin ?? all?.FilterJoin,
             Matchers: platform?.Matchers ?? all?.Matchers ?? [],
-            Shard: platform?.Shard ?? all?.Shard);
+            Shard: platform?.Shard ?? all?.Shard,
+            OwnIsolation: platform?.OwnIsolation ?? all?.OwnIsolation ?? []);
 }
 
 /// <summary>One test invocation, with every field decided.</summary>
@@ -850,6 +878,7 @@ public static class TestInvocationResolver
 /// <param name="WorkingDirectory">Where the runner starts, or null for the leg's tree root.</param>
 /// <param name="TestSet">Which of the project's test sets it runs, or null for the shared one.</param>
 /// <param name="RemoteExcludes">What a leg on a host reached through a transport leaves out beside what it is asked to.</param>
+/// <param name="OwnIsolation">What a leg that runs inside the operating system's isolation leaves out beside that, for each starts one of its own.</param>
 /// <param name="SetUp">The set-ups a leg running it brings up around its work, where the run is asked to set up.</param>
 /// <param name="KeepOnFailure">What a run keeping evidence copies out of the build directory when it does not pass.</param>
 /// <param name="KeepOnFailureCapBytes">The most to keep in all, in bytes, or null for the default cap.</param>
@@ -883,7 +912,8 @@ public sealed record ResolvedTestInvocation(
     IReadOnlyList<string>? Results = null,
     string? FilterJoin = null,
     IReadOnlyList<string>? Matchers = null,
-    ShardForm? Shard = null)
+    ShardForm? Shard = null,
+    IReadOnlyList<string>? OwnIsolation = null)
 {
     /// <summary>The command of each program that runs its tests.</summary>
     public const string TestCommandName = "test";

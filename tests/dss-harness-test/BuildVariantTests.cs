@@ -3188,7 +3188,7 @@ public sealed class BuildVariantTests
 
         var problems = HarnessConfigValidator.Validate(config);
 
-        Assert.Contains("project 'engine' buildOutputs names {configDir}, which a 'cmake' build that leg 'native' makes names no directory for; name the path its build leaves as written", problems);
+        Assert.Contains("project 'engine' buildOutputs names {configDir}, which a 'cmake' build that leg 'native' makes names no directory for, as its toolchain names no generator that holds several configurations; name the path its build leaves as written, or the generator", problems);
         Assert.Contains("project 'app' buildOutputs entry 'bin/App/{configdir}/App.dll' names {configdir}, which a build output does not read; the one it reads is {configDir}", problems);
         Assert.DoesNotContain(problems, problem => problem.Contains("'sdk'", StringComparison.Ordinal));
     }
@@ -3235,7 +3235,7 @@ public sealed class BuildVariantTests
         };
 
         Assert.Equal(
-            ["the test invocation of leg 'native' names {configDir}, which a 'cmake' build that leg 'native' makes names no directory for; name the path its build leaves as written"],
+            ["the test invocation of leg 'native' names {configDir}, which a 'cmake' build that leg 'native' makes names no directory for, as its toolchain names no generator that holds several configurations; name the path its build leaves as written, or the generator"],
             HarnessConfigValidator.Validate(config).Where(problem => problem.Contains("configDir", StringComparison.Ordinal)));
     }
 
@@ -3259,6 +3259,61 @@ public sealed class BuildVariantTests
             Assert.Equal((HarnessExit.ConfigInvalid, "'probe' run line names '{configDir}', and leg 'arm' has no build whose build system names a directory for its configuration; write the path its build leaves instead."), (none.ExitCode, none.Message));
             Assert.Equal((HarnessExit.UsageError, "'probe' run line names '{configDir}', and this run reaches no leg, so there is nothing to put there. Run it for a leg, or take the name out."), (unplaced.ExitCode, unplaced.Message));
         }
+    }
+
+    /// <summary>
+    /// Where a generator holds several configurations, a CMake build's {configDir} is the leg's build type; and a leg that says two things is refused, saying what to write: that each of its outputs is in another configuration's directory, or that
+    /// ctest runs another's tests. An output beside others can be a dependency's that is always built one way, a file named as a configuration is none's directory, a -C no configuration has may choose among the tests alone, and what a toolchain
+    /// that names no generator is built by is not known here: none of these is.
+    /// </summary>
+    [Fact]
+    public void ALegThatNamesAnotherConfigurationThanItBuilds_IsRefused_OnlyWhereItSurelyDoes()
+    {
+        HarnessConfig Of(string? generator, string built, string tested, params string[] outputs) => new()
+        {
+            Toolchains = { ["tc"] = new ToolchainConfig { Generator = generator, Env = { ["CC"] = "cc" } } },
+            BuildConfigs = { ["this"] = new BuildConfiguration { CmakeBuildType = built }, ["odd"] = new BuildConfiguration { CmakeBuildType = "Odd" } },
+            Projects =
+            [
+                new ProjectConfig
+                {
+                    Name = "engine",
+                    Type = "cmake",
+                    BuildOutputs = [.. outputs.Select(output => (BuildOutput)output)],
+                    Test = new TestConfig { All = new TestInvocation { Runner = "ctest", Args = ["--test-dir", "{buildDir}", "-C", tested], SuccessPattern = "passed" } },
+                },
+            ],
+            Legs = { ["native"] = new LegConfig { Os = "windows", Processor = "x86_64", Config = "this", Project = "engine", Toolchain = "tc" } },
+        };
+
+        IReadOnlyList<string> Refused(string? generator, string built, string tested, params string[] outputs)
+            => [.. HarnessConfigValidator.Validate(Of(generator, built, tested, outputs)).Where(problem => problem.Contains("'native'", StringComparison.Ordinal))];
+
+        Assert.Equal(
+            [
+                "project 'engine' buildOutputs names none in the directory of 'Release', which leg 'native' builds with generator 'Ninja Multi-Config': each is in another configuration's, whose files an earlier build left; write 'bin/{configDir}/engine', '{configDir}/b'",
+                "leg 'native' runs ctest with -C debug and builds 'Release' with generator 'Ninja Multi-Config', so its tests would be another build's; write '-C', '{buildType}', which is the configuration each leg builds",
+            ],
+            Refused("Ninja Multi-Config", "Release", "debug", "bin/Debug/engine", "odd/b"));
+
+        foreach (var (generator, built, tested, outputs) in new (string?, string, string, string[])[]
+        {
+            ("Xcode", "Release", "{buildType}", ["{configDir}/engine"]),
+            ("Visual Studio 18 2026", "Debug", "Debug", ["{configDir}/app.exe", "deps/zlib/Release/zlib.dll"]),
+            ("Visual Studio 18 2026", "Debug", "Debug", ["bin/app.exe", "dist/Release/data.bin"]),
+            ("Visual Studio 18 2026", "RelWithDebInfo", "relwithdebinfo", ["RelWithDebInfo/app.exe"]),
+            ("Visual Studio 18 2026", "Release", "Nightly", ["release/Debug"]),
+            ("Visual Studio 18 2026", "Odd", "Odd", ["Odd/app.exe", "MinSizeRel/x.dll"]),
+            ("Ninja", "Release", "Debug", ["Debug/engine"]),
+            (null, "Release", "Debug", ["Debug/engine"]),
+        })
+        {
+            Assert.Empty(Refused(generator, built, tested, outputs));
+        }
+
+        var config = Of("Ninja Multi-Config", "Release", "{buildType}", "{configDir}/engine");
+        var variant = VariantKey.For(config, config.Legs["native"], "windows");
+        Assert.Equal(["Release/engine"], variant.BuiltProject(config, config.Projects[0]).DeclaredOutputs("windows"));
     }
 
     [Fact]

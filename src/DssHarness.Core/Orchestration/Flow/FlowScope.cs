@@ -1059,6 +1059,13 @@ public static class FlowScope
                 next++;
             }
 
+            // A use run once for each item leaves its outputs on each item's own.
+            if (next < names.Count && step.Step is { ForEach: not null, Use: { } use } && !step.Same.Holds(scope?.Same) && use.Outputs.Any(output => output.Name == names[next]))
+            {
+                why = $"'{step.Path}' runs a forEach: read from outside it, its output '{names[next]}' is one of many, and nothing says which - have the group around it gather '{names[next]}', which joins the lists of every item, and read that";
+                return null;
+            }
+
             return (step, [.. names.Skip(next)]);
         }
 

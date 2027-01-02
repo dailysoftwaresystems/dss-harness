@@ -4,6 +4,7 @@ using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -48,7 +49,7 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
         ArgumentNullException.ThrowIfNull(run);
 
         var (place, context) = await FlowStepRunners.PlaceOf(run, contextLoader, platform, cancellationToken).ConfigureAwait(false);
-        var found = Checked(run, run.Read, context, place);
+        var found = Checked(run, run.Read, context, place, await validator.ReservesAsync(context, cancellationToken).ConfigureAwait(false));
 
         if (found.Refused is { } refused)
         {
@@ -85,7 +86,7 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
                     ["problems"] = new JsonArray([.. problems.Select(problem => (JsonNode)problem)]),
                     ["items"] = found.Items.Copy(),
                     ["existingTests"] = new JsonArray([.. PlanValidator.ExistingTests(found.Items!).Select(unit => (JsonNode)unit)]),
-                    ["submodules"] = new JsonArray([.. changed.Named.Select(one => (JsonNode)new JsonObject { ["path"] = one.Path, ["repository"] = one.Repository })]),
+                    ["submodules"] = new JsonArray([.. changed.Named.Select(one => (JsonNode)new JsonObject { ["path"] = one.Path, ["repository"] = one.Repository, ["ssh"] = one.Ssh })]),
                 });
     }
 
@@ -113,7 +114,7 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
 
         var (place, context) = await FlowStepRunners.PlaceOf(check, contextLoader, platform, cancellationToken).ConfigureAwait(false);
 
-        return Checked(check, read, context, place) is { Refused: null } found
+        return Checked(check, read, context, place, await validator.ReservesAsync(context, cancellationToken).ConfigureAwait(false)) is { Refused: null } found
             ? [.. found.Problems, .. (await SubmodulesAsync(found.Items!, context, place, looked: false, cancellationToken).ConfigureAwait(false)).Problems]
             : [];
     }
@@ -127,7 +128,8 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
     /// <param name="given">What the engine read for the check, by key.</param>
     /// <param name="context">The repository and its configuration.</param>
     /// <param name="place">The run the check belongs to.</param>
-    private (IReadOnlyList<string> Problems, JsonArray? Items, string? Refused) Checked(FlowStepRun run, IReadOnlyDictionary<string, FlowValue>? given, HarnessContext context, FlowRunPlace place)
+    /// <param name="reserves">How long a path each variant's build makes below its build directory.</param>
+    private (IReadOnlyList<string> Problems, JsonArray? Items, string? Refused) Checked(FlowStepRun run, IReadOnlyDictionary<string, FlowValue>? given, HarnessContext context, FlowRunPlace place, PathReserves reserves)
     {
         if (given is not { } read || !read.TryGetValue("items", out var yielded) || yielded.IsMissing || yielded.ToNode() is not JsonArray items)
         {
@@ -205,6 +207,7 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
                 place.Run,
                 place.Definition,
                 place.Directories,
+                reserves,
                 carried: owedAlone ? null : carried.Without(owedNames),
                 checkedBefore: PlanValidator.CheckedBefore([.. pieces as JsonArray ?? []], opened)));
         }
@@ -219,6 +222,7 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
                 place.Run,
                 place.Definition,
                 place.Directories,
+                reserves,
                 checkedBefore: updating ? PlanValidator.CheckedBefore([.. pieces as JsonArray ?? []], opened) : null));
         }
 
@@ -234,7 +238,7 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
 
             if (pieces is JsonArray { Count: > 0 } || unopened is not null)
             {
-                problems.AddRange(validator.CheckPieces([.. pieces as JsonArray ?? []], [.. items], round, Names(read, "known"), context, place.Run, place.Definition, place.Directories, out var joined, carried, opened, unopened));
+                problems.AddRange(validator.CheckPieces([.. pieces as JsonArray ?? []], [.. items], round, Names(read, "known"), context, place.Run, place.Definition, place.Directories, reserves, out var joined, carried, opened, unopened));
                 joinedRound = round is null ? null : joined;
             }
             else
@@ -283,6 +287,17 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
                 + (fixes is null
                     ? ", and the items this check reads need no fix: only an item a round opens with is held for one, and a recovery's remedy never is"
                     : ", which is not an issue the run is fixing or has fixed, nor one joined to an issue it is still triaging"))));
+
+        // What the recovery is there to mend, where the engine hands it: of several items one names each in its mends, for the tests of that remedy run it and only then say whether it is gone.
+        // One item alone is held to all of it, whatever it names.
+        if (held.Count > 1 && read.TryGetValue("mend", out var mending) && mending.ToNode() is JsonArray toMend)
+        {
+            var unnamed = toMend.OfType<JsonObject>().Select(FlowRedToMend.Of).Where(red => !held.Any(item => red.IsNamedBy(FlowWorkItems.MendsOf(item)))).ToList();
+
+            problems.AddRange(unnamed.GroupBy(red => red.Leg, StringComparer.Ordinal).Select(leg => leg.Any(red => red.Test is null)
+                ? $"no item's mends names the leg '{leg.Key}', whose build or whose run as a whole is what failed: name it in the mends of the item that mends it"
+                : $"no item's mends names {ReportText.Listed(leg.Select(red => $"'{red.Test}'"), "or")}, red on the leg '{leg.Key}': name each in the mends of the item that turns it green, or '{leg.Key}' for all that was red there"));
+        }
 
         // The items that settle an owed issue come first, their own order kept: what the run took from its own rounds
         // is built before the work planned around it, whatever order the round's own list held.

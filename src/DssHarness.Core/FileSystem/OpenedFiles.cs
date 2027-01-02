@@ -92,7 +92,24 @@ internal static class OpenedFiles
             return LinkPaths.Resolve(whole);
         }
 
-        using var handle = OperatingSystem.IsWindows() ? OpenToName(whole) : UnixFiles.OpenToName(whole);
+        SafeFileHandle opened;
+
+        try
+        {
+            opened = OperatingSystem.IsWindows() ? OpenToName(whole) : UnixFiles.OpenToName(whole);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            // macOS opens nothing closed to this process, not to name it alone, as Linux does; its realpath names it unopened.
+            if (OperatingSystem.IsMacOS() && MacSandboxHost.RealOrUntold(whole) is { } named)
+            {
+                return named;
+            }
+
+            throw;
+        }
+
+        using var handle = opened;
 
         return HeldDirectory.OpenedName(native, handle, path);
     }

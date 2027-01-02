@@ -984,6 +984,10 @@ public sealed partial class FlowCoordinator
         /// raised: given as it is raised, after the run has taken it, and read by what the issues being fixed hold
         /// (<c>FlowCoordinator.SourceTurned</c>), whose holds turn from the triage to the visit as it is made.
         /// </param>
+        /// <param name="SourceAttempt">
+        /// The attempt of it that did (<see cref="FlowInstance.RaisedByAttempt"/>), given after it: a step that mends a red is one of a
+        /// work item's only once both are known (<c>FlowCoordinator.MendersTurned</c>).
+        /// </param>
         private readonly record struct Stands(
             FlowInstanceState State,
             string? Question,
@@ -1001,7 +1005,8 @@ public sealed partial class FlowCoordinator
             bool Triages,
             string? LeftBy,
             bool Stopped,
-            FlowInstance? Source)
+            FlowInstance? Source,
+            int SourceAttempt)
         {
             /// <summary><paramref name="instance"/> as it stands now.</summary>
             /// <param name="instance">The instance.</param>
@@ -1023,7 +1028,8 @@ public sealed partial class FlowCoordinator
                     instance.Issue is not null,
                     instance.LeftBy,
                     instance.StoppedByAnIssue,
-                    instance.RaisedBy);
+                    instance.RaisedBy,
+                    instance.RaisedByAttempt);
         }
 
         /// <summary>The steps of one declared group, and which of them depend on which.</summary>
@@ -1162,7 +1168,7 @@ public sealed partial class FlowCoordinator
         private readonly LinkedList<(long Decided, PendingRedirect Redirect)> _passedOver = new();
 
         /// <summary>Where each owed one stands: in turn, or passed over; and in each list of them, so taking one out looks for it in none.</summary>
-        private readonly Dictionary<PendingRedirect, (LinkedListNode<(long Decided, PendingRedirect Redirect)> Turn, IReadOnlyList<LinkedListNode<PendingRedirect>> Listed)> _placed = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<PendingRedirect, (LinkedListNode<(long Decided, PendingRedirect Redirect)> Turn, List<LinkedListNode<PendingRedirect>> Listed)> _placed = new(ReferenceEqualityComparer.Instance);
 
         /// <summary>The number the last was decided by, going on from the greatest a session before left owed.</summary>
         private long _decided;
@@ -1250,6 +1256,58 @@ public sealed partial class FlowCoordinator
             return named is null || (whole is not null && Decided(whole.Value) < Decided(named.Value)) ? whole?.Value : named.Value;
 
             long Decided(PendingRedirect redirect) => _placed[redirect].Turn.Value.Decided;
+        }
+
+        /// <summary>Every one of them that keeps <paramref name="name"/> in <paramref name="scope"/> from being drawn (<see cref="Freezing"/>).</summary>
+        /// <param name="scope">A scope of the run.</param>
+        /// <param name="name">A member's name.</param>
+        public IReadOnlyList<PendingRedirect> Keeping(Scope scope, string name)
+        {
+            Core.Work.Step();
+            return [.. (_freezing.GetValueOrDefault((scope.Id, name)) ?? []).Concat(_freezing.GetValueOrDefault((scope.Id, null)) ?? []).Distinct()];
+        }
+
+        /// <summary>Has <paramref name="redirect"/>, one of them, keep <paramref name="kept"/> from starting too, till it is made or given up as the rest of what it keeps.</summary>
+        /// <param name="redirect">One of them.</param>
+        /// <param name="kept">A scope's id with a member's name, or none for every one of it.</param>
+        public void KeepsToo(PendingRedirect redirect, IEnumerable<(string Scope, string? Name)> kept)
+        {
+            foreach (var (scope, name) in kept)
+            {
+                if (redirect.Keeps(scope, name))
+                {
+                    Freezes(redirect, scope, name, _placed[redirect].Listed);
+                    AskedAgain(scope, name is null ? null : [name]);
+                }
+            }
+        }
+
+        /// <summary>Files <paramref name="redirect"/> under what it keeps from being drawn.</summary>
+        private void Freezes(PendingRedirect redirect, string scope, string? name, List<LinkedListNode<PendingRedirect>> listed)
+        {
+            if (!_freezing.TryGetValue((scope, name), out var redirects))
+            {
+                _freezing[(scope, name)] = redirects = [];
+            }
+
+            listed.Add(redirects.AddLast(redirect));
+        }
+
+        /// <summary>
+        /// Has the steps held for a later cause in <paramref name="scope"/> asked again, which a redirect may hold now: those of
+        /// <paramref name="names"/>, or any of a scope kept whole - never every step of a scope it keeps a few names of, so
+        /// each redirect decided costs what it touches, however many steps wait beside them.
+        /// </summary>
+        private void AskedAgain(string scope, HashSet<string>? names)
+        {
+            if (names is null)
+            {
+                run._holds.Again(scope);
+            }
+            else
+            {
+                run._holds.Again(scope, names);
+            }
         }
 
         /// <summary>Those <paramref name="handler"/> decided, in the order it did: one look, however many others are owed.</summary>
@@ -1343,25 +1401,10 @@ public sealed partial class FlowCoordinator
             {
                 foreach (var name in names ?? (IEnumerable<string?>)[null])
                 {
-                    if (!_freezing.TryGetValue((scope, name), out var redirects))
-                    {
-                        _freezing[(scope, name)] = redirects = [];
-                    }
-
-                    listed.Add(redirects.AddLast(item));
+                    Freezes(item, scope, name, listed);
                 }
 
-                // A step held for a later cause there may be held by this redirect now: one of the names it keeps from
-                // starting, or any step of a scope it keeps whole - never every step of a scope it keeps a few names of, so
-                // each redirect decided costs what it touches, however many steps wait beside them.
-                if (names is null)
-                {
-                    run._holds.Again(scope);
-                }
-                else
-                {
-                    run._holds.Again(scope, names);
-                }
+                AskedAgain(scope, names);
             }
 
             foreach (var (scope, declaration) in item.Set)

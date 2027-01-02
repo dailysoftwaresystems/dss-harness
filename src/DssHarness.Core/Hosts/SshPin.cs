@@ -33,11 +33,20 @@ public sealed class SshSettings
     /// <summary>The name ssh looks the host's key up under in place of its own, where its configuration sets one.</summary>
     public string? HostKeyAlias => Value("hostkeyalias");
 
+    /// <summary>The port ssh would connect to; null where it named none.</summary>
+    public string? Port => Value("port");
+
+    /// <summary>The host or hosts ssh reaches the host by way of, as its configuration writes them; null where it names none.</summary>
+    public string? ProxyJump => Value("proxyjump");
+
+    /// <summary>Whether ssh leaves the connection to a command its configuration names, which alone knows where it leads.</summary>
+    public bool ByCommand => Value("proxycommand") is not null;
+
     /// <summary>
     /// Whether ssh reaches the host through something else - a jump host, or a command - which looks the name
     /// up on its own side, where an address this machine resolved it to means nothing.
     /// </summary>
-    public bool Proxied => Value("proxyjump") is not null || Value("proxycommand") is not null;
+    public bool Proxied => ProxyJump is not null || ByCommand;
 
     /// <summary>
     /// What <c>ssh -G</c> printed, read; <see langword="null"/> where it did not finish, failed, or named no

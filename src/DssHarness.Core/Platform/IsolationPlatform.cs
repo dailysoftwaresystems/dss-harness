@@ -113,6 +113,7 @@ public interface IIsolationPlatform
 /// Whether a file on the PATH is one this machine would start, as the runner that starts it decides; this machine's own
 /// answer where left out.
 /// </param>
+/// <param name="view">Whether this process already runs inside an isolation of bubblewrap's; this process's own answer where left out.</param>
 public sealed partial class IsolationPlatform(
     IHostPlatform platform,
     IProcessRunner runner,
@@ -125,7 +126,8 @@ public sealed partial class IsolationPlatform(
     Action<WaitTold>? told = null,
     TimeProvider? clock = null,
     Output.IHarnessOutput? output = null,
-    Func<string, bool>? isExecutable = null) : IIsolationPlatform
+    Func<string, bool>? isExecutable = null,
+    IProcessView? view = null) : IIsolationPlatform
 {
     private readonly Func<string, bool> _isExecutable = isExecutable ?? FilePermissionsFactory.Create().IsExecutable;
     private readonly Action<WaitTold> _told = told ?? (static _ => { });
@@ -134,6 +136,7 @@ public sealed partial class IsolationPlatform(
     private readonly WindowsContainerHost _windows = windows ?? WindowsContainerHost.ThisMachine;
     private readonly Func<(string Program, IReadOnlyList<string> Prefix)> _self = self ?? DetachedProcessLauncher.Self;
     private readonly Func<string, bool> _userWrites = userWrites ?? UserWrites;
+    private readonly IProcessView _view = view ?? new ProcessView();
     private readonly Func<int> _landlock = landlock ?? Landlock.Version;
 
     /// <summary>The program's name.</summary>
@@ -183,6 +186,9 @@ public sealed partial class IsolationPlatform(
 
     /// <summary><see cref="PreferredRemedy"/> as the last of more than one remedy.</summary>
     private const string OrPreferred = ", or " + PreferredRemedy;
+
+    /// <summary>What mends that this process already runs inside an isolation, inside which the system makes no other.</summary>
+    private const string OutsideEveryIsolation = "run this tool outside every sandbox - not from inside another agent's or an application's" + OrPreferred;
 
     /// <summary>
     /// <paramref name="remedy"/> as a notice under <c>preferred</c> says it: the configuration's own way past -
@@ -359,7 +365,7 @@ public sealed partial class IsolationPlatform(
             Runtime = RuntimeDirectory() is { } runtime ? LinkPaths.Resolve(runtime) : null,
         };
 
-        return await ProvedAsync(mechanism, tree, LinkPaths.Resolve, how => Unproved(mechanism, how), cancellationToken).ConfigureAwait(false);
+        return await ProvedAsync(mechanism, tree, LinkPaths.Resolve, how => Unproved(mechanism, how, _view.Own is not null), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -377,7 +383,7 @@ public sealed partial class IsolationPlatform(
         {
             return IsolationAvailability.None(
                 "this process already runs inside a sandbox of macOS's, which starts no sandbox inside another",
-                "run this tool outside every sandbox - not from inside another agent's or an application's" + OrPreferred);
+                OutsideEveryIsolation);
         }
 
         var mechanism = new SandboxExec(_mac.MacOsVersion(), _mac.RealPath);
@@ -404,6 +410,11 @@ public sealed partial class IsolationPlatform(
         if (support.Unavailable is { } unavailable)
         {
             return IsolationAvailability.None(unavailable, _windows.IsServer() ? WindowsServerRemedy : WindowsRemedy);
+        }
+
+        if (_windows.InsideAContainer())
+        {
+            return IsolationAvailability.None("this process already runs inside a container of Windows', which makes no container for a program inside one", OutsideEveryIsolation);
         }
 
         var mechanism = new MxcProcessContainer(support.Version!, _self());
@@ -441,9 +452,9 @@ public sealed partial class IsolationPlatform(
             ? IsolationAvailability.None(
                 $"MXC {container.Version}'s process container does not run {name} ('{program}') in this session, which has no desktop, as one over ssh or of a service: inside it, {name} {how}, as Windows ends each program there that loads its user interface library{starts}",
                 $"run this tool from a session signed in at this Windows' own desktop, or run the agents from WSL 2, where bubblewrap isolates them{OrPreferred}")
-            : name == GitBashShell && how.Contains(WindowsContainerHost.LibraryNotStarted, StringComparison.Ordinal)
+            : name == GitBashShell && Array.Find([WindowsContainerHost.LibraryNotStarted, PosixRuntimes.Missing], code => how.Contains(code, StringComparison.Ordinal)) is { } ended
             ? IsolationAvailability.None(
-                $"MXC {container.Version}'s process container does not run {name} ('{program}'): Windows loads every program in it at a new address, where the library of Git Bash's programs does not start ({WindowsContainerHost.LibraryNotStarted}){starts}",
+                $"MXC {container.Version}'s process container does not run {name} ('{program}'): Windows loads every program in it at a new address, where the library of Git Bash's programs does not start ({ended}){starts}",
                 $"run the agents from WSL 2, where bubblewrap isolates them{OrPreferred}")
             : IsolationAvailability.None(
                 $"MXC {container.Version}'s process container does not run {name} ('{program}') on this Windows: inside it, {name} {how}{starts}",
@@ -840,8 +851,21 @@ public sealed partial class IsolationPlatform(
     }
 
     /// <summary>A probe that did not prove the mechanism, said with the remedy this machine needs.</summary>
-    private static IsolationAvailability Unproved(Bubblewrap mechanism, string how)
+    /// <param name="mechanism">The bubblewrap found.</param>
+    /// <param name="how">How its probe failed.</param>
+    /// <param name="inside">
+    /// Whether this process already runs inside bubblewrap's isolation. One may allow another inside it, so the probe is run there too; where it fails, that
+    /// isolation is why - this tool's own allows none - and no setting of the machine's mends it.
+    /// </param>
+    internal static IsolationAvailability Unproved(Bubblewrap mechanism, string how, bool inside)
     {
+        if (inside && !how.Contains(AnotherCase, StringComparison.Ordinal))
+        {
+            return IsolationAvailability.None(
+                $"this process already runs inside bubblewrap's isolation, which lets bubblewrap {mechanism.Version} ('{mechanism.Program}') make no other inside it: its probe {how}",
+                OutsideEveryIsolation);
+        }
+
         var restricted = File.Exists(RestrictedUserNamespaces) && File.ReadAllText(RestrictedUserNamespaces).Trim() == "1";
 
         return IsolationAvailability.None(

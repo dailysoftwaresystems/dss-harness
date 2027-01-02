@@ -1,8 +1,12 @@
 using System.Globalization;
 using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
+using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Testing.Shards;
 
@@ -23,11 +27,103 @@ internal static class ShardReporters
     /// <summary>node:test's, an ES module its <c>--test-reporter=</c> loads by a <c>file:</c> URL.</summary>
     public const string Node = "DssHarness.Core.Testing.Shards.Reporters.Node";
 
+    /// <summary>What Node.js loads first as a runner of its is asked how many workers it has (<see cref="ManyProcessors"/>).</summary>
+    public const string NodeProcessors = "DssHarness.Core.Testing.Shards.Reporters.NodeProcessors";
+
+    /// <summary>vitest's, an ES module its <c>--reporter=</c> loads in a run of no file: which projects are limited to one worker.</summary>
+    public const string VitestWorkers = "DssHarness.Core.Testing.Shards.Reporters.VitestWorkers";
+
+    /// <summary>Playwright's, a CommonJS module its <c>--reporter=</c> loads beside its own as it lists: which projects are limited to one worker.</summary>
+    public const string PlaywrightWorkers = "DssHarness.Core.Testing.Shards.Reporters.PlaywrightWorkers";
+
+    /// <summary>pytest's, a plugin its <c>-p</c> loads as it lists: which tests pytest-xdist's groups keep in one process.</summary>
+    public const string PytestGroups = "DssHarness.Core.Testing.Shards.Reporters.PytestGroups";
+
     /// <summary>unittest's, the program <c>python -c</c> runs in the place of <c>python -m unittest</c>.</summary>
     public const string Unittest = "DssHarness.Core.Testing.Shards.Reporters.Unittest";
 
     /// <summary>The environment variable each is told by where its one file goes.</summary>
     public const string ReportVariable = "DSSHARNESS_REPORT";
+
+    private const string NodeOptions = "NODE_OPTIONS";
+
+    /// <summary>
+    /// <paramref name="asked"/> on a machine of many processors, as its Node.js is told: a runner that has as many workers
+    /// as its machine has processors then answers one only where its author says one. For what lists and asks alone.
+    /// </summary>
+    /// <param name="tests">The leg's tests, below whose results the module is written.</param>
+    /// <param name="asked">The command that asks.</param>
+    /// <param name="cancellationToken">Ends the write.</param>
+    public static TestCommand ManyProcessors(SplitTests tests, TestCommand asked, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(tests);
+        ArgumentNullException.ThrowIfNull(asked);
+
+        var module = Path.Combine(tests.Results, "node-processors.cjs");
+        var environment = new EnvironmentVariables(asked.Environment);
+        var before = environment.TryGetValue(NodeOptions, out var given) ? given : tests.Variable(NodeOptions);
+
+        tests.Write(module, TextOf(NodeProcessors), cancellationToken);
+
+        // Node reads the variable itself: a word in quotes, in which a backslash escapes what follows it.
+        environment[NodeOptions] = $"{(string.IsNullOrEmpty(before) ? string.Empty : before + " ")}--require \"{module.Replace(@"\", @"\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)}\"";
+
+        return asked with { Environment = environment };
+    }
+
+    /// <summary>The names a reporter wrote as a JSON array; <see langword="null"/> where <paramref name="json"/> is none of texts alone.</summary>
+    /// <param name="json">What it wrote.</param>
+    public static IReadOnlyList<string>? NamesIn(string json)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+
+        try
+        {
+            return NamesOf(JsonDepth.ParseNode(json));
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The names a reporter wrote for each of what it names, as a JSON object of arrays; <see langword="null"/> where <paramref name="json"/> is no such object.</summary>
+    /// <param name="json">What it wrote.</param>
+    public static IReadOnlyDictionary<string, IReadOnlyList<string>>? NamesOfEach(string json)
+    {
+        ArgumentNullException.ThrowIfNull(json);
+
+        try
+        {
+            if (JsonDepth.ParseNode(json) is not JsonObject held)
+            {
+                return null;
+            }
+
+            var named = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+
+            foreach (var (name, value) in held)
+            {
+                Work.Step();
+
+                if (NamesOf(value) is not { } names)
+                {
+                    return null;
+                }
+
+                named[name] = names;
+            }
+
+            return named;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
+    private static List<string>? NamesOf(JsonNode? held)
+        => held is JsonArray listed && listed.Select(ResultFiles.TextOf).OfType<string>().ToList() is var names && names.Count == listed.Count ? names : null;
 
     /// <summary>A reporter's text, as it is embedded.</summary>
     /// <param name="name">Its logical name.</param>

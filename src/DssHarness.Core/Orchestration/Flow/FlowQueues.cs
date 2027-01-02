@@ -21,6 +21,12 @@ internal sealed record FlowQueueKey(string Shared, FlowTreeRoom? Own, FlowUseKey
     /// the schedule says of each step.
     /// </summary>
     public FlowTreeRoom? ToldPerStep => Limit is null ? null : Own;
+
+    /// <summary>
+    /// Whether its steps run alone and open an agent: while their pool has no seat, a quiet run frees none - another step's
+    /// work does, a deletion's above all - so they let nothing wait for them until one is free.
+    /// </summary>
+    public bool AloneForASeat => Alone && Limit is FlowUseKey.MaxOpenAgents;
 }
 
 /// <summary>What one step ready to start wants of the room: its queue, the tree of its own, and every claim it takes as it starts.</summary>
@@ -139,7 +145,7 @@ internal sealed class FlowQueues<T>
     /// <summary>The queues that hold a step.</summary>
     public IReadOnlyCollection<Queue> Queues => _queues.Values;
 
-    /// <summary>Every step kept that runs alone, in order.</summary>
+    /// <summary>Every step kept that runs alone, in order, save those that open an agent: they stand in their queues alone (<see cref="FlowQueueKey.AloneForASeat"/>).</summary>
     public Ranked<T> Alone { get; }
 
     /// <summary>Every step kept, parked ones among them, in no order: for what goes through every step that waits - a test's look, a session's last walk.</summary>
@@ -288,7 +294,7 @@ internal sealed class FlowQueues<T>
 
         _ = queue.Steps.Add(step);
 
-        if (want.Key.Alone)
+        if (want.Key is { Alone: true, AloneForASeat: false })
         {
             _ = Alone.Add(step);
         }

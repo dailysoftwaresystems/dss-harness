@@ -123,7 +123,12 @@
                 },
                 "after": {
                   "type": "string",
-                  "enum": ["home", "reads-home", "deleted", "only-one"],
+                  "enum": [
+                    "home",
+                    "reads-home",
+                    "deleted",
+                    "only-one"
+                  ],
                   "description": "What the work left the site: the home (one entry only), a reader of the home, deleted, or the only site there was."
                 }
               }
@@ -132,7 +137,10 @@
           "searches": {
             "type": "array",
             "description": "The number of each search that looked for the class's sites - by the kind, the key, the diagnostic or the literal that decides them - as its answer says it: 7 for the answer that begins 'call 7'. The number alone: the engine keeps what each asked and found.",
-            "items": { "type": "integer", "cites": "search" }
+            "items": {
+              "type": "integer",
+              "cites": "search"
+            }
           },
           "universe": {
             "type": "object",
@@ -214,7 +222,9 @@
               {
                 "type": "object",
                 "additionalProperties": false,
-                "required": ["id"],
+                "required": [
+                  "id"
+                ],
                 "properties": {
                   "id": {
                     "type": "string",
@@ -245,7 +255,12 @@
                 {
                   "type": "object",
                   "additionalProperties": false,
-                  "required": ["cell", "leg", "direction", "form"],
+                  "required": [
+                    "cell",
+                    "leg",
+                    "direction",
+                    "form"
+                  ],
                   "properties": {
                     "cell": {
                       "type": "string",
@@ -275,7 +290,13 @@
                 {
                   "type": "object",
                   "additionalProperties": false,
-                  "required": ["cell", "direction", "form", "reference", "reason"],
+                  "required": [
+                    "cell",
+                    "direction",
+                    "form",
+                    "reference",
+                    "reason"
+                  ],
                   "properties": {
                     "cell": {
                       "type": "string",
@@ -309,22 +330,32 @@
           "homeAudit": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["consolidated", "invariants", "structural"],
+            "required": [
+              "consolidated",
+              "invariants",
+              "structural"
+            ],
             "description": "The home audit, where the home was touched by other work of this run: what the audit consolidated, the invariants the home should uphold, and what is now structural - one decision, one place.",
             "properties": {
               "consolidated": {
                 "type": "array",
-                "items": { "type": "string" },
+                "items": {
+                  "type": "string"
+                },
                 "description": "What was consolidated: each decision the home took over from its sites."
               },
               "invariants": {
                 "type": "array",
-                "items": { "type": "string" },
+                "items": {
+                  "type": "string"
+                },
                 "description": "The invariants the home should uphold, and those it upheld only by coincidence."
               },
               "structural": {
                 "type": "array",
-                "items": { "type": "string" },
+                "items": {
+                  "type": "string"
+                },
                 "description": "What is now structural: one decision, one place, with where it lives."
               }
             }
@@ -392,6 +423,33 @@
         }
       }
     },
+    "testsChanged": {
+      "type": "array",
+      "description": "Each test that was there before your work and that you took out, had skipped, or took or changed an assertion of. Left out where you changed none. The engine finds them itself, by the commit the run began at, and sends back an answer that leaves one out or gives one the item does not ask for.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "test",
+          "why",
+          "asked"
+        ],
+        "properties": {
+          "test": {
+            "type": "string",
+            "description": "The test, by its name."
+          },
+          "why": {
+            "type": "string",
+            "description": "What made it right to change it, by what the item says."
+          },
+          "asked": {
+            "type": "boolean",
+            "description": "Whether the work item, or the request behind it, asks for what the test asserted to change. A test that is red, slow or cannot run where you work is no reason."
+          }
+        }
+      }
+    },
     "preExisting": {
       "type": "array",
       "description": "Issues you met that were there before this run - outside what it changed - each reported and never fixed by you. Empty where you met none.",
@@ -404,7 +462,8 @@
           "where",
           "evidence",
           "blocks",
-          "reaches"
+          "reaches",
+          "belongsTo"
         ],
         "properties": {
           "title": {
@@ -449,6 +508,10 @@
               "more"
             ],
             "description": "What it reaches today: nothing, where nothing meets it; rare, where only a rare case does; more for every other, and wherever you do not know."
+          },
+          "belongsTo": {
+            "type": "string",
+            "description": "The id of the open problem of this run that yours is part of: the same code decides both, or one cause makes both. none where there is none. The run's answer lists the open ones with their titles and places; search_issues finds them too."
           }
         }
       }

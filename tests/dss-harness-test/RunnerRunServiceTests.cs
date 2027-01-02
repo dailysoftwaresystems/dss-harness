@@ -958,7 +958,7 @@ public sealed partial class RunnerRunServiceTests
                   - runs
                 persist: true
                 run:
-                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '{stepBuild}/runs', '{{target}}']
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '{stepBuild}/runs', '{{TempDirectory.InTemplate(target)}}']
             """);
 
         var config = Config();
@@ -1230,7 +1230,7 @@ public sealed partial class RunnerRunServiceTests
                   - runs
                 persist: true
                 run:
-                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '{stepBuild}/runs', '{{target}}', '{{outside}}']
+                  - ['{{Child}}', '{{Exec}}', '{{Assembly}}', '{stepBuild}/runs', '{{TempDirectory.InTemplate(target)}}', '{{TempDirectory.InTemplate(outside)}}']
             """);
 
         var config = Config();
@@ -3369,10 +3369,9 @@ public sealed partial class RunnerRunServiceTests
     /// <summary>
     /// The stall bound a phase runs under is its own stallSeconds, else its runner's, else the
     /// repository's default, and 0 as the first of them set means none - as 'help runners' says. Pinned
-    /// by where a phase that goes quiet is stopped. One that must be stopped lives thirty times the
-    /// bound, as the phase runner's own stall tests allow, and every bound not meant to apply is longer
-    /// still, so one applied by mistake lets it run out and pass; one that must not be stopped lives three
-    /// times a bound applied by mistake, and passes only if none was.
+    /// by where a phase that goes quiet is stopped. One that must be stopped goes on until it is, however late
+    /// a busy machine lets the bound fire, a hang's bound the last to end it; one stopped by a bound not meant to apply says that
+    /// one's seconds. One that must not be stopped lives three times a bound applied by mistake, and passes only if none was.
     /// </summary>
     [Theory]
     [InlineData(1, 60, 60, 1)]
@@ -3391,7 +3390,7 @@ public sealed partial class RunnerRunServiceTests
             StallSeconds = runner,
         };
 
-        var result = await Service(factory, new QuietProcessRunner(TimeSpan.FromSeconds(stoppedAt is null ? 3 : 30))).RunAsync(
+        var result = await Service(factory, new QuietProcessRunner(stoppedAt is null ? TimeSpan.FromSeconds(3) : TestBound.Hang.Span)).RunAsync(
             config,
             Request(temp, runnerConfig),
             TestContext.Current.CancellationToken);

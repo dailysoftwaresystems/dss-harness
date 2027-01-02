@@ -796,7 +796,7 @@ public sealed class DartAffectedTests
     {
         var help = new DartExtractor().Help;
 
-        Assert.Equal(11, new DartExtractor().Version);
+        Assert.Equal(12, new DartExtractor().Version);
         Assert.Contains("each path the code makes of them", help.Reads, StringComparison.Ordinal);
         Assert.Contains("what a runner lists each test by", help.Reads, StringComparison.Ordinal);
         Assert.Equal(

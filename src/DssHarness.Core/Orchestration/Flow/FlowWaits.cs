@@ -57,8 +57,14 @@ public static class FlowWaits
     /// <param name="title">The issue, in one line.</param>
     /// <param name="triage">The spelling of its triage, as every line a person reads names it.</param>
     /// <param name="others">How many more issues it waits for so.</param>
-    public static string Issue(string title, string triage, int others)
-        => $"the issue '{title}' ({triage}), which stops it{(others > 0 ? $", and {ReportText.Counted(others, "more issue")} that stop it" : string.Empty)}";
+    /// <param name="by">What fixes it for this step, where another's triage or a visit of the recovery does; null where neither is known yet.</param>
+    public static string Issue(string title, string triage, int others, string? by = null)
+        => $"the issue '{title}' ({triage}), which stops it{(by is null ? string.Empty : $" and which {by}")}{(others > 0 ? $", and {ReportText.Counted(others, "more issue")} that stop it" : string.Empty)}";
+
+    /// <summary>A test red before both work items that name it, which the first of them mends for both: what the other's repair waits for.</summary>
+    /// <param name="item">How the work item that mends it is said.</param>
+    /// <param name="test">The test.</param>
+    public static string MendedBy(string item, string test) => $"{item} to fold its work, which mends '{test}'";
 
     /// <summary>
     /// What a step an issue stopped waits for once that issue is settled by itself, while another that names it may still have it
@@ -101,6 +107,10 @@ public static class FlowWaits
     /// <summary>A triage of a small issue another's visit checks with its own (<see cref="FlowIssueGroup"/>).</summary>
     /// <param name="visit">That triage, by its whole spelling.</param>
     public static string CheckedIn(string visit) => $"'{visit}' to answer, whose visit checks its issue too";
+
+    /// <summary>A triage judged in one visit with the issue a small mend is of, whose own is mended with it (<see cref="OlderIssueSize"/>).</summary>
+    /// <param name="triage">That triage, by its whole spelling.</param>
+    public static string MendedTogether(string triage) => $"'{triage}' to end, whose issue is mended with this one";
 
     /// <summary>A redirect not yet made, which will reset the step.</summary>
     public const string Redirect = "a redirect";
@@ -154,6 +164,13 @@ public static class FlowWaits
 
         return $"the fix of '{title}' ({fixer}), {why}";
     }
+
+    /// <summary>The step's codebase graph, before its agent begins: compared with the tree the step works in, and what changed there taken in.</summary>
+    public const string CodebaseGraph = "its codebase graph to hold the tree as it stands";
+
+    /// <summary>What the launch of a reason step's agent waits for at its client's gate, before it begins.</summary>
+    /// <param name="why">What holds it, with the setting that says so, as the gate says it (<see cref="Agents.ClientGate"/>).</param>
+    public static string Launch(string why) => $"its agent's launch: {why}";
 
     /// <summary>The machine a step's legs run on, its dispatch queue: every leg of the step still to run waits its turn there.</summary>
     public const string MachineQueue = "the machine's queue";

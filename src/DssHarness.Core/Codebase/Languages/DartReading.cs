@@ -1221,6 +1221,17 @@ internal sealed class DartReading
     private bool IsDeclaredName(int at)
         => _scan.Next(at) is var next && (_scan.Is(next, "(") || _scan.Is(next, "=") || _scan.Is(next, ";") || _scan.Is(next, ",") || _scan.Is(next, "=>") || _scan.Is(next, "{") || _scan.Is(next, "<"));
 
+    /// <summary>What Dart calls itself: of a value called as a function, gone over, awaited, listened to, compared by its hash or turned into a text, and of a member it has not.</summary>
+    private static readonly HashSet<string> CalledByDart = new(StringComparer.Ordinal) { "call", "iterator", "moveNext", "current", "then", "listen", "hashCode", "toString", "noSuchMethod" };
+
+    /// <summary>Whether code may run <paramref name="node"/> and write no name of it: an operator, a type's unnamed constructor, which a source runs by its type's name (<see cref="Unnamed"/>), and what Dart calls itself (<see cref="CalledByDart"/>) of a value, by a member or an extension.</summary>
+    internal static bool RunsUnnamed(ExtractNode node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        return node.SubKind == "operator" || (node.SubKind == "constructor" && node.Name == Unnamed)
+            || (node.SubKind is "method" or "getter" && node.Parent is not null && CalledByDart.Contains(node.Name) && !node.Modifiers.Contains(CodeModifiers.Static, StringComparer.Ordinal));
+    }
+
     /// <summary>
     /// A function, a method, a getter, a setter or an operator, its name at <paramref name="nameAt"/> - an operator's
     /// <c>operator</c> - its type from <paramref name="typeStart"/>: a member node over its head and body, what its
@@ -2349,6 +2360,7 @@ internal sealed class DartReading
             Test = true,
             Only = pieces.Exists(piece => IsNamed(scan, piece.Start) && scan.Is(piece.Start, "solo") && Value(scan, piece.Start) is var solo && scan.Is(solo, "true") && scan.Next(solo) >= piece.End),
             Listed = listed,
+            Skips = ScanCalls.MaySkip(scan, at, call.Close, marks: group),
 
             // Where the framework's name is written: what the analyzer binds it to says whether it is one.
             At = PlaceOf(scan, at),

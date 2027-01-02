@@ -14,7 +14,11 @@ namespace DssHarness.Core.Build;
 /// <param name="Object">The object, as ninja named it.</param>
 /// <param name="Count">How many dependencies its header line counted.</param>
 /// <param name="Dependencies">The dependencies listed beneath it, each as ninja spelled it.</param>
-internal sealed record DepsRecord(string Object, int Count, List<string> Dependencies);
+internal sealed record DepsRecord(string Object, int Count, List<string> Dependencies)
+{
+    /// <summary>What its assembler took in that ninja is not told of, whole, as the harness's last build there kept it (<see cref="AssembledObjects"/>): empty where that was nothing, null of an object of no assembler's source, or where nothing says.</summary>
+    public IReadOnlyList<string>? TakenIn { get; init; }
+}
 
 /// <summary>
 /// A build directory's objects as ninja rebuilds them: what each one's compile surely includes,
@@ -71,6 +75,7 @@ internal sealed class NinjaRebuildGraph(
     /// lists.
     /// </summary>
     /// <param name="processRunner">Runs ninja.</param>
+    /// <param name="fileSystem">Reads what the directory was configured with, which says its manifest.</param>
     /// <param name="buildDirectory">The build directory, which ninja runs in.</param>
     /// <param name="programDirectories">The directories the build put around its PATH, which ninja is looked up on too.</param>
     /// <param name="program">The ninja the build ran, as its configuration recorded it, or <see langword="null"/> to look one up.</param>
@@ -90,6 +95,7 @@ internal sealed class NinjaRebuildGraph(
     /// </exception>
     internal static async Task<IReadOnlyDictionary<string, DepsRecord>> ReadRecordsAsync(
         IProcessRunner processRunner,
+        IFileSystem fileSystem,
         string buildDirectory,
         ProgramDirectories programDirectories,
         string? program,
@@ -108,7 +114,7 @@ internal sealed class NinjaRebuildGraph(
         {
             result = await BuildProbes.RunAsync(
                     processRunner,
-                    NinjaDependencyCheck.Request(buildDirectory, ["-C", buildDirectory, "-t", "deps"], programDirectories, program, environment),
+                    NinjaDependencyCheck.Request(buildDirectory, ["-C", buildDirectory, .. NinjaManifest.Given(fileSystem, buildDirectory), "-t", "deps"], programDirectories, program, environment),
                     $"'ninja -t deps' to list the dependency records of '{buildDirectory}'",
                     "'ninja -t deps'",
                     say,
@@ -143,6 +149,16 @@ internal sealed class NinjaRebuildGraph(
                 HarnessExit.CommandFailed,
                 $"'ninja -t deps' listed no objects for '{buildDirectory}'. An empty answer is "
                 + "indistinguishable from every object having recorded its headers, so it is never read as one.");
+        }
+
+        var assembled = AssembledObjects.In(fileSystem, buildDirectory);
+
+        foreach (var record in assembled.Objects.Count == 0 ? [] : records.Values.ToList())
+        {
+            if (SpeltPath.Whole(record.Object, buildDirectory) is { } output && assembled.Of(fileSystem, output) is { } kept)
+            {
+                records[NinjaManifest.Normalize(record.Object)] = record with { TakenIn = [.. kept.TakenIn.Keys] };
+            }
         }
 
         return records;
@@ -705,14 +721,14 @@ internal sealed class NinjaRebuildGraph(
     }
 
     /// <summary>Everything a change to which rebuilds what <paramref name="edge"/> builds, however far back.</summary>
-    private HashSet<string> RebuiltFor(NinjaEdge edge) => Answered(_rebuiltFor, edge, Producers);
+    private HashSet<string> RebuiltFor(NinjaEdge edge) => Answered(_rebuiltFor, edge, Producers, Recorded);
 
     /// <summary>
     /// Everything a change to which rebuilds what <paramref name="edge"/> builds, however far back, through the build lines
     /// that build its inputs and those that build what its build recorded.
     /// </summary>
     private HashSet<string> DependedOn(NinjaEdge edge)
-        => Answered(_dependedOn, edge, line => Producers(line).Concat(RecordedProducers(line)));
+        => Answered(_dependedOn, edge, line => Producers(line).Concat(RecordedProducers(line)), RecordedOrTakenIn);
 
     /// <summary>
     /// Everything a change to which rebuilds what <paramref name="edge"/> builds: what it reads itself, and what each build
@@ -725,7 +741,7 @@ internal sealed class NinjaRebuildGraph(
     /// reaches, and a cycle, which ninja never builds, ends where it meets a line already met. Only the line asked of is
     /// answered: a set of its own for every line on the way would hold the chain once for each of them.
     /// </remarks>
-    private HashSet<string> Answered(Dictionary<NinjaEdge, HashSet<string>> answers, NinjaEdge edge, Func<NinjaEdge, IEnumerable<NinjaEdge>> producers)
+    private HashSet<string> Answered(Dictionary<NinjaEdge, HashSet<string>> answers, NinjaEdge edge, Func<NinjaEdge, IEnumerable<NinjaEdge>> producers, Func<NinjaEdge, IEnumerable<string>> recorded)
     {
         if (answers.TryGetValue(edge, out var known))
         {
@@ -739,7 +755,7 @@ internal sealed class NinjaRebuildGraph(
 
         while (waiting.TryPop(out var line))
         {
-            reached.UnionWith(Own(line));
+            reached.UnionWith(Own(line, recorded));
 
             foreach (var producer in producers(line))
             {
@@ -755,19 +771,22 @@ internal sealed class NinjaRebuildGraph(
         return reached;
     }
 
-    /// <summary>What a change to rebuilds what <paramref name="edge"/> builds by itself: its inputs, and what its build recorded.</summary>
-    private HashSet<string> Own(NinjaEdge edge)
+    /// <summary>What ninja recorded that the build of <paramref name="edge"/> read.</summary>
+    private IEnumerable<string> Recorded(NinjaEdge edge) => edge.Outputs.SelectMany(output => records.GetValueOrDefault(NinjaManifest.Normalize(output))?.Dependencies ?? []);
+
+    /// <summary>That, and what its assembler took in, for which the harness has it made again (<see cref="DepsRecord.TakenIn"/>).</summary>
+    private IEnumerable<string> RecordedOrTakenIn(NinjaEdge edge) => Recorded(edge).Concat(edge.Outputs.SelectMany(output => records.GetValueOrDefault(NinjaManifest.Normalize(output))?.TakenIn ?? []));
+
+    /// <summary>What a change to rebuilds what <paramref name="edge"/> builds by itself: its inputs, and what is <paramref name="recorded"/> of its build.</summary>
+    private HashSet<string> Own(NinjaEdge edge, Func<NinjaEdge, IEnumerable<string>> recorded)
     {
         var own = new HashSet<string>(paths);
 
-        foreach (var output in edge.Outputs)
+        foreach (var dependency in recorded(edge))
         {
-            foreach (var dependency in records.GetValueOrDefault(NinjaManifest.Normalize(output))?.Dependencies ?? [])
+            if (Resolved(dependency) is { } path)
             {
-                if (Resolved(dependency) is { } path)
-                {
-                    own.Add(path);
-                }
+                own.Add(path);
             }
         }
 
@@ -791,8 +810,7 @@ internal sealed class NinjaRebuildGraph(
     /// directory, as the manifest names its outputs.
     /// </summary>
     private IEnumerable<NinjaEdge> RecordedProducers(NinjaEdge edge)
-        => edge.Outputs
-            .SelectMany(output => records.GetValueOrDefault(NinjaManifest.Normalize(output))?.Dependencies ?? [])
+        => RecordedOrTakenIn(edge)
             .Select(dependency => Resolved(dependency) is { } file ? ProducerOf(file) : null)
             .OfType<NinjaEdge>();
 
@@ -801,29 +819,60 @@ internal sealed class NinjaRebuildGraph(
     private NinjaEdge? ProducerOf(string file) => manifest.EdgeFor(FromTheBuild(file));
 
     /// <summary>
-    /// Whether the object <paramref name="edge"/> makes is surely assembled of <paramref name="source"/> alone: a <c>.s</c>, which the command hands to the assembler of gcc or clang as it is, and in which nothing can say that another file is taken
-    /// in. Ninja makes it again for its source, which is all there is. False wherever that is not sure, and where the source cannot be read.
+    /// The source <paramref name="edge"/> makes its object of, whole, where that is an assembler's and the command is of gcc's or clang's own form: a <c>.s</c>, or a <c>.S</c> or <c>.sx</c>, which is preprocessed. Null of any other: another assembler takes files
+    /// in by other words.
     /// </summary>
     /// <param name="edge">The build line.</param>
-    /// <param name="source">Its source, as the line names it.</param>
+    public string? AssembledFrom(NinjaEdge edge)
+    {
+        ArgumentNullException.ThrowIfNull(edge);
+
+        return edge is { Source: { } source, Command: { } command } && IsAssemblers(source) && AsksForDependencies.IsMatch(command) ? Resolved(source) : null;
+    }
+
+    /// <summary>Whether <paramref name="path"/> is named as a source of an assembler's.</summary>
+    /// <param name="path">The path.</param>
+    public static bool IsAssemblers(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        return path.EndsWith(".s", StringComparison.OrdinalIgnoreCase) || path.EndsWith(".sx", StringComparison.Ordinal);
+    }
+
+    /// <summary>Whether <paramref name="edge"/> has <paramref name="source"/>, an assembler's, preprocessed, which has the compiler write what it includes: never nothing. The name's case says it on every system, or the command.</summary>
+    /// <param name="edge">The build line.</param>
+    /// <param name="source">Its source.</param>
+    public static bool Preprocesses(NinjaEdge edge, string source)
+    {
+        ArgumentNullException.ThrowIfNull(edge);
+        ArgumentNullException.ThrowIfNull(source);
+
+        return !source.EndsWith(".s", StringComparison.Ordinal) || edge.Command.Contains("assembler-with-cpp", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Whether the object <paramref name="edge"/> makes is surely assembled of <paramref name="source"/> alone, by its text: nothing in it can say that another file is taken in, nor in its command. Ninja makes it again for its source, which is all
+    /// there is. False wherever that is not sure, and where the source cannot be read: then its assembler is asked (<see cref="AssemblerFiles"/>).
+    /// </summary>
+    /// <param name="edge">The build line.</param>
+    /// <param name="source">Its source, whole (<see cref="AssembledFrom"/>).</param>
     /// <remarks>
-    /// Measured with gcc 13.2 and its assembler: a <c>.s</c> has no dependency file written, whatever it takes in; <c>.include</c> takes a file in, in any case, with a comment within its name (<c>.incl/**/ude</c>), and put together of what a macro, an
-    /// <c>.irp</c> or an <c>.irpc</c> is given; over a line's end, or with a backslash outside those, it is no directive. A source that is preprocessed says <c>include</c> too.
+    /// Measured with gcc 13.2 and its assembler: <c>.include</c> takes a file in, in any case, with a comment within its name (<c>.incl/**/ude</c>), and put together of what a macro, an <c>.irp</c> or an <c>.irpc</c> is given; over a line's end, or with
+    /// a backslash outside those, it is no directive. The preprocessor puts names together too, by <c>##</c>, and by what the command includes or defines.
     /// </remarks>
     public bool ReadsItsSourceAlone(NinjaEdge edge, string source)
     {
         ArgumentNullException.ThrowIfNull(edge);
         ArgumentNullException.ThrowIfNull(source);
 
-        // .S and .sx are preprocessed: the case tells them apart on every system.
-        if (!source.EndsWith(".s", StringComparison.Ordinal) || edge.Command is not { } command || !AsksForDependencies.IsMatch(command) || SaysMore.IsMatch(command) || Resolved(source) is not { } file)
+        if (SaysMore.IsMatch(edge.Command) || (Preprocesses(edge, source) && DefinesMore.IsMatch(edge.Command)))
         {
             return false;
         }
 
         try
         {
-            return fileSystem.IsFileOrUnlooked(file) && !MayTakeInAnother.IsMatch(fileSystem.ReadAllText(file));
+            return fileSystem.IsFileOrUnlooked(source) && !MayTakeInAnother.IsMatch(fileSystem.ReadAllText(source));
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
@@ -840,8 +889,11 @@ internal sealed class NinjaRebuildGraph(
     /// </summary>
     private static readonly Regex SaysMore = LinearRegex.Compile(@"\s[""']?(?:-x|--language|-masm=ar|-masm=au|@)|-Wa,(?:[^\s""']*,)?[^-\s]|-Xassembler\s+[""']?[^-\s""']");
 
+    /// <summary>What has the preprocessor read a file the source does not name, or a directive the command defines.</summary>
+    private static readonly Regex DefinesMore = LinearRegex.Compile(@"\s[""']?-(?:include|imacros)\b|\.inc", RegexOptions.IgnoreCase);
+
     /// <summary>What an assembler's source that takes another file in has: the directive's name, what it can be put together by, or a comment that joins on to a name.</summary>
-    private static readonly Regex MayTakeInAnother = LinearRegex.Compile(@"include|incbin|macro|\bire?pc?\b|[\w.]/\*", RegexOptions.IgnoreCase);
+    private static readonly Regex MayTakeInAnother = LinearRegex.Compile(@"include|incbin|macro|##|\bire?pc?\b|[\w.]/\*", RegexOptions.IgnoreCase);
 
     /// <summary>
     /// The headers ninja keeps that <paramref name="file"/> surely includes in <paramref name="language"/>,

@@ -1653,7 +1653,8 @@ public sealed partial class CommitStepTests : AsTheEngineRuns
             git ?? kit.Harness.GitClient,
             publisher ?? kit.Harness.GitPublisher,
             fileSystem ?? kit.Harness.FileSystem,
-            isolation ?? new TestIsolation());
+            isolation ?? new TestIsolation(),
+            Ssh(kit));
 
     /// <summary>
     /// One run of <paramref name="step"/> on <paramref name="kit"/>'s orchestrator, the engine having read

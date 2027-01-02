@@ -14,11 +14,11 @@ it replaces.
 
 ## What the run says it did
 
-The plan: {planning.plan.latest.summary}
+The plan: {planning.plan.latest.summary ?? intake.triage.summary}
 
 The plan's definition of done, which this round is held against statement by statement:
 
-{planning.plan.latest.done}
+{planning.plan.latest.done ?? small.check.items}
 
 This is round {iteration}. This round's work items, as its plan check passed them: the plan's in round 1, the last
 audit's after that, with any a change of plan added:

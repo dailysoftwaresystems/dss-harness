@@ -84,11 +84,12 @@ public static class PhaseLogs
     /// <param name="logFile">The phase's log.</param>
     public static string ClockOf(string logFile) => Beside(logFile, ClockExtension);
 
+    /// <summary>The directory stays as it was written: a log of another machine's copy is named the way that machine reads a path.</summary>
     private static string Beside(string logFile, string extension)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(logFile);
 
-        return Path.Combine(Path.GetDirectoryName(logFile) ?? string.Empty, Path.GetFileNameWithoutExtension(logFile) + extension);
+        return logFile[..^Path.GetFileName(logFile).Length] + Path.GetFileNameWithoutExtension(logFile) + extension;
     }
 
     /// <summary>The phase <paramref name="file"/> is the log of, or <see langword="null"/> where it is no phase's log.</summary>

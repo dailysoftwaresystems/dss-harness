@@ -553,7 +553,7 @@ public sealed class ChildSessions(IFileSystem fileSystem, IProcessIdentity ident
         }
     }
 
-    /// <summary>Warns, as a line of <paramref name="command"/>, what a sweep says of the record at <paramref name="record"/> - once in the operation (<see cref="SaidFirst"/>).</summary>
+    /// <summary>Warns, as a line of <paramref name="command"/>, what a sweep says of the record at <paramref name="record"/> - once in the operation (<see cref="SaidFirst"/>), and once the record the sweep holds is let go.</summary>
     /// <param name="command">The command sweeping.</param>
     /// <param name="record">The record's path.</param>
     /// <param name="line">What is said of it.</param>
@@ -561,7 +561,7 @@ public sealed class ChildSessions(IFileSystem fileSystem, IProcessIdentity ident
     {
         if (SaidFirst(record, line))
         {
-            _output.Warn(command, line);
+            MachineWideFile.Afterwards(() => _output.Warn(command, line));
         }
     }
 

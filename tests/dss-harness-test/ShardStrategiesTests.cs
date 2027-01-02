@@ -20,7 +20,7 @@ public sealed class ShardStrategiesTests : IDisposable
     [Fact]
     public async Task AFailureIsItsRedTestsAlone_OnlyWhereItsRunnersOwnStrategySaysSo()
     {
-        Assert.Equal(["Boost.Test", "Catch2", "PHPUnit", "Playwright", "dart test", "dotnet test on Microsoft.Testing.Platform", "flutter test", "jasmine", "mocha", "pytest", "unittest"], TestShardStrategies.All.Where(strategy => strategy.Tells is not null).Select(strategy => strategy.Runner));
+        Assert.Equal(["Boost.Test", "Catch2", "PHPUnit", "Playwright", "dart test", "dotnet test on Microsoft.Testing.Platform", "dotnet test on VSTest", "flutter test", "jasmine", "mocha", "pytest", "unittest"], TestShardStrategies.All.Where(strategy => strategy.Tells is not null).Select(strategy => strategy.Runner));
 
         foreach (var strategy in TestShardStrategies.All.Where(strategy => strategy.Tells is null))
         {

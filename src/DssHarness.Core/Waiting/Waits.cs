@@ -32,6 +32,13 @@ public static class Waits
     /// </summary>
     public static readonly TimeSpan LooksAgainEvery = TimeSpan.FromSeconds(1);
 
+    /// <summary>
+    /// When a wait for what is held on this machine (<see cref="WaitWatch.Held"/>, <see cref="RetryWatch.Held"/>) is told: a few
+    /// seconds, past every ordinary hold - a record another process writes, a scanner's look at a file just written - so a short
+    /// one fills no output, and a long one is not taken for a hang. From there it is told as every wait is (<see cref="SaidEvery"/>).
+    /// </summary>
+    public static readonly TimeSpan SaidSoon = TimeSpan.FromSeconds(5);
+
     /// <summary>What a wait on a holder says, after the holder's name, as it finds the holder ended.</summary>
     private const string HolderEnded = "the holder has ended";
 
@@ -95,6 +102,22 @@ public static class Waits
         return new(bounded ? WaitEndKind.Bound : WaitEndKind.Cancelled, default, waited) { Left = left, Undone = undone };
     }
 
+    /// <summary>Whether <paramref name="work"/> ended, however it did, within <paramref name="within"/> from now: a pause beside a work that runs, as every other here is.</summary>
+    /// <param name="work">The work, which goes on past that.</param>
+    /// <param name="within">How long it is waited for.</param>
+    /// <param name="clock">Times it.</param>
+    /// <param name="cancellationToken">Ends the wait, not the work.</param>
+    internal static async Task<bool> EndsWithinAsync(Task work, TimeSpan within, TimeProvider clock, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(work);
+
+        using var over = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        _ = await Task.WhenAny(work, clock is IBesideWork beside ? beside.UntilAsync(within, over.Token) : Task.Delay(within, clock, over.Token)).ConfigureAwait(false);
+        await over.CancelAsync().ConfigureAwait(false);
+
+        return work.IsCompleted;
+    }
+
     /// <summary>
     /// The pause of a wait beside a work that runs: to its next look, or to the bound where one still <paramref name="bounds"/> the work. Where none does, nothing waits for the time itself: the pause ends as the
     /// work does, or for a telling. A clock that passes a wait as it is asked for is told so (<see cref="IBesideWork"/>), for one that passed such a pause would tell without end for as long as the work takes.
@@ -107,7 +130,8 @@ public static class Waits
 
     /// <summary>
     /// Awaits <paramref name="work"/> to its end, telling how long it has run each time <see cref="SaidEvery"/> has passed
-    /// since the wait last said so - the first once the work has run that long, never as it starts.
+    /// since the wait last said so - the first once the work has run that long, or for what is held on this machine
+    /// (<see cref="WaitWatch.Held"/>) after <see cref="SaidSoon"/>, never as it starts.
     /// </summary>
     /// <remarks>
     /// The work is given a token that both the user's bound and <paramref name="cancellationToken"/> cancel. Once either
@@ -134,6 +158,7 @@ public static class Waits
         var clock = watch.Clock;
         var started = clock.GetTimestamp();
         var saidAt = started;
+        var every = watch.Held ? SaidSoon : SaidEvery;
         var bounded = false;
 
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -157,13 +182,13 @@ public static class Waits
 
                 var sinceSaid = clock.GetElapsedTime(saidAt, now);
 
-                if (sinceSaid >= SaidEvery)
+                if (sinceSaid >= every)
                 {
                     watch.Tell(new WaitTold(watch.Subject, waited, null, null));
-                    (saidAt, sinceSaid) = (now, TimeSpan.Zero);
+                    (saidAt, sinceSaid, every) = (now, TimeSpan.Zero, SaidEvery);
                 }
 
-                var pause = SaidEvery - sinceSaid;
+                var pause = every - sinceSaid;
 
                 if (!stop.IsCancellationRequested && watch.Bound is { } left)
                 {

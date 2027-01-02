@@ -50,6 +50,38 @@ public sealed class FlowRandomRunTests
     public Task TheLastFiveHundredRunsDrawnFromASeed_DoWhatTheirSchedulesRulesSay_InEveryPass(int hundred) => DrawnAsync(hundred);
 
     /// <summary>
+    /// A seed drives the same run every time, to the last thing its schedule did, however many threads the machine gives it
+    /// and whatever else runs beside: so a seed that is red once is red whenever it is driven again. Red where anything of a
+    /// run - a timer of its clock, a handoff - comes in the order threads get to it.
+    /// </summary>
+    /// <param name="first">The first of the seeds driven, eight in a row.</param>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(93)]
+    [InlineData(704)]
+    [InlineData(1500)]
+    public async Task ASeed_DrivesTheSameRun_EveryTime(int first)
+    {
+        const int Times = 12;
+        var token = TestContext.Current.CancellationToken;
+        var driven = await Task.WhenAll(Enumerable.Range(0, 8 * Times).Select(at => Task.Run(() => RandomRun.DriveAsync(first + (at % 8), new RandomRun.Met()), token)));
+
+        for (var seed = 0; seed < 8; seed++)
+        {
+            var one = driven[seed].Split('\n');
+
+            for (var time = 1; time < Times; time++)
+            {
+                var other = driven[(time * 8) + seed].Split('\n');
+                var parts = one.Zip(other).TakeWhile(lines => lines.First == lines.Second).Count();
+                Assert.True(
+                    parts == one.Length && parts == other.Length,
+                    $"seed {first + seed} was driven two ways, which part at line {parts}, after\n{string.Join('\n', one.Take(parts).TakeLast(6))}\none went on\n{string.Join('\n', one.Skip(parts).Take(3))}\nand the other\n{string.Join('\n', other.Skip(parts).Take(3))}");
+            }
+        }
+    }
+
+    /// <summary>
     /// Each of 2,000 runs drawn from a seed does, in every pass, what the rules of its schedule say: the same step drawn, the
     /// same group ended, the same redirect made and the same step started next, with as many processes, and each step that
     /// waits waiting on the same. A hundred of them start a step of every type there is, meet everything a schedule does - a

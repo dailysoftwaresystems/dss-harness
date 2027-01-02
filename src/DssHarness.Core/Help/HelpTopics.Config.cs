@@ -161,8 +161,9 @@ public static partial class HelpTopics
         builder.AppendLine("                 the tool's own; preserveThinking, glm's alone, whether Z.AI keeps");
         builder.AppendLine("                 the model's reasoning across turns; maxParallel, every client's,");
         builder.AppendLine("                 the requests of one provider and key under way at once - a");
-        builder.AppendLine($"                 claude-code launch counting as one ({string.Join(", ", Agents.ClientGateSettings.BuiltIn.Select(bound => $"{bound.Key} {bound.Value}"))}");
-        builder.AppendLine("                 where nothing is said) - the gate of 'help agent-clients';");
+        builder.AppendLine("                 claude-code launch counting as one (as many as the workflow's");
+        builder.AppendLine("                 maxReasoningAgents has at work where nothing is said) - the gate");
+        builder.AppendLine("                 of 'help agent-clients';");
         builder.AppendLine("                 a client holds no model, size or price - contextTokens and");
         builder.AppendLine("                 maxOutputTokens are a model's ('help agent-clients')");
         builder.AppendLine("  agentPolicy    what an agent may do beyond the rules built into the tool:");
@@ -398,8 +399,10 @@ public static partial class HelpTopics
         builder.AppendLine("A build passes only where every file its project's buildOutputs names, relative to");
         builder.AppendLine($"the build directory, is there afterwards. An entry may name {BuildOutput.ConfigDirectoryPlaceholder}: the directory");
         builder.AppendLine("the project's build system names for the leg's configuration - for .NET the");
-        builder.AppendLine("configuration in lower case, as in bin/App/debug/App.dll - and no other placeholder;");
-        builder.AppendLine("a leg whose build system names none refuses it. init seeds a .NET project's:");
+        builder.AppendLine("configuration in lower case, as in bin/App/debug/App.dll, for CMake with a generator");
+        builder.AppendLine("that holds several configurations (Ninja Multi-Config, Visual Studio, Xcode) the");
+        builder.AppendLine("cmakeBuildType, as in Release/app - and no other placeholder; a leg whose build");
+        builder.AppendLine("system names none refuses it. init seeds a .NET project's:");
         builder.AppendLine("each project of its solution, at its assembly, read from the project file and the");
         builder.AppendLine("Directory.Build.props MSBuild imports for it.");
         builder.AppendLine();
@@ -408,8 +411,8 @@ public static partial class HelpTopics
             "A CMake project that declares no buildOutputs, as init writes one, is held to the files CMake itself names: of each target "
             + "a build of what it asks for makes, its program or library, as this build's own configure answered CMake's file API and as "
             + "ninja's build files say which targets those are. One of them not there leaves the leg unwitnessed, naming it. A leg stays "
-            + "unwitnessed, saying why, where that tells nothing: a generator other than Ninja, several "
-            + "configurations in one build directory, or targets that make no program or library. A .NET project that declares none is held "
+            + "unwitnessed, saying why, where that tells nothing: a generator other than Ninja's, several "
+            + "configurations in one build directory where none is said to be the one built, or targets that make no program or library. A .NET project that declares none is held "
             + "to the assembly each project its build made put in place, for each framework, as the SDK says it while it builds; one is "
             + "undeclared still where MSBuild said nothing of its build, as with a repository that sets CustomAfterDirectoryBuildTargets for "
             + "itself, or no project put one in place. A Dart project's is the file its own command writes; "
@@ -695,7 +698,10 @@ public static partial class HelpTopics
             "A leg's tests run on the build that leg made where its settings point its runner there. ctest is pointed at it "
             + $"by its directory, which init seeds as --test-dir {{{LegPathNames.BuildDirectory}}}: with none of that, a "
             + "workingDirectory there or a test preset that names it, ctest starts at the tree's root, where it finds no "
-            + "test. dotnet test, given nothing, builds again - in its default configuration, beside the leg's build - and "
+            + $"test. Where a generator holds several configurations - Ninja Multi-Config, Visual Studio, Xcode - the leg builds its own, its cmakeBuildType, and ctest is told it, -C, where its args name none. "
+            + $"They may name it as \"-C\", \"{{{LegPathNames.BuildType}}}\": known in a test invocation's args alone, it is the cmakeBuildType, dotnetConfiguration or dartMode of the leg's configuration. A leg whose ctest args, or all of whose buildOutputs, name "
+            + "another's is refused when config.json is read; where only CMake can say it - its toolchain names no generator, or one output of several is another's - it is unwitnessed once it is built. Each says what to write. "
+            + "dotnet test, given nothing, builds again - in its default configuration, beside the leg's build - and "
             + $"tests that. Two names in its args say otherwise: {{{LegPathNames.BuildProject}}}, the file the leg builds, and "
             + $"{{{LegPathNames.BuildArgs}}}, which becomes every argument that chooses the leg's build - its directory, its "
             + "configuration and its MSBuild properties - and starts dotnet test in the environment the leg is built in, "
@@ -796,7 +802,10 @@ public static partial class HelpTopics
         builder.AppendLine("history as the tree's own is given, its index holding its files but those it ignores. One");
         builder.AppendLine("the tree no longer has goes with its repository where a sync made that; one no sync made");
         builder.AppendLine("there is refused, naming it, with nothing deleted. A linked worktree of the tree's own");
-        builder.AppendLine("repository kept in it is left behind, and named. Any other in the tree that no index");
+        builder.AppendLine("repository kept in it is left behind, and named, and so is the checkout of a repository");
+        builder.AppendLine("that stands elsewhere: a linked worktree of another one, or a clone made with");
+        builder.AppendLine("--separate-git-dir - but one of these put there while isolated work writes the tree");
+        builder.AppendLine("crosses as plain files, said so. Any other in the tree that no index");
         builder.AppendLine("records crosses with every commit behind its HEAD and every tag, whatever history says,");
         builder.AppendLine("and git there finds it untracked, as here; a shallow one crosses as shallow, and one");
         builder.AppendLine("cloned with a filter that lacks some of its history with HEAD's commit alone, said so.");
@@ -836,6 +845,15 @@ public static partial class HelpTopics
         builder.AppendLine("They are held to every rule --exclude's are, when the file is read, where the");
         builder.AppendLine("invocation alone decides it: ctest needs the excludeJoin, since --exclude's and its");
         builder.AppendLine("args' own reach it beside them. A test preset's filters are read as the leg starts.");
+        builder.AppendLine();
+        builder.AppendLine("ownIsolation, in the same words, names the tests that start an isolation of the");
+        builder.AppendLine("operating system's own. A leg that itself runs inside one, as every leg of an agent's");
+        builder.AppendLine("work does under agentPolicy.isolation, leaves them out, for the system makes none inside");
+        builder.AppendLine("another. Its line and its entry (notRunIsolated) name them as not run, never as passed;");
+        builder.AppendLine("a run outside every isolation, as CI's is, runs them. Whoever runs them by hand runs the");
+        builder.AppendLine("agents' code with rights of their own, so read it first. The list is held to the same");
+        builder.AppendLine("rules, and what an orchestrator's own work adds to it takes no test out: its legs are");
+        builder.AppendLine("refused until the main checkout's config.json names the test too.");
         builder.AppendLine();
         builder.AppendLine("ctest is refused an option it would read otherwise: an exclusion beside another given");
         builder.AppendLine("apart with no join; a filter beside a -R its args give; a filter or an exclusion beside");

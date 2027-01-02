@@ -109,8 +109,14 @@ public sealed record WorkflowCheck(string Name, IReadOnlyList<string> Lines)
     /// </summary>
     public IReadOnlyList<WorkflowRemoteResolution> Remotes { get; init; } = [];
 
+    /// <summary>Whether the key slot itself has no problem - a name declared twice, a line that defines nothing -, so that what does not hold is the workflow's or the configuration's.</summary>
+    public bool KeysHold { get; init; } = true;
+
     /// <summary>Whether the check went to resolve a remote use, reading the workflow cache and fetching into it, whether or not the workflow holds.</summary>
     public bool ResolvedRemote { get; init; }
+
+    /// <summary>What each agent a run of it can start needs before it begins (<see cref="WorkflowValidator.AgentNeeds"/>); none where the workflow does not hold.</summary>
+    internal IReadOnlyList<WorkflowValidator.AgentNeed> Needs { get; init; } = [];
 }
 
 /// <summary>What checking a repository's workflows found, workflow by workflow.</summary>
@@ -172,6 +178,9 @@ public sealed class WorkflowValidationService(
     /// <summary>The text of each file about to be written, by its path, which stands for what is there; null where the check is of what is.</summary>
     private IReadOnlyDictionary<string, string>? _planned;
 
+    /// <summary>What this check of one workflow read, by path: each file's digest and whether it says the workflow's steps; null where nothing keeps it.</summary>
+    private System.Collections.Concurrent.ConcurrentDictionary<string, WorkflowFileRead>? _read;
+
     /// <summary>The implementations of the codebase graph's contract, whose names V52 holds <c>codebaseGraph.languages</c> to.</summary>
     private readonly Codebase.CodeGraphExtractors _extractors = extractors;
 
@@ -210,7 +219,57 @@ public sealed class WorkflowValidationService(
     private bool Takes(string file) => _fileSystem.KindOf(file) is PathKind.None or PathKind.File;
 
     /// <summary>The text of <paramref name="file"/> as it stands, or as it is about to be written.</summary>
-    private string TextAt(string file) => _planned?.GetValueOrDefault(file) ?? _fileSystem.ReadAllText(file);
+    /// <param name="file">The file.</param>
+    /// <param name="defines">Whether it says a workflow's steps.</param>
+    private string TextAt(string file, bool defines = false)
+    {
+        var text = _planned?.GetValueOrDefault(file) ?? _fileSystem.ReadAllText(file);
+        _read?.TryAdd(file, new(file, WorkflowFilesRead.DigestOf(text), defines));
+
+        return text;
+    }
+
+    /// <summary>
+    /// Checks one declared workflow, and gives the definition that held the files the check read, as they were written, the
+    /// configuration's among them - what a run keeps, to tell a changed workflow from one read in another way.
+    /// </summary>
+    private async Task<WorkflowCheck> CheckKeptAsync(
+        HarnessContext context,
+        string name,
+        WorkflowRunRecord? recorded,
+        System.Runtime.CompilerServices.StrongBox<bool> remote,
+        CancellationToken cancellationToken)
+    {
+        // Each workflow's check keeps its own files, so one checked beside others is given none of theirs.
+        var alone = new WorkflowValidationService(_contextLoader, _fileSystem, _platform, _keys, _extractors, _remotes, _cache)
+        {
+            _planned = _planned,
+            _named = _named,
+            _read = new(StringComparer.FromComparison(_platform.PathComparison)),
+        };
+        var check = await alone.CheckAsync(context, name, recorded, remote, cancellationToken).ConfigureAwait(false);
+
+        if (check.Definition is not { } definition)
+        {
+            return check;
+        }
+
+        _ = alone.TextAt(context.Layout.ConfigFile);
+        var root = context.Layout.RepositoryRoot;
+        var real = _fileSystem.ResolveLinks(root);
+
+        // A file is read by where its links lead, so it is told from the repository's own place or from where that leads.
+        string Told(string file)
+            => PathContainment.Forward(Path.GetRelativePath(PathContainment.IsStrictlyInside(root, file, _platform.PathComparison) ? root : real, file));
+
+        return check with
+        {
+            Definition = definition with
+            {
+                FilesRead = [.. alone._read.Values.Select(file => file with { Path = Told(file.Path) }).OrderBy(file => file.Path, StringComparer.Ordinal)],
+            },
+        };
+    }
 
     /// <inheritdoc/>
     public async Task<WorkflowValidationReport> CheckAsync(
@@ -239,7 +298,7 @@ public sealed class WorkflowValidationService(
         {
             foreach (var name in named is null ? config.Workflows ?? [] : [named])
             {
-                workflows.Add(await CheckAsync(context, name, recorded, remote, cancellationToken).ConfigureAwait(false));
+                workflows.Add(await CheckKeptAsync(context, name, recorded, remote, cancellationToken).ConfigureAwait(false));
             }
         }
         catch (Exception failed) when (remote.Value && _cache?.DirectoryIfNamed is { } kept && !KnownCauses.Stopped(failed) && !KnownCauses.Meaning(failed).Defect)
@@ -384,7 +443,7 @@ public sealed class WorkflowValidationService(
 
         if (problems.Count > 0)
         {
-            return new WorkflowCheck(name, [.. problems.Select(problem => $"{Shown(name)}: {problem}")]) { ResolvedRemote = asked, Looked = definition };
+            return new WorkflowCheck(name, [.. problems.Select(problem => $"{Shown(name)}: {problem}")]) { ResolvedRemote = asked, Looked = definition, KeysHold = !slot.Problems.Any() };
         }
 
         // The recovery is counted apart: its steps run only where something failed. Under the one line that says the
@@ -417,6 +476,9 @@ public sealed class WorkflowValidationService(
             Directory = directory,
             Remotes = remoteResolutions,
             ResolvedRemote = asked,
+            Needs = resolved.Providers is { } reached
+                ? WorkflowValidator.AgentNeeds(definition, reached, slot, (named, owner) => TextOf(named, owner, name, directory, context, fetched))
+                : [],
         };
     }
 
@@ -619,7 +681,7 @@ public sealed class WorkflowValidationService(
 
         try
         {
-            text = TextAt(file);
+            text = TextAt(file, defines: true);
         }
         catch (Exception exception) when (KnownCauses.FileFailure(exception))
         {
@@ -816,7 +878,7 @@ public sealed class WorkflowValidationService(
 
         try
         {
-            return TextAt(file);
+            return TextAt(file, defines: true);
         }
         catch (Exception exception) when (KnownCauses.FileFailure(exception))
         {

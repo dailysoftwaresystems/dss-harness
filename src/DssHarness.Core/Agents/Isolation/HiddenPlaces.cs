@@ -129,35 +129,52 @@ public sealed class HiddenPlaces(IFileSystem fileSystem, IWindowsPlaces windows,
     private readonly ConcurrentDictionary<string, byte[]> _judged = new(StringComparer.Ordinal);
 
     /// <summary>
-    /// The look at <paramref name="path"/> walked from the directory above the one it is in, where a walk judged that one before and the very same directory stands at its path now with no link on the way,
-    /// held by one open that follows none (<see cref="Standing"/>); null where not, and the path is walked from its root. What is on the way to it is what a walk of each name would judge as before: no link, and
-    /// the same names, of the same places. The directory the path is in and the entry itself are each walked and judged as every step is, and all of it is checked again before the look answers.
+    /// The look at <paramref name="path"/> walked from the nearest directory above the one it is in that a walk judged before and that is the very same now, with no link on the way to it, held by one open that
+    /// follows none (<see cref="Standing"/>); null where there is none, and the path is walked from its root. What is on the way to it is what a walk of each name would judge as before: no link, and the same names, of the
+    /// same places. Every name below it - the directory the path is in and the entry itself at least - is walked and judged as every step is, and all of it is checked again before the look answers.
     /// </summary>
     private HeldReach? FromJudged(string path, bool itself, bool reading)
     {
-        if (Path.GetDirectoryName(Path.GetDirectoryName(path)) is not { } above || !_judged.TryGetValue(above, out var judged) || !Plain(path) || Standing(above) is not { } held)
+        if (_judged.IsEmpty || !Plain(path))
         {
             return null;
         }
 
-        byte[]? identity = null;
-
-        try
+        for (var above = Path.GetDirectoryName(Path.GetDirectoryName(path)); above is not null; above = Path.GetDirectoryName(above))
         {
-            identity = held.Identity();
-        }
-        catch (Exception ex) when (KnownCauses.FileFailure(ex))
-        {
-            // Not told: walked from the root, which says why.
+            if (!_judged.TryGetValue(above, out var judged))
+            {
+                continue;
+            }
+
+            if (Standing(above) is { } held)
+            {
+                if (Told(held) is { } identity && identity.AsSpan().SequenceEqual(judged))
+                {
+                    return new Walk(this, fileSystem).From(held, above, Path.GetRelativePath(above, path), itself, reading);
+                }
+
+                held.Dispose();
+            }
+
+            // Another by now, or none: looked for no more, until a walk judges what is there.
+            _judged.TryRemove(above, out _);
         }
 
-        if (identity is null || !identity.AsSpan().SequenceEqual(judged))
-        {
-            held.Dispose();
-            return null;
-        }
+        return null;
 
-        return new Walk(this, fileSystem).From(held, above, Path.GetRelativePath(above, path), itself, reading);
+        static byte[]? Told(HeldDirectory held)
+        {
+            try
+            {
+                return held.Identity();
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                // Not told, so not the one judged.
+                return null;
+            }
+        }
     }
 
     /// <summary>The directory at <paramref name="path"/>, a plain one, held by one open that follows no link on it; null where it cannot be.</summary>

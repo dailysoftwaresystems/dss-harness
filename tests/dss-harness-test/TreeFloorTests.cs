@@ -42,6 +42,12 @@ public sealed class TreeFloorTests
         {
             Assert.True(TreeFloor.Covers(ofMoves, slot), slot);
             Assert.True(TreeFloor.Covers(ofMoves, slot + "/keys.env"), slot);
+
+            // In any letter case, on every system: a name Linux keeps apart lands in the slot on Windows and macOS.
+            Assert.True(TreeFloor.Covers(ofMoves, slot.ToUpperInvariant()), slot);
+            Assert.True(TreeFloor.Covers(ofMoves, slot.ToUpperInvariant() + "/keys.env"), slot);
+            Assert.True(TreeFloor.Covers(ofMoves, slot.Replace("ss", "\u017f\u017f", StringComparison.Ordinal) + "/keys.env"), slot);
+            Assert.False(TreeFloor.Covers(ofMoves, slot + "-beside/keys.env"), slot);
         }
     }
 
@@ -58,13 +64,13 @@ public sealed class TreeFloorTests
     [InlineData("../elsewhere")]
     public void TheTreesOwnFloor_IsGitsDirectory_AndEveryRootSlot(string worktreesRoot)
     {
-        Assert.Equal([".git", ".orchestrators", ".m", ".legs", ".side-tasks", ".downloads", worktreesRoot], TreeFloor.Of(worktreesRoot));
+        Assert.Equal([".git", ".orchestrators", ".m", ".legs", ".side-tasks", ".downloads", ".packages", worktreesRoot], TreeFloor.Of(worktreesRoot));
 
         // The same whole, read from the layout's list of its root slots.
         Assert.Equal(
             [.. new[] { ".git" }.Concat(HarnessLayout.RootSlots(worktreesRoot)).Order(StringComparer.Ordinal)],
             TreeFloor.Of(worktreesRoot).Order(StringComparer.Ordinal));
-        Assert.Equal([".orchestrators", ".m", ".legs", ".side-tasks", ".downloads"], HarnessLayout.NamedRootSlots);
+        Assert.Equal([".orchestrators", ".m", ".legs", ".side-tasks", ".downloads", ".packages"], HarnessLayout.NamedRootSlots);
         Assert.True(TreeFloor.Covers(TreeFloor.OfAgentMoves("wt"), ".side-tasks/2026-10-31-120000-fix-it/transcript.md"));
     }
 

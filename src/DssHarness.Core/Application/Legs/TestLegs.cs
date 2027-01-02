@@ -65,10 +65,10 @@ public sealed record TestLegsRequest : LegWorkWithSetUpsRequest
     public AffectedSince? Since { get; init; }
 
     /// <summary>
-    /// Each leg's ask, by its name, where the legs may act on trees that changed apart (<see cref="AffectedByLeg"/>);
-    /// <see langword="null"/> where every leg takes <see cref="Affected"/>.
+    /// Each leg's ask, by its name, where the legs may act on trees that changed apart (<see cref="AffectedByLeg"/>), or one is given another than the rest;
+    /// <see langword="null"/> where every leg takes <see cref="Affected"/>, as a leg does that it gives none.
     /// </summary>
-    public Func<string, AffectedAsk>? AffectedOf { get; init; }
+    public Func<string, AffectedAsk?>? AffectedOf { get; init; }
 
     /// <summary>The ask <paramref name="leg"/> chooses its tests by, whoever gave it; <see langword="null"/> where nothing changed is asked of.</summary>
     /// <param name="leg">The leg, as the configuration names it.</param>
@@ -84,6 +84,11 @@ public sealed record TestLegsRequest : LegWorkWithSetUpsRequest
     /// <see cref="Filters"/> is empty then. <see langword="null"/> where every leg is given <see cref="Filters"/>.
     /// </summary>
     public Func<string, AffectedTogether>? Together { get; init; }
+
+    /// <summary>What <paramref name="leg"/> is given by name (<see cref="Together"/>); <see langword="null"/> where nothing is, and where the leg is given an ask of its own in its place (<see cref="AffectedOf"/>).</summary>
+    /// <param name="leg">The leg, as the configuration names it.</param>
+    /// <remarks>One ask given to every leg beside it is no leg's own: both are given to the test service, which refuses them together (<see cref="TestRequest.Together"/>).</remarks>
+    public AffectedTogether? TogetherOn(string leg) => AffectedOf?.Invoke(leg) is null ? Together?.Invoke(leg) : null;
 
     /// <summary>
     /// The red tests of each leg to run again, to tell who broke them, by the leg's name (<see cref="TestRequest.Again"/>):
@@ -166,7 +171,6 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
         // choice, and a host told something else would report another suite under the same leg. Where the run's work items
         // run together, no leg is given a filter: each is given what they kept on it, a host carried it (HostArgumentsFor).
         IReadOnlyList<string> filters = request.Together is null ? request.Filters : [];
-        var together = request.Together;
 
         return await _runs.ExecuteAsync(
             TestService.CommandName,
@@ -188,7 +192,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
                 // finds what was kept on it there - each carried as the bytes it is kept as - and keeps every test its reports
                 // named where it is asked to: what it is given beside every leg's arguments is HostArgumentsFor's alone to say.
                 RemoteArgumentsOf = leg => HostArgumentsFor(request, leg.Name),
-                Together = together is null ? null : leg => together(leg.Name),
+                Together = request.Together is null ? null : leg => request.TogetherOn(leg.Name),
 
                 // Built first unless told not to, and tested either way.
                 Workload = new LegWorkload(Build: !request.SkipBuild, Test: true, []) { SetUp = request.SetUp },
@@ -196,6 +200,7 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
                 LocalTrees = localTrees,
                 Watch = request.Watch,
                 WaitsForLocks = request.WaitsForLocks,
+                BringsLeftBack = request.BringsLeftBack,
                 WorkOf = WorkOf(request),
                 CountsMemory = !request.ListTests,
                 Isolation = request.Isolation,
@@ -224,6 +229,11 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
     private async Task<(AffectedAsk? Nothing, string? BuiltFor)> SelectsNothingAsync(LegWork work, AffectedAsk ask, CancellationToken cancellationToken)
     {
         var (config, tree, leg) = (work.Context.Config, work.Leg.HostTreeRoot, work.Leg.Leg);
+
+        if (ask.Builds.Contains(work.Leg.Name, StringComparer.Ordinal))
+        {
+            return (null, "the failure of its build this work is there to mend");
+        }
 
         if (_affected.SelectsNothing(ask, config, tree, leg))
         {
@@ -263,13 +273,32 @@ public sealed class TestLegs(IBuildService builds, ITestService tests, CMakeTool
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        IReadOnlyList<HostArgument> chosen = request.AskOn(leg)?.Carried() is { } carried ? [AffectedAsk.Option, HostArgument.Carrying(carried)]
-            : request.Again?.Invoke(leg)?.Carried() is { } again ? [AgainAsk.Option, HostArgument.Carrying(again)]
-            : request.Tests?.Carried() is { } named ? [NamedTestsAsk.Option, HostArgument.Carrying(named)]
-            : request.ListTests ? [HostArgument.Of(LegListedUnit.Option)]
-            : request.Together is { } together ? [AffectedTogether.Option, HostArgument.Carrying(together(leg).Carried())]
-            : [];
+        List<HostArgument> given = [];
 
-        return request.EachTest ? [.. chosen, HostArgument.Of(LegReported.Option)] : chosen;
+        // Each that is given, never the first of two: what cannot run beside another the host's own check refuses, as a leg's here does.
+        Carry(AffectedAsk.Option, request.AskOn(leg)?.Carried());
+        Carry(AgainAsk.Option, request.Again?.Invoke(leg)?.Carried());
+        Carry(NamedTestsAsk.Option, request.Tests?.Carried());
+        Say(LegListedUnit.Option, request.ListTests);
+        Carry(AffectedTogether.Option, request.TogetherOn(leg)?.Carried());
+        Say(LegReported.Option, request.EachTest);
+
+        return given;
+
+        void Carry(string option, byte[]? carried)
+        {
+            if (carried is not null)
+            {
+                given.AddRange([HostArgument.Of(option), HostArgument.Carrying(carried)]);
+            }
+        }
+
+        void Say(string option, bool asked)
+        {
+            if (asked)
+            {
+                given.Add(HostArgument.Of(option));
+            }
+        }
     }
 }

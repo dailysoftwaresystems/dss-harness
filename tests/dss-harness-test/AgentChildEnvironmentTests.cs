@@ -39,6 +39,17 @@ public sealed class AgentChildEnvironmentTests
             environment);
     }
 
+    /// <summary>What a leg's work runs without is told by the same rule: the secret-shaped names there are, in any case, but those given back, in their order.</summary>
+    [Fact]
+    public void ALegsWork_RunsWithoutTheSameNames_AsTheToolsEnvironmentHoldsThem()
+    {
+        string[] own = ["PATH", "npm_token", "GITHUB_TOKEN", "DB_PASSWORD", "TOKEN", "HOME"];
+
+        Assert.Equal(["DB_PASSWORD", "GITHUB_TOKEN", "npm_token"], AgentChildEnvironment.Taken(own, new HarnessConfig()));
+        Assert.Equal(["DB_PASSWORD", "GITHUB_TOKEN"], AgentChildEnvironment.Taken(own, new HarnessConfig { AgentPolicy = new AgentPolicyConfig { KeepEnvironment = ["NPM_TOKEN"] } }));
+        Assert.Empty(AgentChildEnvironment.Taken(["PATH"], new HarnessConfig()));
+    }
+
     /// <summary>The tool's own environment is read whole, each name with its value, found as the system finds it: in any case on Windows.</summary>
     [Fact]
     public void TheToolsOwnEnvironment_IsReadWhole()

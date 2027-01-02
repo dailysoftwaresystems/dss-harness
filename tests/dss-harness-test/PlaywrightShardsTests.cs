@@ -17,6 +17,12 @@ public sealed class PlaywrightShardsTests : IDisposable
     private readonly TempDirectory _temp = new();
     private readonly PlaywrightShards _strategy = new();
 
+    /// <summary>The projects the configuration limits to one worker; <see langword="null"/> where the reporter wrote nothing.</summary>
+    private IReadOnlyList<string>? _limited = [];
+
+    /// <summary>How many workers the listing says the run has.</summary>
+    private int _workers = 4;
+
     /// <inheritdoc/>
     public void Dispose() => _temp.Dispose();
 
@@ -44,11 +50,38 @@ public sealed class PlaywrightShardsTests : IDisposable
         Assert.Empty(listing.Needed);
         Assert.Equal(
             [
-                "npx playwright test --project chromium -g opens --list --reporter=json sub",
+                "npx playwright test --project chromium -g opens --list --reporter={workers},json sub",
                 "npx playwright test --project chromium -g opens --test-list={lines} --list --reporter=json sub",
                 "npx playwright test --project chromium -g opens --test-list={lines} --list --reporter=json sub",
             ],
             asked);
+    }
+
+    /// <summary>
+    /// The files of a project its configuration limits to one worker never run beside each other, so they are dealt as one,
+    /// and another project's are not tied to them. Where the whole run has one worker no two shards run at once, and nor do
+    /// they where the configuration's limits could not be read: each says why.
+    /// </summary>
+    /// <param name="limited">The projects limited to one worker, <c>|</c> between; <see langword="null"/> where nothing says them.</param>
+    /// <param name="workers">How many workers the run has.</param>
+    /// <param name="together">What each unit is dealt with others by, in order.</param>
+    /// <param name="oneAtATime">Why no two shards run at once; <see langword="null"/> where they may.</param>
+    [Theory]
+    [InlineData("", 4, "||", null)]
+    [InlineData("one", 4, "project one||project one", null)]
+    [InlineData("", 1, "||", "its command or its configuration gives Playwright one worker, which runs its files one at a time")]
+    [InlineData(null, 4, "||", "which of its projects Playwright limits to one worker could not be read of its configuration")]
+    public async Task FilesOfOneWorker_NeverRunBesideEachOther(string? limited, int workers, string together, string? oneAtATime)
+    {
+        _limited = limited?.Split('|', StringSplitOptions.RemoveEmptyEntries);
+        _workers = workers;
+
+        Listed[] listed = [new("one", "a.spec.ts", "x"), new("one", "b.spec.ts", "x"), new("many", "a.spec.ts", "x")];
+        var listing = await _strategy.ListAsync(
+            Tests("playwright|test", Answering([], (given, lines) => given is null ? listed : listed.Where(test => lines.Contains($"[{test.Project}] › {test.File}")))),
+            TestContext.Current.CancellationToken);
+
+        Assert.Equal((together, oneAtATime), (string.Join('|', listing.Units.Select(unit => unit.Together)), listing.OneAtATime));
     }
 
     /// <summary>
@@ -259,13 +292,25 @@ public sealed class PlaywrightShardsTests : IDisposable
             var given = command.Arguments.SingleOrDefault(argument => argument.StartsWith("--test-list=", StringComparison.Ordinal))?["--test-list=".Length..];
             var listed = lists(given, given is null ? [] : File.ReadAllLines(given));
 
-            asked.Add(given is null ? Line(command) : Line(command).Replace(given, "{lines}", StringComparison.Ordinal));
+            // The harness's own reporter, beside the JSON one, says which projects are limited to one worker.
+            if (command.Arguments.SingleOrDefault(argument => argument.StartsWith("--reporter=", StringComparison.Ordinal) && argument.EndsWith(",json", StringComparison.Ordinal)) is { } also)
+            {
+                Assert.Equal(ShardReporters.TextOf(ShardReporters.PlaywrightWorkers), File.ReadAllText(also["--reporter=".Length..^",json".Length]));
+
+                if (_limited is not null)
+                {
+                    File.WriteAllText(command.Environment[ShardReporters.ReportVariable], JsonSerializer.Serialize(_limited));
+                }
+            }
+
+            asked.Add((given is null ? Line(command) : Line(command).Replace(given, "{lines}", StringComparison.Ordinal))
+                .Replace(_temp.Combine("results", "listing", "playwright-workers.cjs"), "{workers}", StringComparison.Ordinal));
             Assert.Equal(command.Environment["PLAYWRIGHT_JSON_OUTPUT_FILE"], command.Environment["PLAYWRIGHT_JSON_OUTPUT_NAME"]);
 
             // Each test is in what describes it, as its titles say.
             File.WriteAllText(command.Environment["PLAYWRIGHT_JSON_OUTPUT_FILE"], JsonSerializer.Serialize(new
             {
-                config = new { rootDir = _temp.Combine("e2e").Replace('\\', '/'), version = "1.65.1" },
+                config = new { rootDir = _temp.Combine("e2e").Replace('\\', '/'), version = "1.65.1", workers = _workers },
                 suites = listed.GroupBy(test => test.File).Select(file => new
                 {
                     title = file.Key,

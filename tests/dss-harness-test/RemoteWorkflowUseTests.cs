@@ -3249,7 +3249,7 @@ public sealed class RemoteWorkflowUseTests
             $"a file it could not remove, or one that does not read, is said: the pruning ends in the code of a file failure the harness met ({HarnessExit.FileFailed}) where a file could not be removed, and incomplete ({WorkflowCache.FailedExit}) where only one of its own does not read. A record of the cache's, or a listing of it, the disk would not give ends either in the code of a file failure the harness met ({HarnessExit.FileFailed}).",
             cacheHelp,
             StringComparison.Ordinal);
-        Assert.Contains("a wait for the lock lasts while the process holding it lives, told every five minutes", cacheHelp, StringComparison.Ordinal);
+        Assert.Contains("a wait for the lock lasts while the process holding it lives, told after five seconds and then every five minutes", cacheHelp, StringComparison.Ordinal);
         Assert.Contains(
             "A pruning that meets one, or a lock it cannot open, once it has removed or met anything still says what it removed, what it could not and what did not read, and ends in the code of what stopped it, its words said too ('stopped' in --json).",
             cacheHelp,

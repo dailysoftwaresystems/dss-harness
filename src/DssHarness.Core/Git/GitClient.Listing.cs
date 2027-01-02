@@ -68,6 +68,27 @@ public sealed partial class GitClient
         var listed = paths is null && nested is null
             ? await SessionTrees.IndexAsync(directory, _fileSystem, AskAsync).ConfigureAwait(false)
             : await AskAsync().ConfigureAwait(false);
+
+        return IndexOf(listed);
+
+        // -v is what shows the marks that hide an edit from status, and -z keeps every path intact; read as bytes, so a
+        // name that is not UTF-8 is told apart from another that decodes alike.
+        async Task<string> AskAsync()
+        {
+            var result = await RunForBytesAsync(directory, Listing(IndexListed, paths), cancellationToken, nested: nested, fetches: fetches)
+                .ConfigureAwait(false);
+
+            Ensure(result, "read the index");
+            return result.StandardOutput;
+        }
+    }
+
+    /// <summary>The question of every entry of an index, with the marks that hide an edit from status.</summary>
+    private static readonly string[] IndexListed = ["ls-files", "--stage", "-v", "-z"];
+
+    /// <summary>The entries of git's answer to <see cref="IndexListed"/>, read as bytes.</summary>
+    private static List<GitIndexEntry> IndexOf(string listed)
+    {
         var entries = new List<GitIndexEntry>();
 
         foreach (var record in Records(listed))
@@ -86,17 +107,6 @@ public sealed partial class GitClient
         }
 
         return entries;
-
-        // -v is what shows the marks that hide an edit from status, and -z keeps every path intact; read as bytes, so a
-        // name that is not UTF-8 is told apart from another that decodes alike.
-        async Task<string> AskAsync()
-        {
-            var result = await RunForBytesAsync(directory, Listing(["ls-files", "--stage", "-v", "-z"], paths), cancellationToken, nested: nested, fetches: fetches)
-                .ConfigureAwait(false);
-
-            Ensure(result, "read the index");
-            return result.StandardOutput;
-        }
     }
 
     public async Task<(IReadOnlyList<GitWorkingFile> Files, string? Head)> ListWorkingFilesAtHeadAsync(string directory, CancellationToken cancellationToken = default)

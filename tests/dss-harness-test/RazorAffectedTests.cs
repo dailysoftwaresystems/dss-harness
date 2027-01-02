@@ -87,6 +87,27 @@ public sealed class RazorAffectedTests
         Assert.Equal(tests, await ReachedAsync(tree));
     }
 
+    /// <summary>
+    /// A field put into a struct a component's code declares chooses the tests of each struct of it that holds one, at any remove, which name the changed one nowhere: a value held lies where it is
+    /// declared, there as in a C# file. A class that has one as a field is a reference to its holders, so none of them lies by it.
+    /// </summary>
+    [Fact]
+    public async Task AFieldPutIntoAComponentsStruct_ChoosesTheTestsOfWhatHoldsIt()
+    {
+        const string Grid = "<p>1</p>\n@code {\n    public struct Point { public int X; }\n\n    public struct Line { public Point From; }\n\n    public struct Path { public Line First; }\n\n    public class Pen { public Point At; }\n\n    public struct Held { public Pen By; }\n}\n";
+        using var tree = await CodebaseGraphTree.RepositoryAsync(
+        [
+            ("src/Grid.razor", Grid),
+            ("tests/GridTests.cs", "using System.Runtime.CompilerServices;\nusing Repository.src;\nusing Xunit;\n\npublic class GridTests\n{\n    [Fact] public void Paths() => Assert.True(Unsafe.SizeOf<Grid.Path>() > 0);\n\n    [Fact] public void Holds() => Assert.True(Unsafe.SizeOf<Grid.Held>() > 0);\n}\n"),
+        ]);
+        var initialised = await tree.Harness.InitService.InitializeAsync(tree.Tree, Token);
+        Assert.True(initialised.Succeeded, initialised.Message);
+        await tree.CommitAsync();
+        tree.Write("src/Grid.razor", Grid.Replace("public int X; }", "public int X; public int Y; }", StringComparison.Ordinal));
+
+        Assert.Equal("Paths", await ReachedAsync(tree));
+    }
+
     /// <summary>A component taken out chooses each test of the component whose tag named it, which names nothing now, and none of one it was no part of.</summary>
     [Fact]
     public async Task AComponentTakenOut_ChoosesTheTestsOfWhatHeldIt()

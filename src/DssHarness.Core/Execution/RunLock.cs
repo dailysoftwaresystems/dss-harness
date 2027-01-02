@@ -258,7 +258,7 @@ public sealed class RunLock(IFileSystem fileSystem, IHarnessOutput output, IProc
     /// <param name="output">Says the record is named by the machine's name, where it is.</param>
     /// <exception cref="DirectoryNotFoundException">No directory of this user's own could be named.</exception>
     public static string HostCopiesPathFor(IHostPlatform platform, IHarnessOutput output)
-        => UserState.MachineFile(platform, output, CommandName, HostCopiesPrefix, "holds on hosts' copies", "holds a host's copy apart from the holds recorded under the old");
+        => UserState.MachineFile(platform, output, CommandName, HostCopiesPrefix, "holds on hosts' copies", "holds a host's copy apart from the holds recorded under the old", everyBuilds: true);
 
     /// <summary>What the file name of the record of the holds on hosts' copies begins with (<see cref="UserState.MachineFileName"/>).</summary>
     public const string HostCopiesPrefix = "host-copy-locks";

@@ -31,6 +31,9 @@ public sealed class TempDirectory : IDisposable
     /// <summary>Absolute path of the directory.</summary>
     public string Path { get; }
 
+    /// <summary><paramref name="path"/> as a configured template names it: a brace of its own doubled, which the machine's temporary directory may hold.</summary>
+    public static string InTemplate(string path) => path.Replace("{", "{{", StringComparison.Ordinal).Replace("}", "}}", StringComparison.Ordinal);
+
     /// <summary>Combines a relative path against this directory.</summary>
     public string Combine(params string[] parts)
         => System.IO.Path.Combine([Path, .. parts]);

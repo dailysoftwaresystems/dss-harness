@@ -98,7 +98,7 @@ public sealed class PhaseRunnerTests
     {
         using var temp = new TempDirectory();
         var factory = new HarnessFactory();
-        var quiet = new QuietProcessRunner(TimeSpan.FromSeconds(30));
+        var quiet = new QuietProcessRunner(TestBound.Hang.Span);
 
         // A phase that writes one line and then says nothing. Nothing about its total duration is
         // wrong; its silence is.
@@ -117,7 +117,7 @@ public sealed class PhaseRunnerTests
         Assert.Equal((LegVerdict.Failed, "build hung: no output for 1s"), (result.Verdict().Verdict, result.Verdict().Detail));
 
         // The claim without a clock in it: the phase was told to stop rather than left to finish on
-        // its own. Had the bound never fired, the runner would have run its thirty seconds out and
+        // its own. Had the bound never fired, the runner would have run its whole life out and
         // reported that it was not stopped.
         Assert.True(quiet.Stopped, "the bound fired and the phase was not actually stopped");
     }
@@ -187,6 +187,27 @@ public sealed class PhaseRunnerTests
 
         Assert.Equal(PhaseStop.Silence, result.Stopped);
         Assert.True(mute.Stopped, "the bound fired and the phase was not actually stopped");
+    }
+
+    /// <summary>A phase asked to end while its child runs is a stopped phase, never a stop of its caller's: its child is ended, and its result says why.</summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(600)]
+    public async Task APhaseAskedToEnd_IsStoppedAsAsked_WithItsResult(int stallSeconds)
+    {
+        using var temp = new TempDirectory();
+        using var asked = new CancellationTokenSource();
+        var factory = new HarnessFactory();
+        var mute = new QuietProcessRunner(TestBound.Hang.Span, speaks: false);
+
+        var run = new PhaseRunner(mute, factory.FileSystem, factory.Output).RunAsync(
+            Child("stream", temp.Combine("mute.log"), temp.Combine("never")) with { StallSeconds = stallSeconds, EndAsked = asked.Token },
+            TestContext.Current.CancellationToken);
+        await asked.CancelAsync();
+        var result = await run.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
+
+        Assert.Equal((PhaseStop.Asked, true), (result.Stopped, mute.Stopped));
+        Assert.EndsWith("was ended as it was asked to be", result.StoppedWhy, StringComparison.Ordinal);
     }
 
     /// <summary>

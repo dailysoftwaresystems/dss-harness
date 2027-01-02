@@ -91,26 +91,38 @@ internal static class SubmoduleBranches
         => FlowCheckout.ReadAsync(git, directory, (string?)null, platform, cancellationToken);
 
     /// <summary>
-    /// The repository what is committed in a submodule goes to, by the address its remote is pushed to: on a forge as <c>host/owner/name</c>, else the address with no
-    /// sign-in in it; null where no remote is the one it goes to.
+    /// A submodule as a person is shown it: the repository what is committed there goes to, by the address its remote is pushed to - on a forge as <c>host/owner/name</c>, else the
+    /// address with no sign-in in it, none where no remote is the one it goes to - and where ssh takes the push, where that is another server than the address names or cannot be told.
     /// </summary>
+    /// <param name="path">The submodule, by its path from the main checkout.</param>
     /// <param name="git">Reads the remote.</param>
     /// <param name="directory">The submodule's checkout.</param>
     /// <param name="checkout">The same, as it was read (<see cref="CheckoutAsync"/>).</param>
     /// <param name="platform">The system git runs on.</param>
-    /// <param name="cancellationToken">Stops git.</param>
-    public static async Task<string?> RepositoryAsync(IGitClient git, string directory, FlowCheckout checkout, IHostPlatform platform, CancellationToken cancellationToken)
+    /// <param name="sshHosts">Says where ssh takes a push.</param>
+    /// <param name="cancellationToken">Stops git and ssh.</param>
+    public static async Task<FlowSubmodule> ReadAsync(string path, IGitClient git, string directory, FlowCheckout checkout, IHostPlatform platform, SshHostNames sshHosts, CancellationToken cancellationToken)
     {
         if (checkout.Remote is not { } remote)
         {
-            return null;
+            return new(path, null);
         }
 
-        return Said((await git.PushUrlsAsync(directory, remote, cancellationToken).ConfigureAwait(false))[0], platform);
+        var address = (await git.PushUrlsAsync(directory, remote, cancellationToken).ConfigureAwait(false))[0];
+
+        return new(path, Said(address, platform), await sshHosts.LeadsAsync(address, directory, cancellationToken).ConfigureAwait(false));
     }
 
-    /// <summary>An address as a person reads it: on a forge as <c>host/owner/name</c>, else with no sign-in in it.</summary>
-    private static string Said(string address, IHostPlatform platform) => GitRemotes.ForgeAddress(address, platform)?.Repository ?? WithNoSignIn(address);
+    /// <summary>An address as a person reads it: on a forge as <c>host/owner/name</c>, with a port of ssh's it names that is not ssh's own, for another server may answer there; else with no sign-in in it.</summary>
+    private static string Said(string address, IHostPlatform platform)
+    {
+        if (GitRemotes.ForgeAddress(address, platform) is not { } forge)
+        {
+            return WithNoSignIn(address);
+        }
+
+        return (forge.SshPort is { } port && !SshHostNames.SshOnlyHosts.ContainsKey(forge.Host) ? forge with { Host = $"{forge.Host}:{port}" } : forge).Repository;
+    }
 
     /// <summary>
     /// Why what is pushed to a submodule's remote would reach another repository than the one a person is shown, as a clause: it is pushed to more than one address, or
@@ -120,9 +132,9 @@ internal static class SubmoduleBranches
     /// <param name="directory">The submodule's checkout.</param>
     /// <param name="checkout">The same, as it was read (<see cref="CheckoutAsync"/>).</param>
     /// <param name="platform">The system git runs on.</param>
-    /// <param name="sshHosts">Says which host an address over ssh reaches; null where nobody asks, and a host that ssh's configuration may name otherwise is then not told apart.</param>
+    /// <param name="sshHosts">Says which host an address over ssh reaches.</param>
     /// <param name="cancellationToken">Stops git.</param>
-    public static async Task<string?> NotOneRepositoryAsync(IGitClient git, string directory, FlowCheckout checkout, IHostPlatform platform, SshHostNames? sshHosts, CancellationToken cancellationToken)
+    public static async Task<string?> NotOneRepositoryAsync(IGitClient git, string directory, FlowCheckout checkout, IHostPlatform platform, SshHostNames sshHosts, CancellationToken cancellationToken)
     {
         if (checkout.Remote is not { } remote)
         {
@@ -158,27 +170,28 @@ internal static class SubmoduleBranches
                 return string.Equals(a.Host, b.Host, StringComparison.OrdinalIgnoreCase);
             }
 
-            // One host by one name is one host, whatever ssh's configuration makes of it: ssh is asked of an alias alone.
+            // One name is one forge, which may serve ssh from a server of another name; where ssh takes it is shown to the person (ReadAsync). ssh is asked of an alias alone.
             return string.Equals(Named(a), Named(b), StringComparison.OrdinalIgnoreCase)
-                || sshHosts is null || string.Equals(await HostAsync(a).ConfigureAwait(false), await HostAsync(b).ConfigureAwait(false), StringComparison.OrdinalIgnoreCase);
+                || string.Equals(await HostAsync(a).ConfigureAwait(false), await HostAsync(b).ConfigureAwait(false), StringComparison.OrdinalIgnoreCase);
         }
 
         async Task<string> HostAsync(GitForgeAddress address)
-            => address.OverSsh ? await sshHosts!.HostNameAsync(address.Host, directory, cancellationToken).ConfigureAwait(false) ?? address.Host : Named(address);
+            => address.OverSsh ? await sshHosts.HostNameAsync(address.Host, directory, cancellationToken).ConfigureAwait(false) ?? address.Host : Named(address);
 
         // The web address's port is none of the ssh one's.
         static string Named(GitForgeAddress address)
             => !address.OverSsh && address.Host.LastIndexOf(':') is var port && port > address.Host.LastIndexOf(']') ? address.Host[..port] : address.Host;
     }
 
-    /// <summary>Those of <paramref name="paths"/> that are not among what a person approved, each with its repository as its remote names it now.</summary>
+    /// <summary>Those of <paramref name="paths"/> that are not among what a person approved, each as it is read now (<see cref="ReadAsync"/>).</summary>
     /// <param name="approved">What was approved (<see cref="FlowStepRun.Approved"/>).</param>
     /// <param name="git">Reads each submodule's remote.</param>
     /// <param name="main">The main checkout.</param>
     /// <param name="paths">The submodules, by their paths from there.</param>
     /// <param name="platform">The system git runs on.</param>
-    /// <param name="cancellationToken">Stops git.</param>
-    public static async Task<IReadOnlyList<FlowSubmodule>> UnapprovedAsync(IReadOnlyList<FlowSubmodule> approved, IGitClient git, string main, IReadOnlyList<string> paths, IHostPlatform platform, CancellationToken cancellationToken)
+    /// <param name="sshHosts">Says where ssh takes a push.</param>
+    /// <param name="cancellationToken">Stops git and ssh.</param>
+    public static async Task<IReadOnlyList<FlowSubmodule>> UnapprovedAsync(IReadOnlyList<FlowSubmodule> approved, IGitClient git, string main, IReadOnlyList<string> paths, IHostPlatform platform, SshHostNames sshHosts, CancellationToken cancellationToken)
     {
         var unapproved = new List<FlowSubmodule>();
 
@@ -186,9 +199,9 @@ internal static class SubmoduleBranches
         {
             var directory = Path.Combine(main, path);
             var checkout = await CheckoutAsync(git, directory, platform, cancellationToken).ConfigureAwait(false);
-            var one = new FlowSubmodule(path, await RepositoryAsync(git, directory, checkout, platform, cancellationToken).ConfigureAwait(false));
+            var one = await ReadAsync(path, git, directory, checkout, platform, sshHosts, cancellationToken).ConfigureAwait(false);
 
-            if (!approved.Contains(one))
+            if (!approved.Any(shown => shown.Covers(one)))
             {
                 unapproved.Add(one);
             }
@@ -198,23 +211,23 @@ internal static class SubmoduleBranches
     }
 
     /// <summary>
-    /// Why the run does nothing in the submodule at <paramref name="path"/>, ending a sentence: no person approved that it changes that one, or its remote is another
-    /// than the one approved or more than one repository (<see cref="NotOneRepositoryAsync"/>). Null where one did. The last door of each step that commits, pushes or opens there, whatever brought the work so far.
+    /// Why the run does nothing in the submodule at <paramref name="path"/>, ending a sentence: no person approved that it changes that one, or its remote, or the server ssh takes a push to, is another
+    /// than the one approved, or it is more than one repository (<see cref="NotOneRepositoryAsync"/>). Null where one did. The last door of each step that commits, pushes or opens there, whatever brought the work so far.
     /// </summary>
     /// <param name="run">The step, with what was approved.</param>
     /// <param name="git">Reads the submodule's remote.</param>
     /// <param name="main">The main checkout.</param>
     /// <param name="path">The submodule, by its path from there.</param>
     /// <param name="platform">The system git runs on.</param>
-    /// <param name="sshHosts">Says which host an address over ssh reaches; null where the step asks none.</param>
+    /// <param name="sshHosts">Says which host an address over ssh reaches.</param>
     /// <param name="cancellationToken">Stops git.</param>
-    public static async Task<string?> NotApprovedAsync(FlowStepRun run, IGitClient git, string main, string path, IHostPlatform platform, SshHostNames? sshHosts, CancellationToken cancellationToken)
+    public static async Task<string?> NotApprovedAsync(FlowStepRun run, IGitClient git, string main, string path, IHostPlatform platform, SshHostNames sshHosts, CancellationToken cancellationToken)
     {
-        if (await UnapprovedAsync(run.Approved, git, main, [path], platform, cancellationToken).ConfigureAwait(false) is [var one])
+        if (await UnapprovedAsync(run.Approved, git, main, [path], platform, sshHosts, cancellationToken).ConfigureAwait(false) is [var one])
         {
             return $"'{run.Spelling}' does nothing in submodule {one.Said}: "
                 + (run.Approved.FirstOrDefault(approved => approved.Path == path) is { } other
-                    ? $"a person approved that this run changes it as {Output.ReportText.Printable(other.Repository ?? "one of no remote")}. Put that remote back, then resume"
+                    ? $"a person approved that this run changes it as {(other.Repository is null ? "one of no remote" : other.To)}. {(other.Repository == one.Repository ? "Have ssh take its push there as it did then" : "Put that remote back")}, then resume"
                     : "no person approved that this run changes it");
         }
 

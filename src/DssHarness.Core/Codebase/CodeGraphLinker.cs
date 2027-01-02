@@ -90,7 +90,7 @@ public static partial class CodeGraphLinker
     /// revision that made it (<see cref="GraphLookupsMade.Linker"/>), so a graph linked by another one is linked again
     /// though no file changed, and no file is read again.
     /// </summary>
-    public const int Revision = 27;
+    public const int Revision = 28;
 
     /// <summary>
     /// Links <paramref name="files"/>, one tree's every file, into its symbols and edges. The keys of a document a reader binds

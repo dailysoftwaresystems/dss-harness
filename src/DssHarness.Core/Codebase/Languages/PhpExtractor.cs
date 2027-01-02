@@ -18,13 +18,19 @@ public sealed class PhpExtractor : ICodeGraphExtractor
     public string Language => "php";
 
     /// <inheritdoc/>
-    public int Version => 13;
+    public int Version => 14;
+
+    /// <inheritdoc/>
+    public bool GivingMeets(ExtractNode variable) => true;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".php", ".phtml");
 
     /// <inheritdoc/>
     public bool Outlines => false;
+
+    /// <inheritdoc/>
+    public bool RunsUnnamed(ExtractNode node) => PhpReading.RunsUnnamed(node);
 
     /// <inheritdoc/>
     public IReadOnlyList<string>? BuiltBy { get; } = ["composer"];

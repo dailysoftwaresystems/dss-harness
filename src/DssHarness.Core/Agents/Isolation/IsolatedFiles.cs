@@ -2,6 +2,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Git;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
@@ -120,6 +121,8 @@ public sealed class IsolatedFiles(IFileSystem whole) : IFileSystem
     /// <inheritdoc/>
     public string TemporaryDirectory => whole.TemporaryDirectory;
 
+    public IReadOnlyList<string> LocalDrives() => whole.LocalDrives();
+
     /// <inheritdoc/>
     /// <remarks>Copied from the file opened (<see cref="OpenRead"/>), which is told before a byte of it is copied.</remarks>
     public string CopyToTemporaryFile(string path)
@@ -191,6 +194,24 @@ public sealed class IsolatedFiles(IFileSystem whole) : IFileSystem
             return false;
         }
     }
+
+    /// <inheritdoc/>
+    /// <remarks>By the hidden places' names alone, as this file system's own lists leave an entry out: a link that leads into one is an entry of its own, which whoever walks never follows.</remarks>
+    public Func<string, bool>? HiddenBelow(string directory)
+    {
+        if (Held(directory) is not { } places)
+        {
+            return null;
+        }
+
+        using var reach = places.Reach(directory, itself: false);
+
+        return reach.Hidden || reach.Kind != PathKind.Directory ? throw NoDirectory(directory) : HiddenBelow(places, reach.Named);
+    }
+
+    /// <summary>Whether an entry, by its path below the directory the system names <paramref name="named"/>, is in a hidden place's name; null where no hidden place is below it.</summary>
+    private static Func<string, bool>? HiddenBelow(HiddenPlaces places, string named)
+        => places.AnyBelow(named) ? relative => places.Holding(Path.Join(named, relative)) is not null : null;
 
     /// <inheritdoc/>
     /// <remarks>
@@ -298,6 +319,12 @@ public sealed class IsolatedFiles(IFileSystem whole) : IFileSystem
         => Listed(path, () => whole.EnumerateWrittenFiles(path), (places, reach) => Written(places, reach, path));
 
     /// <inheritdoc/>
+    public (IReadOnlyList<WrittenFile> Files, IReadOnlyList<string> Directories) ListWritten(string path)
+        => Held(path) is null
+            ? whole.ListWritten(path)
+            : ([.. Listed(path, () => [], (places, reach) => Written(places, reach, path, recursive: false))], [.. EnumerateDirectories(path).Where(directory => !IsLink(directory))]);
+
+    /// <inheritdoc/>
     public IEnumerable<string> EnumerateDirectoryLinks(string path)
         => Listed(path, () => whole.EnumerateDirectoryLinks(path), (places, reach) => DirectoryLinks(places, reach, path));
 
@@ -357,6 +384,41 @@ public sealed class IsolatedFiles(IFileSystem whole) : IFileSystem
             }
 
             return held;
+        }
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Told by the listing, as the whole file system tells it, never by a look at each entry: a git directory holds a file for each loose object.</remarks>
+    public IReadOnlyList<(string Entry, bool Link)> LinksAndDirectories(string path)
+        => Entries(path, () => whole.LinksAndDirectories(path), met => (met.Path, met.Step.Entry.Kind == PathKind.Link), met => met.Step.Entry.Kind is PathKind.Link or PathKind.Directory);
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> GitEntriesAndDirectories(string path)
+    {
+        try
+        {
+            return Entries(path, () => whole.GitEntriesAndDirectories(path), met => met.Path, met => met.Step.Entry.Kind == PathKind.Directory || GitFile.Names(met.Path));
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>What <paramref name="told"/> reads of each entry of a directory that <paramref name="given"/> takes; what the whole file system answers where nothing is hidden, and none where no directory is there.</summary>
+    private IReadOnlyList<T> Entries<T>(string path, Func<IReadOnlyList<T>> unheld, Func<Seen, T> told, Func<Seen, bool> given)
+    {
+        try
+        {
+            return
+            [
+                .. Listed(path, unheld, (places, reach) => Below(places, reach, path, recursive: false, hidden: null, CancellationToken.None)
+                    .Where(met => met.Step.Kind == HeldWalkKind.Met && given(met)).Select(told)),
+            ];
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return [];
         }
     }
 
@@ -684,9 +746,9 @@ public sealed class IsolatedFiles(IFileSystem whole) : IFileSystem
     }
 
     /// <summary>The files below <paramref name="path"/>, each with when it was last written and how long it is; one gone since it was listed left out.</summary>
-    private static IEnumerable<WrittenFile> Written(HiddenPlaces places, HeldReach reach, string path)
+    private static IEnumerable<WrittenFile> Written(HiddenPlaces places, HeldReach reach, string path, bool recursive = true)
     {
-        foreach (var met in Below(places, reach, path, recursive: true, hidden: null, CancellationToken.None))
+        foreach (var met in Below(places, reach, path, recursive, hidden: null, CancellationToken.None))
         {
             switch (met.Step.Kind)
             {
@@ -748,11 +810,15 @@ public sealed class IsolatedFiles(IFileSystem whole) : IFileSystem
     {
         using (reach)
         {
-            var anyBelow = places.AnyBelow(reach.Named);
+            var hiddenBelow = HiddenBelow(places, reach.Named);
 
-            bool IsHidden(string relative) => anyBelow && places.Holding(Path.Join(reach.Named, relative)) is not null;
+            bool IsHidden(string relative) => hiddenBelow?.Invoke(relative) == true;
 
-            foreach (var step in HeldDirectory.Walk(reach.Directory!, (entry, relative) => recursive && !IsHidden(Path.Join(relative, entry.Said)), cancellationToken))
+            // A directory that goes while the walk is below it is passed by, as one gone since it was listed is: the walk goes on
+            // from what stands, the directory listed held anew where it leads now.
+            using var anew = new Anew(places, path);
+
+            foreach (var step in HeldDirectory.WalkWhere(reach.Directory!, (_, entry, relative) => recursive && !IsHidden(Path.Join(relative, entry.Said)), listed: null, anew.Hold, cancellationToken))
             {
                 var relative = Path.Join(step.Relative, step.Entry.Said);
                 var met = step.Kind == HeldWalkKind.Met;
@@ -777,6 +843,22 @@ public sealed class IsolatedFiles(IFileSystem whole) : IFileSystem
                 yield return new Seen(Path.Join(path, relative), directory, step);
             }
         }
+    }
+
+    /// <summary>The directory a walk began at, held anew each time the walk asks: the last such reach kept until the next, or the walk's end.</summary>
+    private sealed class Anew(HiddenPlaces places, string path) : IDisposable
+    {
+        private HeldReach? _last;
+
+        public HeldDirectory Hold()
+        {
+            _last?.Dispose();
+            _last = DirectoryAt(places, path);
+
+            return _last?.Directory ?? throw NoDirectory(path);
+        }
+
+        public void Dispose() => _last?.Dispose();
     }
 
     /// <summary>

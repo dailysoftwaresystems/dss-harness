@@ -48,9 +48,6 @@ public sealed class RecordsAgentRunner(
     Agents.Isolation.IAgentIsolation isolation,
     ClaudeCodeUpdateService? updates = null) : IFlowReporterRunner, IFlowAnalystRunner
 {
-    /// <summary>How often an answer that does not read against its schema, or the rules beyond it, is asked again for.</summary>
-    private const int Repairs = 2;
-
     private readonly IHarnessContextLoader _contextLoader = contextLoader;
     private readonly IHostPlatform _platform = platform;
     private readonly IAgentRunner _runner = runner;
@@ -382,7 +379,7 @@ public sealed class RecordsAgentRunner(
             files.Prompt,
             ResumeTemplate: null,
             workspace,
-            files.Schema is { } schema ? new AgentOutput(files.Agent, schema, MaxRepairs: Repairs) { Holds = agent.Holds } : null,
+            files.Schema is { } schema ? new AgentOutput(files.Agent, schema) { Holds = agent.Holds } : null,
             Conversation: null,
             new AgentLimits(definition.MaxTurns, definition.MaxBudgetUsd, definition.MaxMinutes is { } minutes ? TimeSpan.FromMinutes(minutes) : null, definition.StallSeconds, place.Definition.HandoffSeconds),
             mask)

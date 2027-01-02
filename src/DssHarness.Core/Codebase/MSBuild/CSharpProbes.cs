@@ -458,6 +458,9 @@ internal static class CSharpProbes
     /// <summary>What a probe of a path finds where a file is there (<see cref="State"/>).</summary>
     internal const string FileState = "file";
 
+    /// <summary>What a probe of a path finds where a folder is there (<see cref="State"/>).</summary>
+    internal const string FolderState = "folder";
+
     /// <summary>
     /// The probes a tag the preprocessor writes in a comment of the file <paramref name="file"/> asks, added to
     /// <paramref name="probes"/>: of an import's or an import group's tag, the calls its condition makes
@@ -652,7 +655,7 @@ internal static class CSharpProbes
 
             if (!name.Contains('*') && !name.Contains('?'))
             {
-                return (fileSystem.IsFileOrRaise(path) ? FileState : fileSystem.IsDirectoryOrRaise(path) ? "folder" : "absent", null);
+                return (fileSystem.IsFileOrRaise(path) ? FileState : fileSystem.IsDirectoryOrRaise(path) ? FolderState : "absent", null);
             }
 
             var folder = Path.GetDirectoryName(path)!;

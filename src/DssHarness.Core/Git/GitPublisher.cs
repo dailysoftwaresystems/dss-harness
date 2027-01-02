@@ -340,7 +340,7 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh, IFileSyst
 
         if (!result.Succeeded)
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"git could not stage submodule '{ReportText.Printable(path)}': {result.FailureSentence}");
+            throw GitFailure.OfTheCommand($"git could not stage submodule '{ReportText.Printable(path)}': {result.FailureSentence}", result);
         }
     }
 
@@ -359,7 +359,9 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh, IFileSyst
             return;
         }
 
-        throw new HarnessException(HarnessExit.CommandFailed, staged.Succeeded ? "git did not commit: nothing is staged" : $"git could not say what is staged: {staged.FailureSentence}");
+        throw staged.Succeeded
+            ? new HarnessException(HarnessExit.CommandFailed, "git did not commit: nothing is staged")
+            : GitFailure.OfTheCommand($"git could not say what is staged: {staged.FailureSentence}", staged);
     }
 
     /// <inheritdoc/>
@@ -377,7 +379,7 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh, IFileSyst
 
         if (!result.Succeeded)
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"git did not commit: {result.FailureSentence}");
+            throw GitFailure.OfTheCommand($"git did not commit: {result.FailureSentence}", result);
         }
 
         try
@@ -414,7 +416,7 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh, IFileSyst
 
             if (!result.Succeeded)
             {
-                throw new HarnessException(HarnessExit.CommandFailed, $"git could not put '{tree}' on the branch '{branch}': {result.FailureSentence}");
+                throw GitFailure.OfTheCommand($"git could not put '{tree}' on the branch '{branch}': {result.FailureSentence}", result);
             }
         }
     }
@@ -457,7 +459,7 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh, IFileSyst
         {
             var refused = line is [_, _, var summary, ..] ? $"{summary.Trim()} - " : string.Empty;
 
-            throw new HarnessException(HarnessExit.CommandFailed, $"git did not push {commit} to {remote}'s '{branch}': {refused}{result.FailureSentence}");
+            throw GitFailure.OfTheCommand($"git did not push {commit} to {remote}'s '{branch}': {refused}{result.FailureSentence}", result);
         }
 
         return line is null
@@ -480,7 +482,7 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh, IFileSyst
                 // A branch that only names another is listed twice, once by that name and once by its commit.
                 lines.Where(fields => fields[1].StartsWith(Heads, StringComparison.Ordinal) && !fields[0].StartsWith("ref: ", StringComparison.Ordinal)).ToDictionary(fields => fields[1][Heads.Length..], fields => fields[0], StringComparer.Ordinal),
                 lines.FirstOrDefault(fields => fields[1] == "HEAD" && fields[0].StartsWith(Names, StringComparison.Ordinal)) is [var main, _] ? main[Names.Length..] : null)
-            : throw new HarnessException(HarnessExit.CommandFailed, $"git could not list the branches of {remote}: {result.FailureSentence}");
+            : throw GitFailure.OfTheCommand($"git could not list the branches of {remote}: {result.FailureSentence}", result);
     }
 
     /// <inheritdoc/>
@@ -679,7 +681,7 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh, IFileSyst
         // 1 is git's answer that there is none.
         if (!configured.Succeeded && configured.ExitCode != 1)
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"git could not say which filters '{tree}' has: {configured.FailureSentence}");
+            throw GitFailure.OfTheCommand($"git could not say which filters '{tree}' has: {configured.FailureSentence}", configured);
         }
 
         var drivers = configured.Succeeded ? GitOwnSettings.FilterDrivers(configured.StandardOutput) : [];
@@ -701,7 +703,7 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh, IFileSyst
 
             if (!result.Succeeded)
             {
-                throw new HarnessException(HarnessExit.CommandFailed, $"git could not {what} {ReportText.Counted(batch.Count, "path")}: {result.FailureSentence}");
+                throw GitFailure.OfTheCommand($"git could not {what} {ReportText.Counted(batch.Count, "path")}: {result.FailureSentence}", result);
             }
         }
     }

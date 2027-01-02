@@ -191,7 +191,7 @@ internal static class Win32Files
     /// One try: a refusal is raised as Windows gave it. Waiting out a holder that shares no deletion - a scanner's or an
     /// indexer's brief look at a file nobody here holds - is the write's own, the one wait every replace takes
     /// (<see cref="PhysicalFileSystem.ReplaceWithAsync(string, string, Action{string, string, CancellationToken}, Action{Waiting.WaitTold}, TimeProvider, CancellationToken)"/>):
-    /// no bound of its own, its waits doubling up to the cadence a wait is told at (<see cref="Waiting.Waits.SaidEvery"/>) and
+    /// no bound of its own, its waits doubling up to a look every second (<see cref="Waiting.Waits.LooksAgainEvery"/>) and
     /// kept there for as long as the hold lasts, only the caller's stop ending it.
     /// </summary>
     /// <param name="source">The file to put in place, fully qualified.</param>
@@ -298,7 +298,7 @@ internal static class Win32Files
         {
             2 => new FileNotFoundException(message, path),
             3 or 267 => new DirectoryNotFoundException(message),
-            5 => new UnauthorizedAccessException(message),
+            5 => Denied(message, path),
             206 => new PathTooLongException(message),
             OperationAborted when stop.IsCancellationRequested => new OperationCanceledException(message, stop),
             _ => Refused(error, path),
@@ -315,7 +315,15 @@ internal static class Win32Files
     /// <param name="error">The system's error, as Windows gave it.</param>
     /// <param name="path">The path the entry was opened by, which its words name.</param>
     internal static Exception FailedHeld(int error, string path)
-        => error == 5 ? new UnauthorizedAccessException(Said(error, path)) : Refused(error, path);
+        => error == 5 ? Denied(Said(error, path), path) : Refused(error, path);
+
+    /// <summary>A denial, saying <paramref name="message"/>, <paramref name="path"/> kept in its data as the one refused (<see cref="RefusedPath"/>).</summary>
+    private static UnauthorizedAccessException Denied(string message, string path)
+    {
+        var denied = new UnauthorizedAccessException(message);
+        denied.Data[RefusedPathKey] = path;
+        return denied;
+    }
 
     /// <summary>
     /// A failed Windows call on <paramref name="path"/> raised as a refusal whatever its error: an <see cref="IOException"/>
@@ -339,7 +347,7 @@ internal static class Win32Files
     /// a call here - the runtime's own move's, which names no file.
     /// </summary>
     /// <param name="refusal">What a failed file call raised.</param>
-    internal static string? RefusedPath(IOException refusal)
+    internal static string? RefusedPath(Exception refusal)
     {
         ArgumentNullException.ThrowIfNull(refusal);
         return refusal.Data[RefusedPathKey] as string;

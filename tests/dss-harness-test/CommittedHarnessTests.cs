@@ -4,10 +4,12 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
+using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runners;
+using DssHarness.Core.Runs;
 using DssHarness.Core.Sync;
 using NSubstitute;
 
@@ -37,6 +39,46 @@ public sealed class CommittedHarnessTests
 
     /// <summary>What of a build's names a path read for it, as a refusal of one names it.</summary>
     private const string By = "its CMAKE_TOOLCHAIN_FILE";
+
+    /// <summary>
+    /// A file in a credential slot spelt otherwise, as a file system may take it for the slot, is never told to be committed,
+    /// and one a commit holds is left out of its copy, on any system.
+    /// </summary>
+    /// <param name="slot">The slot's name, spelt otherwise.</param>
+    [Theory]
+    [InlineData("SSHITEMS")]
+    [InlineData("\u017f\u017fhItems")]
+    public async Task AFileInASlotSpeltOtherwise_IsNeverAskedToBeCommitted_NorWrittenOut(string slot)
+    {
+        var file = $".harness-config/{slot}/mine/.env";
+
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+
+        await harness.InitializeHarnessAsync(temp.Path, Token, new HarnessConfig());
+        await harness.CommitAllAsync(temp.Path, "config", Token);
+        temp.WriteFile(file, "HOST=example.invalid\n");
+        await harness.RunGitAsync(temp.Path, ["add", "--force", "--", file], Token);
+
+        Assert.Null(await HarnessConfigAtHead.RefusalAsync(harness.GitClient, temp.Path, Worktrees, "a run", Token));
+
+        await harness.RunGitAsync(temp.Path, ["commit", "--quiet", "-m", "slot"], Token);
+
+        var store = temp.Beside("committed-");
+
+        try
+        {
+            var head = (await HarnessConfigAtHead.HeadAsync(harness.GitClient, temp.Path, HeadTaken.AsTheCallBegan, Token))!;
+            var committed = await CommittedHarness.MaterializeAsync(harness.GitClient, harness.FileSystem, harness.FilePermissions, head, Worktrees, store, CommittedHarness.Build, NeverLeft, Token);
+
+            Assert.True(File.Exists(Path.Combine(committed.Root, ".harness-config", "config.json")));
+            Assert.DoesNotContain(Directory.GetFiles(committed.Root, "*", SearchOption.AllDirectories), written => written.EndsWith(".env", StringComparison.Ordinal));
+        }
+        finally
+        {
+            SyncKit.DeleteIfPresent(store);
+        }
+    }
 
     /// <summary>
     /// Every file of the commit's .harness-config is written out as the commit holds it - the configuration, read there, an
@@ -97,6 +139,45 @@ public sealed class CommittedHarnessTests
             Assert.Equal(
                 (Path.Combine(written, "common", "tool.txt"), Path.Combine(written, "common", "build.yml")),
                 (HandedToTheBuild(committed, Path.Combine(actions, "ci", "tool.txt")), committed.ActionAt(Path.Combine(written, "ci", "again.yml"))));
+        }
+        finally
+        {
+            SyncKit.DeleteIfPresent(root);
+        }
+    }
+
+    /// <summary>
+    /// Legs read from a commit are held to what that commit's configuration leaves out inside an isolation, whatever the tree's file holds by then: red where the file is
+    /// asked, which an agent puts back as it was once its commit holds the list.
+    /// </summary>
+    [Fact]
+    public async Task LegsReadFromACommit_AreHeldToWhatItsConfigurationLeavesOut_NotToTheTreesFile()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        static HarnessConfig Of(params List<string> left) => new()
+        {
+            Projects = [new ProjectConfig { Name = "main", Type = "cmake", Test = new TestConfig { All = new TestInvocation { Runner = "ctest", SuccessPattern = "ok", ExcludeArg = "-LE", ExcludeJoin = "|", OwnIsolation = left } } }],
+            BuildConfigs = { ["debug"] = new BuildConfiguration { CmakeBuildType = "Debug" } },
+            Legs = new() { ["plain"] = new LegConfig { Os = "windows", Processor = "x86_64", Config = "debug", Project = "main" } },
+        };
+        await harness.InitializeHarnessAsync(temp.Path, Token, Of("*.RedTests"));
+        await harness.CommitAllAsync(temp.Path, "leaves out more", Token);
+        var root = temp.Beside("committed-");
+
+        try
+        {
+            var committed = await CommittedHarness.MaterializeAsync(harness.GitClient, harness.FileSystem, harness.FilePermissions, (await HarnessConfigAtHead.HeadAsync(harness.GitClient, temp.Path, HeadTaken.AsTheCallBegan, Token))!, Worktrees, root, CommittedHarness.Build, NeverLeft, Token);
+            var store = new JsonConfigStore(harness.FileSystem);
+            store.Save(Path.Combine(temp.Path, ".harness-config", "config.json"), Of());
+            var started = 0;
+            var legs = new FlowStepLegs(harness.FileSystem, harness.Output, harness.ChildSessions, new TestIsolation(), configs: store);
+            var request = new FlowStepLegsRequest(Of(), temp.Path, temp.Path, temp.Combine("step"), temp.Combine("step"), RedLogs: false, "'checks'", "test") { Committed = committed };
+
+            var ran = await legs.RunAsync(request, watch: null, (_, _) => { started++; return Task.FromResult<LegRunResult>(null!); }, Token);
+
+            Assert.Contains("leave out '*.RedTests' (leg 'plain')", ran.Refusal, StringComparison.Ordinal);
+            Assert.Equal(0, started);
         }
         finally
         {
@@ -1801,7 +1882,7 @@ public sealed class CommittedHarnessTests
         var unheld = HarnessConfigAtHead.Unheld(worktrees);
         var leftOut = (await harness.RunGitAsync(tree, ["ls-tree", "-r", "--name-only", "-z", commit, "--", ".harness-config"], Token)).StandardOutput
             .Split('\0', StringSplitOptions.RemoveEmptyEntries)
-            .Where(name => PathPatterns.Matches(unheld, name));
+            .Where(name => TreeFloor.Covers(unheld, name));
 
         return Digest(id, build ?? CommittedHarness.Build, leftOut);
     }

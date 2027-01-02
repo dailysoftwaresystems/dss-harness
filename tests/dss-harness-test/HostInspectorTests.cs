@@ -783,6 +783,7 @@ public sealed class HostInspectorTests
                 Os = "linux",
                 Processor = "x86_64",
                 Programs = [new("cmake", ProgramFound.OnPath, "/usr/bin/cmake"), new("CMake", ProgramFound.Nowhere)],
+                MemoryUnread = "its memory cannot be told",
             },
             HostAgentProtocol.JsonOptions))));
 
@@ -791,6 +792,7 @@ public sealed class HostInspectorTests
         Assert.True(report.Available, report.Reason);
         Assert.Equal(ProgramFound.OnPath, report.Programs["cmake"].Found);
         Assert.Equal(ProgramFound.Nowhere, report.Programs["CMake"].Found);
+        Assert.Equal("its memory cannot be told", report.MemoryUnread);
     }
 
     [Fact]
@@ -2309,6 +2311,44 @@ public sealed class HostInspectorTests
             fixture.Commands.Calls.Where(call => call.Command.Arguments.FirstOrDefault() == "/FO").Select(call => call.Command.Program));
     }
 
+    /// <summary>
+    /// A build of one's own is kept on a host beside the release it has: that one is neither asked for nor changed, though it is newer than this
+    /// build, and every later call of the host starts this build by its own path.
+    /// </summary>
+    [Theory]
+    [InlineData(false, ".dotnet/dssharness-own/1.2.0-0123456789ab-", "/dssharness")]
+    [InlineData(true, @".dotnet\dssharness-own\1.2.0-0123456789ab-", @"\dssharness.exe")]
+    public async Task ABuildOfOnesOwn_IsStartedFromItsOwnFolder_TheReleaseThereLeftAlone(bool windows, string starts, string ends)
+    {
+        var own = new OwnBuild("p.nupkg", Root.Version, "0123456789ab" + new string('c', 52));
+        var host = HostThat(installed: "9.9.9", sdks: windows ? "11.0.100 [C:\\Program Files\\dotnet\\sdk]\n" : "11.0.100 [/usr/lib/dotnet/sdk]\n");
+        using var fixture = new Fixture(
+            PlatformId.Linux,
+            respond: (connection, command) => command.Program is "sh" or "powershell" && Lookup(command) is null ? HostResults.Ok(OwnBuildPlace.There + "\n") : host(connection, command),
+            package: new RunningPackage(own, null));
+        fixture.Commands.ShellProbe = HostResults.Ok(windows ? "C:\\Windows\\system32\\cmd.exe C:\\Windows\\system32\\cmd.exe\r\n" : "%COMSPEC% %COMSPEC%\n");
+
+        var report = await fixture.InspectAsync(HostId.Ssh(SshName));
+
+        Assert.True(report.Available, report.Reason);
+        Assert.StartsWith(starts, report.Session!.ToolPath, StringComparison.Ordinal);
+        Assert.EndsWith(ends, report.Session.ToolPath, StringComparison.Ordinal);
+        Assert.Empty(report.Actions);
+        Assert.DoesNotContain(fixture.Commands.Calls, call => call.Command.Arguments.FirstOrDefault() == "tool");
+    }
+
+    /// <summary>A build no package was kept of is refused with what to do, before anything is changed on the host.</summary>
+    [Fact]
+    public async Task ABuildWithNoPackage_IsGivenToNoHost_SaidWithWhy()
+    {
+        using var fixture = new Fixture(PlatformId.Windows, respond: HostThat(installed: null), package: new RunningPackage(null, "pack it first"));
+
+        var report = await fixture.InspectAsync(HostId.Wsl(Distro));
+
+        Assert.Equal("pack it first", report.Reason);
+        AssertToolUntouched(fixture);
+    }
+
     /// <summary>Where a host keeps <c>dotnet</c>, which decides how a command there has to spell it.</summary>
     private enum Where
     {
@@ -2499,7 +2539,8 @@ public sealed class HostInspectorTests
             IHarnessOutput? output = null,
             Func<IHostCommandRunner, IHostCommandRunner>? runs = null,
             TimeProvider? clock = null,
-            bool second = false)
+            bool second = false,
+            RunningPackage? package = null)
         {
             Repository = new TempDirectory();
 
@@ -2610,7 +2651,7 @@ public sealed class HostInspectorTests
                 output);
 
             Holds = new HoldAwakeRegistry(commands, new ConsoleHarnessOutput(new StringWriter(), new StringWriter(), verbose: false), stopsWithin: TimeSpan.Zero);
-            _inspector = new HostInspector(commands, connector, programs, identity, agent, Holds, diskImages ?? Substitute.For<IWslDiskImages>(), fileSystem, output, clock);
+            _inspector = new HostInspector(commands, connector, programs, identity, agent, Holds, diskImages ?? Substitute.For<IWslDiskImages>(), fileSystem, output, clock, package is null ? null : new OwnBuildTests.Installed(package), new OwnBuildUses(fileSystem, new ProcessIdentity(new HostPlatform()), () => Repository.Combine("own-builds.json"), _ => false));
         }
 
         private readonly StringWriter _copyNotices = new();

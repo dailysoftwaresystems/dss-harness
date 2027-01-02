@@ -562,6 +562,7 @@ public sealed class ToolResolutionTests
         Assert.Equal(newer, Answer(info, "python3").Path);
         Assert.Equal([second], info.RaisedDirectories);
         Assert.Equal([third], info.AppendedDirectories);
+        Assert.Null(info.MemoryUnread);
         Assert.Equal([older, newer], asked);
     }
 

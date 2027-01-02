@@ -30,12 +30,17 @@ the place that decides, and an item that changes a decision and declares no clas
 
 ## What to return
 
-The findings; what you could not check; in `tests`, by the item, each test you met that comes to an item's change by a
+The findings; the small gaps; what you could not check; in `tests`, by the item, each test you met that comes to an item's change by a
 way no reference of the code shows - it starts the program, reads a file by its path, or finds the code by a name in a
 text - and that the item does not name; and your closure entry for each class - the sites you found that the item's
 site list lacks, and the cells of its universe it leaves out. The round's items are built once you
 answer, and the self-audit that judges the round reads what you found: a site or a cell the build left out is its
 finding, and the items of the next round carry it.
+
+A gap its builder can close by itself goes to `smallGaps` in place of the findings: the item says what is built, where
+and how it is proven, and what is missing changes none of the three. Each is one entry that begins with the item's
+name and says what its builder does about it: the builder is given it, and the item's review checks that it was
+closed. In doubt, it is a finding.
 
 ## Issues that were there before
 

@@ -42,6 +42,12 @@ public sealed record LegPlacement(SelectedLeg Leg, HostReport? Host, string? Rea
     /// </summary>
     public RoomNeed? Need { get; init; }
 
+    /// <summary>Why it was placed there, where that is not simply the first host that takes it; <see langword="null"/> otherwise.</summary>
+    public LegChosen? Chosen { get; init; }
+
+    /// <summary>Whether no build of its variant is where it was placed, so its build there makes everything; false where nothing asked.</summary>
+    public bool Cold { get; init; }
+
     /// <summary>
     /// The hosts that may run <paramref name="leg"/>, in the order they are tried: the one host it names,
     /// or else this machine, then the WSL distributions when the leg runs on Linux, then the ssh hosts, each
@@ -110,6 +116,7 @@ public sealed record LegPlacement(SelectedLeg Leg, HostReport? Host, string? Rea
     /// the only candidate and names the settings it is judged by; <see langword="null"/> where this
     /// machine places the leg itself.
     /// </param>
+    /// <param name="candidates">The hosts it is tried on, in order; <see cref="Candidates"/> where none are given.</param>
     /// <remarks>
     /// A program never chooses the host. Chosen by what each command starts, a leg went to one machine
     /// for its build and another for its tests, and a run on what a sync had staged went to a host the
@@ -133,7 +140,8 @@ public sealed record LegPlacement(SelectedLeg Leg, HostReport? Host, string? Rea
         SelectedLeg selected,
         LegWorkload workload,
         IReadOnlyDictionary<HostId, HostReport> reports,
-        HostId? here = null)
+        HostId? here = null,
+        IReadOnlyList<HostId>? candidates = null)
     {
         ArgumentNullException.ThrowIfNull(config);
         ArgumentNullException.ThrowIfNull(selected);
@@ -143,7 +151,7 @@ public sealed record LegPlacement(SelectedLeg Leg, HostReport? Host, string? Rea
         var reasons = new List<string>();
         var outages = new List<HostOutage>();
 
-        foreach (var candidate in Candidates(config, selected.Leg, here is not null))
+        foreach (var candidate in candidates ?? Candidates(config, selected.Leg, here is not null))
         {
             if (!reports.TryGetValue(candidate, out var report))
             {

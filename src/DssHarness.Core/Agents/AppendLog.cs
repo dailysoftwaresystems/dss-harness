@@ -228,7 +228,8 @@ internal sealed class AppendLog : IDisposable
             told,
             clock,
             cancellationToken,
-            givenNone);
+            givenNone,
+            [path]);
     }
 
     /// <summary>

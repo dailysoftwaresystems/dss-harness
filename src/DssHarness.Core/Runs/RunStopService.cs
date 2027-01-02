@@ -1,5 +1,6 @@
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
@@ -24,6 +25,7 @@ namespace DssHarness.Core.Runs;
 /// <param name="stops">Asks the stop, and takes it back.</param>
 /// <param name="identity">This process, and how the dispatcher is told and described.</param>
 /// <param name="fileSystem">Whether the run's records are there.</param>
+/// <param name="states">Tells how far the legs a stopped run left had come.</param>
 /// <param name="clock">Measures the wait on the dispatcher, and times its looks.</param>
 /// <param name="output">Where the wait on the dispatcher is said every five minutes it lasts; nowhere where none is given.</param>
 public sealed class RunStopService(
@@ -32,6 +34,7 @@ public sealed class RunStopService(
     RunStops stops,
     IProcessIdentity identity,
     IFileSystem fileSystem,
+    RunStates states,
     TimeProvider? clock = null,
     IHarnessOutput? output = null) : DssHarness.Core.Application.IUseCase
 {
@@ -222,10 +225,9 @@ public sealed class RunStopService(
                     return Abandoned(report, json);
                 }
 
-                return RunStopReports.Render(
-                    CommandOutcome.Ok(
-                        $"run {report.Run} stopped: its dispatcher ({report.Dispatcher}) took the stop and ended without giving up its records; {ReleaseClaim(runDirectory)}",
-                        [$"logs: {runDirectory}", $"stop: {record}"]),
+                return Ended(
+                    $"run {report.Run} stopped: its dispatcher ({report.Dispatcher}) took the stop and ended without giving up its records; {ReleaseClaim(runDirectory)}",
+                    [$"logs: {runDirectory}", $"stop: {record}"],
                     report with { Stopped = true, Record = record },
                     json);
             }
@@ -243,10 +245,9 @@ public sealed class RunStopService(
 
                 if (itTook)
                 {
-                    return RunStopReports.Render(
-                        CommandOutcome.Ok(
-                            $"run {report.Run} stopped: its dispatcher ({report.Dispatcher}) took the stop and gave up its records",
-                            [$"logs: {runDirectory}", $"stop: {taken}"]),
+                    return Ended(
+                        $"run {report.Run} stopped: its dispatcher ({report.Dispatcher}) took the stop and gave up its records",
+                        [$"logs: {runDirectory}", $"stop: {taken}"],
                         report with { Stopped = true, Record = taken },
                         json);
                 }
@@ -307,11 +308,31 @@ public sealed class RunStopService(
             return Abandoned(report, json);
         }
 
-        return RunStopReports.Render(
-            CommandOutcome.Ok(
-                $"ended run {report.Run}'s dispatcher ({report.Dispatcher}) where it stood, with all it started; {ReleaseClaim(report.RunDirectory)}",
-                [$"what it left is what a killed run leaves: its ledger was never written, and its logs are at '{report.RunDirectory}'"]),
+        return Ended(
+            $"ended run {report.Run}'s dispatcher ({report.Dispatcher}) where it stood, with all it started; {ReleaseClaim(report.RunDirectory)}",
+            [
+                $"what it left is what a killed run leaves: its ledger was never written, and its logs are at '{report.RunDirectory}'",
+
+                // The end of a dispatcher reaches no host that holds the leg's run apart from its connection.
+                .. states.AsLeft(report.RunDirectory).Run?.Legs.Any(LeftOnHosts.Left) == true
+                    ? [$"a leg's run on a host may go on there, as after a kill, until the host's hold of it ends or the next run of the leg there stops it: {ToolPackage.Command} help {HelpTopicNames.Verdicts}"]
+                    : Array.Empty<string>(),
+            ],
             report with { Stopped = true },
+            json);
+    }
+
+    /// <summary>
+    /// The answer of a run the command stopped: how far each leg it left with no line had come, first, for whoever stops a run
+    /// is seldom at the terminal it ran in; then where its records are.
+    /// </summary>
+    private CommandOutcome Ended(string said, IReadOnlyList<string> records, RunStopReport report, bool json)
+    {
+        var (run, unread) = states.AsLeft(report.RunDirectory);
+
+        return RunStopReports.Render(
+            CommandOutcome.Ok(said, [.. run is null ? [unread!] : RunStateReports.LeftUnfinished(run, path => path), .. records]),
+            report with { LegsLeft = run is null ? [] : RunStateReports.LegsLeft(run, path => path) },
             json);
     }
 }

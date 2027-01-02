@@ -98,7 +98,7 @@ public sealed partial class FlowCoordinator
                 return Named.EndedBefore;
             }
 
-            return asking.RaisedBy is { } reporter && FixDidNotHold(holder, reporter, asking.ReportedIn)
+            return asking.RaisedBy is { } reporter && FixDidNotHold(holder, reporter, asking.IssueMetIn)
                 ? Named.FixDidNotHold
                 : Named.May;
         }
@@ -195,7 +195,7 @@ public sealed partial class FlowCoordinator
 
             // What each fix's done visits gave for the asking triage's report, kept for this look alone: every line asks it of
             // the one report.
-            var met = asking?.RaisedBy is { } reporter ? new FixesMet(run, reporter, asking.ReportedIn) : null;
+            var met = asking?.RaisedBy is { } reporter ? new FixesMet(run, reporter, asking.IssueMetIn) : null;
 
             foreach (var entry in Core.Work.Each(run._tally))
             {
@@ -211,7 +211,7 @@ public sealed partial class FlowCoordinator
             {
                 if (run.HoldsIssue(triage) && triage.State != FlowInstanceState.Done)
                 {
-                    Add($"{triage.Spelling}: {(triage.WaitingQuestion is not null && CourseOf(triage) == AskCourse ? "asked of a person" : "being triaged")} - {triage.Issue!.Title} ({triage.Issue.Where})", triage.Spelling, triage);
+                    Add($"{triage.Spelling}: {(triage.WaitingQuestion is not null && CourseOf(triage) == AskCourse ? "asked of a person" : "being triaged")} - {triage.Issue!.Title} ({WhereOf(triage)})", triage.Spelling, triage);
                 }
             }
 

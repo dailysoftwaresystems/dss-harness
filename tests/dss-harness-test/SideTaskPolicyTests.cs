@@ -128,6 +128,66 @@ public sealed class SideTaskPolicyTests
     }
 
     /// <summary>
+    /// A folder of the main tree that holds a <c>.git</c> of its own - a repository's directory, a worktree's file - is another
+    /// checkout: no write and no delete below it, at any depth, naming it and the option that lets it be edited; while what
+    /// lies beside it, a submodule the tree records and a checkout the person named are edited, though not another checkout
+    /// inside one of those. A step's agent, whose tree is its own, is not held by it. Red where the decision does not ask
+    /// what stands above a path (AgentPolicy.InAnotherCheckout).
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AnotherCheckoutInTheMainTree_IsNotEdited_UnlessItIsASubmoduleOrThePersonNamedIt(bool worktree)
+    {
+        using var main = new TempDirectory();
+
+        foreach (var at in new[] { "open", "lib", "lib/inner", "tools/named" })
+        {
+            var git = Path.Combine(Directory.CreateDirectory(main.Combine(at.Split('/'))).FullName, ".git");
+
+            if (worktree)
+            {
+                File.WriteAllText(git, "gitdir: /elsewhere/.git/worktrees/w\n");
+            }
+            else
+            {
+                Directory.CreateDirectory(git);
+            }
+        }
+
+        var files = new PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create()));
+        var side = new AgentPolicy(
+            files,
+            HostDoubles.Platform(PlatformId.Linux),
+            SideTaskPolicy.Ground(
+                new HarnessLayout(main.Path, main.Path),
+                new HarnessConfig { Worktrees = new WorktreeSettings() },
+                DssHarness.Core.Agents.Isolation.HiddenGround.None,
+                editable: ["lib", "tools/named"]));
+
+        foreach (var (path, checkout) in new[] { ("open/x.txt", "open"), ("open/deep/new/x.txt", "open"), ("lib/inner/x.txt", "lib/inner") })
+        {
+            foreach (var answer in new[] { side.Write(path), side.Delete(path, untracked: true) })
+            {
+                var denied = Assert.IsType<AgentPolicyAnswer.Denied>(answer);
+
+                Assert.Equal((AgentPolicy.OtherCheckoutsRule, AgentPolicySource.Builtin), (denied.Rule, denied.Source));
+                Assert.Contains($"lies in '{checkout}', which holds a .git of its own in the main tree", denied.Reason, StringComparison.Ordinal);
+                Assert.EndsWith($"'dssharness run-side-task --resume <task> --edit-checkout {checkout}'", denied.Reason, StringComparison.Ordinal);
+            }
+
+            Assert.Equal(AgentPolicyAnswer.Allow, side.Read(path));
+        }
+
+        foreach (var path in new[] { "x.txt", "opened/x.txt", "tools/x.txt", "lib/x.txt", "lib/deep/x.txt", "tools/named/x.txt" })
+        {
+            Assert.Equal(AgentPolicyAnswer.Allow, side.Write(path));
+        }
+
+        Assert.Equal(AgentPolicyAnswer.Allow, StepPolicy(worktree: main.Path).Write("open/x.txt"));
+    }
+
+    /// <summary>
     /// The tool's own state is written only by its verbs: the records a run and a side-task keep are no agent's to
     /// write, the side-task's own records among them, by its file tools.
     /// </summary>
@@ -254,7 +314,8 @@ public sealed class SideTaskPolicyTests
         var support = graph.Support(SideTaskPolicy.Ground(tree.Layout, new HarnessConfig { Worktrees = new WorktreeSettings() }, DssHarness.Core.Agents.Isolation.HiddenGround.None))!;
         tree.Write("src/Added.cs", "namespace Demo;\n\npublic static class Added\n{\n    public static int One()\n    {\n        return 1;\n    }\n}\n");
 
-        await support.AfterWriteAsync!(DssHarness.Core.Agents.Runtime.AgentGraphWrite.Of("create_file", Path.Combine(tree.Tree, "src", "Added.cs")), TestContext.Current.CancellationToken);
+        support.Behind!.Wrote(DssHarness.Core.Agents.Runtime.AgentGraphWrite.Of("create_file", Path.Combine(tree.Tree, "src", "Added.cs")));
+        await support.Behind.UpToDateAsync(TestContext.Current.CancellationToken);
 
         var line = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllLines(layout.AsGraph.GraphSyncFile)[^1])!;
         Assert.Equal("the side-task 'one': create_file", line["why"]!.GetValue<string>());

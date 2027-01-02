@@ -40,36 +40,47 @@ public sealed record AgentGraphWrite
     /// <summary>A runner <paramref name="tool"/> ran that writes the tree, which may have written anything in it.</summary>
     /// <param name="tool">The tool, as the agent called it.</param>
     public static AgentGraphWrite Command(string tool) => new(tool, null);
+
+    /// <summary>What <paramref name="writes"/> wrote, as one: every path of theirs, each once, or anything where one of them may have written anything, by each of their tools.</summary>
+    /// <param name="writes">The writes, at least one.</param>
+    public static AgentGraphWrite Together(IReadOnlyList<AgentGraphWrite> writes)
+    {
+        ArgumentNullException.ThrowIfNull(writes);
+
+        return new(
+            string.Join(", ", writes.Select(write => write.Tool).Distinct(StringComparer.Ordinal)),
+            writes.Any(write => write.Paths is null) ? null : [.. writes.SelectMany(write => write.Paths!).Distinct(StringComparer.Ordinal)]);
+    }
 }
 
 /// <summary>
 /// What follows each write of an agent's run, on every client alike - the runtime's own file tools, the graph's edit and
-/// a runner <c>run_runner</c> ran that writes the tree: the run's codebase graph synced by what it wrote, and a side-task's
-/// edit of the configuration said where a run is working over the tree.
+/// a runner <c>run_runner</c> ran that writes the tree: the run's codebase graph told of it, whose sync goes on behind the write
+/// (<see cref="GraphBehindWrites"/>), and a side-task's edit of the configuration said where a run is working over the tree.
 /// </summary>
 public static class AfterWrites
 {
     /// <summary>
-    /// Follows <paramref name="write"/>, a write or a writing runner of <paramref name="run"/>'s that ran: the run's graph synced by
-    /// it where the run is given one (<see cref="AgentGraphSupport.AfterWriteAsync"/>), never stopped part way - a sync that
-    /// failed said as a notice of the run's, as its sync log says it - and, for a side-task's write of <c>config.json</c>
-    /// while a run is working over the tree, the chat told where the edit reaches.
+    /// Follows <paramref name="write"/>, a write or a writing runner of <paramref name="run"/>'s that ran: the run's graph told of
+    /// it where the run is given one, which makes no write wait for a sync (<see cref="GraphBehindWrites.Wrote"/>) - and, for a side-task's
+    /// write of <c>config.json</c> while a run is working over the tree, the chat told where the edit reaches.
     /// </summary>
     /// <param name="run">The run that wrote.</param>
     /// <param name="write">What it wrote.</param>
     /// <param name="events">Where the notices are emitted.</param>
     /// <param name="comparison">How this platform compares paths.</param>
-    /// <exception cref="FileSystem.UntoldPathException">Where a file the sync looked at leads cannot be told past a place, which is named.</exception>
     public static async Task FollowAsync(AgentRun run, AgentGraphWrite write, IAgentEventSink events, StringComparison comparison)
     {
         ArgumentNullException.ThrowIfNull(run);
         ArgumentNullException.ThrowIfNull(write);
         ArgumentNullException.ThrowIfNull(events);
 
-        if (run.Graph is { AfterWriteAsync: { } sync } && await sync(write, CancellationToken.None).ConfigureAwait(false) is { } unsynced)
+        if (write.Paths is { } paths)
         {
-            await events.EmitAsync(new Notice(unsynced)).ConfigureAwait(false);
+            run.Graph?.Tool?.WrittenOver(paths);
         }
+
+        run.Graph?.Behind?.Wrote(write);
 
         if (ConfigurationNotice(run, write, comparison) is { } notice)
         {
@@ -146,18 +157,20 @@ public static class AfterWrites
         ArgumentNullException.ThrowIfNull(write);
         ArgumentNullException.ThrowIfNull(tool);
 
-        var tree = request.Tree;
         IReadOnlyList<string>? paths = null;
 
-        if (write.Paths is { } written)
+        if (write.Paths is not null)
         {
-            paths = [.. written.Select(path => AgentPolicy.Beneath(tree, path, comparison)).OfType<string>().Distinct(StringComparer.Ordinal)];
+            paths = BeneathOf(request, write, comparison);
 
             if (paths.Count == 0)
             {
                 return null;
             }
         }
+
+        // What the tool was told written by now is on the disk before the sync lists it.
+        var through = tool.Writes;
 
         try
         {
@@ -174,7 +187,8 @@ public static class AfterWrites
             async Task<CodebaseGraphQueries> SyncedAsync(CancellationToken token)
                 => new((await graph.CheckAsync(request, [], token).ConfigureAwait(false)).Read);
 
-            await tool.RefreshAsync(SyncedAsync, cancellationToken).ConfigureAwait(false);
+            // Once the sync is made its view is the tool's, whatever stops the next: one that gave way here would leave the tool behind its own records.
+            await tool.RefreshAsync(SyncedAsync, through, CancellationToken.None).ConfigureAwait(false);
             return null;
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
@@ -183,12 +197,22 @@ public static class AfterWrites
         }
     }
 
+    /// <summary>The paths of <paramref name="write"/> beneath the tree of <paramref name="request"/>, relative to it, each once.</summary>
+    internal static IReadOnlyList<string> BeneathOf(CodebaseGraphSync request, AgentGraphWrite write, StringComparison comparison)
+        => [.. (write.Paths ?? []).Select(path => AgentPolicy.Beneath(request.Tree, path, comparison)).OfType<string>().Distinct(StringComparer.Ordinal)];
+
     /// <summary>
     /// What a sync after <paramref name="write"/> that failed with <paramref name="failure"/> leaves: a line of the graph's
     /// sync log that says why and what the view owes - <paramref name="paths"/>, or its whole tree where they are null - and
     /// what the run is told of it, naming each place, with that line where it could not be written.
     /// </summary>
-    private static string Unsynced(Orchestration.OrchestrationStore store, TimeProvider clock, CodebaseGraphSync request, AgentGraphWrite write, IReadOnlyList<string>? paths, Exception failure)
+    /// <param name="store">Keeps the line.</param>
+    /// <param name="clock">Dates it.</param>
+    /// <param name="request">The sync that failed.</param>
+    /// <param name="write">What it was to take in.</param>
+    /// <param name="paths">The paths it was given, relative to the tree; null for the whole tree.</param>
+    /// <param name="failure">Why it failed.</param>
+    internal static string Unsynced(Orchestration.OrchestrationStore store, TimeProvider clock, CodebaseGraphSync request, AgentGraphWrite write, IReadOnlyList<string>? paths, Exception failure)
     {
         var view = request.Agent ?? CodebaseGraphService.BaseView;
         var wrote = paths is null ? $"{write.Tool} may have written anywhere in the tree" : $"{write.Tool} wrote {string.Join(", ", paths.Select(path => $"'{path}'"))}";

@@ -587,7 +587,7 @@ public sealed class HostCopiesTests
                 break;
         }
 
-        Assert.Equal(expected, await transport.RemoveCopyAsync(copy, cancellationToken));
+        Assert.Equal(expected, (await transport.RemoveCopyAsync(copy, cancellationToken)).As);
         Assert.Equal(stays, Directory.Exists(copy));
     }
 
@@ -624,7 +624,7 @@ public sealed class HostCopiesTests
             new Claims(),
             new RunLock(disk, harness.Output, harness.Identity, harness.HostCopyRecord));
 
-        Assert.Equal(CopyRemoval.Removed, await transport.RemoveCopyAsync(tree, cancellationToken));
+        Assert.Equal(CopyRemoval.Removed, (await transport.RemoveCopyAsync(tree, cancellationToken)).As);
         Assert.Equal((false, 1), (Directory.Exists(tree), disk.Count(record)));
     }
 
@@ -669,7 +669,12 @@ public sealed class HostCopiesTests
 
         Assert.Equal(LeftAside(aside, CopyOrigin.Made, new CopyHolding(Bytes: harness.FileSystem.DirectorySize(aside))), read);
 
-        Assert.Equal(CopyRemoval.Removed, await Local(harness).RemoveCopyAsync(root, cancellationToken));
+        // What it frees is added up as it goes, by no measure before it.
+        var held = harness.FileSystem.DirectorySize(aside);
+        var weighs = new Weighs(harness.FileSystem);
+
+        Assert.Equal(new CopyRemoved(CopyRemoval.Removed, held), await Local(harness, weighs).RemoveCopyAsync(root, cancellationToken));
+        Assert.Empty(weighs.Weighed);
         Assert.Equal((false, false), (Directory.Exists(copy), Directory.Exists(aside)));
     }
 
@@ -735,7 +740,7 @@ public sealed class HostCopiesTests
         TestLinks.DirectoryLink(Path.Combine(copy, HarnessLayout.DirectoryName, HarnessLayout.RunsDirectoryName), logs);
         TestLinks.DirectoryLink(Path.Combine(copy, HarnessLayout.DirectoryName, HarnessLayout.SyncPiecesDirectoryName), shared);
 
-        Assert.Equal(CopyRemoval.Removed, await Local(harness).RemoveCopyAsync(copy, cancellationToken));
+        Assert.Equal(CopyRemoval.Removed, (await Local(harness).RemoveCopyAsync(copy, cancellationToken)).As);
 
         Assert.False(Directory.Exists(copy));
         Assert.Equal(
@@ -766,7 +771,7 @@ public sealed class HostCopiesTests
         var pieces = Path.Combine(RemovalAside.Of(copy), HarnessLayout.DirectoryName, HarnessLayout.SyncPiecesDirectoryName);
         var swap = new SwappedForALink(pieces, outside.Path);
 
-        Assert.Equal(CopyRemoval.Removed, await Local(harness, new SwappedAsListed(harness.FileSystem, swap, pieces)).RemoveCopyAsync(copy, cancellationToken));
+        Assert.Equal(CopyRemoval.Removed, (await Local(harness, new SwappedAsListed(harness.FileSystem, swap, pieces)).RemoveCopyAsync(copy, cancellationToken)).As);
 
         Assert.True(swap.Swapped);
         Assert.False(Directory.Exists(copy));
@@ -1032,7 +1037,7 @@ public sealed class HostCopiesTests
         Assert.Equal(HarnessExit.FileFailed, failed.ExitCode);
         Assert.Equal(copied, (await Local(harness).InspectAsync(RemovalAside.Of(copy), cancellationToken: cancellationToken)).From);
 
-        Assert.Equal(CopyRemoval.Removed, await Local(harness).RemoveCopyAsync(copy, cancellationToken));
+        Assert.Equal(CopyRemoval.Removed, (await Local(harness).RemoveCopyAsync(copy, cancellationToken)).As);
         Assert.Equal((false, false), (Directory.Exists(copy), Directory.Exists(RemovalAside.Of(copy))));
     }
 
@@ -1646,11 +1651,11 @@ public sealed class HostCopiesTests
         var answering = new ScriptedHostCommands((_, command) =>
         {
             asked = JsonSerializer.Deserialize<HostAgentRequest>(command.StandardInput.Read(), HostAgentProtocol.JsonOptions);
-            command.OnOutputLine?.Invoke(SyncServe.Answer(new SyncRemoveAnswer(CopyRemoval.Removed)));
+            command.OnOutputLine?.Invoke(SyncServe.Answer(new SyncRemoveAnswer(CopyRemoval.Removed, Bytes: 4096)));
             return HostResults.Finished(command, HarnessExit.Success);
         });
 
-        Assert.Equal(CopyRemoval.Removed, await Remote(answering).RemoveCopyAsync(copy, cancellationToken));
+        Assert.Equal(new CopyRemoved(CopyRemoval.Removed, 4096), await Remote(answering).RemoveCopyAsync(copy, cancellationToken));
         Assert.Equal([SyncServe.CommandName, SyncServe.RemoveCopy, SyncServe.OperandsFollow, copy], asked?.Arguments);
         Assert.Equal("~", asked?.Directory);
 
@@ -4595,7 +4600,7 @@ public sealed class HostCopiesTests
         transport.ReadMarkerAsync(Arg.Any<string>(), false, Arg.Any<CancellationToken>()).Returns(new CopyMarkerRead(CopyOrigin.Made));
         transport.ReadMarkerAsync(alpha, true, Arg.Any<CancellationToken>()).Returns(new CopyMarkerRead(CopyOrigin.Made) { Holds = new CopyHolding(Bytes: 4096) });
         transport.ReadMarkerAsync(beta, true, Arg.Any<CancellationToken>()).Returns(new CopyMarkerRead(CopyOrigin.TakenOver) { Holds = new CopyHolding(Bytes: 8192) });
-        transport.RemoveCopyAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(CopyRemoval.Removed);
+        transport.RemoveCopyAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(new CopyRemoved(CopyRemoval.Removed, 4096));
         transports.For(Arg.Any<HostReport>()).Returns(transport);
         record.Claim(context.Layout, new HostCopyEntry("alpha", Pi.ToString(), alpha, GoneTree(temp, "alpha")));
         record.Claim(context.Layout, new HostCopyEntry("beta", Pi.ToString(), beta, GoneTree(temp, "beta")));
@@ -4624,6 +4629,7 @@ public sealed class HostCopiesTests
         await transport.Received(1).ReadMarkerAsync(alpha, false, Arg.Any<CancellationToken>());
         await transport.Received(1).ReadMarkerAsync(beta, false, Arg.Any<CancellationToken>());
         await transport.Received(2).RemoveCopyAsync(Arg.Any<string>(), Arg.Any<CancellationToken>());
+        Assert.Equal([(alpha, 4096L), (beta, 4096L)], removed.Removed.Select(went => (went.Copy.Path, went.Bytes)).OrderBy(went => went.Path, StringComparer.Ordinal));
         Assert.Empty(record.All(context.Layout));
     }
 
@@ -4899,7 +4905,7 @@ public sealed class HostCopiesTests
             Assert.False(asking.Wait(TimeSpan.FromMilliseconds(500), CancellationToken.None), "a lock of the copy was answered as the copy was renamed");
         });
 
-        Assert.Equal(CopyRemoval.Removed, await Local(harness, disk).RemoveCopyAsync(copy, cancellationToken));
+        Assert.Equal(CopyRemoval.Removed, (await Local(harness, disk).RemoveCopyAsync(copy, cancellationToken)).As);
         Assert.Null(await asking!);
         Assert.False(Directory.Exists(copy));
     }
@@ -5488,7 +5494,7 @@ public sealed class HostCopiesTests
         await Local(harness).CreateRootAsync(copy, CopyMark.Complete, cancellationToken);
         await Local(harness).MarkFinishedAsync(copy, reading, from, cancellationToken);
 
-        Assert.Equal(CopyRemoval.Removed, await Local(harness).RemoveCopyAsync(copy, cancellationToken));
+        Assert.Equal(CopyRemoval.Removed, (await Local(harness).RemoveCopyAsync(copy, cancellationToken)).As);
         Assert.Equal((false, false), (Directory.Exists(copy), Directory.Exists(aside)));
 
         static string OriginIn(string root) => BesideRecord.FileOf(HarnessLayout.SyncedCopyMarkerIn(root), LocalSyncTransport.OriginKind);
@@ -6118,7 +6124,7 @@ public sealed class HostCopiesTests
         transport.RemoveWorkersAsync(onPi, true, Arg.Any<CancellationToken>()).Returns(stoppedThere ? WorkersRemoval.None : damaged);
         transport.RemoveWorkersAsync(onPi, false, Arg.Any<CancellationToken>()).Returns(new WorkersRemoval([], []) { Interrupted = true });
         transport.RemoveWorkersAsync(onMac, Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(WorkersRemoval.None);
-        transport.RemoveCopyAsync(onMac, Arg.Any<CancellationToken>()).Returns(Task.FromException<CopyRemoval>(new HarnessException(macFailure, "The copy could not be removed there.")));
+        transport.RemoveCopyAsync(onMac, Arg.Any<CancellationToken>()).Returns(Task.FromException<CopyRemoved>(new HarnessException(macFailure, "The copy could not be removed there.")));
         transport.ReadMarkerAsync(Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(new CopyMarkerRead(CopyOrigin.Made));
         transports.For(Arg.Any<HostReport>()).Returns(transport);
         var remover = new AnswerKept(new HostCopyRemover(new RecordingInspector(Answering), transports, Lock(harness), harness.FileSystem, harness.Platform));
@@ -6171,6 +6177,9 @@ public sealed class HostCopiesTests
 
         public Task<HostCopyRemoval> RemoveGoneAsync(HarnessContext context, string host, bool measureOnly, CancellationToken cancellationToken = default)
             => inner.RemoveGoneAsync(context, host, measureOnly, cancellationToken);
+
+        public Task<HostCopyRemoval> RemoveGoneCopyAsync(HarnessContext context, HostCopyEntry copy, CancellationToken cancellationToken = default)
+            => inner.RemoveGoneCopyAsync(context, copy, cancellationToken);
 
         public Task<HostCopyRemoval> RemoveUnderAsync(HarnessContext context, string directory, RemovalRecords records, CancellationToken cancellationToken = default)
             => inner.RemoveUnderAsync(context, directory, records, cancellationToken);

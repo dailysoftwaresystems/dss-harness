@@ -51,7 +51,11 @@ public static class IsolateExec
 
         try
         {
-            var request = MxcProcessContainer.Request(places, program, arguments, Environment.CurrentDirectory, Variables(variables), Drives(), grants.Entries);
+            // What no program inside can start by is given to none (PosixRuntimes): of the program's PATH, and of its own folder.
+            var environment = Variables(variables);
+            var drives = Drives();
+            var runtimes = PosixRuntimes.Of($"{environment.GetValueOrDefault("PATH")};{Path.GetDirectoryName(program)}", places.Writable, drives, File.Exists);
+            var request = MxcProcessContainer.Request(places with { Hidden = [.. places.Hidden, .. runtimes] }, program, arguments, Environment.CurrentDirectory, environment, drives, grants.Entries);
 
             if (grants.Led() is { } led)
             {

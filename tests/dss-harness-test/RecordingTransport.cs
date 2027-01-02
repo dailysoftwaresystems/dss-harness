@@ -29,11 +29,17 @@ internal sealed class RecordingTransport(
     bool losesAFileWhenVerifying = false,
     HostId? reports = null) : ISyncTransport
 {
+    /// <summary>Ends what the transport recorded opened.</summary>
+    public ValueTask DisposeAsync() => inner.DisposeAsync();
+
     private int _manifests;
     private int _writes;
 
     /// <summary>Whether a batch is being carried, so a file of it is not counted as a write of its own.</summary>
     private bool _batching;
+
+    /// <summary>How many times the copy's files were read, every byte of each.</summary>
+    public int ManifestsRead => _manifests;
 
     /// <summary>How many times both halves were asked together.</summary>
     public int Inspections { get; private set; }
@@ -220,14 +226,14 @@ internal sealed class RecordingTransport(
 
     /// <summary>
     /// Which write - a whole file's, or a file's put in place from its pieces - is made and its answer then lost, counting from
-    /// one, or zero for none: the host put the file in place, and the connection ended before it said so.
+    /// one, and every one after it, however often it is made again; or zero for none: the host put the file in place, and the connection ended before it said so.
     /// </summary>
     public int LosesAnswerOfWrite { get; init; }
 
     /// <summary>What the request whose answer was lost ends with, where this write is the one (<see cref="LosesAnswerOfWrite"/>).</summary>
     private void Answered()
     {
-        if (_writes == LosesAnswerOfWrite)
+        if (LosesAnswerOfWrite > 0 && _writes >= LosesAnswerOfWrite)
         {
             throw HostOutages.Unreported("ssh vps: the connection ended before it answered.", HostAgentProtocol.NewNonce(), new HostCallEnd.Lost("the connection ended", Unreached: false));
         }
@@ -702,12 +708,42 @@ internal sealed class RecordingTransport(
     /// Told each piece once it is sent, with its file and where it starts: what a tree that moves while a file of it crosses
     /// a piece at a time looks like from here.
     /// </summary>
-    public Action<string, long>? AfterPiece { get; init; }
+    public Action<string, long>? AfterPiece { get; set; }
 
-    public async Task WritePieceAsync(string root, string relativePath, long offset, ReadOnlyMemory<byte> piece, CancellationToken cancellationToken = default)
+    /// <summary>Told each piece a pull asks for before it is read, with its file and where it starts, which may lose the host there.</summary>
+    public Action<string, long>? PullingAt { get; init; }
+
+    /// <summary>Each file begun a piece at a time, and how many pieces of it were held already, in order.</summary>
+    public List<(string Path, int Held)> Begun { get; } = [];
+
+    public async Task<PiecesHeld> BeginPiecesAsync(string root, string relativePath, FileContent whole, int pieceBytes, CancellationToken cancellationToken = default)
+    {
+        var held = await Spoken(() => inner.BeginPiecesAsync(Here(root), relativePath, whole, pieceBytes, cancellationToken)).ConfigureAwait(false);
+
+        Begun.Add((relativePath, held.Hashes.Count));
+        return held;
+    }
+
+    public Task<PiecesHeld> HashPiecesAsync(string root, string relativePath, int pieceBytes, int count, IReadOnlyList<IsolatedPath>? hidden, CancellationToken cancellationToken = default)
+        => Spoken(() => inner.HashPiecesAsync(Here(root), relativePath, pieceBytes, count, hidden is null ? null : Here(hidden), cancellationToken));
+
+    /// <summary>How many times the host was asked which pieces of a pack it holds.</summary>
+    public int HistoryBegun { get; private set; }
+
+    public Task<PiecesHeld> BeginHistoryAsync(string root, string? submodule, string pack, long bytes, int pieceBytes, CancellationToken cancellationToken = default)
+    {
+        HistoryBegun++;
+        return Spoken(() => inner.BeginHistoryAsync(Here(root), submodule, pack, bytes, pieceBytes, cancellationToken));
+    }
+
+    /// <summary>One file an answer, so each of a pull is read, recorded and failed here as it is asked for alone.</summary>
+    public async Task<IReadOnlyList<SyncFilePiece>> PullFilesAsync(string root, IReadOnlyList<string> relativePaths, int pieceBytes, IReadOnlyList<IsolatedPath> hidden, CancellationToken cancellationToken = default)
+        => [await PullFileAsync(root, relativePaths[0], 0, pieceBytes, hidden, cancellationToken).ConfigureAwait(false)];
+
+    public async Task WritePieceAsync(string root, string relativePath, string content, long offset, ReadOnlyMemory<byte> piece, CancellationToken cancellationToken = default)
     {
         PiecesSent.Add((relativePath, offset, piece.Length));
-        await Spoken(() => inner.WritePieceAsync(Here(root), relativePath, offset, piece, cancellationToken)).ConfigureAwait(false);
+        await Spoken(() => inner.WritePieceAsync(Here(root), relativePath, content, offset, piece, cancellationToken)).ConfigureAwait(false);
         AfterPiece?.Invoke(relativePath, offset);
     }
 
@@ -824,6 +860,7 @@ internal sealed class RecordingTransport(
     {
         PulledHidden.Add(hidden);
         BeforePulling?.Invoke();
+        PullingAt?.Invoke(relativePath, offset);
         RefuseUnread("pull", relativePath);
         return ++_reads == FailsRead
             ? throw new HarnessException(HarnessExit.HostUnavailable, $"the link dropped reading '{relativePath}'")
@@ -867,7 +904,7 @@ internal sealed class RecordingTransport(
         return ListedAs is { } listedAs ? listedAs(listing) : listing;
     }
 
-    public Task<CopyRemoval> RemoveCopyAsync(string root, CancellationToken cancellationToken = default)
+    public Task<CopyRemoved> RemoveCopyAsync(string root, CancellationToken cancellationToken = default)
         => Spoken(() => inner.RemoveCopyAsync(Here(root), cancellationToken));
 
     public async Task<IReadOnlyList<HostCopyFound>> ListCopiesAsync(string repositoryPath, CancellationToken cancellationToken = default)

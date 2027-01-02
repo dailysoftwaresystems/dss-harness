@@ -1731,6 +1731,25 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal(1, Assert.Single(runner.Runs).Processes);
     }
 
+    /// <summary>A test step of automatic shards takes every process of its limit.</summary>
+    [Fact]
+    public async Task ATestStepOfAutomaticShards_TakesEveryProcessOfItsLimit()
+    {
+        var definition = Parse("""
+            name: flow
+            maxParallelProcesses: 3
+            steps:
+              - name: suite
+                type: test
+                shards: auto
+            """);
+        var runner = new FakeRunner();
+
+        await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).EndsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(3, Assert.Single(runner.Runs).Processes);
+    }
+
     /// <summary>
     /// A shard-form step counts for as many processes as the shards its expression yields as it starts, and no more than
     /// were left; one that yields a count its runner refuses counts for one. Its runner is handed what each of its
@@ -3031,7 +3050,7 @@ public sealed partial class FlowCoordinatorTests
 
         Assert.Equal(FlowInstanceState.Failed, suite.State);
         Assert.Equal(HarnessExit.CommandFailed, suite.Exit);
-        Assert.Equal(["here"], suite.RedLegs.Select(red => red.Leg));
+        Assert.Contains("leg 'here'", suite.Error, StringComparison.Ordinal);
         Assert.Equal(FlowRunStatus.Failed, end.Status);
     }
 
@@ -3086,6 +3105,40 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal(state, suite.State);
         Assert.Equal(HarnessExit.CommandFailed, suite.Exit);
         Assert.Equal(state == FlowInstanceState.Done ? FlowRunStatus.Done : FlowRunStatus.Failed, end.Status);
+    }
+
+    /// <summary>
+    /// A leg red at its build before the item's changes too fails the step, for no test ran there: a flow that hands the
+    /// failure to nobody folds nothing. Red where the build counts as a test red before: the work is folded, never built.
+    /// </summary>
+    [Fact]
+    public async Task ALegRedAtItsBuildBeforeTheItemsChanges_FailsTheStep_AndNothingIsFolded()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: made
+                type: create-agent
+                agent: worker.md
+              - name: suite
+                type: test
+                in: made
+                dependsOn: [made]
+              - name: folded
+                type: fold
+                of: made
+                dependsOn: [suite]
+            """);
+        var build = new FlowProofTest("here", null, FlowProofVerdicts.Before, null, "its build failed without them too", new FlowProofRuns("red", "notRun", "red", "notRun") { InCopy = "red" });
+        var proof = new FlowProof(FlowProof.CurrentSchema, "suite", 1, "i", [new FlowProofLeg("here", [build], null) { Told = true }]) { Ended = true };
+        var runner = new FakeRunner().On("suite", Legs(("here", LegVerdict.Failed)) with { Proof = proof });
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal((FlowInstanceState.Failed, (int?)HarnessExit.CommandFailed), (coordinator.Instances["suite"].State, coordinator.Instances["suite"].Exit));
+        Assert.Equal(FlowInstanceState.NotRun, coordinator.Instances["folded"].State);
+        Assert.Equal(FlowRunStatus.Failed, end.Status);
     }
 
     /// <summary>A step with no red leg and an incomplete one is run again by the table's row for its code, and a passing attempt ends it Done.</summary>
@@ -5304,7 +5357,7 @@ public sealed partial class FlowCoordinatorTests
               - name: suite
                 type: test
             """);
-        var runner = new FakeRunner().On("suite", Legs(("here", LegVerdict.InputsMoved)));
+        var runner = new FakeRunner().On("suite", Legs(("here", LegVerdict.Unmeasured)));
         var clock = new JumpingClock();
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock);
 
@@ -5565,9 +5618,10 @@ public sealed partial class FlowCoordinatorTests
     /// one question, answered once.
     /// </summary>
     [Theory]
-    [InlineData("choose", "1")]
-    [InlineData("retry", null)]
-    public async Task TwoStepsThatAskOneThing_WaitOnOneQuestion(string answer, string? text)
+    [InlineData(FlowQuestions.BuildOutputs, "choose", "1")]
+    [InlineData(FlowQuestions.BuildOutputs, "retry", null)]
+    [InlineData(FlowQuestions.PathTooLong, "retry", null)]
+    public async Task TwoStepsThatAskOneThing_WaitOnOneQuestion(string kind, string answer, string? text)
     {
         var definition = Parse("""
             name: flow
@@ -5590,8 +5644,10 @@ public sealed partial class FlowCoordinatorTests
                 ? FlowStepResult.Ended(passed: true, HarnessExit.Success)
                 : new FlowStepResult
                 {
-                    Asked = new FlowQuestion("x", FlowQuestions.BuildOutputs, run.Instance, "which file?", ["choose", "retry", "abort"]),
-                    AskedBy = run.Step.Name == "second" ? ["one whose question is withdrawn", coordinator!.Instances["first"].Id] : [],
+                    Asked = new FlowQuestion("x", kind, run.Instance, "which file?", FlowQuestions.OptionsOf(kind, run.Step)),
+
+                    // A path too long is one thing whoever meets it: no step says who asked it before.
+                    AskedBy = kind == FlowQuestions.BuildOutputs && run.Step.Name == "second" ? ["one whose question is withdrawn", coordinator!.Instances["first"].Id] : [],
                     Passed = false,
                     Exit = LegExit.Unwitnessed,
                 };
@@ -6196,6 +6252,129 @@ public sealed partial class FlowCoordinatorTests
         _ = await coordinator.Ends(session);
 
         Assert.Equal(["slow", "gate", "other"], runner.Started);
+    }
+
+    /// <summary>
+    /// An alone step that opens an agent holds nothing up while no seat is free for it: what ran beside it ends, the step whose
+    /// work frees the seat starts, and it starts in quiet after. Red where it is the barrier meanwhile: the run falls quiet,
+    /// nothing else may start, and every step that waits is failed as one that can never start.
+    /// </summary>
+    [Fact]
+    public async Task AnAloneStepThatWaitsForAnAgentsSeat_HoldsUpNothingThatFreesIt()
+    {
+        var definition = Parse("""
+            name: flow
+            maxOpenAgents: 1
+            steps:
+              - name: make
+                type: create-agent
+                agent: worker.md
+              - name: slow
+                type: build
+                dependsOn: [make]
+              - name: second
+                type: create-agent
+                agent: worker.md
+                alone: true
+                dependsOn: [make]
+              - name: drop
+                type: delete-agent
+                of: make
+                dependsOn: [slow]
+              - name: other
+                type: orient
+                dependsOn: [slow]
+            """);
+        var runner = new FakeRunner();
+        var slow = runner.Hold("slow");
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+        var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
+        await runner.StartedAsync("slow");
+        slow.Done();
+        var end = await coordinator.Ends(session);
+
+        Assert.Equal((FlowRunStatus.Done, 0), (end.Status, coordinator.Instances.Values.Count(step => step.State is not FlowInstanceState.Done)));
+
+        // The deletion writes the main tree, which the last step reads: once it has ended a seat is free, and the step that waited for it goes first.
+        Assert.Equal(["make", "slow", "drop", "second", "other"], runner.Started);
+    }
+
+    /// <summary>
+    /// An alone step that waited for an agent's seat gets its quiet once one is free, however many agents come after it: from
+    /// then on nothing new starts, neither one that would take the seat nor any other, until what ran has ended and it has
+    /// started. What runs meanwhile holds no tree, so the deletion that frees the seat starts beside it. Red where it goes on holding nothing up with a seat free: agents that keep coming take each seat before it.
+    /// </summary>
+    [Fact]
+    public async Task AnAloneStepThatWaitedForASeat_GetsItsQuietOnceOneIsFree_HoweverManyAgentsCome()
+    {
+        var definition = Parse("""
+            name: flow
+            maxOpenAgents: 1
+            steps:
+              - name: make
+                type: create-agent
+                agent: worker.md
+              - name: slow
+                type: push
+                dependsOn: [make]
+              - name: second
+                type: create-agent
+                agent: worker.md
+                alone: true
+                dependsOn: [make]
+              - name: drop
+                type: delete-agent
+                of: make
+                dependsOn: [make]
+              - name: third
+                type: create-agent
+                agent: worker.md
+                dependsOn: [drop]
+              - name: drop-third
+                type: delete-agent
+                of: third
+                dependsOn: [third]
+              - name: fourth
+                type: create-agent
+                agent: worker.md
+                dependsOn: [drop-third]
+              - name: other
+                type: orient
+                dependsOn: [drop]
+              - name: drop-second
+                type: delete-agent
+                of: second
+                dependsOn: [second]
+            """);
+        var runner = new FakeRunner();
+        var slow = runner.Hold("slow");
+        var drop = runner.Hold("drop");
+        var left = new System.Collections.Concurrent.ConcurrentDictionary<string, string>(StringComparer.Ordinal);
+        var waits = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), leftWaiting: (step, on) =>
+        {
+            left[step.Step.Name] = string.Join(", ", on);
+
+            if (step.Step.Name == "third" && on.Count > 0)
+            {
+                waits.TrySetResult();
+            }
+        });
+
+        var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
+        await runner.StartedAsync("slow");
+        await runner.StartedAsync("drop");
+        Assert.Equal(FlowWaits.OpenAgents, left["second"]);
+
+        drop.Done();
+        await waits.Task.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
+        Assert.Equal((FlowWaits.Quiet, FlowWaits.Quiet), (left["second"], left["third"]));
+        Assert.Equal(["make", "slow", "drop"], runner.Started);
+
+        slow.Done();
+        Assert.Equal(FlowRunStatus.Done, (await coordinator.Ends(session)).Status);
+        Assert.Equal("second", runner.Started[3]);
     }
 
     /// <summary>A checkpoint push is skipped while the switch is off, with the reason, and runs where the workflow turns it on.</summary>
@@ -7245,7 +7424,7 @@ public sealed partial class FlowCoordinatorTests
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var asked = Assert.Single(coordinator.OpenQuestions);
         Assert.Equal("failure", asked.Kind);
-        Assert.Equal("'two' failed (13): it could not start: it waits on open agents, and nothing left in the run frees it. What does the run do?", asked.Problem);
+        Assert.Equal("'two' failed (13): it could not start: it waits on open agents, and nothing left in the run frees it. No change of the code mends that, so no agent was set to it: put right what it names, then answer retry. What does the run do?", asked.Problem);
         Assert.Equal(["one"], runner.Started);
         Assert.False(coordinator.Instances.ContainsKey("after"));
     }

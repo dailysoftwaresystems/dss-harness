@@ -207,6 +207,9 @@ public sealed record ProcessRequest
     /// </summary>
     public bool Contained { get; init; }
 
+    /// <summary>The names of this process's environment the child is started without, in every spelling, but for what <see cref="Environment"/> sets; none where left out.</summary>
+    public IReadOnlyList<string> Withheld { get; init; } = [];
+
     /// <summary>
     /// The operating system's isolation the child runs inside - what the child is denied beyond what its user may do, and
     /// the mechanism that denies it - or <see langword="null"/> for none. An isolated child always starts through this

@@ -37,8 +37,13 @@ internal sealed class PhaseStates(IFileSystem fileSystem, TimeProvider clock, st
             : state == PhaseStanding.Unfinished ? "what ran the phase ended before it did"
             : null;
         var log = began.Log is { } named ? RunLog.LogIn(runDirectory, named) : null;
+
+        // Ended from outside: the tests stand as they did by then, as those of a phase that runs do, and one that was running
+        // is no failure of its. A phase its own bound stopped ended by what it did itself.
+        var outside = ended?.Stop == RunLogStop.Cut || state == PhaseStanding.Unfinished;
         LastLine? last = null;
         TalliedTests? tests = null;
+        IReadOnlyList<string> red = [];
 
         if (log is null)
         {
@@ -49,7 +54,8 @@ internal sealed class PhaseStates(IFileSystem fileSystem, TimeProvider clock, st
         {
             try
             {
-                (last, tests) = OfLog(log, began, gone, cut, gone ? "the phase has ended" : notHere);
+                (last, tests) = OfLog(log, began, gone, outside, cut, gone ? "the phase has ended" : notHere);
+                red = outside && began is { Tests: not null, Reads: { } reads } ? RedOf(log, began, PhaseParsers.Named(reads), tests) : [];
             }
             catch (Exception unread) when (KnownCauses.FileFailure(unread))
             {
@@ -82,6 +88,7 @@ internal sealed class PhaseStates(IFileSystem fileSystem, TimeProvider clock, st
                 Last = last,
                 Tests = tests is null ? null : Counts(tests, began.Phase!, log, began.Stamped == true, notHere),
                 Runs = began.Tests,
+                Red = red,
                 Untold = untold,
             },
             tests);
@@ -108,43 +115,28 @@ internal sealed class PhaseStates(IFileSystem fileSystem, TimeProvider clock, st
             current = [.. started.Select(test => new CurrentTest(test.Name, test.Line, Since(stamps, test.At!.Value, notHere ?? unstamped), phase))];
         }
 
-        return new TestCounts(tests.Passed, tests.Failed, tests.Skipped, tests.Total, tests.TotalSaid, current, tests.Untold);
+        return new TestCounts(tests.Passed, tests.Failed, tests.Skipped, tests.Total, tests.TotalSaid, current, tests.Untold) { EndedSoFar = tests.EndedSoFar };
     }
 
     /// <summary>
     /// The last line of the program's, and the tests its lines tell, from one reading of the log: a run's own of a phase with
     /// no parsers, told as untold, and none of a phase that runs no tests as its leg's and whose log tells of none.
     /// </summary>
-    private (LastLine? Last, TalliedTests? Tests) OfLog(string log, RunLogLine began, bool gone, string? cut, string? notHere)
+    /// <param name="log">The log.</param>
+    /// <param name="began">The record's line of the phase's beginning.</param>
+    /// <param name="gone">Whether the phase runs no more.</param>
+    /// <param name="outside">Whether it was ended from outside, so its tests are as they stood by then.</param>
+    /// <param name="cut">Why it ended before its program did by itself; <see langword="null"/> where it did not.</param>
+    /// <param name="notHere">Why no time is measured to now.</param>
+    private (LastLine? Last, TalliedTests? Tests) OfLog(string log, RunLogLine began, bool gone, bool outside, string? cut, string? notHere)
     {
         NumberedLine? last = null;
         NumberedLine? before = null;
 
         IEnumerable<NumberedLine> Lines()
         {
-            using var stream = fileSystem.OpenRead(log);
-
-            var place = default(LogPlace);
-            var number = 1;
-
-            foreach (var (text, whole, ends) in LogLines.Split((_, buffer) => stream.Read(buffer)))
+            foreach (var line in Printed(log, began))
             {
-                if (!whole)
-                {
-                    break;
-                }
-
-                var line = new NumberedLine(number, number + LineEnds.Count(string.Concat(text, "\n")) - 1, PhaseOutput.WithoutEnding(text)) { At = place.Bytes };
-
-                number = line.Last + 1;
-                place = ends;
-
-                // The runner's own lines above the program's.
-                if (line.At < began.From)
-                {
-                    continue;
-                }
-
                 if (!string.IsNullOrWhiteSpace(line.Text))
                 {
                     (before, last) = (last, line);
@@ -158,7 +150,7 @@ internal sealed class PhaseStates(IFileSystem fileSystem, TimeProvider clock, st
 
         if (began.Reads is { } reads)
         {
-            tests = PhaseParsers.CountsOf(Lines(), PhaseParsers.Named(reads), gone, cut);
+            tests = PhaseParsers.CountsOf(Lines(), PhaseParsers.Named(reads), gone && !outside, cut);
             tests = tests.Runner is null && began.Tests is null ? null : tests;
         }
         else
@@ -184,6 +176,51 @@ internal sealed class PhaseStates(IFileSystem fileSystem, TimeProvider clock, st
         using var stamps = Stamps(log, began.Stamped == true, out var unstamped);
 
         return (new LastLine(TerminalText.Plain(printed.Text), printed.Number, Since(stamps, printed.At!.Value, notHere ?? unstamped)), tests);
+    }
+
+    /// <summary>Every whole line the program of the phase <paramref name="began"/> began printed into <paramref name="log"/>, as the file numbers it.</summary>
+    private IEnumerable<NumberedLine> Printed(string log, RunLogLine began)
+    {
+        using var stream = fileSystem.OpenRead(log);
+
+        var place = default(LogPlace);
+        var number = 1;
+
+        foreach (var (text, whole, ends) in LogLines.Split((_, buffer) => stream.Read(buffer)))
+        {
+            if (!whole)
+            {
+                break;
+            }
+
+            var line = new NumberedLine(number, number + LineEnds.Count(string.Concat(text, "\n")) - 1, PhaseOutput.WithoutEnding(text)) { At = place.Bytes };
+
+            number = line.Last + 1;
+            place = ends;
+
+            // The runner's own lines above the program's.
+            if (line.At >= began.From)
+            {
+                yield return line;
+            }
+        }
+    }
+
+    /// <summary>
+    /// The tests <paramref name="log"/> names as failed, each once: what the parsers find in it, but for a test that was still
+    /// running as the phase was stopped, which a reading told that the log is over takes for one that died.
+    /// </summary>
+    private IReadOnlyList<string> RedOf(string log, RunLogLine began, IReadOnlyList<IResultParser> parsers, TalliedTests? tests)
+    {
+        var running = (tests?.Started ?? []).Select(test => test.Name).ToHashSet(StringComparer.Ordinal);
+
+        return
+        [
+            .. (PhaseParsers.FindingsOf(Printed(log, began), parsers, _ => { }, () => null)?.Failures ?? [])
+                .Select(failure => failure.Id)
+                .Where(id => !running.Contains(id))
+                .Distinct(StringComparer.Ordinal),
+        ];
     }
 
     /// <summary>

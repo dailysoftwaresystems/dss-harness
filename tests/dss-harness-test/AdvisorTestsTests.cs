@@ -92,7 +92,8 @@ public sealed class AdvisorTestsTests
         string[] Given(DssHarness.Core.Agents.Policy.AgentPolicyGround on)
             => [.. AgentTools.Offered(on, everything).Where(tool => tool.Barrier || tool.Needs is not AgentCapability.Read).Select(tool => tool.Name)];
 
-        Assert.Equal([AgentTools.RequestTestTree, AgentMeasureSupport.ToolName, AgentLegCalls.ListTestsToolName], Given(ground));
+        // wait_call among them, which runs nothing: it gives the answer of one of the two that goes on past its own.
+        Assert.Equal([AgentTools.RequestTestTree, AgentMeasureSupport.ToolName, AgentLegCalls.ListTestsToolName, AgentTools.WaitCall], Given(ground));
         Assert.Equal([AgentTools.RequestTestTree], Given(ground with { TestsAside = false }));
     }
 

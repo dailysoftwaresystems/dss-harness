@@ -179,6 +179,33 @@ public sealed class TypeScriptResolverTests : IDisposable
         Assert.Equal(5, _tree.Answered.Count);
     }
 
+    /// <summary>
+    /// A file written while the compiler read it is bound to nothing by that bind, said why, and kept by no index: the next binds it as it stands.
+    /// Red where a bind keeps what it made of a text the tree does not list.
+    /// </summary>
+    [Fact]
+    public async Task AFileWrittenWhileTheCompilerRead_IsBoundByTheNextSync_NeverKeptAsRead()
+    {
+        Project("6")
+            .Write("src/first.ts", "export function first() { return 1; }\n")
+            .Write("src/second.ts", "import { first } from './first.js';\nexport const second = first();\n");
+        var seen = new List<string>();
+        _tree.ListedStill = files =>
+        {
+            seen.AddRange(files.Select(file => Path.GetFileName(file.Path)));
+            return false;
+        };
+        await _tree.BindAsync();
+
+        Assert.Equal(["first.ts", "second.ts"], seen.Order(StringComparer.Ordinal));
+        Assert.All(_tree.Held.Values, file => Assert.Contains("a file of the tree changed while TypeScript read it", file.Lack?.Why, StringComparison.Ordinal));
+
+        _tree.ListedStill = _ => true;
+        await _tree.BindAsync();
+
+        Assert.Equal(["src/second.ts.second calls src/first.ts.first"], _tree.LinksOf("src/second.ts").Where(link => link.Contains(" calls ", StringComparison.Ordinal)));
+    }
+
     /// <summary>A project with no TypeScript, or with one older than the least served, is lacking whole, which has every test of it run, by its folder and how it gets one, though its names could be matched by their spelling.</summary>
     [Theory]
     [InlineData(null, "no TypeScript is installed for it: no node_modules from 'web' up to the tree's root holds one - ")]

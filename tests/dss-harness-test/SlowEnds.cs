@@ -103,6 +103,12 @@ internal sealed class SlowEnds : ProcessEnds
 
         lock (_gate)
         {
+            // A job's end held back holds back each member's, which the runner makes before it.
+            if (_jobs || _jobsByTheirListing)
+            {
+                return;
+            }
+
             if (process.Id == _slow)
             {
                 _held.Add(() => base.End(process));

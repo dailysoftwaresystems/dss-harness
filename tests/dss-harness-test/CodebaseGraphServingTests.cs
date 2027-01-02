@@ -84,14 +84,14 @@ public sealed partial class CodebaseGraphServingTests
 
         AssertPinned(
             [
-                ("web", "money", 27.8),
-                ("web", "total", 26.8),
-                ("web", ".btn-primary", 28.5),
-                ("web", "\"Your receipt\"", 14.6),
-                ("angular", "total", 49.5),
-                ("angular", "app-line", 40.2),
-                ("angular", ".btn-primary", 74.2),
-                ("angular", "lineText", 36.8),
+                ("web", "money", 11.3),
+                ("web", "total", 11.4),
+                ("web", ".btn-primary", 14.1),
+                ("web", "\"Your receipt\"", 10.1),
+                ("angular", "total", 24.3),
+                ("angular", "app-line", 23.6),
+                ("angular", ".btn-primary", 34.1),
+                ("angular", "lineText", 22.9),
             ],
             await SitesServedAsync(Scripts));
     }
@@ -108,10 +108,10 @@ public sealed partial class CodebaseGraphServingTests
             await TasksServedAsync(["vue"]));
         AssertPinned(
             [
-                ("vue", "total", 28.9),
-                ("vue", "add", 54.9),
-                ("vue", ".btn-primary", 57.1),
-                ("vue", "lineText", 35.6),
+                ("vue", "total", 17.7),
+                ("vue", "add", 26.1),
+                ("vue", ".btn-primary", 28.9),
+                ("vue", "lineText", 21.7),
             ],
             await SitesServedAsync(["vue"]));
     }
@@ -133,7 +133,7 @@ public sealed partial class CodebaseGraphServingTests
         var sites = await SitesServedAsync(["c"]);
 
         Assert.All(sites, site => Assert.DoesNotContain("c unbound-files (", site.Served, StringComparison.Ordinal));
-        AssertPinned([("c", "largest_area", 8.4), ("c", "area_circle", 25.0)], sites);
+        AssertPinned([("c", "largest_area", 3.3), ("c", "area_circle", 5.7)], sites);
     }
 
     /// <summary>
@@ -154,7 +154,7 @@ public sealed partial class CodebaseGraphServingTests
 
         Assert.All(sites, site => Assert.Contains("c unbound-files (", site.Served, StringComparison.Ordinal));
         Assert.All(sites, site => Assert.DoesNotContain($"| {GraphSiteHows.Calls}", site.Served, StringComparison.Ordinal));
-        AssertPinned([(UnboundC, "largest_area", 15.1), (UnboundC, "area_circle", 35.8)], sites);
+        AssertPinned([(UnboundC, "largest_area", 7.5), (UnboundC, "area_circle", 10.4)], sites);
     }
 
     /// <summary>
@@ -171,7 +171,7 @@ public sealed partial class CodebaseGraphServingTests
                 ("dart", "Build the report table of the shapes with each described", 260.1),
             ],
             await TasksServedAsync(["dart"]));
-        AssertPinned([("dart", "largest", 15.3), ("dart", "describe", 14.6)], await SitesServedAsync(["dart"]));
+        AssertPinned([("dart", "largest", 6.6), ("dart", "describe", 6.5)], await SitesServedAsync(["dart"]));
     }
 
     /// <summary>
@@ -188,7 +188,7 @@ public sealed partial class CodebaseGraphServingTests
                 ("python", "Build the report table of the shapes with each described", 261.3),
             ],
             await TasksServedAsync(["python"]));
-        AssertPinned([("python", "largest", 20.7), ("python", "describe", 16.1), ("python", "Shape.name", 20.5)], await SitesServedAsync(["python"]));
+        AssertPinned([("python", "largest", 8), ("python", "describe", 7.2), ("python", "Shape.name", 9.1)], await SitesServedAsync(["python"]));
     }
 
     /// <summary>
@@ -254,18 +254,18 @@ public sealed partial class CodebaseGraphServingTests
         // Then the harness's own files are passed over with no line of it, and every share fell again.
         AssertPinned(
             [
-                ("csharp", "Largest", 14.8),
-                ("csharp", "Describe", 16.4),
-                ("csharp", "Items", 15.5),
-                ("razor-blazor", "Total", 62.5),
-                ("razor-blazor", "AddTea", 50.8),
-                ("razor-blazor", "Add", 77.0),
-                ("razor-blazor", ".btn-primary", 59.3),
-                ("config", "TimeoutSeconds", 51.7),
-                ("config", "Retries", 46.6),
-                ("config", "MaxItems", 31.6),
-                ("config", "freeOverCents", 33.9),
-                ("config", "rules", 29.0),
+                ("csharp", "Largest", 6.5),
+                ("csharp", "Describe", 6.7),
+                ("csharp", "Items", 6),
+                ("razor-blazor", "Total", 30.8),
+                ("razor-blazor", "AddTea", 24.5),
+                ("razor-blazor", "Add", 37.1),
+                ("razor-blazor", ".btn-primary", 34.4),
+                ("config", "TimeoutSeconds", 23.6),
+                ("config", "Retries", 22.3),
+                ("config", "MaxItems", 14.9),
+                ("config", "freeOverCents", 19.8),
+                ("config", "rules", 14.5),
             ],
             ratios);
     }
@@ -354,7 +354,7 @@ public sealed partial class CodebaseGraphServingTests
                 Assert.True(missed.Count == 0, $"{language} '{site.Data}': the sites answer held {site.Sites.Length - missed.Count} of {site.Sites.Length} places ({string.Join(", ", missed)}):\n{answer}");
 
                 // The limits the answer ends with are the languages its places stand in, each once in order, and no other's.
-                var shown = lines.Where(line => SectionOf().Match(line) is { Success: true }).Select(line => SectionOf().Match(line).Groups["kind"].Value);
+                var shown = lines.Where(queries.ReadByALanguage).Select(path => queries.FileAt(path)!.Language!);
                 var said = lines.Where(line => line.StartsWith(CodebaseGraphTool.Limits, StringComparison.Ordinal)).SelectMany(line => line[CodebaseGraphTool.Limits.Length..].Split("; ")).Select(one => one[..one.IndexOf(' ', StringComparison.Ordinal)]);
 
                 Assert.Equal(shown.Where(kind => CodeGraphExtractors.OfThisBuild.Find(kind) is not null).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal), said.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal));
@@ -364,10 +364,6 @@ public sealed partial class CodebaseGraphServingTests
 
         return ratios;
     }
-
-    /// <summary>A sites answer's section header: the kind of file its places stand in, and the directory, the count of places in brackets.</summary>
-    [GeneratedRegex(@"^(?<kind>\S+) in .+ \(\d+\):$")]
-    private static partial Regex SectionOf();
 
     /// <summary>One share a task or a site task is served: its fixture's language, the task, its ratio, and the text served.</summary>
     private sealed record Share(string Language, string Task, double Ratio, string Served);
@@ -419,28 +415,20 @@ public sealed partial class CodebaseGraphServingTests
 
     /// <summary>
     /// Whether the answer's <paramref name="lines"/> hold <paramref name="site"/> as it decides: a literal by the line the
-    /// answer writes it on (<c>path:line holds the literal '...'</c>, beneath its node's card or alone); a line of text by its
-    /// hit's line (<c>path:line text</c>); and a way of a node by the card of the node at the line, as the
-    /// view reads it (<see cref="CodebaseGraphQueries.AtLine"/>), told by its handle - whose ways, after its last
-    /// <c> | </c>, hold that way, how sure it is said or not. A card that only spans the line - its type's, its file's - is
-    /// never the place.
+    /// answer says it on; a line of text by its hit's line; and a way of a node by the lines of the node at the line, as the
+    /// view reads it (<see cref="CodebaseGraphQueries.AtLine"/>), whose ways hold that way, how sure it is said or not. A node
+    /// that only spans the line - its type, its file - is never the place.
     /// </summary>
     private static bool Covers(IReadOnlyList<string> lines, CodebaseGraphQueries queries, FixturePlace site)
     {
         var colon = site.Place.LastIndexOf(':');
         var path = site.Place[..colon];
         var line = int.Parse(site.Place[(colon + 1)..], System.Globalization.CultureInfo.InvariantCulture);
-        var at = $"{path}:{line.ToString(System.Globalization.CultureInfo.InvariantCulture)} ";
-        var literal = $"{at}holds the literal '";
+        var flat = CodebaseGraphToolTests.Flat(string.Join('\n', lines));
 
-        if (site.How == GraphSiteHows.HoldsTheLiteral)
+        if (site.How is GraphSiteHows.HoldsTheLiteral or GraphSiteHows.Text)
         {
-            return lines.Any(text => text.TrimStart().StartsWith(literal, StringComparison.Ordinal));
-        }
-
-        if (site.How == GraphSiteHows.Text)
-        {
-            return lines.Any(text => text.TrimStart() is var trimmed && trimmed.StartsWith(at, StringComparison.Ordinal) && !trimmed.StartsWith(literal, StringComparison.Ordinal));
+            return flat.Contains($"{path}:{line.ToString(System.Globalization.CultureInfo.InvariantCulture)} {site.How}");
         }
 
         Assert.Contains(site.How, GraphSiteHows.All);
@@ -450,8 +438,10 @@ public sealed partial class CodebaseGraphServingTests
             return false;
         }
 
-        return lines.Any(text => text.StartsWith($"  {card.Handle} ", StringComparison.Ordinal)
-            && text[(text.LastIndexOf(" | ", StringComparison.Ordinal) + 3)..].Split(", ").Any(how => how == site.How || how.StartsWith(site.How + " (", StringComparison.Ordinal)));
+        var at = $"{path}:{GraphLines.Lines(card.Start, card.End)} ";
+
+        return flat.Any(text => text.StartsWith(at, StringComparison.Ordinal)
+            && text[at.Length..].Split(", ").Any(how => how == site.How || how.StartsWith(site.How + " (", StringComparison.Ordinal)));
     }
 
     /// <summary>

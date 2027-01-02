@@ -464,19 +464,21 @@ public sealed class RedProofTests : AsTheEngineRuns
     }
 
     /// <summary>
-    /// The host lost, with no line of the leg, as the test is run again in the step's own tree leaves it untold too, saying
+    /// The host lost, or the leg's copy too deep for this machine by then, with no line of the leg, as the test is run again in the step's own tree leaves it untold too, saying
     /// what stopped it, and nothing is run without the changes; whatever else that run raises ends the step, as it did.
     /// </summary>
     [Theory]
     [InlineData(HarnessExit.HostUnavailable, true)]
     [InlineData(HarnessExit.CommandFailed, false)]
-    public async Task ARunAgainInTheStepsTreeThatRaises_LeavesTheTestUntold_WhereItsHostIsLost(int code, bool untold)
+    [InlineData(HarnessExit.Refused, true, true)]
+    [InlineData(HarnessExit.Refused, false)]
+    public async Task ARunAgainInTheStepsTreeThatRaises_LeavesTheTestUntold_WhereItsHostIsLost(int code, bool untold, bool deep = false)
     {
         using var temp = new TempDirectory();
         var (kit, items, context) = await ReadyAsync(temp);
         var mine = await items.AgentAsync(ItemSteps.One, "a1");
         OrchestrationKit.Write(mine, Rate, "broken\n");
-        var raised = new HarnessException(code, "ssh pi: the host was lost 4 times.");
+        var raised = new HarnessException(code, "ssh pi: the host was lost 4 times.") { PathTooLong = deep };
         var ran = new List<string>();
 
         var proving = kit.Harness.RedProof.ProveAsync(
@@ -833,7 +835,124 @@ public sealed class RedProofTests : AsTheEngineRuns
                 ? (FlowProofVerdicts.Before, "its build failed without them too; no other work item whose folded changes this tree holds selected it, so who broke it is not known")
                 : (FlowProofVerdicts.Untold, $"its build failed without the item's own changes too, but there its first error is {code} in '{path}', and in the step's tree CS0103 in 'src/rate.cs': the copy's build may fail for a reason of its own"),
             (test.Verdict, test.Why));
+
+        // What the build shows without the item's changes is kept where it is another error, and told beside what it shows with them.
+        Assert.Equal(test.Verdict == FlowProofVerdicts.Before ? null : new FlowProofError(code, path, "it does not build"), test.ErrorWithout);
+        var output = new JsonObject { ["red"] = new JsonArray(new JsonObject { ["leg"] = Leg }) };
+        RedProof.Tell(output, proof, "proof.json", new FlowInstanceTree(keyed: false));
+        Assert.Equal(
+            new(Leg, "The build is broken: CS0103 in src/rate.cs", "src/rate.cs", test.Verdict == FlowProofVerdicts.Before ? null : $"The build is broken: {code} in {path}", null),
+            Assert.Single(FlowOlderFailure.FailuresIn(output)));
         Assert.Equal([(kit.Layout.RerunCopy("a1"), true), (kit.Layout.RerunCopy("a1"), true)], asked.Select(run => (run.Tree, run.Build)));
+    }
+
+    /// <summary>
+    /// The first error of a tool that gives none a code - a restore that could not lock a file - is the same one only where it
+    /// says the same: two failures of one targets file are else taken for one, and the build for red before the item.
+    /// </summary>
+    /// <param name="message">What the copy's build says without the item's changes.</param>
+    /// <param name="verdict">What the build is proved.</param>
+    [Theory]
+    [InlineData("the lock is held", FlowProofVerdicts.Before)]
+    [InlineData("the package is not there", FlowProofVerdicts.Untold)]
+    public async Task ALegRedAtItsBuild_ByAnErrorOfNoCode_IsBeforeOnlyWhereItSaysTheSame(string message, string verdict)
+    {
+        using var temp = new TempDirectory();
+        var (kit, items, context) = await ReadyAsync(temp);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, Own, "one's\n");
+        static ResultDigest Failing(string said) => ResultDigest.Of([new Diagnostic("msbuild", "error", null, said, "NuGet.targets")], [], []);
+        var line = new LegEntry { Leg = Leg, Verdict = LegVerdict.Failed, TailPhase = "build", Digest = Failing("the lock is held") };
+
+        var proof = (await kit.Harness.RedProof.ProveAsync(
+            Ask(kit, items, context, mine, line),
+            (run, _) => Task.FromResult<LegRunResult?>(new LegRunResult(
+                "build",
+                RunId.New(),
+                null,
+                LedgerReport.From([new LegEntry { Leg = Leg, Verdict = LegVerdict.Failed, TailPhase = "build", Digest = Failing(File.Exists(Path.Combine(run.Tree, Own)) ? "the lock is held" : message) }], 0),
+                1,
+                "ran",
+                Cancelled: false,
+                Unfinished: [],
+                Details: [])),
+            Token))!;
+
+        Assert.Equal(verdict, Assert.Single(Assert.Single(proof.Legs).Tests).Verdict);
+    }
+
+    /// <summary>
+    /// An older failure that blocks the item is never held: a build red before it, whoever broke it, nor a test red before it that its
+    /// step names. Each is told once, in words that say nothing of who met it nor on which leg, with whose folded changes broke it - never
+    /// one of whom that is not known for sure, for some of what was taken out may be another's; and
+    /// they are all that fails the step only where nothing else does. A test the item's changes alone chose is held, and told as none.
+    /// </summary>
+    /// <param name="legs">What the red legs are, by kind, a comma between.</param>
+    /// <param name="older">Each older failure told: its title, its place and who broke it, a bar between.</param>
+    /// <param name="only">Whether they are all that fails the step.</param>
+    [Theory]
+    [InlineData("broken", "The build is broken: CS1 in src/a.cs|src/a.cs|work item 'two'", true)]
+    [InlineData("broken,tests", "The build is broken: CS1 in src/a.cs|src/a.cs|work item 'two'", true)]
+    [InlineData("broken,own", "The build is broken: CS1 in src/a.cs|src/a.cs|work item 'two'", false)]
+    [InlineData("broken,older,again", "The build is broken: CS1 in src/a.cs|src/a.cs|work item 'two';The build is broken: no room on the disk|the build|", true)]
+    [InlineData("named,tests", "The test 'RateTests.Holds' is red|RateTests.Holds|", true)]
+    [InlineData("tests", "", false)]
+    [InlineData("own", "", false)]
+    public void AnOlderFailureThatBlocksTheItem_IsNeverHeld_AndIsToldOnce_WithWhoBrokeIt(string legs, string older, bool only)
+    {
+        var built = new FlowProofRuns("red", "notRun", "red", "notRun") { InCopy = "red" };
+        var tested = new FlowProofRuns("red", "red", "red", "red");
+        FlowProofTest Proved(string kind) => kind switch
+        {
+            "broken" => new(kind, null, FlowProofVerdicts.Before, null, "why", built) { Error = new("CS1", "src/a.cs", "it is not there"), Candidates = [new("i2", "work item 'two'", FlowProofCandidateVerdicts.Needed, "why", Known: true, "passed", "notRun"), new("i4", "work item 'four'", FlowProofCandidateVerdicts.Needed, "why", Known: false, "passed", "notRun"), new("i3", "work item 'three'", FlowProofCandidateVerdicts.NotNeeded, "why", Known: true, "red", "notRun")] },
+            "older" or "again" => new(kind, null, FlowProofVerdicts.Before, null, "why", built) { Error = new(null, null, "no room on the disk"), Candidates = [new("i3", "work item 'three'", FlowProofCandidateVerdicts.NotNeeded, "why", Known: true, "red", "notRun")] },
+            "tests" => new("Other.Holds", "Other", FlowProofVerdicts.Before, null, "why", tested),
+            "named" => new("RateTests.Holds", "RateTests", FlowProofVerdicts.Before, null, "why", tested) { Named = true },
+            _ => new("RateTests.Holds", "RateTests", FlowProofVerdicts.Own, null, "why", new FlowProofRuns("red", "red", "passed", "passed")),
+        };
+        var names = legs.Split(',');
+        var proof = new FlowProof(FlowProof.CurrentSchema, "verify", 1, "i1", [.. names.Select(kind => new FlowProofLeg(kind, [Proved(kind)], null) { Told = true })]) { Ended = true };
+        var output = new JsonObject { ["red"] = new JsonArray([.. names.Select(kind => (JsonNode)new JsonObject { ["leg"] = kind })]) };
+
+        RedProof.Tell(output, proof, "proof.json", new FlowInstanceTree(keyed: false));
+
+        Assert.Equal(names.Where(kind => kind == "tests"), names.Where(proof.HeldOnly));
+        Assert.Equal(older, string.Join(';', output["older"]!.AsArray().Select(told => $"{told!["title"]}|{told["where"]}|{string.Join(", ", told["brokenBy"]!.AsArray().Select(item => (string?)item))}")));
+        Assert.Equal(only, output["onlyOlder"]!.GetValue<bool>());
+        Assert.Equal((0, false), ((proof with { Ended = false }).Older().Count, (proof with { Ended = false }).OnlyOlder));
+    }
+
+    /// <summary>
+    /// A red test is the step's own names' where one spells it as the leg's runner lists it, however its report names it: Boost.Test's
+    /// by its path, a .NET runner's by the name its report gives alone; never by a name of another test of its unit.
+    /// </summary>
+    /// <param name="runner">The runner that listed the leg's tests.</param>
+    /// <param name="type">The class its report names it of.</param>
+    /// <param name="test">The test as its report names it.</param>
+    /// <param name="unit">The unit that holds it.</param>
+    /// <param name="given">The name given for the step.</param>
+    /// <param name="named">Whether it is the test's.</param>
+    [Theory]
+    [InlineData("Boost.Test", "rates.table", "holds", "rates/table/holds", "rates/table/holds", true)]
+    [InlineData("dotnet test on VSTest", "Shop.Rates", "Shop.RateTests.Holds", "Shop.RateTests", "Shop.RateTests.Holds", true)]
+    [InlineData("dotnet test on VSTest", "Shop.Rates", "Shop.RateTests.Holds", "Shop.RateTests", "Shop.RateTests.Loads", false)]
+    public async Task ARedTestTheStepNames_IsKnownByTheNameItsRunnerListsItBy(string runner, string type, string test, string unit, string given, bool named)
+    {
+        using var temp = new TempDirectory();
+        var (kit, items, context) = await ReadyAsync(temp);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        var red = new LegRedTest($"{type}.{test}", unit) { Class = type };
+        var line = new LegEntry
+        {
+            Leg = Leg,
+            Verdict = LegVerdict.Failed,
+            Red = new LegRed([red]),
+            Affected = new AffectedLeg(Leg, 1, [], [], Whole: false) { Runner = runner, NamedUnits = [new AffectedNamedUnits(given, [unit])] },
+        };
+
+        var proof = (await kit.Harness.RedProof.ProveAsync(Ask(kit, items, context, mine, line), Runs([], (_, _) => AgainOutcomes.Red), Token))!;
+
+        Assert.Equal((red.Name, named), (Assert.Single(Assert.Single(proof.Legs).Tests).Test, proof.Legs[0].Tests[0].Named));
     }
 
     /// <summary>A step with no red leg proves nothing, and whatever an earlier attempt kept in its directory is taken away.</summary>
@@ -1828,6 +1947,29 @@ public sealed class RedProofTests : AsTheEngineRuns
     }
 
     /// <summary>
+    /// At the gate, an item that ran the red test's unit in part, and not that test, selected it no more than one that chose
+    /// another unit: it is no evidence of it. One that ran that test of it is.
+    /// </summary>
+    [Theory]
+    [InlineData("Shop.RateTests.Rounds", false)]
+    [InlineData(RateTest, true)]
+    public async Task AGateRedTest_IsSelectedByAUnitRunInPart_OnlyWhereThatTestIsOfThePart(string only, bool selected)
+    {
+        using var temp = new TempDirectory();
+        var (kit, items, context) = await ReadyAsync(temp);
+        OrchestrationKit.Write(kit.Main, Rate, "broken\n");
+        items.Record([ItemSteps.Group(Three, "three")]);
+        Record(
+            kit,
+            Entry(Three, "three") with { Legs = [new AffectedLeg(Leg, 1, [new AffectedUnit(RateUnit, AffectedSources.Changes, [], [], []) { Holds = 2, Only = [only], Runs = 1 }], [], Whole: false)] },
+            Entry(ItemSteps.Two, "two", OwnRun(AgainOutcomes.Passed, ItemSteps.Two)));
+
+        var proof = (await kit.Harness.RedProof.ProveAsync(GateAsk(kit, items, context, Named(RateTest)), Runs([], Breaks), Token))!;
+
+        Assert.Equal(selected ? [Three, ItemSteps.Two] : [ItemSteps.Two], Assert.Single(Assert.Single(proof.Legs).Tests).Evidence.Select(reach => reach.Item));
+    }
+
+    /// <summary>
     /// At the gate, a red test one item selected and passed, beside two unknown selections and no units of no known giver -
     /// another item's choice no listing ties it to, whose run of the leg passed it, and a third item's filter as a person
     /// wrote it, whose run kept no reports - is never red only in the combined code: every unknown is read, never the first
@@ -2367,6 +2509,61 @@ public sealed class RedProofTests : AsTheEngineRuns
         => Assert.Equal((verdict, why), RedProof.VerdictOf(new FlowProofRuns(AgainOutcomes.Red, again, without, withoutAgain), untold));
 
     /// <summary>
+    /// A test red by its time limit alone counts only once it was red with less beside it: passed with the red tests alone, or
+    /// with none but those that were red by theirs twice, it is no finding, at an item's step and at the gate; red there too it is
+    /// judged as any other, and one that was red otherwise is never excused so.
+    /// </summary>
+    [Fact]
+    public void ATestRedByItsTimeLimit_CountsOnlyOnceItWasRedWithLessBesideIt()
+    {
+        static string Of(string again, string? quiet, bool timedOut, bool ofItem) => RedProof.VerdictOf(
+            new FlowProofRuns(AgainOutcomes.Red, again, AgainOutcomes.Red, AgainOutcomes.Red) { Quiet = quiet }, untold: null, ofItem, timedOut).Verdict;
+
+        foreach (var ofItem in new[] { true, false })
+        {
+            Assert.Equal(FlowProofVerdicts.Load, Of(AgainOutcomes.Passed, null, timedOut: true, ofItem));
+            Assert.Equal(FlowProofVerdicts.Load, Of(AgainOutcomes.Red, AgainOutcomes.Passed, timedOut: true, ofItem));
+            Assert.Equal(ofItem ? FlowProofVerdicts.Before : FlowProofVerdicts.Red, Of(AgainOutcomes.Red, AgainOutcomes.Red, timedOut: true, ofItem));
+            Assert.Equal(FlowProofVerdicts.Changing, Of(AgainOutcomes.Passed, null, timedOut: false, ofItem));
+        }
+    }
+
+    /// <summary>
+    /// Who mends a work item's reds is handed those alone: a test red without the item's changes too is in no row of the
+    /// entry, is not the first problem it starts from and is not among its tests, and is counted once, its item read by the id it
+    /// always had. At a step of no work item, and in a proof that did not end, nothing is set aside.
+    /// </summary>
+    [Fact]
+    public void AMendIsHandedTheItemsOwnReds_AndOneCountOfTheOlder()
+    {
+        static FlowProofTest Test(string name, string verdict) => new(name, null, verdict, null, "why", new FlowProofRuns(AgainOutcomes.Red, null, null, null));
+
+        var line = Assert.Single(LedgerReport.From([new LegEntry
+        {
+            Leg = Leg,
+            Verdict = LegVerdict.Failed,
+            Digest = ResultDigest.Of([], [new TestFailure("xunit", "Shop.Old", Message: "old"), new TestFailure("xunit", "Shop.Mine", Message: "mine"), new TestFailure("xunit", "Shop.Older", Message: "older")], []),
+        }], 0).Lines);
+        var proof = new FlowProof(FlowProof.CurrentSchema, "s", 1, ItemSteps.One, [new FlowProofLeg(Leg, [Test("Shop.Old", FlowProofVerdicts.Before), Test("Shop.Mine", FlowProofVerdicts.Own), Test("Shop.Older", FlowProofVerdicts.Before)], null) { Told = true }]) { Ended = true };
+
+        var digest = RedProof.WithOlder(line, proof).Digest!;
+        var root = ResultDigest.Handed(digest, [], text => text, log: null).Digest!;
+
+        Assert.Equal((1, 2, "f2", "Shop.Mine"), (root["failed"]!.GetValue<int>(), root["older"]!.GetValue<int>(), root["first"]!["item"]!.GetValue<string>(), root["first"]!["id"]!.GetValue<string>()));
+        Assert.Null(root["items"]);
+        Assert.Equal("Shop.Older", digest.Item("f3")!["id"]!.GetValue<string>());
+
+        var output = new JsonObject { ["red"] = new JsonArray(new JsonObject { ["leg"] = Leg }) };
+        RedProof.Tell(output, proof, "proof.json", new FlowInstanceTree(keyed: false));
+
+        Assert.Equal(2, output["red"]![0]!["olderTests"]!.GetValue<int>());
+        Assert.Equal("Shop.Mine", Text(Assert.IsType<JsonObject>(Assert.Single(output["red"]![0]!["tests"]!.AsArray())), "test"));
+
+        Assert.Same(line, RedProof.WithOlder(line, proof with { Item = null }));
+        Assert.Same(line, RedProof.WithOlder(line, proof with { Ended = false }));
+    }
+
+    /// <summary>
     /// At a step of no work item there are no own changes to take out: a test red again in its tree - or a build red there,
     /// not built again - is red there, and one that passed again or came out otherwise is judged as the table says.
     /// </summary>
@@ -2529,6 +2726,7 @@ public sealed class RedProofTests : AsTheEngineRuns
         Assert.False(before.HeldOnly("other"));
         Assert.False((before with { Ended = false }).HeldOnly(Leg));
         Assert.False((before with { Legs = [new FlowProofLeg(Leg, [Test(FlowProofVerdicts.Before), Test(FlowProofVerdicts.Own)], null) { Told = true }] }).HeldOnly(Leg));
+        Assert.True((before with { Legs = [new FlowProofLeg(Leg, [Test(FlowProofVerdicts.Before), Test(FlowProofVerdicts.Load)], null) { Told = true }] }).HeldOnly(Leg));
         Assert.False((before with { Legs = [new FlowProofLeg(Leg, [], null) { Told = true }] }).HeldOnly(Leg));
         Assert.False((before with { Legs = [new FlowProofLeg(Leg, [Test(FlowProofVerdicts.Before), Test(FlowProofVerdicts.Before)], null)] }).HeldOnly(Leg));
 
@@ -2612,20 +2810,20 @@ public sealed class RedProofTests : AsTheEngineRuns
         RedProof.Tell(output, proof, "proof.json", ids);
 
         var told = Assert.IsType<JsonObject>(Assert.Single(Assert.IsType<JsonArray>(output["red"]![0]!["tests"])));
-        Assert.Equal(["test", "unit", "verdict", "owner", "why", "combinedOnly", "selectedBy", "said"], told.Select(member => member.Key));
+        Assert.Equal(["test", "unit", "verdict", "owner", "why", "combinedOnly", "blocks", "failure", "selectedBy", "said"], told.Select(member => member.Key));
         Assert.Equal(
             (RateTest, RateUnit, FlowProofVerdicts.Own, ItemSteps.One, "it passed without its changes, twice",
                 "work item 'one' (rounds#1.items[0])'s own: it passed without its changes, twice; also selected by work item 'two' (rounds#1.items[1]) (changes)"),
             (Text(told, "test"), Text(told, "unit"), Text(told, "verdict"), Text(told, "owner"), Text(told, "why"), Text(told, "said")));
         Assert.Equal(ItemSteps.Two, Text(Assert.IsType<JsonObject>(Assert.Single(told["selectedBy"]!.AsArray())), "item"));
         Assert.Equal(LegRed.Unsaid, output["red"]![0]!["beyond"]?.GetValue<string>());
-        Assert.Equal("""{"own":1,"before":0,"changing":0,"untold":0,"red":0,"record":"proof.json"}""", output["proof"]!.ToJsonString());
+        Assert.Equal("""{"own":1,"before":0,"changing":0,"load":0,"untold":0,"red":0,"record":"proof.json"}""", output["proof"]!.ToJsonString());
 
         var unproved = new JsonObject { ["red"] = new JsonArray(new JsonObject { ["leg"] = Leg }) };
 
         RedProof.Tell(unproved, proof: null, record: null, ids);
 
-        Assert.Equal("""{"red":[{"leg":"local","beyond":null,"tests":[]}],"proof":null}""", unproved.ToJsonString());
+        Assert.Equal("""{"red":[{"leg":"local","beyond":null,"olderTests":0,"tests":[]}],"older":[],"onlyOlder":false,"proof":null}""", unproved.ToJsonString());
     }
 
     /// <summary>The text <paramref name="entry"/> holds under <paramref name="name"/>.</summary>

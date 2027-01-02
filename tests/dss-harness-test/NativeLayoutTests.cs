@@ -32,10 +32,11 @@ public sealed partial class NativeLayoutTests
         ["UnixFiles.DirectoryEntry"] = (16, "Name 0, NameLength 8, InodeType 12"),
         ["HostPlatform.PasswdEntry"] = (48, "Name 0, Password 8, UserId 16, GroupId 20, UserInfo 24, HomeDirectory 32, Shell 40"),
 
-        // The C library's time.h, signal.h of macOS and poll.h, and the kernel's linux/landlock.h.
+        // The C library's time.h, signal.h of macOS and poll.h, mach/mach_time.h of macOS, and the kernel's linux/landlock.h.
         ["HostPlatform.Timespec"] = (16, "Seconds 0, Nanoseconds 8"),
         ["Containment.SignalAction"] = (16, "Handler 0, Mask 8, Flags 12"),
         ["PipeBytes.PollFd"] = (8, "Fd 0, Events 4, Revents 6"),
+        ["ProcessKernel.MachUnit"] = (8, "Numerator 0, Denominator 4"),
         ["Landlock.RulesetAttributes"] = (24, "HandledAccessFs 0, HandledAccessNet 8, Scoped 16"),
 
         // Windows: minwinbase.h, winternl.h, ntdef.h.
@@ -59,6 +60,7 @@ public sealed partial class NativeLayoutTests
 
         // Windows: winnt.h, whose extended limits end on PeakProcessMemoryUsed and then PeakJobMemoryUsed.
         ["Containment.JobObjectBasicLimitInformation"] = (64, "PerProcessUserTimeLimit 0, PerJobUserTimeLimit 8, LimitFlags 16, MinimumWorkingSetSize 24, MaximumWorkingSetSize 32, ActiveProcessLimit 40, Affinity 48, PriorityClass 56, SchedulingClass 60"),
+        ["Containment.JobObjectBasicAccountingInformation"] = (48, "TotalUserTime 0, TotalKernelTime 8, ThisPeriodTotalUserTime 16, ThisPeriodTotalKernelTime 24, TotalPageFaultCount 32, TotalProcesses 36, ActiveProcesses 40, TotalTerminatedProcesses 44"),
         ["Containment.JobObjectExtendedLimitInformation"] = (144, "Basic 0, Counted 64, ProcessMemoryLimit 112, JobMemoryLimit 120, ProcessMemoryPeak 128, JobMemoryPeak 136"),
         ["Containment.IoCounters"] = (48, "ReadOperations 0, WriteOperations 8, OtherOperations 16, ReadTransferred 24, WriteTransferred 32, OtherTransferred 40"),
     };

@@ -3,6 +3,7 @@ using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
 using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Text;
@@ -44,6 +45,9 @@ public sealed class VitestShards : ITestShardStrategy
     /// <summary>What a listing is written to, below its results directory.</summary>
     private const string ListName = "vitest-list.json";
 
+    /// <summary>What the projects of one worker are written to, below its results directory: a name no test's file has, given too as the path of the one file its run is of.</summary>
+    private const string WorkersName = "vitest-workers.json";
+
     private const string Run = "run";
     private const string Reporter = "--reporter";
     private const string Output = "--outputFile";
@@ -52,6 +56,9 @@ public sealed class VitestShards : ITestShardStrategy
 
     /// <summary>The first vitest whose listing of files alone is known to run none of them.</summary>
     private static readonly Version ListsFiles = new(3, 0);
+
+    /// <summary>The first vitest whose every way to say one worker is one number of each project: before it, each of its pools had options of its own for it.</summary>
+    private static readonly Version SaysWorkers = new(4, 0);
 
     private static readonly Regex VersionLine = LinearRegex.Compile(@"(^|\s)vitest/(?<version>\d+\.\d+\.\d+)");
 
@@ -93,6 +100,9 @@ public sealed class VitestShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public string Runner => "vitest";
+
+    /// <inheritdoc/>
+    public string? TakesWhole => "vitest is given files here, never one test of them";
 
     /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Vitest];
@@ -153,8 +163,14 @@ public sealed class VitestShards : ITestShardStrategy
                 + $"ran every one: {ListsFiles} is the first that is. No test was run. Update vitest, or run its tests without {ShardSplit.ShardsOption}.");
         }
 
+        var told = OneWorker.Of(words, ["--maxWorkers"], ["--no-file-parallelism", "--no-fileParallelism"], ["--fileParallelism"]);
+        (IReadOnlySet<string> limited, string? untold) = told is not null ? (new HashSet<string>(), null)
+            : version < SaysWorkers ? (new HashSet<string>(), $"vitest {version} has options of each of its pools that run its files one at a time, which are not read: {SaysWorkers} is the first with one for all")
+            : await LimitedAsync().ConfigureAwait(false);
         var listed = await FilesAsync(TargetsOf(words).Files).ConfigureAwait(false);
-        var units = new SourceFiles(tests.Files, tests.Start).Units(listed);
+        var named = new SourceFiles(tests.Files, tests.Start);
+        var units = named.Units(listed.Select(file => file.File));
+        var alone = listed.Where(file => limited.Contains(file.Project)).Select(file => named.Name(file.File)).ToHashSet(StringComparer.Ordinal);
         var ties = new Ties();
 
         foreach (var (chosen, with) in await ChosenWithAsync(units).ConfigureAwait(false))
@@ -164,7 +180,11 @@ public sealed class VitestShards : ITestShardStrategy
 
         var tied = units.GroupBy(unit => ties.Of(unit.Name), StringComparer.Ordinal).Where(group => group.Count() > 1).Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
 
-        return new TestListing([.. units.Select(unit => tied.Contains(ties.Of(unit.Name)) ? unit with { Together = ties.Of(unit.Name) } : unit)]);
+        // A project of one worker is one vitest runs once every other's files have ended, one of its files after another.
+        return new TestListing([.. units.Select(unit => unit with { Together = tied.Contains(ties.Of(unit.Name)) ? ties.Of(unit.Name) : null, Alone = alone.Contains(unit.Name) })])
+        {
+            OneAtATime = told ?? untold,
+        };
 
         // Those a path may choose another with are given to one listing together, which has every file they do choose. Each
         // listing reads every file, so there is one at most: where one command line does not hold them all, each is kept
@@ -176,13 +196,36 @@ public sealed class VitestShards : ITestShardStrategy
             IReadOnlyList<TestUnit> asked = [.. units.Where(unit => may.Contains(unit.Name))];
             var sources = new SourceFiles(tests.Files, tests.Start);
             var chosen = GivenText.Divide(asked, unit => GivenText.LengthOf(Options.Placed(unit.Given!).Text), around: 0, out _, GivenText.RoomOf(tests.Command, start.ByShell)) is [_]
-                ? (await FilesAsync([.. asked.Select(unit => unit.Given!)]).ConfigureAwait(false)).Select(sources.Name).ToHashSet(StringComparer.Ordinal)
+                ? (await FilesAsync([.. asked.Select(unit => unit.Given!)]).ConfigureAwait(false)).Select(file => sources.Name(file.File)).ToHashSet(StringComparer.Ordinal)
                 : null;
 
             return [.. asked.SelectMany(unit => may[unit.Name].Where(with => chosen?.Contains(with) ?? true).Select(with => (unit.Name, with)))];
         }
 
-        async Task<IReadOnlyList<string>> FilesAsync(IReadOnlyList<string> files)
+        // The names of the projects of one worker, by a run of a file there is none of, whose reporter is handed them: no
+        // listing of vitest's says them, and no test's file is loaded.
+        async Task<(IReadOnlySet<string> Limited, string? Untold)> LimitedAsync()
+        {
+            var workers = Path.Combine(tests.Results, WorkersName);
+            var reporter = Path.Combine(tests.Results, "vitest-workers.mjs");
+
+            tests.Write(reporter, ShardReporters.TextOf(ShardReporters.VitestWorkers), cancellationToken);
+            tests.Delete(workers);
+
+            var none = words.With(
+                [$"{Reporter}={reporter}", "--passWithNoTests", "--coverage.enabled=false"],
+                [Options.Placed(workers)],
+                [Reporter, "--reporters", "--passWithNoTests", "--coverage", "--coverage.enabled", .. words.Options.Select(option => option.Name).Where(IsOutput)]);
+            var asked = ShardReporters.ManyProcessors(tests, start.Giving(tests.Command, [Run, .. none]), cancellationToken);
+
+            await tests.Ask(asked with { Environment = new EnvironmentVariables(asked.Environment) { [ShardReporters.ReportVariable] = workers } }, cancellationToken).ConfigureAwait(false);
+
+            return tests.Wrote(workers) && ShardReporters.NamesIn(tests.ReadText(workers)) is { } projects
+                ? (projects.ToHashSet(StringComparer.Ordinal), null)
+                : (new HashSet<string>(), "which of its projects vitest gives one worker could not be asked");
+        }
+
+        async Task<IReadOnlyList<(string File, string Project)>> FilesAsync(IReadOnlyList<string> files)
         {
             var list = Path.Combine(tests.Results, ListName);
 
@@ -289,15 +332,15 @@ public sealed class VitestShards : ITestShardStrategy
                 $"vitest did not say which version it is - {answer.Said} - and an older one runs tests where it is asked to list them. No test was run.");
     }
 
-    /// <summary>The files of <paramref name="list"/>; null where it is no list of them.</summary>
-    private static IReadOnlyList<string>? Read(string list)
+    /// <summary>The files of <paramref name="list"/>, each with the project it is of, no name where there is one alone; null where it is no list of them.</summary>
+    private static IReadOnlyList<(string File, string Project)>? Read(string list)
     {
         try
         {
             return JsonDepth.ParseNode(list, JsonDepth.LastStands) is JsonArray listed
-                && listed.Select(file => ResultFiles.TextOf(ResultFiles.Member(file, "file"))).ToList() is var files
-                && files.TrueForAll(file => file is not null)
-                    ? [.. files.OfType<string>()]
+                && listed.Select(file => (File: ResultFiles.TextOf(ResultFiles.Member(file, "file")), Project: ResultFiles.TextOf(ResultFiles.Member(file, "projectName")) ?? string.Empty)).ToList() is var files
+                && files.TrueForAll(file => file.File is not null)
+                    ? [.. files.Select(file => (file.File!, file.Project))]
                     : null;
         }
         catch (JsonException)

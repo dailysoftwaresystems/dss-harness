@@ -187,9 +187,9 @@ public static class Paging
         /// <summary>Whether the entry at <paramref name="at"/> heads a result's block: it begins a block, and counts.</summary>
         public bool HeadsAResult(int at) => Begins(at) && Section.Entries[at].Counts > 0;
 
-        /// <summary>The head of the result's block the entry at <see cref="Cursor"/> rides on, where it is a later entry of one; null else.</summary>
+        /// <summary>The head to say again (<see cref="IPageEntry.SaidAgain"/>) of the block the entry at <see cref="Cursor"/> is a later entry of; null else.</summary>
         public TEntry? Riding()
-            => !Done && Head is { } head && head < Cursor && Section.Entries[head].Counts > 0 && SameBlock(Section.Entries[head], Section.Entries[Cursor])
+            => !Done && Head is { } head && head < Cursor && Section.Entries[head].SaidAgain && SameBlock(Section.Entries[head], Section.Entries[Cursor])
                 ? Section.Entries[head]
                 : default;
     }

@@ -26,6 +26,9 @@ An empty line means the change names nothing there.
 - Where the item names no test, why its change affects none: {input.item.noTests}
 - How the engine tests this item, its affectedFrom being `{input.affectedFrom}`: {text.affected}
 - How the engine runs the tests, leg by leg: {input.orient.tests}
+- The small gaps the audit found in the items, each beginning with the name of the item it is of:
+  {input.smallGaps ?? 'none'}. Close each of `{input.item.name}`, as part of the item; where one does not hold in the
+  code, say so in your report's `done`, with what shows it. Those of other items are their builders'.
 - The existing code this item reuses or extends, and for what: {input.item.reuses}
 - What this item creates from nothing, with why nothing that exists serves: {input.item.creates}
 - What this item replaces because the request asked for it to be rebuilt, and what becomes of the old one:

@@ -7,6 +7,7 @@ using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Sync;
 using DssHarness.Core.Worktrees;
 using NSubstitute;
 
@@ -2149,6 +2150,9 @@ internal sealed class UndeletableFileSystem(IFileSystem inner) : PassThroughFile
 /// </summary>
 internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
 {
+    /// <summary>Itself, so what a test hooks sees every git.</summary>
+    public IGitClient FetchingNothing => this;
+
     private readonly List<(string[] Arguments, bool Cancellable)> _runs = [];
     private readonly List<(string[] Arguments, IReadOnlyDictionary<string, string>? Values)> _remoteRuns = [];
 
@@ -2300,6 +2304,13 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
         CancellationToken cancellationToken = default,
         IReadOnlyList<string>? kept = null)
         => Call(() => inner.CountRepositoryCommitsAsync(Asking(gitDirectory), revisions, Token(cancellationToken), kept));
+
+    public Task<int> CountCommittedHereAsync(
+        string gitDirectory,
+        IReadOnlyList<string> revisions,
+        CancellationToken cancellationToken = default,
+        IReadOnlyList<string>? kept = null)
+        => Call(() => inner.CountCommittedHereAsync(Asking(gitDirectory), revisions, Token(cancellationToken), kept));
 
     public Task<IReadOnlyList<GitTouch>> CountTouchesAsync(
         string directory,
@@ -2520,8 +2531,8 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     public Task<bool> TrustsExecutableAsync(string directory, CancellationToken cancellationToken = default)
         => Trusts is { } trusts ? Task.FromResult(trusts) : Call(() => inner.TrustsExecutableAsync(directory, Token(cancellationToken)));
 
-    public Task<RecordedExecutable?> RecordedExecutableAsync(string directory, IReadOnlyCollection<string> nested, CancellationToken cancellationToken = default)
-        => Call(() => inner.RecordedExecutableAsync(directory, nested, Token(cancellationToken)));
+    public Task<RecordedExecutable?> RecordedExecutableAsync(string directory, IReadOnlyList<GitIndexEntry> own, IReadOnlyCollection<string> nested, CancellationToken cancellationToken = default)
+        => Call(() => inner.RecordedExecutableAsync(directory, own, nested, Token(cancellationToken)));
 
     public Task IndexExactlyAsync(string directory, IReadOnlyCollection<string> paths, IReadOnlySet<string> executable, CancellationToken cancellationToken = default, IReadOnlyDictionary<string, string>? submodules = null)
     {
@@ -2627,6 +2638,9 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     public Task<IReadOnlyList<string>> ListMergeHeadsAsync(string directory, CancellationToken cancellationToken = default)
         => Call(() => inner.ListMergeHeadsAsync(directory, Token(cancellationToken)));
 
+    public Task<(string? Branch, IReadOnlyList<string> MergeHeads)> GetBranchAndMergeHeadsAsync(string directory, CancellationToken cancellationToken = default)
+        => Call(() => inner.GetBranchAndMergeHeadsAsync(directory, Token(cancellationToken)));
+
     public Task<string?> GetBranchAsync(string directory, CancellationToken cancellationToken = default)
         => Call(() => inner.GetBranchAsync(directory, Token(cancellationToken)));
 
@@ -2657,6 +2671,14 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     /// </summary>
     public Func<string, HarnessException?>? CopyFailure { get; init; }
 
+    public Task<GitHistoryWanted> DescribeHistoryAsync(string directory, string? commit, bool whole, CancellationToken cancellationToken = default)
+        => Call(() => inner.DescribeHistoryAsync(directory, commit, whole, Token(cancellationToken)));
+
+    public Task<GitHistoryHeld?> ReadOwnHistoryAsync(string directory, GitHistoryWanted? wanted, CancellationToken cancellationToken = default, bool ours = false)
+        => Call(() => (LocationFailure?.Invoke(directory) ?? CopyFailure?.Invoke(nameof(GetLocationAsync)) ?? CopyFailure?.Invoke(nameof(ReadHistoryAsync))) is { } failure
+            ? Task.FromException<GitHistoryHeld?>(failure)
+            : inner.ReadOwnHistoryAsync(Asking(directory), wanted, Token(cancellationToken), ours));
+
     public Task<GitHistoryHeld> ReadHistoryAsync(string directory, GitHistoryWanted? wanted, CancellationToken cancellationToken = default, bool ours = false)
         => Call(() => CopyFailure?.Invoke(nameof(ReadHistoryAsync)) is { } failure
             ? Task.FromException<GitHistoryHeld>(failure)
@@ -2669,6 +2691,9 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
             ? Task.FromException(failure)
             : inner.ReceiveHistoryAsync(directory, pack, offset, piece, Token(cancellationToken), within);
     }
+
+    public Task<PiecesHeld> HeldHistoryAsync(string directory, string pack, long bytes, int pieceBytes, CancellationToken cancellationToken = default, string? within = null)
+        => Call(() => inner.HeldHistoryAsync(directory, pack, bytes, pieceBytes, Token(cancellationToken), within));
 
     public Task<GitHeadMoved> TakeHistoryAsync(string directory, GitHistoryTaken taken, CancellationToken cancellationToken = default, string? within = null, bool ours = false)
         => Call(() => inner.TakeHistoryAsync(directory, taken, Token(cancellationToken), within, ours));
@@ -2885,6 +2910,22 @@ internal sealed class InterceptingGitClient(IGitClient inner) : IGitClient
     public void Laid(string tree, string lender) => inner.Laid(tree, lender);
 
     public void TakenAway(string tree) => inner.TakenAway(tree);
+
+    public bool DeletionBegins(string tree, string mainCheckoutRoot, string address) => inner.DeletionBegins(tree, mainCheckoutRoot, address);
+
+    public bool DeletionBegan(string tree, string mainCheckoutRoot, string address) => inner.DeletionBegan(tree, mainCheckoutRoot, address);
+
+    /// <summary>Runs before the mirror of a tree is held alone for its removal.</summary>
+    public Func<string, Task>? BeforeMirrorHeld { get; init; }
+
+    public Task<long> MirrorWritesAsync(string tree, CancellationToken cancellationToken) => inner.MirrorWritesAsync(tree, cancellationToken);
+
+    public async Task<(bool Written, IDisposable? Hold)> HoldMirrorAsync(string tree, long? writes, CancellationToken cancellationToken)
+    {
+        await (BeforeMirrorHeld?.Invoke(tree) ?? Task.CompletedTask);
+
+        return await inner.HoldMirrorAsync(tree, writes, cancellationToken);
+    }
 
     public Task<GitCommandResult> RunInRepositoryAsync(string gitDirectory, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
         => InterceptedAsync(gitDirectory, arguments, cancellationToken, () => inner.RunInRepositoryAsync(gitDirectory, arguments, Token(cancellationToken)));

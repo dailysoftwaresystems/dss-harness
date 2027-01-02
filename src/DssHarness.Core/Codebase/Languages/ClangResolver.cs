@@ -33,7 +33,7 @@ internal sealed class ClangResolver(
     Func<string, CancellationToken, Task<IDisposable>> hold) : ICodeGraphResolver
 {
     /// <summary>What begins the tag of every file it answers; a change of what it makes of clang's answers changes it.</summary>
-    internal const string Tag = "clang:16:";
+    internal const string Tag = "clang:17:";
 
     /// <summary>Why no file of a tree none of whose builds is there is bound, and what to do about it.</summary>
     internal static readonly string NoBuild = $"no build of the tree says how its C and C++ files are compiled: run '{ToolPackage.Command} build --legs <leg>' in it once, naming a leg of its project, whose CMake is {Build.CMakeToolchainReader.Oldest} or later";
@@ -46,6 +46,9 @@ internal sealed class ClangResolver(
 
     /// <summary>Told of what is read and written of the units' records (<see cref="ClangRecords.Touching"/>).</summary>
     internal Action<string, string, long> Touching { get; init; } = (_, _, _) => { };
+
+    /// <summary>Lets the making of modules' files run, and says it.</summary>
+    internal CodeGraphHeavyWork Heavy { get; init; } = CodeGraphHeavyWork.Unheld;
 
     /// <summary>Told as a build that may be another checkout's was read, before it is asked whether it stands as it did: what a test makes it anew by.</summary>
     internal Action LentRead { get; init; } = () => { };
@@ -98,7 +101,7 @@ internal sealed class ClangResolver(
         var (clang, units, untold, lent, builds) = await UnitsAsync(tree, cancellationToken).ConfigureAwait(false);
         var records = new ClangRecords(files, tree, Languages) { Touching = Touching };
         var before = records.Kept();
-        var standing = Standing(records, units, before);
+        var (modules, standing) = Standing(records, units, before);
         var of = OfBefore(tree);
         var programs = new ClangPrograms(toolchains, files, units.ToDictionary(unit => unit.Key, StringComparer.Ordinal)) { At = lent is null ? path => path : lent.At };
         var said = await SaidAsync(lent, records, units, standing, cancellationToken).ConfigureAwait(false);
@@ -107,14 +110,15 @@ internal sealed class ClangResolver(
 
         return new Judgement(clang, units, untold, records, before, standing, of, programs, configured)
         {
+            Modules = modules,
             Lent = lent,
             KeptOfAnother = standing.Count < units.Count || before.Count > units.Count || of is not { } bound || bound.Tree != tree.DigestFor(Languages) || bound.Elsewhere != Named(binding) || bound.Lent != said.Digest
                 || (bound.Configured != configured && binding.Around.Any()),
         };
     }
 
-    /// <summary>What is kept of each of <paramref name="units"/> all of which stands as it was read, with what it is compiled for now.</summary>
-    private static Dictionary<string, ClangUnitRecord> Standing(ClangRecords records, IReadOnlyList<ClangUnitAsked> units, IReadOnlyDictionary<string, ClangUnitRecord?> before)
+    /// <summary>What is kept of each of <paramref name="units"/> all of which stands as it was read, and all that the modules it takes in were read of, with what it is compiled for now; and which unit gives which module.</summary>
+    private (ClangModules Modules, Dictionary<string, ClangUnitRecord> Standing) Standing(ClangRecords records, IReadOnlyList<ClangUnitAsked> units, IReadOnlyDictionary<string, ClangUnitRecord?> before)
     {
         var standing = new Dictionary<string, ClangUnitRecord>(StringComparer.Ordinal);
 
@@ -128,8 +132,33 @@ internal sealed class ClangResolver(
             }
         }
 
+        var modules = new ClangModules(units, unit => records.ModulesOf(unit, standing.GetValueOrDefault(unit.Key), _ => TextOf(unit)), unit => ShownOf(records, unit));
+        return (modules, Through(modules, standing));
+    }
+
+    /// <summary>Those of <paramref name="own"/>, whose own files stand, whose modules were read of what they are now too: each is asked after those it takes in.</summary>
+    private static Dictionary<string, ClangUnitRecord> Through(ClangModules modules, IReadOnlyDictionary<string, ClangUnitRecord> own)
+    {
+        var standing = new Dictionary<string, ClangUnitRecord>(StringComparer.Ordinal);
+
+        foreach (var key in modules.Order)
+        {
+            Work.Step();
+
+            if (own.TryGetValue(key, out var record) && modules.Through(key, standing.GetValueOrDefault) == record.Through)
+            {
+                standing[key] = record;
+            }
+        }
+
         return standing;
     }
+
+    /// <summary>The text of the file <paramref name="unit"/> compiles; null where none stands there.</summary>
+    private string? TextOf(ClangUnitAsked unit) => files.IsFileOrUnlooked(unit.Question.File) ? files.ReadAllText(unit.Question.File) : null;
+
+    /// <summary>The file of <paramref name="unit"/> as a person is told it: by its path from the root where it is below that.</summary>
+    private static string ShownOf(ClangRecords records, ClangUnitAsked unit) => records.MainOf(unit).Path ?? unit.Question.File;
 
     /// <inheritdoc/>
     /// <remarks>
@@ -157,7 +186,8 @@ internal sealed class ClangResolver(
         var records = judged.Records;
         var units = new Dictionary<string, ClangUnitRecord>(judged.Standing, StringComparer.Ordinal);
         var read = new ClangShares(request.Held);
-        await AskAsync(tree, judged, read, units, [.. judged.Units.Where(unit => !units.ContainsKey(unit.Key))], cancellationToken).ConfigureAwait(false);
+        using var made = new ClangModuleFiles(readers, files, judged.Clang!, tree.Root, ModulesIn(tree), judged.Modules, Heavy) { Touching = Touching };
+        await AskAsync(tree, judged, made, read, units, [.. judged.Units.Where(unit => !units.ContainsKey(unit.Key))], cancellationToken).ConfigureAwait(false);
 
         // Until the whole is written, nothing says the tree is bound: whoever stops before leaves the next sync to bind it whole.
         if (units.Any(unit => !ReferenceEquals(judged.Before.GetValueOrDefault(unit.Key), unit.Value)) || judged.Before.Count > units.Count)
@@ -210,10 +240,11 @@ internal sealed class ClangResolver(
                 break;
             }
 
-            await AskAsync(tree, judged, read, units, [.. judged.Units.Where(unit => binding.Unread.Contains(unit.Key))], cancellationToken).ConfigureAwait(false);
+            await AskAsync(tree, judged, made, read, units, [.. judged.Units.Where(unit => binding.Unread.Contains(unit.Key))], cancellationToken).ConfigureAwait(false);
         }
 
         records.Write(units, judged.Before, whole, cancellationToken);
+        ClangModuleFiles.Keep(files, ModulesIn(tree), units.Where(unit => unit.Value.Module.Length > 0).Select(unit => ClangModules.Identity(unit.Key, unit.Value)).ToHashSet(StringComparer.Ordinal));
         files.CreateDirectory(tree.Place);
         files.WriteAllTextAtomic(RecordOf(tree), $"{tree.DigestWith(Languages, bound)}\n{Named(new(records, said.Of(units), judged.Untold, judged.Programs) { Names = (_, _) => [] })}\n{judged.Configured}\n{said.Digest}\n", cancellationToken);
 
@@ -221,6 +252,11 @@ internal sealed class ClangResolver(
         if (judged.Lent is { } lent && judged.Bound?.Lent != said.Digest)
         {
             request.MadeAnew(lent.Said);
+        }
+
+        if (made.Told() is { } told)
+        {
+            request.MadeAnew(told);
         }
 
         return bound;
@@ -241,13 +277,58 @@ internal sealed class ClangResolver(
         return new CFamilyReading(language, path, code, language == new CppExtractor().Language).Names(extract);
     }
 
-    /// <summary>Has clang read each of <paramref name="asked"/> and puts what each came to in <paramref name="units"/>: what clang answers of one is held no longer than it takes to say it of each file.</summary>
+    /// <summary>The folder of the tree's place its modules' files are kept in, which none of its children writes.</summary>
+    private static string ModulesIn(CodeGraphTree tree) => Path.Combine(tree.Place, "modules");
+
+    /// <summary><paramref name="record"/> of <paramref name="unit"/> with what it says of modules, and which file gives each it takes in.</summary>
+    private static ClangUnitRecord WithModules(ClangRecords records, ClangModules modules, ClangUnitAsked unit, ClangUnitRecord record, string? cause)
+        => record with
+        {
+            Cause = cause,
+            Module = modules.TextOf(unit.Key).Gives,
+            Takes = [.. modules.TakenBy(unit.Key).Select(taken => (taken.Named, taken.Giver is { } giver ? records.MainOf(modules.UnitOf(giver)).Path ?? string.Empty : string.Empty))],
+        };
+
+    /// <summary>
+    /// Has clang read each of <paramref name="asked"/> and puts what each came to in <paramref name="units"/>, each after the modules it takes in, whose files are made of them as they are read: what clang answers of one is held no longer than it takes to say
+    /// it of each file.
+    /// </summary>
     /// <exception cref="CodeGraphLackingException">Clang could not be used.</exception>
-    private async Task AskAsync(CodeGraphTree tree, Judgement judged, ClangShares read, Dictionary<string, ClangUnitRecord> units, IReadOnlyList<ClangUnitAsked> asked, CancellationToken cancellationToken)
+    private async Task AskAsync(CodeGraphTree tree, Judgement judged, ClangModuleFiles made, ClangShares read, Dictionary<string, ClangUnitRecord> units, IReadOnlyList<ClangUnitAsked> asked, CancellationToken cancellationToken)
+    {
+        var moved = new System.Collections.Concurrent.ConcurrentBag<string>();
+
+        foreach (var (reading, needed) in judged.Modules.Steps(asked))
+        {
+            await AskStepAsync(tree, judged, made, read, units, reading, cancellationToken).ConfigureAwait(false);
+            await made.MakeAsync(
+                needed,
+                key => units[key],
+                async (key, token) =>
+                {
+                    if (!await judged.Records.IsMovedAsync(units[key], token).ConfigureAwait(false))
+                    {
+                        return false;
+                    }
+
+                    moved.Add(key);
+                    return true;
+                },
+                cancellationToken).ConfigureAwait(false);
+
+            while (moved.TryTake(out var key))
+            {
+                units[key] = units[key] with { Stands = string.Empty };
+            }
+        }
+    }
+
+    /// <summary>Has clang read each of <paramref name="asked"/>, none of which takes in the module of another (<see cref="AskAsync"/>).</summary>
+    private async Task AskStepAsync(CodeGraphTree tree, Judgement judged, ClangModuleFiles made, ClangShares read, Dictionary<string, ClangUnitRecord> units, IReadOnlyList<ClangUnitAsked> asked, CancellationToken cancellationToken)
     {
         foreach (var unit in asked.Where(unit => unit.Question.Refused is not null))
         {
-            units[unit.Key] = judged.Records.Stood(unit, judged.Records.Made(unit, NotLetThrough(unit), null));
+            units[unit.Key] = judged.Records.Stood(unit, WithModules(judged.Records, judged.Modules, unit, judged.Records.Made(unit, NotLetThrough(unit), null), null));
         }
 
         asked = [.. asked.Where(unit => unit.Question.Refused is null)];
@@ -258,9 +339,10 @@ internal sealed class ClangResolver(
         }
 
         var held = new IReadOnlyList<(string, string)>[asked.Count];
-        var clang = await ReadAsync(judged.Clang!, tree, tree.Linked(Languages).Order(StringComparer.Ordinal), [.. asked.Select(unit => unit.Question)], (at, answer) =>
+        var clang = await ReadAsync(judged.Clang!, tree, tree.Linked(Languages).Order(StringComparer.Ordinal), [.. asked.Select(made.Of)], (at, answer) =>
         {
-            units[asked[at].Key] = judged.Records.Made(asked[at], answer, answer.Unit is { } unit ? read.Of(unit) : null);
+            (answer, var cause) = made.Said(asked[at].Key, answer);
+            units[asked[at].Key] = WithModules(judged.Records, judged.Modules, asked[at], judged.Records.Made(asked[at], answer, answer.Unit is { } unit ? read.Of(unit) : null), cause);
             held[at] = ReadOf(answer);
         }, cancellationToken).ConfigureAwait(false);
 
@@ -269,10 +351,12 @@ internal sealed class ClangResolver(
 
         foreach (var (at, unit) in asked.Index())
         {
-            var record = Lacking(judged.Records, units[unit.Key], unit, clang);
+            // What it takes in stands for nothing where that moved as it was read, or no file could be made of it this time: then neither does this.
+            var through = judged.Modules.Through(unit.Key, giver => made.Lasting(giver, units.GetValueOrDefault(giver)));
+            var record = Lacking(judged.Records, units[unit.Key] with { Through = through ?? string.Empty }, unit, clang);
 
             // One that gave no answer may give one the next time, though nothing moved.
-            stood.Add((unit.Key, listed[at] && !(record.Problem is not null && record.Failure == ClangFailure.Unanswered) ? judged.Records.Stood(unit, record) : record));
+            stood.Add((unit.Key, listed[at] && through is not null && !(record.Problem is not null && record.Failure == ClangFailure.Unanswered) ? judged.Records.Stood(unit, record) : record));
         }
 
         // How another checkout's files stand was looked at after they were read: where its build was made anew meanwhile, that is not what was read.
@@ -335,7 +419,7 @@ internal sealed class ClangResolver(
         var (clang, units, untold, lent, _) = await UnitsAsync(tree, cancellationToken).ConfigureAwait(false);
         var programs = new ClangPrograms(toolchains, files, units.ToDictionary(unit => unit.Key, StringComparer.Ordinal)) { At = lent is null ? path => path : lent.At };
         var records = new ClangRecords(files, tree, Languages) { Touching = Touching };
-        var before = Standing(records, units, records.Kept());
+        var (_, before) = Standing(records, units, records.Kept());
         // What a link of the tree held before is a place, not a text of the language: which file a unit read by it is not known here.
         if (version.Texts.Keys.Order(StringComparer.Ordinal).FirstOrDefault(path => tree.Entries.GetValueOrDefault(path)?.State == CodeFileStates.Link) is { } link)
         {
@@ -349,56 +433,36 @@ internal sealed class ClangResolver(
         using var older = new ClangTexts(files, path => version.Texts[path].Read!);
         older.Lay(gone.SelectMany(path => records.PathsOf(path).Select(at => KeyValuePair.Create(at, path))), cancellationToken);
         var there = units.Where(unit => records.MainOf(unit).Path is not { } path || !version.Texts.TryGetValue(path, out var text) || text.Read is not null).ToList();
-        var after = there.Where(unit => before.ContainsKey(unit.Key)).ToDictionary(unit => unit.Key, unit => before[unit.Key], StringComparer.Ordinal);
         var read = new ClangShares(version.Held);
         var bound = new Dictionary<string, FileExtract>(StringComparer.Ordinal);
         var isMoved = records.MovedBy([.. version.Texts.Keys], version.Texts.Where(text => stands.Contains(text.Key) != (text.Value.Read is not null)).Select(text => text.Key));
-        var asked = there.Where(unit => !after.TryGetValue(unit.Key, out var record) || isMoved(record)).ToList();
+        var own = there.Where(unit => before.TryGetValue(unit.Key, out var record) && !isMoved(record)).ToDictionary(unit => unit.Key, unit => before[unit.Key], StringComparer.Ordinal);
+        var modules = new ClangModules(there, unit => records.ModulesOf(unit, own.GetValueOrDefault(unit.Key), path => path is not null && version.Texts.TryGetValue(path, out var text) ? text.Read : TextOf(unit)), unit => ShownOf(records, unit));
+        var after = Through(modules, own);
+        using var whole = new ClangTexts(files, path => version.Texts[path].Read!);
+        using var kept = new Kept(files, Path.Combine(GraphToolchain.AskedIn(files), $"dssharness-modules-{Guid.NewGuid():N}"));
+        using var made = new ClangModuleFiles(readers, files, clang!, tree.Root, kept.Folder, modules, Heavy)
+        {
+            Elsewhere = ModulesIn(tree),
+            Touching = Touching,
+
+            // Clang's own program is given no text but by a file laid in its place, by the path alone: through a link it would read what stands.
+            Making = (question, record) => (question with { Options = [.. whole.Options, .. question.Options], Texts = null, Laid = null }, texts.Count > 0 && record.Links.Count > 0 ? $"it is read through a link, '{record.Links[0].Name}', past which the older side of the change is not laid" : null),
+        };
+        var asked = there.Where(unit => !after.ContainsKey(unit.Key)).ToList();
 
         while (true)
         {
-            foreach (var unit in asked.Where(unit => unit.Question.Refused is not null))
+            foreach (var (reading, needed) in modules.Steps(asked))
             {
-                after[unit.Key] = records.Made(unit, NotLetThrough(unit), null);
-            }
+                await AskOlderAsync(reading).ConfigureAwait(false);
 
-            asked = [.. asked.Where(unit => unit.Question.Refused is null)];
-            List<ClangUnitAsked> sought = [];
-
-            if (asked.Count > 0)
-            {
-                var answers = new ClangAnswer[asked.Count];
-                var questions = asked.Select(unit => unit.Question with { Options = [.. older.Options, .. unit.Question.Options], Texts = texts, Laid = older.Laid }).ToList();
-                var name = await ReadAsync(clang!, tree, linked.Order(StringComparer.Ordinal).Concat(tree.Linked(Languages).Order(StringComparer.Ordinal)).Distinct(StringComparer.Ordinal), questions, (at, answer) => answers[at] = answer, cancellationToken).ConfigureAwait(false);
-
-                // One that names a file that is gone by a link in the tree is read again with it laid there; each time by a path it was not laid at.
-                var again = answers.Select(answer => answer.Sought.Keys.Any(at => !older.Laid.ContainsKey(at))).ToList();
-                older.Lay(answers.SelectMany(answer => answer.Sought), cancellationToken);
-
-                foreach (var (at, answer) in answers.Index().Where(answer => !again[answer.Index]))
+                if (needed.Count > 0 && whole.Laid.Count == 0)
                 {
-                    after[asked[at].Key] = records.Made(asked[at], answer, answer.Unit is { } unit ? read.Of(unit) : null);
+                    whole.Lay(version.Texts.Where(text => text.Value.Read is not null).Select(text => text.Key).SelectMany(path => records.PathsOf(path).Select(at => KeyValuePair.Create(at, path))), cancellationToken);
                 }
 
-                sought = [.. asked.Where((_, at) => again[at])];
-                asked = [.. asked.Where((_, at) => !again[at])];
-
-                foreach (var unit in asked)
-                {
-                    after[unit.Key] = Lacking(records, after[unit.Key], unit, name);
-
-                    // Clang is given a text in place of a file's, and cannot be told that a file which stands is not there.
-                    if (after[unit.Key].Read.FirstOrDefault(path => version.Texts.TryGetValue(path, out var text) && text.Read is null) is { } come)
-                    {
-                        throw new CodeGraphLackingException($"clang cannot read the older side of the change: '{records.MainOf(unit).Path ?? unit.Question.File}' takes in '{come}' there, a file that side does not have");
-                    }
-                }
-            }
-
-            if (sought.Count > 0)
-            {
-                asked = sought;
-                continue;
+                await made.MakeAsync(needed, key => after[key], (_, _) => Task.FromResult(false), cancellationToken).ConfigureAwait(false);
             }
 
             var said = await SaidAsync(lent, records, units, after, cancellationToken).ConfigureAwait(false);
@@ -435,6 +499,68 @@ internal sealed class ClangResolver(
 
             asked = [.. there.Where(unit => binding.Unread.Contains(unit.Key))];
         }
+
+        // Has clang read each, none of which takes in the module of another, with the version's texts.
+        async Task AskOlderAsync(IReadOnlyList<ClangUnitAsked> asked)
+        {
+            while (asked.Count > 0)
+            {
+                foreach (var unit in asked.Where(unit => unit.Question.Refused is not null))
+                {
+                    after[unit.Key] = WithModules(records, modules, unit, records.Made(unit, NotLetThrough(unit), null), null);
+                }
+
+                asked = [.. asked.Where(unit => unit.Question.Refused is null)];
+                List<ClangUnitAsked> sought = [];
+
+                if (asked.Count > 0)
+                {
+                    var answers = new ClangAnswer[asked.Count];
+                    var questions = asked.Select(made.Of).Select(question => question with { Options = [.. older.Options, .. question.Options], Texts = texts, Laid = older.Laid }).ToList();
+                    var name = await ReadAsync(clang!, tree, linked.Order(StringComparer.Ordinal).Concat(tree.Linked(Languages).Order(StringComparer.Ordinal)).Distinct(StringComparer.Ordinal), questions, (at, answer) => answers[at] = answer, cancellationToken).ConfigureAwait(false);
+
+                    // One that names a file that is gone by a link in the tree is read again with it laid there; each time by a path it was not laid at.
+                    var again = answers.Select(answer => answer.Sought.Keys.Any(at => !older.Laid.ContainsKey(at))).ToList();
+                    older.Lay(answers.SelectMany(answer => answer.Sought), cancellationToken);
+
+                    foreach (var (at, answer) in answers.Index().Where(answer => !again[answer.Index]))
+                    {
+                        var (told, cause) = made.Said(asked[at].Key, answer);
+                        after[asked[at].Key] = WithModules(records, modules, asked[at], records.Made(asked[at], told, told.Unit is { } unit ? read.Of(unit) : null), cause);
+                    }
+
+                    sought = [.. asked.Where((_, at) => again[at])];
+                    asked = [.. asked.Where((_, at) => !again[at])];
+
+                    foreach (var unit in asked)
+                    {
+                        after[unit.Key] = Lacking(records, after[unit.Key], unit, name);
+
+                        // Clang is given a text in place of a file's, and cannot be told that a file which stands is not there.
+                        if (after[unit.Key].Read.FirstOrDefault(path => version.Texts.TryGetValue(path, out var text) && text.Read is null) is { } come)
+                        {
+                            throw new CodeGraphLackingException($"clang cannot read the older side of the change: '{records.MainOf(unit).Path ?? unit.Question.File}' takes in '{come}' there, a file that side does not have");
+                        }
+                    }
+                }
+
+                asked = sought;
+            }
+        }
+    }
+
+    /// <summary>A folder of this bind alone, taken out as it ends.</summary>
+    private sealed class Kept(IFileSystem files, string folder) : IDisposable
+    {
+        internal string Folder { get; } = folder;
+
+        public void Dispose()
+        {
+            if (files.StandsAtNameOrUnlooked(Folder))
+            {
+                files.DeleteDirectory(Folder);
+            }
+        }
     }
 
     /// <summary>What a unit whose compile holds a word that is not let through comes to: never read, it stands for nothing but that word.</summary>
@@ -459,7 +585,7 @@ internal sealed class ClangResolver(
             }
         }
 
-        var asked = $"{Tag}\0{new CppExtractor().Version}\0{new CExtractor().Version}\0{clang.Library}\0{files.StandingOf(clang.Library)}\0{clang.Resources}";
+        var asked = $"{Tag}\0{new CppExtractor().Version}\0{new CExtractor().Version}\0{clang.Library}\0{files.StandingOf(clang.Library)}\0{clang.Resources}\0{files.StandingOf(clang.Program)}";
         var units = new Dictionary<string, (ClangQuestion Question, HashSet<string> Targets)>(StringComparer.Ordinal);
         string? untold = null;
         IReadOnlyList<string> builds = BuildsOf(tree.Root);
@@ -724,7 +850,10 @@ internal sealed class ClangResolver(
         /// <summary>Each record kept, by its unit's key; null for one that does not read.</summary>
         internal IReadOnlyDictionary<string, ClangUnitRecord?> Before { get; } = before;
 
-        /// <summary>Those of the units there are whose files all stand.</summary>
+        /// <summary>Which unit gives each module the units take in.</summary>
+        internal required ClangModules Modules { get; init; }
+
+        /// <summary>Those of the units there are whose files all stand, and those of the modules they take in.</summary>
         internal IReadOnlyDictionary<string, ClangUnitRecord> Standing { get; } = standing;
 
         internal (string Tree, string Elsewhere, string Configured, string Lent)? Bound { get; } = bound;

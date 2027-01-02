@@ -51,6 +51,9 @@ public sealed record FlowLegToolsGround(HarnessContext Context, string Tree, boo
     /// program it runs writes there whatever its capabilities are, as its legs' builds do.
     /// </summary>
     public bool Scratch { get; init; }
+
+    /// <summary>The run's own place - an orchestrator's, a side-task's - its legs' listings are kept in, each made once for a tree (<see cref="ListedOnce"/>); null where none is kept.</summary>
+    public string? Listings { get; init; }
 }
 
 /// <summary>
@@ -106,6 +109,7 @@ public sealed class FlowLegTools(
     CommandSlots? slots = null)
 {
     private readonly FlowStepLegs _legs = new(fileSystem, output, children, isolation, git);
+    private readonly ListedOnce _listed = new(fileSystem, git);
     private readonly IFileSystem _fileSystem = fileSystem;
     private readonly IHarnessOutput _output = output;
 
@@ -361,8 +365,8 @@ public sealed class FlowLegTools(
 
         return Recorded(
             tested.Unkept,
-            logs => tested.Line?.ForAModel() is { } line ? Of(line, logs) with { RunDirectory = tested.Result!.RunDirectory, Waited = WaitedIn(tested.Result), Built = AgentLegCalls.BuiltIn(at.Tree, [line]) }
-                : Unmeasured(tested.Refusal!) with { RunDirectory = tested.Result?.RunDirectory, Waited = WaitedIn(tested.Result) },
+            logs => tested.Line?.ForAModel() is { } line ? Of(line, logs) with { RunDirectory = tested.Result!.RunDirectory, Waited = WaitedIn(tested.Result), Mend = tested.Mend, Built = AgentLegCalls.BuiltIn(at.Tree, [line]) }
+                : Unmeasured(tested.Refusal!) with { RunDirectory = tested.Result?.RunDirectory, Waited = WaitedIn(tested.Result), Mend = tested.Mend },
             LogsFor(tested.Request, call.LogNamed, call.DigestRead),
             static answer => answer.Done);
 
@@ -508,7 +512,8 @@ public sealed class FlowLegTools(
     /// answered why: a red leg - its build failed - with its entry as a leg step hands it, any other verdict with the leg's
     /// own words and what it showed (<see cref="LegRedEntry.Unpassed"/>); and a leg that is not declared, a run its
     /// isolation or the test service refused - a runner no strategy lists, among them - or one that ended before its leg said
-    /// anything, with the reason.
+    /// anything, with the reason. A leg the run listed on a tree that held the same is answered from that listing, and
+    /// nothing is built (<see cref="ListedOnce"/>).
     /// </summary>
     private async Task<AgentTestListing> ListedAsync(FlowLegToolsGround at, AgentListTestsCall call, CancellationToken cancellationToken)
     {
@@ -520,22 +525,27 @@ public sealed class FlowLegTools(
             return AgentTestListing.Refused(leg.Refused!);
         }
 
-        var tested = await TestedAsync(
-            at,
-            RequestOf(at, call.Records, who),
-            declared,
-            leg.Committed,
-            call.HoldTree,
-            asked => asked with { ListTests = true },
-            cancellationToken).ConfigureAwait(false);
+        return await _listed.OfAsync(at.Listings, declared, at.Tree, ListAsync, cancellationToken).ConfigureAwait(false);
 
-        return Recorded(
-            tested.Unkept,
-            logs => tested.Line?.ForAModel() is { } line ? Of(line, logs) : AgentTestListing.Refused(tested.Refusal!) with { RunDirectory = tested.Result?.RunDirectory, Waited = WaitedIn(tested.Result) },
-            LogsFor(tested.Request, call.LogNamed, call.DigestRead),
-            static listing => listing.Done);
+        async Task<AgentTestListing> ListAsync()
+        {
+            var tested = await TestedAsync(
+                at,
+                RequestOf(at, call.Records, who),
+                declared,
+                leg.Committed,
+                call.HoldTree,
+                asked => asked with { ListTests = true },
+                cancellationToken).ConfigureAwait(false);
 
-        AgentTestListing Of(LedgerLine line, Func<LedgerLine, string?, RedLog?> logs)
+            return Recorded(
+                tested.Unkept,
+                logs => tested.Line?.ForAModel() is { } line ? Of(tested, line, logs) : AgentTestListing.Refused(tested.Refusal!) with { RunDirectory = tested.Result?.RunDirectory, Waited = WaitedIn(tested.Result), Mend = tested.Mend },
+                LogsFor(tested.Request, call.LogNamed, call.DigestRead),
+                static listing => listing.Done);
+        }
+
+        AgentTestListing Of(LegTested tested, LedgerLine line, Func<LedgerLine, string?, RedLog?> logs)
         {
             var verdict = Verdicts.Display(line.Verdict);
             var said = line.Detail is { Length: > 0 } detail ? $": {detail}" : string.Empty;
@@ -549,9 +559,40 @@ public sealed class FlowLegTools(
                 : AgentTestListing.Refused($"the leg '{declared}' came to {verdict}, and listed none of its tests{said}") with
                 {
                     Unpassed = LegRedEntry.Unpassed(line, logs),
-                }) with { Verdict = verdict, Detail = line.Detail, RunDirectory = tested.Result!.RunDirectory, Waited = WaitedIn(tested.Result) };
+                }) with { Verdict = verdict, Detail = line.Detail, RunDirectory = tested.Result!.RunDirectory, Waited = WaitedIn(tested.Result), Mend = tested.Mend };
         }
     }
+
+    /// <summary>
+    /// Runs the red tests <paramref name="asks"/> names again in the tree <paramref name="request"/> names, for the engine and no call of the agent's (<see cref="ReportedReds"/>):
+    /// under the isolation and the process scope each call's legs run under. Null where the isolation refused them and nothing ran.
+    /// </summary>
+    /// <param name="request">Where they run, and where the run's ledger is kept.</param>
+    /// <param name="priority">The run's priority in the machine's queue.</param>
+    /// <param name="asks">The tests, by their leg.</param>
+    /// <param name="skipBuild">Whether they run on the build that is there.</param>
+    /// <param name="watch">Told what holds the legs back.</param>
+    /// <param name="cancellationToken">Stops them.</param>
+    internal async Task<LegRunResult?> AgainAsync(FlowStepLegsRequest request, int priority, IReadOnlyDictionary<string, Testing.Affected.AgainAsk> asks, bool skipBuild, ILegRunWatch watch, CancellationToken cancellationToken)
+        => (await _legs.RunAsync(
+                request,
+                watch,
+                (isolated, kept) => tests.RunAsync(
+                    new TestLegsRequest
+                    {
+                        Directory = request.Tree,
+                        LegNames = [.. asks.Keys],
+                        Again = leg => asks.GetValueOrDefault(leg),
+                        SkipBuild = skipBuild,
+                        KeepGoing = true,
+                        Watch = kept,
+                        WaitsForLocks = true,
+                        Isolation = isolated,
+                        Priority = priority,
+                    },
+                    RunId.New(),
+                    cancellationToken),
+                cancellationToken).ConfigureAwait(false)).Result;
 
     /// <summary>
     /// The leg a <c>measure</c> or a <c>list_tests</c> call names, as the configuration declares it - the one spelling the
@@ -601,6 +642,7 @@ public sealed class FlowLegTools(
     {
         FlowStepLegsRan ran;
         Exception? unkept;
+        request = request with { Committed = committed };
 
         try
         {
@@ -625,19 +667,19 @@ public sealed class FlowLegTools(
         }
         catch (HarnessException refused) when (KnownCauses.Answerable(refused))
         {
-            return new LegTested(request, Result: null, Line: null, refused.Message, Unkept: null);
+            return new LegTested(request, Result: null, Line: null, refused.Message, Unkept: null) { Mend = MendOf(refused) };
         }
 
         if (ran.Result is not { } result)
         {
-            return new LegTested(request, Result: null, Line: null, ran.Refusal!, unkept);
+            return new LegTested(request, Result: null, Line: null, ran.Refusal!, unkept) { Mend = new(EndMendedBy.Person) };
         }
 
         var line = result.Report.Lines.FirstOrDefault(one => one.Leg == declared);
 
         return FlowStepLegs.EndedOutsideItsLegs(result, [declared]) || line is null
-            ? new LegTested(request, result, Line: null, result.Message, unkept)
-            : new LegTested(request, result, line, Refusal: null, unkept);
+            ? new LegTested(request, result, Line: null, result.Message, unkept) { Mend = MendOf(result) }
+            : new LegTested(request, result, line, Refusal: null, unkept) { Mend = MendOf(result) };
     }
 
     /// <summary>What a <c>measure</c> or <c>list_tests</c> call's one test run came to (<see cref="TestedAsync"/>).</summary>
@@ -646,7 +688,42 @@ public sealed class FlowLegTools(
     /// <param name="Line">The leg's own line; null where it has none.</param>
     /// <param name="Refusal">Why it has no line; null where it has one.</param>
     /// <param name="Unkept">What the file system failed of the run's records once its legs had ended (<see cref="EndedAsync"/>); null where they are kept.</param>
-    private sealed record LegTested(FlowStepLegsRequest Request, LegRunResult? Result, LedgerLine? Line, string? Refusal, Exception? Unkept);
+    private sealed record LegTested(FlowStepLegsRequest Request, LegRunResult? Result, LedgerLine? Line, string? Refusal, Exception? Unkept)
+    {
+        /// <summary>Who mends what ended it, where no change of the code does.</summary>
+        public EndMend? Mend { get; init; }
+    }
+
+    /// <summary>
+    /// Who mends what ended a call's legs, where no change of the code does: of a run that ended outside its legs by what ended it, and of any other by its legs' lines together
+    /// (<see cref="EndMends.OfSeveral"/>). Null where the code mends one of them, and where nothing is to be mended.
+    /// </summary>
+    private static EndMend? MendOf(LegRunResult result)
+    {
+        if (result.EndedBy is { } ended)
+        {
+            return MendOf(ended);
+        }
+
+        var each = result.Report.Lines.Select(line => (By: EndMends.Of(line.Verdict, line.Mend, line.Lacks), Said: line.Mend)).ToList();
+        var by = each.Count == 0 ? EndMends.Of(result.ExitCode, result.Cause) : EndMends.OfSeveral(each.Select(line => line.By));
+
+        return by is null or EndMendedBy.Code ? null : each.FirstOrDefault(line => line.By == by && line.Said?.By == by).Said ?? new EndMend(by.Value);
+    }
+
+    /// <summary>Who mends the refusal <paramref name="refused"/>, where no change of the code does: none for a call that asked for what there is not, which the agent asks otherwise.</summary>
+    private static EndMend? MendOf(HarnessException refused)
+    {
+        if (refused.ExitCode == HarnessExit.UsageError)
+        {
+            return null;
+        }
+
+        var said = EndMends.Of(refused);
+        var by = said?.By ?? EndMends.Of(refused.ExitCode, OutcomeCause.None);
+
+        return by is null or EndMendedBy.Code ? null : said ?? new EndMend(by.Value);
+    }
 
     /// <summary>
     /// The legs a call runs, run by <paramref name="legs"/> as every step of the engine runs them, with what the file system
@@ -707,7 +784,7 @@ public sealed class FlowLegTools(
         }
 
         return await LegsAsync(
-            RequestOf(at, call.Records, who),
+            RequestOf(at, call.Records, who) with { Committed = committed },
             call.LogNamed,
             call.DigestRead,
             (legIsolation, kept) => builds.RunAsync(
@@ -767,7 +844,7 @@ public sealed class FlowLegTools(
         // of the tree as the last that worked in it leaves, where the runner writes it as the declaration the legs run with
         // says (RunnerLegsRequest.TreeWritten).
         return await LegsAsync(
-            RequestOf(at, call.Records, who),
+            RequestOf(at, call.Records, who) with { Committed = committed },
             call.LogNamed,
             call.DigestRead,
             (legIsolation, kept) => runners.RunAsync(
@@ -831,12 +908,12 @@ public sealed class FlowLegTools(
         }
         catch (HarnessException refused) when (KnownCauses.Answerable(refused))
         {
-            return AgentLegRun.Refused(refused.Message);
+            return AgentLegRun.Refused(refused.Message) with { Mend = MendOf(refused) };
         }
 
         if (ran.Result is not { } result)
         {
-            return AgentLegRun.Refused(ran.Refusal!);
+            return AgentLegRun.Refused(ran.Refusal!) with { Mend = new(EndMendedBy.Person) };
         }
 
         var output = Recorded(unkept, logs => LegStepRunner.Output(result, arms: false, logs), LogsFor(request, named, read), AgentLegCalls.Passed);
@@ -850,7 +927,7 @@ public sealed class FlowLegTools(
         output["isolation"] = ran.Isolation;
         WaitedIn(result).SaidIn(output);
 
-        return new AgentLegRun(output, Refusal: null);
+        return new AgentLegRun(output, Refusal: null) { Mend = MendOf(result) };
     }
 
     /// <summary>What the legs of a call's run waited to be let start, as the run's own record tells it; no wait where the call made no run.</summary>

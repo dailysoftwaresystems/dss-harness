@@ -26,6 +26,13 @@ namespace DssHarness.Core.Codebase;
 /// </param>
 public sealed record GraphEntry(string Text, int Lines = 1, string? GoesOn = null, string? Node = null, bool Hit = false, string? File = null) : IPageEntry
 {
+    /// <summary>Whether the entry names the file of those after it, which say their lines alone: a page that begins among them says it again.</summary>
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool NamesFile { get; init; }
+
+    /// <inheritdoc/>
+    bool IPageEntry.SaidAgain => NamesFile || Lines > 0;
+
     /// <inheritdoc/>
     int IPageEntry.Counts => Lines;
 

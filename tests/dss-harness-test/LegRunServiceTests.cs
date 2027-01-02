@@ -23,6 +23,7 @@ using DssHarness.Core.Results;
 using DssHarness.Core.Runners;
 using DssHarness.Core.Runs;
 using DssHarness.Core.SetUps;
+using DssHarness.Core.Space;
 using DssHarness.Core.Sync;
 using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Testing.Shards;
@@ -1938,6 +1939,37 @@ public sealed partial class LegRunServiceTests
     }
 
     /// <summary>
+    /// A leg whose work failed names what of the tool's environment it ran without, beside the work's own words; one that passed says nothing of it.
+    /// </summary>
+    [Theory]
+    [InlineData("failed", "the work's words; what the agents wrote ran without NPM_TOKEN, which this tool's environment holds: where the work needs one, name it in agentPolicy.keepEnvironment")]
+    [InlineData("passed", "the work's words")]
+    public async Task ALegThatFailed_NamesWhatItRanWithout(string verdict, string said)
+    {
+        IReadOnlyList<string>? inside = null;
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var held = new LegIsolationAnswer(new ExecutionIsolation(IsolatedExecution.Legs, AgentIsolationMode.Preferred, null, null, "none here", "install one") { Withheld = ["NPM_TOKEN"] });
+
+        var verdicts = Verdicts(await OutcomeAsync(
+            temp,
+            harness,
+            OneLeg(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy, Isolation = held },
+            work: work =>
+            {
+                inside = PhaseIsolation.Withheld;
+                return new LegEntry { Leg = work.Leg.Name, Verdict = verdict == "failed" ? LegVerdict.Failed : LegVerdict.Passed, Detail = "the work's words" };
+            }));
+
+        Assert.Equal(["NPM_TOKEN"], inside);
+        Assert.Empty(PhaseIsolation.Withheld);
+
+        Assert.Equal((verdict, said), verdicts["native"]);
+    }
+
+    /// <summary>
     /// A leg whose ground writes one of git's linked worktrees says so on its line, as a launch over one says it at its
     /// start: inside the isolation git add and git fetch fail there.
     /// </summary>
@@ -2977,6 +3009,180 @@ public sealed partial class LegRunServiceTests
         });
     }
 
+    /// <summary>
+    /// A leg stopped while a host ran its tests leaves what it had come to: its host is asked of its own run once that has
+    /// ended there, the log of what it was in is brought back into this run's records, and the answer says how many tests had
+    /// ended and which were red by then. None of it is a verdict: the leg has no line, the run is neither complete nor passed,
+    /// and a reader of its ledger finds no leg in it. A host that does not answer, or whose log cannot be read, leaves that
+    /// said with where it stays. Red where the leg is named as unfinished and nothing more is told, and where a green count is
+    /// read as a pass.
+    /// </summary>
+    /// <param name="how">What the host does as it is asked.</param>
+    /// <param name="said">What is said of the leg, after its host.</param>
+    [Theory]
+    [InlineData("answers", "stopped after 20m03s in test: 412 test(s) had ended; none red by then; log '")]
+    [InlineData("ends late", "stopped after 20m03s in test: 412 test(s) had ended; none red by then; log '")]
+    [InlineData("keeps no log", "stopped after 20m03s in test: 412 test(s) had ended; none red by then; its log of test could not be brought back from ssh pi: ")]
+    [InlineData("is gone", "the run ended with no line of it; ")]
+    public async Task ALegStoppedOnAHost_LeavesHowFarItHadCome_AndIsNoVerdict(string how, string said)
+    {
+        using var temp = new TempDirectory();
+        using var there = new TempDirectory();
+        using var stop = new CancellationTokenSource();
+        var harness = new HarnessFactory();
+        var run = RunId.New();
+        var hostRun = RunId.New();
+        const string Whole = "running... 412 completed, 0 failed | active: 2 tests running\n";
+        var asked = 0;
+        LegRunResult? reached = null;
+
+        if (how != "keeps no log")
+        {
+            there.WriteFile($".harness-config/runs/{hostRun.Value}/arm/test.log", Whole);
+        }
+
+        var hosts = new ScriptedHostCommands((_, command) =>
+        {
+            if (!HostResults.Carried(command)!.Arguments.Contains(RunStateService.CommandName))
+            {
+                command.OnErrorLine?.Invoke($"test: {RunLine.Message(hostRun)}");
+                stop.Cancel();
+                throw new OperationCanceledException(stop.Token);
+            }
+
+            // The run's own record is closed before any host is asked, so a second interrupt while one is leaves it whole.
+            Assert.Equal(RunStanding.Ended, harness.RunStates().Read(temp.Combine(".harness-config", "runs", run.Value)).State);
+
+            if (how == "is gone")
+            {
+                return HostResults.Lost(command);
+            }
+
+            var state = how == "ends late" && ++asked == 1 ? "running" : "ended";
+
+            ScriptedHostCommands.Answer(
+                command,
+                $$$"""{"exitCode":0,"summary":"told","raw":null,"run":{"run":"{{{hostRun.Value}}}","runDirectory":"r","state":"{{{state}}}","runExitCode":130,"legs":[{"leg":"arm","state":"unfinished","tests":{"failed":0,"ended":412},"phases":[{"phase":"test","state":"ended","stop":"cut","seconds":1203}]}]}}""");
+
+            return HostResults.Finished(command, HarnessExit.Success);
+        });
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, ["arm"], Json: true) { Workload = LegWorkload.Copy, BringsLeftBack = true },
+            hosts: hosts,
+            sync: BringingBack(harness),
+            transports: HostCopyAt(harness, there.Path, run),
+            runId: run,
+            cancellationToken: stop.Token,
+            reached: result => reached = result);
+
+        var line = Assert.Single(reached!.Details, one => one.StartsWith("arm on ssh pi: ", StringComparison.Ordinal));
+
+        Assert.StartsWith($"arm on ssh pi: {said}", line, StringComparison.Ordinal);
+
+        if (how is "keeps no log" or "is gone")
+        {
+            Assert.Contains($"what it had come to stays there, in '{HostTree}/.harness-config/runs/{hostRun.Value}'", line, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Equal(Whole, File.ReadAllText(new LegRecords(reached.RunDirectory!, "arm").PhaseLog("test")));
+        }
+
+        // No verdict of it stands anywhere a leg, or the run, is read as passed, or proven.
+        Assert.Null(harness.RunStates().Read(reached.RunDirectory!).Verdict);
+        var document = LedgerDocument.Read(Assert.Single(outcome.Data))!;
+        using var json = JsonDocument.Parse(Assert.Single(outcome.Data));
+
+        Assert.Equal(HarnessExit.Cancelled, outcome.ExitCode);
+        Assert.False(json.RootElement.TryGetProperty("verdict", out _));
+        Assert.Empty(document.Legs!);
+        Assert.Equal((false, false, true), (json.RootElement.GetProperty("passed").GetBoolean(), json.RootElement.GetProperty("complete").GetBoolean(), json.RootElement.GetProperty("cancelled").GetBoolean()));
+        Assert.Equal(["arm"], json.RootElement.GetProperty("unfinished").EnumerateArray().Select(leg => leg.GetString()));
+        Assert.False(json.RootElement.GetProperty("legsLeft")[0].TryGetProperty("verdict", out _));
+        Assert.Null(harness.RunStates().Choices(reached.RunDirectory!).Single().Choice);
+    }
+
+    /// <summary>
+    /// A run whose asker does not say it brings back what it left - a workflow's step, waited for so long and no longer once it is
+    /// stopped - answers as soon as its legs have ended, however long the host's run of one lasts: no host is asked, and the leg
+    /// names the command that asks it. Red where every stopped run asks.
+    /// </summary>
+    [Fact]
+    public async Task AStoppedStepsLegOnAHost_AsksNoHost_AndNamesWhatDoes()
+    {
+        using var temp = new TempDirectory();
+        using var stop = new CancellationTokenSource();
+        var harness = new HarnessFactory();
+        var run = RunId.New();
+        var asked = 0;
+        LegRunResult? reached = null;
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, ["arm"], Json: true) { Workload = LegWorkload.Copy },
+            hosts: new ScriptedHostCommands((_, command) =>
+            {
+                if (HostResults.Carried(command)!.Arguments.Contains(RunStateService.CommandName))
+                {
+                    asked++;
+                    return HostResults.Lost(command);
+                }
+
+                command.OnErrorLine?.Invoke($"test: {RunLine.Message(RunId.New())}");
+                stop.Cancel();
+                throw new OperationCanceledException(stop.Token);
+            }),
+            runId: run,
+            cancellationToken: stop.Token,
+            reached: result => reached = result);
+
+        Assert.Equal((0, HarnessExit.Cancelled), (asked, outcome.ExitCode));
+        Assert.Contains(
+            $"arm on ssh pi: the run ended with no line of it; its phases are kept by ssh pi, which ran them: 'dssharness read-run-state {run.Value} --hosts' reads them there",
+            reached!.Details);
+    }
+
+    /// <summary>
+    /// A host that named its run of a leg and then ended with no line of it has the leg's line name the command that asks it how
+    /// far that run had come. Red where the run it named is known to the run's record alone.
+    /// </summary>
+    [Fact]
+    public async Task AHostThatNamedItsRun_AndHandedNoLineBack_HasTheLegSayHowToAskIt()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var run = RunId.New();
+        LegRunResult? reached = null;
+
+        await OutcomeAsync(
+            temp,
+            harness,
+            TwoLegs(harness),
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, ["arm"], Json: true) { Workload = LegWorkload.Copy },
+            hosts: new ScriptedHostCommands((_, command) =>
+            {
+                command.OnErrorLine?.Invoke($"test: {RunLine.Message(RunId.New())}");
+
+                return HostResults.Finished(command, HarnessExit.CommandFailed);
+            }),
+            runId: run,
+            reached: result => reached = result);
+
+        var line = Assert.Single(reached!.Report.Lines);
+
+        Assert.Equal(LegVerdict.SkippedUnavailable, line.Verdict);
+        Assert.EndsWith($"'dssharness read-run-state {run.Value} --hosts' tells once the host answers", line.Detail, StringComparison.Ordinal);
+    }
+
     /// <summary>What lost the host under a request to ssh pi, in ssh's words: the cause the tries say.</summary>
     private const string LostCause = $"the connection to ssh {HostName} ended while the work ran (exit 255): Connection to 192.0.2.10 closed by remote host";
 
@@ -3237,7 +3443,7 @@ public sealed partial class LegRunServiceTests
         var clock = new TimerClock();
         var claims = new LogOwnership(harness.FileSystem, harness.Output, harness.Identity);
         var stops = new RunStops(harness.FileSystem, harness.Identity, harness.Output, claims, clock);
-        var stopRun = new RunStopService(HostDoubles.Loader(new HarnessConfig(), temp.Path), claims, stops, harness.Identity, harness.FileSystem);
+        var stopRun = new RunStopService(HostDoubles.Loader(new HarnessConfig(), temp.Path), claims, stops, harness.Identity, harness.FileSystem, harness.RunStates());
         var refused = new HarnessException(HarnessExit.Refused, "the leg's configuration cannot be satisfied");
         var othersEnded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var run = RunId.New();
@@ -4248,7 +4454,7 @@ public sealed partial class LegRunServiceTests
             Admitting(OneLeg(harness), local: new AdmissionSettings { HeavyLegs = 1 }),
             SshAndLocal(harness),
             new LegRunRequest(temp.Path, null, Json: true) { Workload = Heavy, CountsMemory = counts },
-            ran: _ => counted = DssHarness.Core.Processes.ChildrenMemory.Current is not null));
+            ran: _ => counted = DssHarness.Core.Processes.ChildrenTake.Current is not null));
 
         Assert.Equal("passed", verdicts["native"].Verdict);
         Assert.Equal(counts, counted);
@@ -7729,6 +7935,72 @@ public sealed partial class LegRunServiceTests
         }
     }
 
+    /// <summary>
+    /// A leg sent to a host is recorded here, with its copy, its tree and its variant, so a build there can be told once no leg names the
+    /// variant; and once the legs are over, a build of a variant no leg names in the tree they worked in is told and left, with a person's file in it.
+    /// </summary>
+    [Fact]
+    public async Task ALegOnAHost_IsRecorded_AndABuildNoLegNamesInTheTree_IsToldAfterTheLegs_AndLeft()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var here = HostDoubles.Leg(harness.Platform.PlatformKey, harness.Platform.Processor);
+        var config = new HarnessConfig
+        {
+            BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Hosts = new HostsConfig { Ssh = { ["pi"] = new SshHostConfig { RepositoryPath = "/srv/app" } } },
+            Legs = { ["a-here"] = here, ["b-pi"] = new LegConfig { Os = "linux", Processor = "arm64", Config = "debug", Ssh = "pi" } },
+        };
+
+        await harness.InitializeHarnessAsync(temp.Path, token, config);
+
+        string Build(string variant)
+        {
+            var file = temp.WriteFile(Path.Combine(VariantKey.BuildRootName, variant, BuildRecord.FileName), $"clean\n{variant}\n");
+
+            File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddDays(-3));
+            return Path.GetDirectoryName(file)!;
+        }
+
+        var (unnamed, named) = (Build("arm64-gcc-release"), Build(VariantKey.For(config, here, here.Os).DirectoryName));
+        var mine = Path.Combine(unnamed, "notes.txt");
+        File.WriteAllText(mine, "mine\n");
+        File.SetLastWriteTimeUtc(mine, DateTime.UtcNow.AddDays(-30));
+        var sent = new HostVariantRecord(harness.FileSystem);
+        var loader = HostDoubles.Loader(config, temp.Path, temp.Path);
+        var hosts = new ScriptedHostCommands((_, command) =>
+        {
+            ScriptedHostCommands.Answer(command, """{"legs": [{"leg": "b-pi", "verdict": "passed", "durationSeconds": 1, "commandSeconds": 1}]}""");
+            return HostResults.Finished(command, 0);
+        });
+        var unused = new UnusedVariants(
+            loader,
+            new KnownTrees(),
+            new BuildsSpace(harness.FileSystem, harness.RunLock, new RepositoryLoss(harness.GitClient, harness.FileSystem, harness.Platform, harness.Output), TimeProvider.System),
+            new KeptCopiesSpace(harness.LocalTransport, harness.RunLock, harness.FileSystem, new RepositoryLoss(harness.GitClient, harness.FileSystem, harness.Platform, harness.Output), harness.Output, harness.Identity),
+            sent,
+            new HostCopyRecord(harness.FileSystem, harness.Platform.PathComparison),
+            new SyncedCopiesSpace(harness.LocalTransport, harness.FileSystem),
+            new HostPlaces(harness.FileSystem, harness.Platform),
+            harness.FileSystem,
+            SshAndLocal(harness),
+            hosts,
+            harness.Output,
+            TimeProvider.System);
+
+        var outcome = await OutcomeAsync(
+            temp, harness, config, SshAndLocal(harness), new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy }, hosts: hosts, unused: unused, sent: sent);
+
+        Assert.All(Verdicts(outcome).Values, leg => Assert.Equal("passed", leg.Verdict));
+        var recorded = Assert.Single(sent.All(new HarnessLayout(temp.Path, temp.Path))).Variant;
+        Assert.Equal(("ssh pi", "/srv/app", "arm64-none-debug"), (recorded.Host, recorded.Path, recorded.Variant));
+        Assert.Equal([true, true], new[] { mine, named }.Select(Path.Exists));
+        var said = harness.StandardOutput.ToString() + harness.StandardError;
+        Assert.Contains("1 build(s) no leg uses any more, not counted; 'dssharness free-disk' shows them", said, StringComparison.Ordinal);
+        Assert.DoesNotContain(unnamed, said, StringComparison.Ordinal);
+    }
+
     /// <summary>What a test's staged copies hold: another run's reading, made before this one began.</summary>
     private static CopyReading Staged => new("20260101-000000-0a1b2c3d", "0123456789abcdef0123", 2);
 
@@ -10687,23 +10959,29 @@ public sealed partial class LegRunServiceTests
         HostAsks? asks = null,
         IProcessContext? process = null,
         Func<LegRunService, IHarnessContextLoader, RunId, CancellationToken, Task<LegRunResult>>? through = null,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null,
+        UnusedVariants? unused = null,
+        HostVariantRecord? sent = null,
+        LegMachines? machines = null)
     {
         var loading = loader ?? HostDoubles.Loader(config, tree ?? temp.Path, temp.Path);
         var run = runId ?? RunId.New();
         var claims = logs ?? new LogOwnership(harness.FileSystem, harness.Output, harness.Identity);
+        var reachedBy = hosts ?? new ScriptedHostCommands((_, command) => throw HostResults.Unexpected(command));
+        var syncs = sync ?? SyncKit.ServiceDouble();
+
+        // Each host's copy as this run's sync leaves it, unless the test says what it holds: a sync double writes nothing.
+        var copies = transports ?? SyncKit.CopiesHolding(new CopyReading(run.Value, null, 0));
 
         var service = new LegRunService(
             loading,
-            new LegsService(loading, inspector, new KnownTrees(), harness.Platform, harness.Output, harness.FileSystem),
+            new LegsService(loading, inspector, new KnownTrees(), harness.Platform, harness.Output, harness.FileSystem, machines: machines),
             new LegExecutor(harness.Platform, harness.Output),
             runLock ?? new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord),
             claims,
-            sync ?? SyncKit.ServiceDouble(),
-
-            // Each host's copy as this run's sync leaves it, unless the test says what it holds: a sync double writes nothing.
-            transports ?? SyncKit.CopiesHolding(new CopyReading(run.Value, null, 0)),
-            new RemoteLegRunner(hosts ?? new ScriptedHostCommands((_, command) => throw HostResults.Unexpected(command)), harness.Output),
+            syncs,
+            copies,
+            new RemoteLegRunner(reachedBy, harness.Output),
 
             // Never this machine's own record of its heavy legs: a test's slots are its own.
             admission ?? AdmissionKit.Admission(harness, AdmissionRecord(temp), new ScriptedGauge(10), new ManualClock()),
@@ -10720,6 +10998,8 @@ public sealed partial class LegRunServiceTests
             harness.Windows,
             output ?? harness.Output,
             stops ?? new RunStops(harness.FileSystem, harness.Identity, harness.Output, claims),
+            harness.RunStates(),
+            new LeftOnHosts(new HostRunStates(inspector, reachedBy, harness.Output), copies, syncs, harness.FileSystem, harness.Output, TimeProvider.System),
 
             // Never this machine's own settings file: a test's machine declares what the test writes, and nothing else.
             machineSettings ?? HostDoubles.MachineSettings(harness.FileSystem),
@@ -10727,7 +11007,9 @@ public sealed partial class LegRunServiceTests
             setUps,
             asks: asks,
             process: process,
-            clock: clock);
+            clock: clock,
+            unused: unused,
+            sent: sent);
 
         // What the run reached, as a use case answers it - the one the test runs it through, where it names one - and the
         // outcome the command makes of it.

@@ -38,7 +38,7 @@ public sealed partial class AgentToolRuntimeTests
                 AgentTools.CreateDirectory, AgentTools.CreateFile, AgentTools.DeleteDirectory, AgentTools.DeleteFile, AgentTools.FindFiles,
                 AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.InsertInFile, AgentTools.MovePath, AgentTools.ReadResult, AgentTools.ReplaceInFile,
                 AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebDownload, AgentTools.WebFetch, AgentTools.WebSearch, AgentGraphSupport.ToolName, AgentMeasureSupport.ToolName,
-                AgentLegCalls.ListTestsToolName, AgentLegCalls.BuildToolName, AgentLegCalls.RunRunnerToolName, AgentProgramCalls.ToolName, AgentProgramCalls.ListToolName, AgentTools.SearchIssues, AgentTools.ListSlices, AgentTools.NoteSlice, AgentTools.FileIssue, AgentTools.AmendIssue, AgentTools.CloseIssue, AgentTools.KeepStanding,
+                AgentLegCalls.ListTestsToolName, AgentLegCalls.BuildToolName, AgentLegCalls.RunRunnerToolName, AgentProgramCalls.ToolName, AgentProgramCalls.ListToolName, AgentTools.WaitCall, AgentTools.SearchIssues, AgentTools.ListSlices, AgentTools.NoteSlice, AgentTools.FileIssue, AgentTools.AmendIssue, AgentTools.CloseIssue, AgentTools.KeepStanding,
             ],
             runtime.Tools.Select(tool => tool.Name));
         Assert.All(

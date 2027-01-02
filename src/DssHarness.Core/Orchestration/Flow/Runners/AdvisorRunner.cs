@@ -189,6 +189,14 @@ public sealed class AdvisorRunner(
 
         var directory = call.Left.Make(fileSystem, advices, new FlowAdviceAsked(1, call.QuestionId, call.Idea?.Place), made, cancellationToken);
         var workspace = launch.Workspace(agentRecord, context.Layout, Path.Combine(directory, OrchestratorLayout.WorkDirectoryName), layout, store.MadeAt(layout));
+
+        // An agent whose step met what stops it before its first launch has no tree yet, though its record names the place: it is advised as a step that works in no tree is.
+        if (workspace.Worktree is { } itsTree && !fileSystem.IsDirectoryOrUnlooked(itsTree))
+        {
+            agentRecord = null;
+            workspace = launch.Workspace(null, context.Layout, Path.Combine(directory, OrchestratorLayout.WorkDirectoryName), layout, store.MadeAt(layout));
+        }
+
         var at = agentRecord is { Reads: true } ? agentRecord.Base : null;
         string? reads = null;
         string? unread = null;
@@ -219,12 +227,12 @@ public sealed class AdvisorRunner(
 
             try
             {
-                if (await gitClient.ResolveCommitAsync(main, "HEAD", cancellationToken).ConfigureAwait(false) is not { } head)
+                if (await gitClient.GetStatusAtHeadAsync(main, [], cancellationToken).ConfigureAwait(false) is not (var entries, { } head))
                 {
                     throw new HarnessException(HarnessExit.Refused, "the main checkout has no commit yet");
                 }
 
-                changed = [.. (await gitClient.GetStatusAsync(main, cancellationToken).ConfigureAwait(false)).SelectMany(change => change.Paths).Select(path => path.Quoted).Distinct(StringComparer.Ordinal)];
+                changed = [.. entries.SelectMany(change => change.Paths).Select(path => path.Quoted).Distinct(StringComparer.Ordinal)];
                 var held = await _copies.TakeAsync(
                     layout,
                     main,
@@ -303,7 +311,7 @@ public sealed class AdvisorRunner(
                 harnessOutput,
                 clock ?? TimeProvider.System,
                 new AdvisorTestGround(
-                    new FlowLegToolsGround(context, tree, LocalCopy: copy is null, aside, directory, layout.CommittedDirectory, $"the advisor asked question '{call.QuestionId}'", "advisor", RedLogs: true) { Scratch = copy is not null },
+                    new FlowLegToolsGround(context, tree, LocalCopy: copy is null, aside, directory, layout.CommittedDirectory, $"the advisor asked question '{call.QuestionId}'", "advisor", RedLogs: true) { Scratch = copy is not null, Listings = layout.ListedDirectory },
                     copy is null ? null : at,
                     code,
                     layout.Name,

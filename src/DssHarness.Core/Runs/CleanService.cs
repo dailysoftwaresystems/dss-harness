@@ -90,7 +90,8 @@ public sealed class CleanService(
     IHostPlatform platform,
     IHarnessOutput output,
     IRepositoryTrees trees,
-    IHostCopyRemover hostCopies) : IUseCase
+    IHostCopyRemover hostCopies,
+    Space.RepositoryLoss loss) : IUseCase
 {
     /// <summary>The command, as it is typed and as it reports.</summary>
     public const string CommandName = "clean";
@@ -148,7 +149,7 @@ public sealed class CleanService(
         // What a copy of the tree needs of a host: no program starts there, so a host without the build's tools
         // still has its build directories removed.
         var report = await _legsService
-            .CheckAsync(request.Directory, request.LegNames, LegWorkload.Copy, request.Here, LocalTrees.InPlace, cancellationToken: cancellationToken)
+            .CheckAsync(request.Directory, request.LegNames, LegWorkload.Copy, request.Here, LocalTrees.InPlace, placing: new LegPlacing(CommandName, LegUses.Cleans), cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
         var placed = LegRunPlan.From(context, report, _platform, out var skipped);
@@ -181,13 +182,19 @@ public sealed class CleanService(
                     new LegExecutionRequest
                     {
                         Legs = [.. placed.Select(leg => leg.ToPlan())],
-                        RunLeg = async (plan, token) => await CleanAsync(
-                                context,
-                                placed.Single(leg => string.Equals(leg.Name, plan.Name, StringComparison.Ordinal)),
-                                request,
-                                ledger,
-                                token)
-                            .ConfigureAwait(false),
+                        RunLeg = async (plan, token) =>
+                        {
+                            var leg = placed.Single(leg => string.Equals(leg.Name, plan.Name, StringComparison.Ordinal));
+                            var cleaned = await CleanAsync(context, leg, request, ledger, token).ConfigureAwait(false);
+
+                            // Its next clean, and its next test of what is built, go to the machine that holds the build before it.
+                            if (cleaned.Verdict == LegVerdict.Passed && !request.DryRun && leg.MayMove(context.Config, request.Here))
+                            {
+                                _legsService.Machines?.Cleaned(leg.TreeRoot, leg.Variant.DirectoryName, leg.Named.ToString());
+                            }
+
+                            return cleaned;
+                        },
                     },
                     ledger,
                     cancellationToken)
@@ -254,6 +261,7 @@ public sealed class CleanService(
                 copies = await CleanCopiesAsync(context, leg, request.DryRun, cancellationToken).ConfigureAwait(false);
                 (copies as KeptRefused)?.Refusal.Throw();
                 cancellationToken.ThrowIfCancellationRequested();
+                await SayWorkInAsync(leg, request.DryRun, cancellationToken).ConfigureAwait(false);
                 here = CleanHere(context.Layout, leg, building, request.DryRun);
             }
             catch (Exception ex) when ((KnownCauses.RefusalBegun(ex) is not null || (cancellationToken.IsCancellationRequested && KnownCauses.StoppedWithNothingToSay(ex)))
@@ -304,10 +312,15 @@ public sealed class CleanService(
 
         // Asked before the host is sent the command: DssHarness there runs a command in the tree's copy, and
         // refuses one for a copy that is not there as a host it could not run it on.
-        var transport = _transports.For(leg.Host);
+        bool there;
+
+        await using (var transport = _transports.For(leg.Host))
+        {
+            there = await transport.RootExistsAsync(leg.HostTreeRoot, cancellationToken).ConfigureAwait(false);
+        }
 
         // A host holding no copy of the tree holds nothing of it to remove: the workers a sweep kept there were in the copy.
-        if (!await transport.RootExistsAsync(leg.HostTreeRoot, cancellationToken).ConfigureAwait(false))
+        if (!there)
         {
             return leg.Entry(LegVerdict.Passed, $"nothing to remove: {leg.Named} holds no copy of this tree at '{leg.HostTreeRoot}'")
                 with { Duration = Stopwatch.GetElapsedTime(started) };
@@ -460,6 +473,21 @@ public sealed class CleanService(
 
     /// <summary>What the line of a leg says last whose clean a refusal of the run, or this command's own stop, ended once something of it had gone.</summary>
     private const string RestNotCleaned = "the rest of the leg's clean was not done, as what ended the command stopped it there";
+
+    /// <summary>
+    /// Says, before the build directory goes, what work a person did in a repository its build put into it: named by the person, it goes
+    /// all the same, where what the tool takes by itself would stay for it (<see cref="Space.RepositoryLoss.HeldInAsync"/>).
+    /// </summary>
+    private async Task SayWorkInAsync(PlacedLeg leg, bool dryRun, CancellationToken cancellationToken)
+    {
+        var directory = leg.BuildDirectory;
+
+        if (!_fileSystem.IsLink(directory) && _fileSystem.IsDirectoryOrUnlooked(directory)
+            && await loss.HeldInAsync(directory, directory, new Space.FolderMeasures(), cancellationToken).ConfigureAwait(false) is { } held)
+        {
+            _output.Warn(CommandName, $"{leg.Name}: '{directory}' {(dryRun ? "would go" : "goes")}, and {held}");
+        }
+    }
 
     /// <summary>Removes, or measures, the build directory of a leg that runs on this machine.</summary>
     private LegEntry CleanHere(HarnessLayout layout, PlacedLeg leg, LockRequest building, bool dryRun)

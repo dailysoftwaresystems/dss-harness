@@ -118,6 +118,11 @@ internal static class SyncRefusals
             return Unmade($"{said}: {ReportText.Sentence(cause.Message)}{then} Remove what is there, then run again.", raised);
         }
 
+        if (cause is WorkTreeElsewhereException)
+        {
+            return Unmade($"{said}: {ReportText.Sentence(cause.Message)}{then} Take that setting out, then run again.", raised);
+        }
+
         var (why, wait) = cause is IOException refusal && FileHolds.HeldElsewhere(refusal)
             ? ($"another program holds it ({cause.Message.TrimEnd().TrimEnd('.')}).", "Run again once that program has let it go.")
             : (ReportText.Sentence(cause.Message), again);
@@ -130,7 +135,7 @@ internal static class SyncRefusals
     /// the machine: what was in the way, <paramref name="said"/> whole - a link the copy holds on the way to a file or at its
     /// '.git', or one at or on the way to the tree's configuration, a file on the way to the copy's root, something put at a
     /// directory's name since a rename of it held it, a '.git' file keeping the copy's history outside it or a '.git'
-    /// directory whose <c>commondir</c> leads elsewhere, something the sync does not manage of the other kind where the tree
+    /// directory whose <c>commondir</c> leads elsewhere, that holds a link or whose configuration names another work tree, something the sync does not manage of the other kind where the tree
     /// has a file or a directory (<see cref="Refusal"/>), git that could not answer in the tree (<see cref="AskedOfTheTreeAsync"/>),
     /// git that failed run on the copy - making it a repository, taking its history, its index (<see cref="RunOnTheCopyAsync"/>) - a copy that
     /// does not hold what was read once it was written (<c>SyncService.VerifyAsync</c>), a tree, or what a run kept, spelling
@@ -236,5 +241,18 @@ public sealed class HistoryElsewhereException(string path)
     : IOException($"'{path}' has git keep the copy's history in the repository it names, outside the copy")
 {
     /// <summary>What names the other repository.</summary>
+    public string Path { get; } = path;
+}
+
+/// <summary>
+/// A configuration of a copy's '.git' directory that names another place as its work tree (<see cref="Git.GitOwnReach.WorkTreeElsewhere"/>), so git would write what it checks out
+/// there, and this tool started in the copy would build there: the copy is refused naming it (<see cref="SyncRefusals.Unmade"/>), with the remedy of taking the setting out.
+/// </summary>
+/// <param name="path">The configuration file.</param>
+/// <param name="named">The place, as it names it.</param>
+public sealed class WorkTreeElsewhereException(string path, string named)
+    : IOException($"'{path}' names '{ReportText.Printable(named)}' as the work tree (core.worktree), outside the copy")
+{
+    /// <summary>The configuration file.</summary>
     public string Path { get; } = path;
 }

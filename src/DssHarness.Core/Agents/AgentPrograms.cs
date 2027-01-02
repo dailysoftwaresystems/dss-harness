@@ -79,15 +79,27 @@ public static class AgentProgramCalls
         + "It is never run, built, loaded, installed, copied or unpacked by one: web_download itself unpacks an archive, with unpack: true. An argument that is a path must lead inside your roots, and code written out as one (python -c, node -e) is run as a script of yours is, so keep scripts and outputs under " + Policy.AgentScratch.DirectoryName + "/, and write options "
         + "with -, for a word beginning with / is a path. It runs inside the isolation every build of agents' work runs in, and all it started ends with it.";
 
+    /// <summary>What a program does that does not take a refused write for its end, as Python's <c>tempfile</c> does on Windows: it goes on to the next name, two thousand million times.</summary>
+    internal const string TriesOn = "a program that takes a refusal for a name already taken, as Python's tempfile does on Windows, tries the next name without end";
+
+    /// <summary>What a program may write of the agent's tree, and where its temporary files go: the one owner of it, for what the two tools say beforehand and for what an answer says of a program that does not end.</summary>
+    /// <param name="writesTree">Whether it writes the tree (<see cref="AgentPrograms.WritesTree"/>).</param>
+    internal static string MayWrite(bool writesTree) => writesTree
+        ? $"A program may write your tree; its temporary files go where its language puts them by itself, or below {Policy.AgentScratch.DirectoryName}/."
+        : $"Of your tree a program writes {Policy.AgentScratch.DirectoryName}/ alone and only reads the rest, whatever your other tools may write: its outputs go there, and its temporary files there or where its language puts "
+            + $"them by itself, never into another folder of the tree - {TriesOn}.";
+
     /// <summary>What <c>run_program</c> is told it does.</summary>
-    public const string Told =
-        "Runs one program with its arguments, each a word of its own handed to it exactly as given, and answers its exit code and its output - or, with out, "
-        + "the exit code and the file the output was written to. " + Bounds + " " + Runtime.AgentTools.PagedAnswer;
+    /// <param name="writesTree">Whether a program writes the tree (<see cref="AgentPrograms.WritesTree"/>).</param>
+    public static string Told(bool writesTree)
+        => "Runs one program with its arguments, each a word of its own handed to it exactly as given, and answers its exit code and its output - or, with out, "
+            + "the exit code and the file the output was written to. " + Bounds + " " + MayWrite(writesTree) + " " + Runtime.AgentTools.PagedAnswer;
 
     /// <summary>What <c>run_programs</c> is told it does.</summary>
-    public const string ListTold =
-        "Runs a list of programs one after another, each as run_program runs one. The first that exits other than 0, or is refused, stops the list: the "
-        + "answer says each one's exit code, which were not run, and the output of each that ran. " + Bounds + " " + Runtime.AgentTools.PagedAnswer;
+    /// <param name="writesTree">Whether a program writes the tree (<see cref="AgentPrograms.WritesTree"/>).</param>
+    public static string ListTold(bool writesTree)
+        => "Runs a list of programs one after another, each as run_program runs one. The first that exits other than 0, or is refused, stops the list: the "
+            + "answer says each one's exit code, which were not run, and the output of each that ran. " + Bounds + " " + MayWrite(writesTree) + " " + Runtime.AgentTools.PagedAnswer;
 
     /// <summary>What <c>run_program</c> takes, as its input schema says it.</summary>
     public static string Asked { get; } = One().ToText(AgentEnvelope.Written);

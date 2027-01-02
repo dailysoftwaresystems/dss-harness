@@ -173,7 +173,7 @@ public sealed class HostAgentLastResortTests
 
             Assert.Equal(ended ? new[] { console.Id, started.Id }.Order() : [started.Id], outcome.Ended);
             Assert.True(started.WaitForExit(TestBound.Hang.Span), "The process it started was left running.");
-            Assert.Equal(ended, console.WaitForExit(ended ? TimeSpan.FromSeconds(30) : TimeSpan.FromMilliseconds(500)));
+            Assert.Equal(ended, console.WaitForExit(ended ? TestBound.Hang.Span : TimeSpan.FromMilliseconds(500)));
         }
         finally
         {

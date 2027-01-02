@@ -27,4 +27,53 @@ internal static class MSBuildXml
     /// <summary>A reader of <paramref name="text"/>, a project's file, that throws <see cref="XmlException"/> where MSBuild would load no such file.</summary>
     /// <param name="text">The file's text.</param>
     public static XmlReader Reader(TextReader text) => XmlReader.Create(text, Settings);
+
+    /// <summary>
+    /// What <paramref name="text"/>, a project's file, writes out: each property by its name with its text, and each item by its name with what it includes, where neither names another property or
+    /// item, whatever condition stands on it. None of a file that is no project's, or was not read: it is asked what a build may come to, never what it is.
+    /// </summary>
+    /// <param name="text">The file's text; null where it was not read.</param>
+    public static IReadOnlyList<(string Name, string Value)> Values(string? text)
+    {
+        var values = new List<(string Name, string Value)>();
+
+        if (text is null)
+        {
+            return values;
+        }
+
+        try
+        {
+            using var reader = Reader(new StringReader(text));
+            var name = string.Empty;
+
+            while (reader.Read())
+            {
+                if (reader.NodeType == XmlNodeType.Element)
+                {
+                    name = reader.LocalName;
+                    Add(name, reader.GetAttribute("Include") ?? reader.GetAttribute("Update"));
+                }
+                else if (reader.NodeType is XmlNodeType.Text or XmlNodeType.CDATA)
+                {
+                    Add(name, reader.Value);
+                }
+            }
+        }
+        catch (XmlException unread)
+        {
+            // What was read before it stands: the build says what is wrong with the file.
+            _ = unread;
+        }
+
+        return values;
+
+        void Add(string name, string? value)
+        {
+            if (value?.Trim() is { Length: > 0 } written && !written.Contains("$(", StringComparison.Ordinal) && !written.Contains("@(", StringComparison.Ordinal))
+            {
+                values.Add((name, written));
+            }
+        }
+    }
 }

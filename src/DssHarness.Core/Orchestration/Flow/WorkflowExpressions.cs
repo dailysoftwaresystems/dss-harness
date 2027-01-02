@@ -138,7 +138,7 @@ public static class WorkflowExpressions
     /// expression. What each says of the classes is gathered by one owner (<see cref="FlowClosureRecords"/>), and what an
     /// entry of affected tests says by another (<see cref="FlowAffectedTests.Told"/>).
     /// </summary>
-    public static IReadOnlyList<string> RunTexts { get; } = ["ran", "notRun", "red", RunRedLogs, RunTried, RunLeftover, "assumptions", "preExisting", RunCommits, RunClosure, RunClaims, RunHotspots, RunReopened, RunCounts, RunEarlierItems, RunAffected, RunItemAffected, RunItemUntold, RunToReview];
+    public static IReadOnlyList<string> RunTexts { get; } = ["ran", "notRun", "red", RunRedLogs, RunTried, RunLeftover, "assumptions", "preExisting", RunCommits, RunClosure, RunClaims, RunHotspots, RunReopened, RunCounts, RunEarlierItems, RunAffected, RunItemAffected, RunItemUntold, RunToReview, RunToAudit];
 
     /// <summary>The run's text of the log of each red result <c>run.red</c> says, each by its path as the step's records name it - for a person, who opens it.</summary>
     public const string RunRedLogs = "redLogs";
@@ -180,6 +180,13 @@ public static class WorkflowExpressions
     /// Read by a step no such step tells, a sentence that says to read the whole.
     /// </summary>
     public const string RunToReview = "toReview";
+
+    /// <summary>
+    /// The run's text of the work items the step the read is made for audits, as the plan check of its iteration passed them:
+    /// whole where the step did not end in an earlier iteration of its loop, and else what it found the last time and what the
+    /// items changed since (<see cref="PlanToAudit"/>).
+    /// </summary>
+    public const string RunToAudit = "toAudit";
 
     /// <summary>The run's text of each item's class record, whole, as the newest closure check of the item judged it - for the self-audit's instance-closure lens.</summary>
     public const string RunClosure = "closure";

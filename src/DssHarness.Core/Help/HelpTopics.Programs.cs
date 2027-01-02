@@ -50,7 +50,7 @@ public static partial class HelpTopics
         + "or a list is not told. A program runs where the agent works, given no input, with the isolation ('help agent-clients'), environment and "
         + "masking the builds of agents' work have, all it started ended with it, held by the step's stallSeconds, timeoutMinutes and "
         + "budget, and one that builds or runs tests under one of the machine's process slots. An agent that only reads and has no tree of its own, or one that "
-        + "writes named paths alone, has the tree read-only there. Where the machine has no isolation, the first is not given the tools; "
+        + "writes named paths alone, has the tree read-only there but for .temp, as the tools' own words tell it beforehand. Where the machine has no isolation, the first is not given the tools; "
         + "the second, in a worktree of its own, runs its programs under agentPolicy.isolation preferred, and what one changed outside those paths is put back and told it; "
         + "what the program made there no fold takes, so the agent takes it back. Only the step's own worktree is looked at: with no isolation nothing holds a program from writing elsewhere, as nothing holds a build. The web capability and the Web(...) rules do not hold what a program does: it has the network "
         + "the builds of agents' work have. ";

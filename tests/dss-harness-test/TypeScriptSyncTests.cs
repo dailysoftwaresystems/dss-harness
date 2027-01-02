@@ -564,6 +564,33 @@ public sealed class TypeScriptSyncTests
         Assert.Contains("use.ts", heard.Opened());
     }
 
+    /// <summary>
+    /// A script of a project with no compiler here, which declares to every file, is bound by no sync and changed by none: a change beside it is followed as one beside a bound file is, and the script is lacking
+    /// still. Red where what nothing bound is taken for what changed, which bound every file of the tree at each sync and named a file nobody touched.
+    /// </summary>
+    [Fact]
+    public async Task AScriptNoCompilerIsHereFor_IsNoChange_OfALaterSync()
+    {
+        const string Script = "plain/a.cy.js";
+        using var graph = await CodebaseGraphTree.CreateAsync();
+        graph.Over([.. CodeGraphExtractors.OfThisBuild.All]);
+        graph.Write("plain/package.json", """{ "name": "plain" }""");
+        graph.Write(Script, "function visit() { return 1; }\nvisit();\n");
+        graph.Write("app/package.json", """{ "name": "app", "type": "module" }""");
+        graph.Write("app/one.js", "export function one() { return 1; }\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+
+        graph.Write("app/one.js", "export function one() { return 2; }\n");
+        var beside = await graph.SyncPathsAsync("app/one.js");
+        Assert.DoesNotContain(beside!.Notes, note => note.Contains(Script, StringComparison.Ordinal));
+        Assert.DoesNotContain(beside.Notes, note => note.Contains(CodebaseGraphService.WholeBound, StringComparison.Ordinal));
+
+        // The script itself, changed, is one.
+        graph.Write(Script, "function visit() { return 2; }\nvisit();\n");
+        Assert.Contains((await graph.SyncPathsAsync(Script))!.Notes, note => note.Contains($"'{Script}' changed", StringComparison.Ordinal));
+    }
+
     /// <summary>A change another process syncs asks the file changed and what takes what moved of it, and leaves the graph a whole build makes.</summary>
     [Fact]
     public async Task AChangeAnotherProcessSyncs_AsksWhatItReaches_AndNoOther()

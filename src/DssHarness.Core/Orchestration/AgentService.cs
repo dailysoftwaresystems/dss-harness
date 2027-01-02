@@ -694,12 +694,11 @@ public sealed class AgentService(
             var unseeded = new SeedRecord { SeededAt = _clock.GetUtcNow(), Empty = empty, Paths = [] };
 
             using var tree = empty ? null : await MainTreeWriteLock.TakeAsync(main, cancellationToken).ConfigureAwait(false);
-            var behind = !empty && await _gitClient.ResolveCommitAsync(main, "HEAD", cancellationToken).ConfigureAwait(false) != baseCommit;
 
             // The commit its worktree was made from is HEAD still, all but always: what is uncommitted is all there is to hand.
-            var handable = empty ? Handable.None
-                : behind ? await _fold.MovedAsync(main, baseCommit, unseeded, Floor(context), within: null, everyUncommitted: true, cancellationToken).ConfigureAwait(false)
-                : await _fold.HandableAsync(main, Floor(context), within: null, cancellationToken).ConfigureAwait(false);
+            var uncommitted = empty ? Handable.None : await _fold.HandableAtAsync(main, Floor(context), baseCommit, cancellationToken).ConfigureAwait(false);
+            var behind = uncommitted is null;
+            var handable = uncommitted ?? await _fold.MovedAsync(main, baseCommit, unseeded, Floor(context), within: null, everyUncommitted: true, cancellationToken).ConfigureAwait(false);
 
             // Asked again of what no look before the making found: the main tree may have written into one since.
             if (new[] { handable.Deletions, handable.Files }.Any(paths => paths.Except(asked, StringComparer.Ordinal).Any())
@@ -6379,7 +6378,7 @@ public sealed class AgentService(
 
         if (!checkedOut.Succeeded)
         {
-            return (null, $"git could not check out {ReportText.Commit(head)} in it: {checkedOut.FailureMessage}", []);
+            return (null, GitFailure.Said($"git could not check out {ReportText.Commit(head)} in it: {checkedOut.FailureMessage}", checkedOut), []);
         }
 
         // Forced twice, so a repository the agent made inside its tree goes too; ignored files as well, so what it built goes
@@ -6388,7 +6387,7 @@ public sealed class AgentService(
 
         if (!cleaned.Succeeded)
         {
-            return (null, $"git could not take out of it what it does not track: {cleaned.FailureMessage}", []);
+            return (null, GitFailure.Said($"git could not take out of it what it does not track: {cleaned.FailureMessage}", cleaned), []);
         }
 
         var at = await _gitClient.ResolveCommitAsync(path, "HEAD", CancellationToken.None).ConfigureAwait(false);
@@ -6404,7 +6403,7 @@ public sealed class AgentService(
 
         if (!forgotten.Succeeded)
         {
-            return (null, $"git could not take what HEAD was moved off out of its log: {forgotten.FailureMessage}", []);
+            return (null, GitFailure.Said($"git could not take what HEAD was moved off out of its log: {forgotten.FailureMessage}", forgotten), []);
         }
 
         var (submodules, unplaced) = await modules.PlaceMovedAsync(address.Name, mainCheckoutRoot, path, head, listed, discards: true, CancellationToken.None).ConfigureAwait(false);
@@ -6418,7 +6417,7 @@ public sealed class AgentService(
 
         if (!status.Succeeded)
         {
-            return (null, $"what it holds could not be read: {status.FailureMessage}", []);
+            return (null, GitFailure.Said($"what it holds could not be read: {status.FailureMessage}", status), []);
         }
 
         IReadOnlyList<string> left = [.. status.StandardOutput.Split('\0', StringSplitOptions.RemoveEmptyEntries).Select(entry => entry.Length > 3 ? entry[3..] : entry)];

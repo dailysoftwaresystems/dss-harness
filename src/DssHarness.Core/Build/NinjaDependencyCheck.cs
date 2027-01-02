@@ -1,9 +1,16 @@
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Build;
+
+/// <summary>What the assembler of an object takes in.</summary>
+/// <param name="Source">Its source, whole.</param>
+/// <param name="Files">Each file it takes in that ninja does not make the object again for, whole.</param>
+/// <param name="Edge">The build line that makes it.</param>
+public sealed record AssembledRead(string Source, IReadOnlyList<string> Files, NinjaEdge Edge);
 
 /// <summary>What a build directory's dependency records say.</summary>
 /// <param name="ObjectsRead">How many objects had a dependency record at all.</param>
@@ -18,8 +25,24 @@ public sealed record NinjaDependencyReport(
     IReadOnlyDictionary<string, string> Excused,
     string? Skipped)
 {
-    /// <summary>Whether every object that should have recorded headers did.</summary>
-    public bool IsClean => Skipped is not null || WithoutHeaders.Count == 0;
+    /// <summary>Each object of an assembler's source whose assembler is known to take in what is listed: its build sees to those files (<see cref="BuildService"/>).</summary>
+    public IReadOnlyDictionary<string, AssembledRead> Assembled { get; init; } = new Dictionary<string, AssembledRead>(StringComparer.Ordinal);
+
+    /// <summary>Objects of an assembler's source that nothing can have made again for what the assembler takes in, each with why as a clause: that is not known, or changes after each was made.</summary>
+    public IReadOnlyDictionary<string, string> Unrecorded { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
+
+    /// <summary>Whether every object that should have recorded headers did, and each file an assembler takes in has its object made again.</summary>
+    public bool IsClean => Skipped is not null || (WithoutHeaders.Count == 0 && Unrecorded.Count == 0);
+
+    /// <summary>What it found, in words; empty where it is clean.</summary>
+    public string Said => ReportText.Clauses(new[]
+    {
+        WithoutHeaders.Count == 0 ? null : $"{ReportText.Counted(WithoutHeaders.Count, "object")} recorded no header dependencies: {Names.All(WithoutHeaders)}",
+        Unrecorded.Count == 0 ? null
+            : $"{ReportText.Counted(Unrecorded.Count, "object")} of an assembler's source could not be held to what the source takes in: "
+                + ReportText.Apart(Unrecorded.Select(one => $"'{one.Key}' {one.Value}"))
+                + "; name each file in the source's OBJECT_DEPENDS property, set_source_files_properties(<source> PROPERTIES OBJECT_DEPENDS <file>)",
+    }.OfType<string>());
 }
 
 /// <summary>
@@ -136,19 +159,63 @@ public sealed class NinjaDependencyCheck(IProcessRunner processRunner, IFileSyst
         }
 
         var records = await NinjaRebuildGraph
-            .ReadRecordsAsync(_processRunner, buildDirectory, programDirectories, program, environment, say, told, _clock, cancellationToken)
+            .ReadRecordsAsync(_processRunner, _fileSystem, buildDirectory, programDirectories, program, environment, say, told, _clock, cancellationToken)
             .ConfigureAwait(false);
 
         var withoutHeaders = records.Values.Where(record => record.Count == 0).Select(record => record.Object).ToList();
+        var assembled = records.Values.Where(record => record.Dependencies.Any(NinjaRebuildGraph.IsAssemblers)).Select(record => record.Object).ToList();
 
-        if (withoutHeaders.Count == 0)
+        if (withoutHeaders.Count + assembled.Count == 0)
         {
             return new NinjaDependencyReport(records.Count, [], EmptyExcuses, null);
         }
 
-        var (flagged, excused) = Excuse(buildDirectory, records, withoutHeaders);
+        var graph = new NinjaRebuildGraph(
+            buildDirectory,
+            NinjaManifest.Read(_fileSystem, buildDirectory, _platform.Current),
+            records,
+            _fileSystem,
+            PathCase.In(_fileSystem, buildDirectory));
+        var (flagged, excused) = Excuse(graph, withoutHeaders);
+        var left = flagged.ToHashSet(StringComparer.Ordinal);
+        var unrecorded = new Dictionary<string, string>(StringComparer.Ordinal);
+        var known = new Dictionary<string, AssembledRead>(StringComparer.Ordinal);
+        var assembler = new AssemblerFiles(_processRunner, _fileSystem, _platform.Current, _clock);
 
-        return new NinjaDependencyReport(records.Count, flagged, excused, null);
+        // An empty record is asked of where it is one of a source that is not preprocessed, which legitimately has none; the rest are flagged for it already.
+        foreach (var obj in flagged.Concat(assembled))
+        {
+            if (graph.EdgeFor(obj) is not { } edge || graph.AssembledFrom(edge) is not { } source || !_fileSystem.IsFileOrUnlooked(source)
+                || (records[NinjaManifest.Normalize(obj)].Count == 0 && NinjaRebuildGraph.Preprocesses(edge, source)))
+            {
+                continue;
+            }
+
+            IReadOnlyList<string> without = [];
+
+            if (!graph.ReadsItsSourceAlone(edge, source))
+            {
+                var (files, untold) = await assembler.TakenInAsync(edge, source, buildDirectory, programDirectories, environment, say, told, cancellationToken).ConfigureAwait(false);
+
+                if (untold is not null)
+                {
+                    unrecorded[obj] = $"may take in a file that is not known, for {untold}";
+                    left.Remove(obj);
+                    continue;
+                }
+
+                without = [.. files.Where(file => !graph.RebuildsFor(edge, [file]))];
+            }
+
+            known[obj] = new(source, without, edge);
+
+            if (left.Remove(obj))
+            {
+                excused[obj] = source;
+            }
+        }
+
+        return new NinjaDependencyReport(records.Count, [.. flagged.Where(left.Contains)], excused, null) { Unrecorded = unrecorded, Assembled = known };
     }
 
     /// <summary>
@@ -180,7 +247,7 @@ public sealed class NinjaDependencyCheck(IProcessRunner processRunner, IFileSyst
 
         var records = await NinjaRebuildGraph
             .ReadRecordsAsync(
-                _processRunner, buildDirectory, programDirectories, program, environment, say, told, _clock, cancellationToken, empty: true)
+                _processRunner, _fileSystem, buildDirectory, programDirectories, program, environment, say, told, _clock, cancellationToken, empty: true)
             .ConfigureAwait(false);
 
         var manifest = NinjaManifest.Read(_fileSystem, buildDirectory, _platform.Current);
@@ -195,7 +262,7 @@ public sealed class NinjaDependencyCheck(IProcessRunner processRunner, IFileSyst
             return new CompileRead(
                 whole(record.Object)!,
                 edge?.Source is { } source ? whole(source) : null,
-                record.Count == 0 && edge is not { Deps: "msvc" } ? null : [.. record.Dependencies.Select(whole).OfType<string>()],
+                record.Count == 0 && record.TakenIn is null && edge is not { Deps: "msvc" } ? null : [.. record.Dependencies.Concat(record.TakenIn ?? []).Select(whole).OfType<string>()],
                 edge?.Command,
                 buildDirectory,
                 AsCl: edge is null or { Deps: "msvc" })
@@ -205,6 +272,28 @@ public sealed class NinjaDependencyCheck(IProcessRunner processRunner, IFileSyst
             };
         })];
     }
+
+    /// <summary>Whether <paramref name="output"/> is what its command makes of what is there now (<see cref="AssemblerFiles.MakesAsync"/>).</summary>
+    /// <param name="read">What its assembler takes in, with its build line.</param>
+    /// <param name="output">The object, whole.</param>
+    /// <param name="buildDirectory">The build directory.</param>
+    /// <param name="programDirectories">The directories the build put around its PATH.</param>
+    /// <param name="say">Says what a stop of the assembler could not reach or end.</param>
+    /// <param name="environment">The environment the build's phases ran in.</param>
+    /// <param name="told">Told where the wait stands; nothing where null.</param>
+    /// <param name="cancellationToken">Stops it.</param>
+    /// <exception cref="HarnessException">Nothing could be made in the build directory.</exception>
+    internal Task<bool> MakesAsync(
+        AssembledRead read,
+        string output,
+        string buildDirectory,
+        ProgramDirectories programDirectories,
+        Action<string> say,
+        IReadOnlyDictionary<string, string?>? environment,
+        Action<Waiting.WaitTold>? told,
+        CancellationToken cancellationToken)
+        => new AssemblerFiles(_processRunner, _fileSystem, _platform.Current, _clock)
+            .MakesAsync(read.Edge, read.Source, output, buildDirectory, programDirectories, environment, say, told, cancellationToken);
 
     /// <summary>The file ninja keeps what each compile read in.</summary>
     internal const string RecordsFileName = ".ninja_deps";
@@ -224,8 +313,8 @@ public sealed class NinjaDependencyCheck(IProcessRunner processRunner, IFileSyst
     /// cl has compiled and never opens again. Under <c>deps = gcc</c> a source that is preprocessed is always
     /// listed, so zero can never be legitimate, and an object built that way keeps the check's full strength
     /// whatever else the manifest builds. An assembler's <c>.s</c> is not preprocessed: gcc writes no
-    /// dependency file for one, as measured, so it records zero, and is excused where it takes in no other
-    /// file by a directive of the assembler's, which nothing records (<see cref="NinjaRebuildGraph.ReadsItsSourceAlone"/>).
+    /// dependency file for one, as measured, so it records zero, which <see cref="CheckAsync"/> judges by what the
+    /// assembler takes in, as it does every record of an assembler's source: no compiler names what its assembler reads.
     /// </para>
     /// <para>
     /// So a zero is excused only where ninja rebuilds the object, all the same, for every header its
@@ -260,17 +349,8 @@ public sealed class NinjaDependencyCheck(IProcessRunner processRunner, IFileSyst
     /// excused.
     /// </para>
     /// </remarks>
-    private (IReadOnlyList<string> Flagged, IReadOnlyDictionary<string, string> Excused) Excuse(
-        string buildDirectory,
-        IReadOnlyDictionary<string, DepsRecord> records,
-        List<string> withoutHeaders)
+    private static (List<string> Flagged, Dictionary<string, string> Excused) Excuse(NinjaRebuildGraph graph, List<string> withoutHeaders)
     {
-        var graph = new NinjaRebuildGraph(
-            buildDirectory,
-            NinjaManifest.Read(_fileSystem, buildDirectory, _platform.Current),
-            records,
-            _fileSystem,
-            PathCase.In(_fileSystem, buildDirectory));
         var flagged = new List<string>();
         var excused = new Dictionary<string, string>(StringComparer.Ordinal);
 
@@ -281,10 +361,6 @@ public sealed class NinjaDependencyCheck(IProcessRunner processRunner, IFileSyst
                 && graph.RebuildsFor(edge, included))
             {
                 excused[obj] = source;
-            }
-            else if (graph.EdgeFor(obj) is { Source: { } assembled } assembling && graph.ReadsItsSourceAlone(assembling, assembled))
-            {
-                excused[obj] = assembled;
             }
             else
             {

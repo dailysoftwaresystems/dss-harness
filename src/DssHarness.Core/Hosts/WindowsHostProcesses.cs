@@ -36,8 +36,12 @@ internal static class WindowsHostProcesses
             }
             """;
 
-        return ["-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script))];
+        return Encoded(script);
     }
+
+    /// <summary>What <see cref="Program"/> is given to run <paramref name="script"/>, encoded, so no layer of quoting changes it.</summary>
+    /// <param name="script">The script.</param>
+    public static IReadOnlyList<string> Encoded(string script) => ["-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(script))];
 
     /// <summary>The processes <paramref name="answer"/> tells, and whether the user who asked runs each: not where Windows would not say whose it is.</summary>
     /// <param name="answer">What the program printed.</param>

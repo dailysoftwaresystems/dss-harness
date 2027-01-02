@@ -15,6 +15,20 @@ internal static class QueryCodebaseGraphCommand
         Arity = ArgumentArity.ZeroOrOne,
     };
 
+    private static readonly Option<string[]> UsesOption = new("--uses")
+    {
+        Description = "Every use of one or more names, by file: each declaration that uses one, with its line numbers and what it does. A type is asked with its members; a quoted text gives the lines that hold it.",
+        Arity = ArgumentArity.OneOrMore,
+        AllowMultipleArgumentsPerToken = true,
+    };
+
+    private static readonly Option<string[]> AlsoOption = new("--also")
+    {
+        Description = "Of --uses, only the members that use each of these names too, their uses in the order of their lines, and those that reach one through what they call, with the way.",
+        Arity = ArgumentArity.OneOrMore,
+        AllowMultipleArgumentsPerToken = true,
+    };
+
     private static readonly Option<string> FindOption = new("--find")
     {
         Description = "Find the nodes that match a query, best first.",
@@ -97,9 +111,11 @@ internal static class QueryCodebaseGraphCommand
     {
         var command = new Command(
             Name,
-            "Read a codebase graph - the checkout's own, kept in it and synced before it answers, or with a run that run's: one of the graph tool's read operations - find, node, related, outline, around, impact, body or sites, printing the answer an agent would be given, in pages of whole entries with any page asked by --page. A run's graph, its base or an agent's view, is read only: no sync but of an agent's view left standing on a base that is gone, made again by the workflow as the run froze it and in the agent's worktree, or refused naming which of them is not there or does not read, nothing else written but an extract found that does not read, taken out and said, which the graph's next sync makes again, or said with why it could not be taken out, and marked for the graph's next sync to make again where the mark could be written (said why where it could not), as a stop (Ctrl+C) leaves it where its take-out waits while another program holds its file, each wait told.");
+            "Read a codebase graph - the checkout's own, kept in it and synced before it answers, or with a run that run's: one of the graph tool's read operations - uses, lines, find, node, related, outline, around, impact, body or sites, printing the answer an agent would be given, in pages of whole entries with any page asked by --page. A run's graph, its base or an agent's view, is read only: no sync but of an agent's view left standing on a base that is gone, made again by the workflow as the run froze it and in the agent's worktree, or refused naming which of them is not there or does not read, nothing else written but an extract found that does not read, taken out and said, which the graph's next sync makes again, or said with why it could not be taken out, and marked for the graph's next sync to make again where the mark could be written (said why where it could not), as a stop (Ctrl+C) leaves it where its take-out waits while another program holds its file, each wait told.");
 
         command.Arguments.Add(RunArgument);
+        command.Options.Add(UsesOption);
+        command.Options.Add(AlsoOption);
         command.Options.Add(FindOption);
         command.Options.Add(NodeOption);
         command.Options.Add(RelatedOption);
@@ -133,6 +149,8 @@ internal static class QueryCodebaseGraphCommand
     private static CodebaseGraphQuery Query(ParseResult parseResult)
         => new(parseResult.GetValue(RunArgument), parseResult.GetValue(AgentOption))
         {
+            Uses = parseResult.GetResult(UsesOption) is { Implicit: false } ? parseResult.GetValue(UsesOption) : null,
+            Also = parseResult.GetResult(AlsoOption) is { Implicit: false } ? parseResult.GetValue(AlsoOption) : null,
             Find = parseResult.GetValue(FindOption),
             Node = parseResult.GetValue(NodeOption),
             Related = parseResult.GetValue(RelatedOption),

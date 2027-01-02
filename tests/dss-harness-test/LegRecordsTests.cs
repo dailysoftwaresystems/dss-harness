@@ -98,4 +98,17 @@ public sealed class LegRecordsTests
     }
 
     private static PhysicalFileSystem FileSystem() => new(FilePermissionsFactory.Create());
+
+    /// <summary>
+    /// What stands beside a log is named in the log's own way: a log of a Linux host's copy, named with <c>/</c>, has its stamps
+    /// asked for with <c>/</c> on Windows too, where a backslash would name no file of that host. Red on Windows where the name is made this system's.
+    /// </summary>
+    [Fact]
+    public void WhatStandsBesideALog_KeepsHowItsDirectoryIsWritten()
+    {
+        Assert.Equal(".harness-config/runs/r/arm/test.clock", PhaseLogs.ClockOf(".harness-config/runs/r/arm/test.log"));
+        Assert.Equal(".harness-config/runs/r/arm/test.stderr", PhaseLogs.ErrorsOf(".harness-config/runs/r/arm/test.log"));
+        Assert.Equal(Path.Combine("arm", "test.clock"), PhaseLogs.ClockOf(Path.Combine("arm", "test.log")));
+        Assert.Equal("test.clock", PhaseLogs.ClockOf("test.log"));
+    }
 }

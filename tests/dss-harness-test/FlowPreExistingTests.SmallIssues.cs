@@ -173,18 +173,31 @@ public sealed partial class FlowPreExistingTests
     {
         string[] titles = ["a", "b", "c"];
         List<(string Title, int Checks)> asked = [];
+        List<string> told = [];
         var runner = new FakeRunner()
             .On("think", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [.. titles.Select(title => Small(title))]))
-            .On("triage", (FlowStepRun run) =>
+            .OnAsync("triage", async (run, over) =>
             {
                 lock (asked)
                 {
                     asked.Add((run.Issue!.Title, run.Checks.Count));
                 }
 
-                return how == "failed" && run.Checks.Count > 0
+                var answer = how == "failed" && run.Checks.Count > 0
                     ? FlowStepResult.Ended(passed: false, HarnessExit.Refused, "it could not")
                     : Checked(run, titles, how == "larger" ? ["b"] : null, title => how == "refused" && title == "b" && run.Checks.Count > 0 ? "nowhere" : "list");
+
+                if (answer.Output is { } output)
+                {
+                    var refused = await run.AnswerRefused!(output, over);
+
+                    lock (told)
+                    {
+                        told.AddRange(refused);
+                    }
+                }
+
+                return answer;
             });
         using var flow = new OverSessions(Parse(ChecksTogether), runner, files: TogetherFiles);
 
@@ -192,13 +205,16 @@ public sealed partial class FlowPreExistingTests
         Assert.Equal(how == "failed" ? [("a", 3), ("b", 0), ("c", 0)] : [("a", 3), ("b", 0)], asked);
         Assert.Equal(how == "failed" ? ["b", "c"] : titles, flow.Listed.Select(issue => issue.Title).Order(StringComparer.Ordinal));
         Assert.True(flow.Flow.Steps.Single(step => step.Issue?.Title == "b").CheckedAlone);
+
+        // The visit's agent was told which verdict it was, by the member that holds it, and of no other.
+        Assert.Equal(how == "refused" ? ["$.output.issue-2: its answer's course 'nowhere' is none of fix, ask, list, next, duplicate, unproven, join"] : [], told);
     }
 
     /// <summary>
     /// However a visit that checks several ends without an answer - its agent refused, its answer never read, its runner raising,
     /// a person ending it at a limit - each of the others is settled by a visit of its own at once, whatever the triage's
     /// <c>onFailure</c>: where that asks a person, while the question stands; and the answer to it is read, one that
-    /// has the visit begin anew asking its own issue alone. Red where one waits on the visit that stands on its question, or the run goes round for ever.
+    /// has the visit begin anew asking its own issue alone, and one that gives the solution asking no agent of it again. Red where one waits on the visit that stands on its question, or the run goes round for ever.
     /// </summary>
     /// <param name="how">How the visit ends.</param>
     /// <param name="policy">The triage's <c>onFailure</c>.</param>
@@ -262,8 +278,9 @@ public sealed partial class FlowPreExistingTests
         _ = flow.Answer("failure", "triage", answer, answer == "fix" ? "write the last line too" : null);
         status = await flow.SessionAsync();
         Assert.Equal(answer == "abort" ? FlowRunStatus.Stopped : FlowRunStatus.Done, status);
-        Assert.Equal(answer == "abort" ? [("a", 3), ("b", 0), ("c", 0)] : [("a", 0), ("a", 3), ("b", 0), ("c", 0)], asked.Order());
-        Assert.Equal(answer == "abort" ? ["b", "c"] : titles, flow.Listed.Select(issue => issue.Title).Order(StringComparer.Ordinal));
+        Assert.Equal(answer == "retry" ? [("a", 0), ("a", 3), ("b", 0), ("c", 0)] : [("a", 3), ("b", 0), ("c", 0)], asked.Order());
+        Assert.Equal(answer == "fix" ? 1 : 0, flow.Flow.Steps.Count(step => step.Instance == "recover.mend"));
+        Assert.Equal(answer == "retry" ? titles : ["b", "c"], flow.Listed.Select(issue => issue.Title).Order(StringComparer.Ordinal));
     }
 
     /// <summary>

@@ -88,6 +88,23 @@ public sealed class RunStates(IFileSystem fileSystem, LogOwnership ownership, IP
         static string NameOf(RunLogLine line) => $"{line.Of ?? line.Leg}/{line.Phase}";
     }
 
+    /// <summary>
+    /// The run as whoever stopped it is told it, or why it cannot be: what a stop left is said beside the stop, which stands
+    /// whatever became of the run's records.
+    /// </summary>
+    /// <param name="runDirectory">The run's directory of records.</param>
+    internal (RunState? Run, string? Unread) AsLeft(string runDirectory)
+    {
+        try
+        {
+            return (Read(runDirectory), null);
+        }
+        catch (HarnessException unread) when (KnownCauses.Answerable(unread))
+        {
+            return (null, $"how far its legs had come could not be read: {unread.Message.TrimEnd('.')}");
+        }
+    }
+
     /// <summary>What each leg of a run chose of its tests, for the list of them (<see cref="AffectedChoices"/>).</summary>
     /// <param name="runDirectory">The run's directory of records.</param>
     /// <param name="legs">The legs told of; <see langword="null"/> for every one.</param>
@@ -232,8 +249,28 @@ public sealed class RunStates(IFileSystem fileSystem, LogOwnership ownership, IP
             EndUntold = standing == RunStanding.Ended && end is null ? NothingLeft : null,
             Verdict = end?.Verdict,
             Summary = end?.Summary,
-            Legs = [.. told.Values.Where(leg => wanted?.Contains(leg.Name) != false).Select(leg => State(leg, runDirectory, phases, standing == RunStanding.Running, notHere, ran) with { Waited = [.. waited[leg.Name]] })],
+            Legs = [.. told.Values.Where(leg => wanted?.Contains(leg.Name) != false).Select(leg => State(leg, runDirectory, phases, standing == RunStanding.Running, notHere, ran) with { Waited = [.. waited[leg.Name]] }).Select(leg => WithLeft(leg, runDirectory))],
             Untold = untold,
+        };
+    }
+
+    /// <summary><paramref name="leg"/> with what a stop's end brought back of it from its host, where it was left on one.</summary>
+    private LegState WithLeft(LegState leg, string runDirectory)
+    {
+        if (!LeftOnHosts.Left(leg) || LeftOnHosts.Kept(fileSystem, runDirectory, leg.Leg) is not { } left)
+        {
+            return leg;
+        }
+
+        var records = new LegRecords(runDirectory, leg.Leg);
+
+        return leg with
+        {
+            Left = left,
+            Brought = left.Document is { } told
+                ? [.. RunStateReports.LeftOpenThere(told).Select(phase => records.PhaseLog(PhaseLogs.NameFor(phase))).Where(log => fileSystem.KindOf(log) != PathKind.None)]
+                : [],
+            Untold = left.Why is { } why ? [why] : [],
         };
     }
 
@@ -320,7 +357,7 @@ public sealed class RunStates(IFileSystem fileSystem, LogOwnership ownership, IP
         }
         else if (leg.HostRun is not null)
         {
-            untold.Add($"its phases are kept by {leg.Host}, which ran them: {RunStateService.CommandName} --hosts reads them there");
+            untold.Add($"its phases are kept by {leg.Host}, which ran them: '{Hosts.ToolPackage.Command} {RunStateService.CommandName} {Path.GetFileName(runDirectory)} --hosts' reads them there");
         }
 
         return new LegState
@@ -375,7 +412,10 @@ public sealed class RunStates(IFileSystem fileSystem, LogOwnership ownership, IP
             total,
             null,
             joined.Started is null ? null : [.. phases.SelectMany(phase => phase.State.Tests!.Current!)],
-            untold);
+            untold)
+        {
+            EndedSoFar = joined.EndedSoFar,
+        };
     }
 
     /// <summary>A leg's line as the ledger's one reader reads it back.</summary>

@@ -80,6 +80,9 @@ public sealed class UnittestShards : ITestShardStrategy
     public string Runner => "unittest";
 
     /// <inheritdoc/>
+    public string? TakesWhole => null;
+
+    /// <inheritdoc/>
     /// <remarks>
     /// Read of unittest's own code in Python 3.11.15, 3.12.13 and 3.14.3 (<c>TestProgram.runTests</c>, <c>TestResult.wasSuccessful</c>):
     /// it ends 1 where a test failed, errored or passed unexpectedly, or a class's or a module's fixture failed, each of which

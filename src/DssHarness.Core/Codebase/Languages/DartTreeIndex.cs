@@ -82,26 +82,7 @@ internal sealed class DartKeys(Func<string, (string Shows, IReadOnlyList<string>
     /// <param name="blob">Its content.</param>
     public string Of(string path, string blob) => FileContentHash.HalfOf(FileContentHash.OfText($"{blob}\n{Whole(path)}"));
 
-    /// <summary>One file as the walk stands in it.</summary>
-    private sealed class Step(string path, int order, string shows, IReadOnlyList<string> imports)
-    {
-        public string Path { get; } = path;
-
-        public int Order { get; } = order;
-
-        public string Shows { get; } = shows;
-
-        public IReadOnlyList<string> Imports { get; } = imports;
-
-        public int Next { get; set; }
-
-        /// <summary>The first file of the walk this one's imports lead back to.</summary>
-        public int Low { get; set; } = order;
-
-        public bool Open { get; set; } = true;
-    }
-
-    /// <summary>Tarjan's walk, its frames on a stack of its own: each ring of files is told once every file it imports is.</summary>
+    /// <summary>The digest of the file at <paramref name="path"/>: each ring of files is told once every file it imports is (<see cref="Rings"/>).</summary>
     private string Whole(string path)
     {
         if (_whole.TryGetValue(path, out var told))
@@ -109,91 +90,25 @@ internal sealed class DartKeys(Func<string, (string Shows, IReadOnlyList<string>
             return told;
         }
 
-        var steps = new Dictionary<string, Step>(StringComparer.Ordinal);
-        var open = new Stack<Step>();
-        var walk = new Stack<Step>();
+        var entered = new Dictionary<string, (string Shows, IReadOnlyList<string> Imports)>(StringComparer.Ordinal);
 
-        if (!Enter(path))
+        foreach (var ring in Rings.From([path], Entered, StringComparer.Ordinal))
         {
-            return _whole[path];
-        }
+            var within = ring.Where(entered.ContainsKey).ToHashSet(StringComparer.Ordinal);
 
-        while (walk.TryPeek(out var at))
-        {
-            Work.Step();
-
-            if (at.Next < at.Imports.Count)
+            if (within.Count == 0)
             {
-                var next = at.Imports[at.Next];
-
-                if (_whole.ContainsKey(next))
-                {
-                    at.Next++;
-                }
-                else if (steps.TryGetValue(next, out var seen))
-                {
-                    at.Low = Math.Min(at.Low, seen.Open ? seen.Low : at.Low);
-                    at.Next++;
-                }
-                else if (!Enter(next))
-                {
-                    at.Next++;
-                }
-
                 continue;
             }
 
-            walk.Pop();
-
-            if (walk.TryPeek(out var from))
-            {
-                from.Low = Math.Min(from.Low, at.Low);
-            }
-
-            if (at.Low == at.Order)
-            {
-                Ring(at);
-            }
-        }
-
-        return _whole[path];
-
-        bool Enter(string file)
-        {
-            if (shows(file) is not { } held)
-            {
-                // Named and not there: one that comes is another binding.
-                _whole[file] = "none";
-                return false;
-            }
-
-            var step = new Step(file, steps.Count, held.Shows, held.Imports);
-            steps[file] = step;
-            open.Push(step);
-            walk.Push(step);
-            return true;
-        }
-
-        void Ring(Step last)
-        {
-            var ring = new List<Step>();
-
-            do
-            {
-                ring.Add(open.Peek());
-                open.Peek().Open = false;
-            }
-            while (open.Pop() != last);
-
             var said = new StringBuilder();
-            var within = ring.Select(file => file.Path).ToHashSet(StringComparer.Ordinal);
 
-            foreach (var file in ring.OrderBy(file => file.Path, StringComparer.Ordinal))
+            foreach (var file in ring.Order(StringComparer.Ordinal))
             {
-                said.Append(file.Path).Append('\n').Append(file.Shows).Append('\n');
+                said.Append(file).Append('\n').Append(entered[file].Shows).Append('\n');
             }
 
-            foreach (var import in ring.SelectMany(file => file.Imports).Where(import => !within.Contains(import)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
+            foreach (var import in ring.SelectMany(file => entered[file].Imports).Where(import => !within.Contains(import)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal))
             {
                 said.Append(import).Append('=').Append(_whole[import]).Append('\n');
             }
@@ -202,8 +117,23 @@ internal sealed class DartKeys(Func<string, (string Shows, IReadOnlyList<string>
 
             foreach (var file in ring)
             {
-                _whole[file.Path] = whole;
+                _whole[file] = whole;
             }
+        }
+
+        return _whole[path];
+
+        IReadOnlyList<string> Entered(string file)
+        {
+            if (shows(file) is not { } held)
+            {
+                // Named and not there: one that comes is another binding.
+                _whole[file] = "none";
+                return [];
+            }
+
+            entered[file] = held;
+            return [.. held.Imports.Where(import => !_whole.ContainsKey(import))];
         }
     }
 }

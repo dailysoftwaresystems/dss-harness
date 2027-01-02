@@ -5,11 +5,17 @@ namespace DssHarness.Tests;
 /// </summary>
 /// <remarks>
 /// <para>
-/// The heap is read every few tens of milliseconds on a thread of its own, above the priority of the work it watches,
-/// from a baseline taken once everything collectable was collected - and each reading is taken once everything
-/// collectable was collected again. So what is counted is what is still held: a reader that drops what it reads shows
-/// no growth, however much garbage the collector lets gather before it collects on its own - which is the collector's
-/// budget, as large as the machine's caches and its settings make it, and nothing the code under test decides.
+/// The heap is looked at every few tens of milliseconds on a thread of its own, above the priority of the work it watches,
+/// from a baseline taken once everything collectable was collected - and what it is said to hold past the bound is only
+/// what a collection found still held. So a reader that drops what it reads shows no growth past the bound, however much garbage
+/// the collector lets gather before it collects on its own - which is the collector's budget, as large as the machine's
+/// caches and its settings make it, and nothing the code under test decides.
+/// </para>
+/// <para>
+/// A look collects only where the bound could be passed: what the last collection found held, and every byte allocated
+/// since, together past it. Short of that no more than the bound can be held, whatever of it is garbage, so nothing a
+/// collection would find is missed. A collection walks all the process holds, what every test before left included, and
+/// one at every look made a row's time that of the rows run before it.
 /// </para>
 /// <para>
 /// What a reading counts is what that collection found live, part by part, as it reports it - never
@@ -23,7 +29,7 @@ namespace DssHarness.Tests;
 /// </remarks>
 internal sealed class HeapWatch : IDisposable
 {
-    /// <summary>How often the heap is read, each reading a collection of its own.</summary>
+    /// <summary>How often the heap is looked at.</summary>
     private static readonly TimeSpan Every = TimeSpan.FromMilliseconds(25);
 
     /// <summary>The parts of the heap a collection reports on, in the order it reports them.</summary>
@@ -31,26 +37,44 @@ internal sealed class HeapWatch : IDisposable
 
     private readonly ManualResetEventSlim _stop = new();
     private readonly TestThread _reader;
+    private readonly long _bound;
     private readonly long _baseline;
     private readonly string _baselineParts;
     private long _peak;
     private string _peakParts;
     private long _readings;
+    private long _collections;
 
-    public HeapWatch()
+    /// <summary>What the last collection found held, and what the process had allocated as it began: the reading thread's alone.</summary>
+    private (long Held, long Allocated) _last;
+
+    /// <summary>Watches the heap from what it holds now.</summary>
+    /// <param name="bound">How far the heap may grow, in bytes: what <see cref="Growth"/> is held to.</param>
+    public HeapWatch(long bound)
     {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(bound);
+
+        var allocated = GC.GetTotalAllocatedBytes(precise: true);
+        _bound = bound;
         (_baseline, _baselineParts) = Collected();
+        _last = (_baseline, allocated);
         _peak = _baseline;
         _peakParts = _baselineParts;
 
         _reader = TestThread.Start(Read, name: "heap watch", background: true, priority: ThreadPriority.AboveNormal);
     }
 
-    /// <summary>The most the heap grew by over its baseline, in bytes, so far.</summary>
+    /// <summary>
+    /// The most the heap can have grown by over its baseline, in bytes, so far: past the bound, what a collection found held;
+    /// short of it, no less than was held, for what was allocated since the last collection counts whole.
+    /// </summary>
     public long Growth => Interlocked.Read(ref _peak) - _baseline;
 
-    /// <summary>How many times the heap has been read so far.</summary>
+    /// <summary>How many times the heap has been looked at so far.</summary>
     public long Readings => Interlocked.Read(ref _readings);
+
+    /// <summary>How many looks collected so far: those at which the bound could have been passed.</summary>
+    public long Collections => Interlocked.Read(ref _collections);
 
     /// <summary>
     /// Where the heap held what it held at its most, part by part, against where it held its baseline: for a bound's
@@ -113,10 +137,19 @@ internal sealed class HeapWatch : IDisposable
     {
         do
         {
-            // Collected first: what remains is held by something, and garbage is not.
-            GC.Collect();
+            // Taken before the collection, so what is allocated while it runs counts at the next look.
+            var allocated = GC.GetTotalAllocatedBytes(precise: true);
+            var now = _last.Held + (allocated - _last.Allocated);
+            var parts = $"no more than {now:N0}, {_last.Held:N0} of it found held by the last collection";
 
-            var (now, parts) = LastCollection();
+            if (now - _baseline > _bound)
+            {
+                // Collected first: what remains is held by something, and garbage is not.
+                GC.Collect();
+                (now, parts) = LastCollection();
+                _last = (now, allocated);
+                Interlocked.Increment(ref _collections);
+            }
 
             if (now > Interlocked.Read(ref _peak))
             {

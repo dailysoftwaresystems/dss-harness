@@ -933,6 +933,75 @@ internal sealed class CFamilyReading
         return lines;
     }
 
+    /// <summary>
+    /// What <paramref name="text"/>, C++, says of modules by their names: the one its own statement gives, as an interface or a part of one, and each it takes in, once, by the first line that does - the one it holds bodies of among them. Every branch of an <c>#if</c>
+    /// is read, as which of them holds is the build's to say. What a macro names, a header taken in as a module and what a header of its takes in is none, for no name of a module is written.
+    /// </summary>
+    /// <param name="text">The text.</param>
+    internal static ClangModuleText ModulesOf(CodeText text)
+    {
+        var scan = CFamilyLexer.Scan(text, cpp: true);
+        var takes = new Dictionary<string, int>(StringComparer.Ordinal);
+        var (gives, of) = (string.Empty, string.Empty);
+        var begins = true;
+
+        for (var at = 0; at < scan.Count; at++)
+        {
+            Work.Step();
+
+            if (scan[at].Kind == ScanTokenKind.Directive)
+            {
+                continue;
+            }
+
+            var word = scan.Is(at, "export") ? scan.Next(at) : at;
+
+            if ((begins || scan[at - 1].EndLine < scan[at].Line) && IsOfModules(scan, word, scan.Count))
+            {
+                var name = NameOfModule(scan, scan.Next(word));
+
+                if (scan.Is(word, "import"))
+                {
+                    if (name.Length > 0)
+                    {
+                        _ = takes.TryAdd(name[0] == ':' ? of + name : name, scan[at].Line);
+                    }
+                }
+                else if (name.Length > 0 && name[0] != ':')
+                {
+                    of = name.Split(':')[0];
+
+                    if (word != at || name.Contains(':', StringComparison.Ordinal))
+                    {
+                        gives = name;
+                    }
+                    else
+                    {
+                        _ = takes.TryAdd(name, scan[at].Line);
+                    }
+                }
+            }
+
+            begins = scan.Is(at, ";") || scan.Is(at, "}") || scan.Is(at, "{");
+        }
+
+        return new(gives, [.. takes.Select(one => new ClangModuleNamed(one.Key, one.Value)).Where(one => one.Name != gives)]);
+    }
+
+    /// <summary>The name of a module written from <paramref name="at"/> on (<c>shop.cart:part</c>, <c>:part</c>); empty where none is.</summary>
+    private static string NameOfModule(ScannedText scan, int at)
+    {
+        var name = new System.Text.StringBuilder();
+
+        for (; at < scan.Count && (scan.IsName(at) || scan.Is(at, ".") || scan.Is(at, ":")); at = scan.Next(at))
+        {
+            _ = name.Append(scan.Text(at));
+        }
+
+        // A macro's use gives a name no text writes.
+        return scan.Is(at, "(") ? string.Empty : name.ToString();
+    }
+
     /// <summary>The macros <paramref name="text"/>, C++, defines whose text takes in a module, by their names.</summary>
     /// <param name="text">The text.</param>
     internal static IEnumerable<string> MacrosTakingModules(CodeText text)
@@ -1244,12 +1313,15 @@ internal sealed class CFamilyReading
 
                 var type = _scan.Signature(start, head.Open);
 
+                // What the type's body says is that type's own: another name of it is written around the body.
+                var around = Compared && tagged is not null ? (IReadOnlyList<(long, long)>)[RunOf(start, head.Open - 1), RunOf(close, stop - 1)] : null;
+
                 // The names it gives the type, once what the type's body declares is read.
                 Then(() =>
                 {
                     foreach (var declared in names.Where(found => found.Name is not null && found.Name != tagged))
                     {
-                        _ = Declare(start, stop - 1, frame, local, declared.Name!, CodeNodeKinds.Type, "typedef", frame.Qualify(declared.Name!), signatureEnd: stop - 1, templated: false, HeaderAfter(type, declared));
+                        _ = Declare(start, stop - 1, frame, local, declared.Name!, CodeNodeKinds.Type, "typedef", frame.Qualify(declared.Name!), signatureEnd: stop - 1, templated: false, HeaderAfter(type, declared), around);
 
                     }
                 });
@@ -1448,7 +1520,7 @@ internal sealed class CFamilyReading
         }
 
         // The variables after its body, once what its body declares is read.
-        Then(() => Variables(start, stop - 1, head.Open, declarators, frame, internals, externs, head.Written is null || head.IsEnum ? TypeMaking.Nothing : TypeMaking.Value));
+        Then(() => Variables(start, stop - 1, head.Open, declarators, frame, internals, externs, head.Written is null || head.IsEnum ? TypeMaking.Nothing : TypeMaking.Value, isNamed: head.Name is not null));
 
         return stop;
     }
@@ -2696,7 +2768,11 @@ internal sealed class CFamilyReading
     /// <param name="Making">What making a value of its type makes, where a declarator is no pointer and no reference.</param>
     /// <param name="Modifiers">Its specifiers that are modifiers.</param>
     /// <param name="Summary">What the comments above it say.</param>
-    private sealed record VariablesSaid(int Start, int Last, int Typed, ScanFrame Frame, bool Local, bool Prototype, TypeMaking Making, IReadOnlyList<string> Modifiers, string? Summary);
+    private sealed record VariablesSaid(int Start, int Last, int Typed, ScanFrame Frame, bool Local, bool Prototype, TypeMaking Making, IReadOnlyList<string> Modifiers, string? Summary)
+    {
+        /// <summary>The index of the brace that opens the body of the type all of them share, where that has a name and is a declaration of its own; -1 where it does not.</summary>
+        public int Body { get; init; } = -1;
+    }
 
     /// <summary>
     /// The variables or the fields <paramref name="declarators"/> name, in the declaration from <paramref name="start"/> to
@@ -2706,7 +2782,7 @@ internal sealed class CFamilyReading
     /// one text every one of them holds, each own part its own, joined only when a header is read (<see cref="HeaderText"/>),
     /// so many names of a long type cost the type once.
     /// </summary>
-    private void Variables(int start, int last, int body, IReadOnlyList<DeclaratorName> declarators, ScanFrame frame, bool local, bool prototype, TypeMaking making)
+    private void Variables(int start, int last, int body, IReadOnlyList<DeclaratorName> declarators, ScanFrame frame, bool local, bool prototype, TypeMaking making, bool isNamed = false)
     {
         if (declarators is not [var first, ..])
         {
@@ -2715,7 +2791,7 @@ internal sealed class CFamilyReading
 
         var (head, after) = body < 0 ? (first.At, first.At) : (body, _scan.Past(body));
         List<string> modifiers = [.. _scan.Code(start, head).Concat(_scan.Code(after, first.At)).Select(index => _scan.Text(index)).Where(Modifying.Contains).Distinct(StringComparer.Ordinal)];
-        var said = new VariablesSaid(start, last, first.Own, frame, local, prototype, making, modifiers, SummaryAt(start));
+        var said = new VariablesSaid(start, last, first.Own, frame, local, prototype, making, modifiers, SummaryAt(start)) { Body = isNamed ? body : -1 };
         var type = _scan.Signature(start, body < 0 ? first.Own : body);
 
         foreach (var declared in declarators)
@@ -2773,7 +2849,10 @@ internal sealed class CFamilyReading
         {
             Signed = signature,
             SubKind = owner is not null ? "field" : "variable",
-            Written = !Compared ? null : said.Typed > said.Start ? [(_scan[said.Start].Start, _scan[said.Typed].Start), RunOf(declared.Own, declared.End - 1)] : [RunOf(said.Start, declared.End - 1)],
+            Written = !Compared ? null
+                // What only points to a type written there is the same whatever that holds, which is told of the type.
+                : said.Body >= 0 && declared.Refers ? [(_scan[said.Start].Start, _scan[said.Body].Start), RunOf(declared.Own, declared.End - 1)]
+                : said.Typed > said.Start ? [(_scan[said.Start].Start, _scan[said.Typed].Start), RunOf(declared.Own, declared.End - 1)] : [RunOf(said.Start, declared.End - 1)],
             Scope = Placed(scope ?? frame.Scope, said.Local && owner is null),
             Parent = frame.Parent,
             Summary = said.Summary,
@@ -3034,14 +3113,14 @@ internal sealed class CFamilyReading
     /// <summary>
     /// A node over the tokens from <paramref name="start"/> to <paramref name="last"/>, its signature
     /// <paramref name="header"/> - whole, or a type shared by every later declarator and the own part (<see cref="HeaderText"/>) -
-    /// the tokens before <paramref name="signatureEnd"/> where that is <see langword="null"/>; answers its key.
+    /// the tokens before <paramref name="signatureEnd"/> where that is <see langword="null"/>; answers its key. Written at <paramref name="written"/>, where given, in place of all those tokens.
     /// </summary>
-    private QualifiedName Declare(int start, int last, ScanFrame frame, bool local, string name, string kind, string subKind, QualifiedName qualified, int signatureEnd, bool templated, HeaderText? header = null)
+    private QualifiedName Declare(int start, int last, ScanFrame frame, bool local, string name, string kind, string subKind, QualifiedName qualified, int signatureEnd, bool templated, HeaderText? header = null, IReadOnlyList<(long Start, long End)>? written = null)
         => _extract.Add(new ExtractNode(Id(qualified, local), kind, name, qualified, _scan[start].Line, _scan[Math.Clamp(last, start, _scan.Count - 1)].EndLine, string.Empty)
         {
             Signed = header ?? HeaderText.Whole(_scan.Signature(start, signatureEnd)),
             SubKind = subKind,
-            Written = PlacesOf(start, last),
+            Written = written ?? PlacesOf(start, last),
             Scope = Placed(frame.Scope, local && frame.Owner is null),
             Parent = frame.Parent,
             BodyStart = _scan.Is(signatureEnd, "{") ? _scan[signatureEnd].Line : null,
@@ -4091,6 +4170,25 @@ internal sealed class CFamilyReading
     private IReadOnlyList<string> Marks(int at, IReadOnlyList<string> modifiers)
         => at < _conditional.Length && _conditional[at] ? [.. modifiers, ConditionalMark] : modifiers;
 
+    /// <summary>What C++ calls of a value a coroutine waits for, and of the promise a coroutine is made with.</summary>
+    private static readonly HashSet<string> CalledByCoroutines = new(StringComparer.Ordinal)
+    {
+        "await_ready", "await_suspend", "await_resume", "await_transform", "get_return_object", "get_return_object_on_allocation_failure", "initial_suspend", "final_suspend",
+        "return_void", "return_value", "yield_value", "unhandled_exception",
+    };
+
+    /// <summary>
+    /// Whether code of C++ may run <paramref name="node"/> and write no name of it: an operator or a conversion, a constructor, which a conversion or braces run, a destructor, the <c>begin</c> and <c>end</c> of a
+    /// loop over a range, the <c>get</c> a structured binding takes a value apart by, a template always, and what a coroutine calls (<see cref="CalledByCoroutines"/>).
+    /// </summary>
+    internal static bool RunsUnnamed(ExtractNode node)
+    {
+        ArgumentNullException.ThrowIfNull(node);
+        return node.SubKind is "operator" or "destructor" or "constructor"
+            || (node.SubKind is "method" or "function"
+                && (node.Unwritten || CalledByCoroutines.Contains(node.Name) || (node.Name == "get" && node.Modifiers.Contains("template", StringComparer.Ordinal))));
+    }
+
     /// <summary>Whether <paramref name="node"/> is a function or a variable its file defines, which a program holds one of: no prototype, no <c>extern</c>, no macro, no field.</summary>
     internal static bool IsDefinition(ExtractNode node)
     {
@@ -4099,11 +4197,12 @@ internal sealed class CFamilyReading
     }
 
     /// <summary>
-    /// Whether what <paramref name="named"/> is says how the field <paramref name="field"/> lies in a value of its type, by the field's header: a type it is of or
-    /// measures, but where it only points or refers to one; and any other thing the header names before the value the field is given.
-    /// A header leaves out the body of a type written within it, which may name it.
+    /// Whether what <paramref name="named"/> is says how the field <paramref name="field"/> lies in a value of its type, by the field's header: a type it is of, and one a bound, a width or
+    /// an alignment measures, but none it only points or refers to, through whatever brackets, nor one a function it points to is given; and any other thing the header names before the
+    /// value the field is given. A header leaves out the body of a type written within it, which may name it. Where <paramref name="isBound"/>, no type a template is given: clang says which of
+    /// those the field holds.
     /// </summary>
-    internal static bool LiesBy(ExtractNode field, ExtractNode named)
+    internal static bool LiesBy(ExtractNode field, ExtractNode named, bool isBound)
     {
         ArgumentNullException.ThrowIfNull(field);
         ArgumentNullException.ThrowIfNull(named);
@@ -4113,7 +4212,9 @@ internal sealed class CFamilyReading
             return false;
         }
 
-        var (header, depth, angles, points, bounds, isNamed, unsaid, word, past) = (field.Signature, 0, 0, false, false, false, false, 0, false);
+        var header = field.Signature;
+        var (declared, points) = DeclaratorOf(field);
+        var (depth, angles, given, word, bounds, isNamed, unsaid, isWidth) = (0, 0, 0, 0, false, false, false, false);
 
         for (var at = 0; at <= header.Length; at++)
         {
@@ -4126,24 +4227,74 @@ internal sealed class CFamilyReading
             }
 
             var text = header.AsSpan(word, at - word);
+            var past = word > declared;
             word = at + 1;
             unsaid |= !past && text is "struct" or "union" or "class" or "enum";
-            isNamed |= text.SequenceEqual(named.Name);
-            past |= depth == 0 && text.SequenceEqual(field.Name);
 
             // The value it is given says nothing of where it lies.
-            if (past && depth == 0 && character is '=' or '{')
+            if (at > declared && depth == 0 && character is '=' or '{')
             {
                 break;
             }
 
-            depth += character switch { '(' or '[' => 1, ')' or ']' => -1, _ => 0 };
+            if (text.SequenceEqual(named.Name) && text.Length > 0 && word - 1 - text.Length != declared)
+            {
+                if (named.Kind != CodeNodeKinds.Type || (past ? given == 0 && (depth > 0 || isWidth) : depth > 0 || (!points && !(angles > 0 && (isBound || header.AsSpan(at).TrimStart() is ['*', ..])))))
+                {
+                    return true;
+                }
+
+                isNamed = true;
+            }
+
+            if (character is '(' or '[')
+            {
+                depth++;
+                bounds |= character == '[';
+
+                // What a function it points to is given stands behind the brackets of its own name.
+                given += given > 0 || (past && character == '(' && header.AsSpan(0, at).TrimEnd() is [.., ')']) ? 1 : 0;
+            }
+            else if (character is ')' or ']')
+            {
+                depth--;
+                given -= given > 0 ? 1 : 0;
+            }
+
             angles += character switch { '<' => 1, '>' => -1, _ => 0 };
-            bounds |= character is '[' or '(' && !(at + 1 < header.Length && header[at + 1] is '*' or '&' or '^');
+            isWidth |= past && depth == 0 && character == ':';
+        }
+
+        return !isNamed && (named.Kind == CodeNodeKinds.Type ? !points || bounds : unsaid);
+    }
+
+    /// <summary>Where in its header the name <paramref name="node"/> declares begins, the header's length where it says none, and whether a star or an ampersand stands before it, in whatever brackets: then it points, and holds nothing.</summary>
+    private static (int At, bool Points) DeclaratorOf(ExtractNode node)
+    {
+        var (header, word, angles, points) = (node.Signature, 0, 0, false);
+
+        for (var at = 0; at <= header.Length; at++)
+        {
+            Work.Step();
+            var character = at < header.Length ? header[at] : ' ';
+
+            if (IsOfWord(character))
+            {
+                continue;
+            }
+
+            // Another of the name before it is its type's.
+            if (header.AsSpan(word, at - word).SequenceEqual(node.Name) && header.AsSpan(at).TrimStart() is [] or [')' or '[' or ':' or '=' or '{' or ';' or ',' or '(', ..])
+            {
+                return (word, points);
+            }
+
+            word = at + 1;
+            angles += character switch { '<' => 1, '>' => -1, _ => 0 };
             points |= angles <= 0 && character is '*' or '&' or '^';
         }
 
-        return isNamed && named.Kind != CodeNodeKinds.Type || (named.Kind == CodeNodeKinds.Type ? !points || bounds : unsaid);
+        return (header.Length, points);
     }
 
     /// <summary>
@@ -4154,14 +4305,14 @@ internal sealed class CFamilyReading
     {
         ArgumentNullException.ThrowIfNull(node);
 
-        if (node is not { SubKind: "field" } && node.Kind != CodeNodeKinds.Type)
+        if ((node is not { SubKind: "field" } && node.Kind != CodeNodeKinds.Type) || DeclaratorOf(node) is not (var declared, false))
         {
             return [];
         }
 
         var (header, word, depth, isNext, found) = (node.Signature, 0, 0, false, new List<string>());
 
-        for (var at = 0; at <= header.Length; at++)
+        for (var at = 0; at <= header.Length && word < declared; at++)
         {
             Work.Step();
             var character = at < header.Length ? header[at] : ' ';
@@ -4180,21 +4331,10 @@ internal sealed class CFamilyReading
             }
             else if (isNext && depth == 0 && text.Length > 0)
             {
-                // A type's own header says its own name after the word.
-                if (text.SequenceEqual(node.Name))
-                {
-                    return found;
-                }
-
                 found.Add(text.ToString());
             }
 
             depth += character switch { '(' or '[' or '<' => 1, ')' or ']' or '>' => -1, _ => 0 };
-
-            if (depth == 0 && character is '*' or '&' or '^')
-            {
-                return [];
-            }
 
             // What a type is built on is written within none.
             if (isNext && depth == 0 && character == ':')

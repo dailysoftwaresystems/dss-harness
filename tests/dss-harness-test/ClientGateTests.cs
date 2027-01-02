@@ -6,7 +6,7 @@ namespace DssHarness.Tests;
 
 /// <summary>
 /// The gate: one lane per provider and key - a client that signs in with a login one lane by
-/// its client - holding the client's <c>maxParallel</c> (the built-in's where its entry says none), the optional
+/// its client - holding the client's <c>maxParallel</c> (none where its entry says none), the optional
 /// buckets that pace a minute's requests, input and output tokens, and a cool-down a 429 sets for what its failure
 /// covers - a model's requests on the lane, or every waiter of it. The
 /// engine's step runner holds the lane a run's requests go through; here the lane is held over a clock and a wait that
@@ -16,16 +16,25 @@ public sealed class ClientGateTests
 {
     private static readonly DateTimeOffset At = new(2026, 10, 27, 12, 0, 0, TimeSpan.Zero);
 
-    /// <summary>The built-in parallel bounds, each at its own where the entry says none; an entry's own standing.</summary>
+    /// <summary>
+    /// A client whose entry says no bound has none, so as many agents as the workflow lets work are let in at once; an entry's
+    /// own stand. Red where a number of the tool's holds an agent back that the workflow let start.
+    /// </summary>
     [Fact]
-    public void TheBuiltInBoundsHoldWhereAnEntrySaysNone()
+    public async Task AnEntryThatSaysNoBound_LetsInAsManyAsAsk()
     {
-        Assert.Equal(3, ClientGateSettings.Of(ClaudeCodeClientName(), null).MaxParallel);
-        Assert.Equal(4, ClientGateSettings.Of("claude-api", null).MaxParallel);
-        Assert.Equal(2, ClientGateSettings.Of("glm", null).MaxParallel);
-        Assert.Null(ClientGateSettings.Of("glm", null).RequestsPerMinute);
+        Assert.Equal(new ClientGateSettings(), ClientGateSettings.Of(null));
+        var (gates, _, _) = Gates();
+        var lane = gates.LaneOf("anthropic", "claude-code", entry: null, key: null);
 
-        var set = ClientGateSettings.Of("glm", new AgentClientConfig { MaxParallel = 6, RequestsPerMinute = 30, InputTokensPerMinute = 100_000, OutputTokensPerMinute = 20_000 });
+        for (var asked = 0; asked < 32; asked++)
+        {
+            var entering = lane.EnterAsync(0, TestContext.Current.CancellationToken);
+            Assert.True(entering.IsCompletedSuccessfully);
+            _ = await entering;
+        }
+
+        var set = ClientGateSettings.Of(new AgentClientConfig { MaxParallel = 6, RequestsPerMinute = 30, InputTokensPerMinute = 100_000, OutputTokensPerMinute = 20_000 });
 
         Assert.Equal(new ClientGateSettings(6, 30, 100_000, 20_000), set);
     }
@@ -201,7 +210,7 @@ public sealed class ClientGateTests
     {
         var (gates, _, _) = Gates();
         var lane = gates.Lane("anthropic", "hash-of-key", new ClientGateSettings(2, RequestsPerMinute: 1));
-        var told = new List<(TimeSpan Wait, string Why)>();
+        var told = new List<(TimeSpan? Wait, string Why)>();
 
         lane.RateLimited(TimeSpan.FromSeconds(5));
 
@@ -210,6 +219,28 @@ public sealed class ClientGateTests
 
         Assert.Equal([(TimeSpan.FromSeconds(5), ClientGate.CoolDown), (TimeSpan.FromSeconds(60), ClientGate.RequestsSpent)], told);
         Assert.Null(lane.CoolDownOf(model: null));
+    }
+
+    /// <summary>
+    /// A request that waits for a place says so before it waits, with how many places there are and the setting that says it, and no
+    /// time, for none is known. Red where a launch stands with nothing said.
+    /// </summary>
+    [Fact]
+    public async Task AWaitForAPlace_IsToldBeforeItIsWaited_NamingItsSetting()
+    {
+        var (gates, _, _) = Gates();
+        var lane = gates.LaneOf("anthropic", "claude-code", new AgentClientConfig { MaxParallel = 1 }, key: null);
+        var told = new List<(TimeSpan? Wait, string Why)>();
+        var first = await lane.EnterAsync(0, TestContext.Current.CancellationToken);
+
+        var second = lane.EnterAsync(0, model: null, (wait, why) => { told.Add((wait, why)); return ValueTask.CompletedTask; }, TestContext.Current.CancellationToken);
+
+        Assert.False(second.IsCompleted);
+        Assert.Equal([((TimeSpan?)null, "one of the 1 its client's maxParallel (agentClients) lets be under way at once to end")], told);
+
+        first.Dispose();
+        (await second.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken)).Dispose();
+        _ = Assert.Single(told);
     }
 
     /// <summary>

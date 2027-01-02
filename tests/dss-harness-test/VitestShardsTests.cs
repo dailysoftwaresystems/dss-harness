@@ -17,6 +17,10 @@ public sealed class VitestShardsTests : IDisposable, IListsItsFixture<VitestShar
     private readonly TempDirectory _temp = new();
     private readonly VitestShards _strategy = new();
 
+    // The projects of one worker its stub says; null where it says none. And what it was asked for them with.
+    private string[]? _limited = [];
+    private TestCommand? _workers;
+
     /// <inheritdoc/>
     public void Dispose() => _temp.Dispose();
 
@@ -149,7 +153,8 @@ public sealed class VitestShardsTests : IDisposable, IListsItsFixture<VitestShar
                 "vitest could not list the files it would test as JSON: it exited 0 and said nothing. No test was run.",
                 await RefusedAsync(new Answers((command, at) =>
                 {
-                    if (at == 1 && written is not null)
+                    // Asked for its version, then for its projects' workers, which it does not say here, and then to list.
+                    if (at == 2 && written is not null)
                     {
                         File.WriteAllText(ListOf(command), written);
                     }
@@ -283,6 +288,18 @@ public sealed class VitestShardsTests : IDisposable, IListsItsFixture<VitestShar
                 return new ShardAnswer(0, version, string.Empty);
             }
 
+            if (command.Environment.TryGetValue(ShardReporters.ReportVariable, out var workers))
+            {
+                _workers = command;
+
+                if (_limited is not null)
+                {
+                    File.WriteAllText(workers!, JsonSerializer.Serialize(_limited));
+                }
+
+                return new ShardAnswer(0, string.Empty, string.Empty);
+            }
+
             var list = ListOf(command);
             IReadOnlyList<string> given = [.. command.Arguments.SkipWhile(argument => argument != $"--json={list}").Skip(1).Where(Path.IsPathRooted)];
 
@@ -290,6 +307,63 @@ public sealed class VitestShardsTests : IDisposable, IListsItsFixture<VitestShar
             File.WriteAllText(list, JsonSerializer.Serialize(lists(given).Select(file => new { file = Whole(file), projectName = "web" })));
             return new ShardAnswer(0, string.Empty, string.Empty);
         });
+
+    /// <summary>
+    /// No two shards run at once where the command has its runner run its files one at a time, which is its author's word for tests
+    /// that never run beside each other. One that says nothing of it, or how many at once, has them run beside each other.
+    /// </summary>
+    /// <param name="command">The leg's command.</param>
+    /// <param name="told">What of it says so; <see langword="null"/> where nothing does.</param>
+    [Theory]
+    [InlineData("vitest|run", null)]
+    [InlineData("vitest|run|--no-file-parallelism", "--no-file-parallelism")]
+    [InlineData("vitest|run|--fileParallelism=false", "--fileParallelism=false")]
+    [InlineData("vitest|run|--file-parallelism", null)]
+    [InlineData("vitest|run|--maxWorkers=1", "--maxWorkers=1")]
+    [InlineData("vitest|run|--max-workers|4", null)]
+    public async Task ACommandToldToRunItsFilesOneAtATime_HasItsShardsRunSo(string command, string? told)
+    {
+        _temp.WriteFile("a.test.js", string.Empty);
+
+        var listing = await new VitestShards().ListAsync(Tests(command, Answering([], _ => ["a.test.js"])), TestContext.Current.CancellationToken);
+
+        Assert.Equal(told is null ? null : $"its command gives '{told}', which has its tests run one at a time", listing.OneAtATime);
+    }
+
+    /// <summary>
+    /// The files of a project vitest gives one worker run with nothing beside them, as vitest runs them, whatever of its
+    /// configuration says so: a run of no file has the harness's reporter handed each project as vitest resolved it, on a machine
+    /// of many processors. Where it says nothing, or vitest is one whose pools each had options for it, no two shards run at once.
+    /// </summary>
+    /// <param name="limited">The project of one worker; <see langword="null"/> where nothing is said.</param>
+    /// <param name="version">Which vitest it is.</param>
+    /// <param name="alone">Whether its files run with nothing beside them.</param>
+    /// <param name="told">Why no two shards run at once.</param>
+    [Theory]
+    [InlineData("web", "vitest/5.1.2 linux-x64 node-v22.12.0", true, null)]
+    [InlineData("other", "vitest/4.0.0 linux-x64 node-v22.12.0", false, null)]
+    [InlineData(null, "vitest/5.1.2 linux-x64 node-v22.12.0", false, "which of its projects vitest gives one worker could not be asked")]
+    [InlineData("web", "vitest/3.2.4 linux-x64 node-v22.12.0", false, "vitest 3.2.4 has options of each of its pools that run its files one at a time, which are not read: 4.0 is the first with one for all")]
+    public async Task AProjectOfOneWorker_HasItsFilesRunBesideNothing(string? limited, string version, bool alone, string? told)
+    {
+        _limited = limited is null ? null : [limited];
+
+        var listing = await _strategy.ListAsync(Tests("vitest|run|--reporter=dot|--coverage|--project|web|src", Answering([], _ => ["src/a.test.js", "src/b.test.js"], version)), TestContext.Current.CancellationToken);
+
+        Assert.Equal((alone, alone, told), (listing.Units[0].Alone, listing.Units[1].Alone, listing.OneAtATime));
+
+        if (_workers is { } asked)
+        {
+            var written = asked.Environment[ShardReporters.ReportVariable]!;
+
+            Assert.Equal(["vitest", "run", "--project", "web"], [asked.Program, .. asked.Arguments.Take(3)]);
+            Assert.Equal(["--passWithNoTests", "--coverage.enabled=false", written], asked.Arguments.TakeLast(3));
+            Assert.Equal(ShardReporters.TextOf(ShardReporters.VitestWorkers), File.ReadAllText(asked.Arguments[^4]["--reporter=".Length..]));
+            Assert.Contains("node-processors.cjs", asked.Environment["NODE_OPTIONS"], StringComparison.Ordinal);
+        }
+
+        Assert.Equal(version.StartsWith("vitest/3", StringComparison.Ordinal), _workers is null);
+    }
 
     private SplitTests Tests(string command, Answers? answers = null)
     {

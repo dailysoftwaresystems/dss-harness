@@ -318,7 +318,7 @@ public sealed class CodebaseConversationChangesTests
     private static readonly Func<string, bool> All = _ => true;
 
     /// <summary>A pack of no nodes: a delta made with it tells only what the conversation held.</summary>
-    private static readonly ContextPack NoPack = new(string.Empty, [], [], [], 0, 0, new GraphNearness([], _ => false, [], [], []));
+    private static readonly ContextPack NoPack = new(string.Empty, [], [], [], 0, 0);
 
     /// <summary>A class whose method <c>One</c> has a body of one line, <c>var x = <paramref name="value"/>;</c>.</summary>
     private static string Bodied(string value) => $"public class A\n{{\n    public void One()\n    {{\n        var x = {value};\n    }}\n}}\n";

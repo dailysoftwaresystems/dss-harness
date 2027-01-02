@@ -483,22 +483,23 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
 
     /// <summary>
     /// What the submodules of <paramref name="commit"/> add to a tree of an agent made at it: the bytes their files come to, and
-    /// how long the longest path of one is from the tree's root, a file of its git directory's among them. Nothing of one the
-    /// main checkout lends no file of. A file Git LFS keeps counts for its pointer.
+    /// how long the longest path of one is from the tree's root, a file of its git directory's among them, with the longest
+    /// of their git directories, from the repository's. Nothing of one the main checkout lends no file of. A file Git LFS keeps counts for its pointer.
     /// </summary>
     /// <param name="mainCheckoutRoot">The main checkout.</param>
     /// <param name="commit">The commit, which names a submodule.</param>
     /// <param name="cancellationToken">Stops git.</param>
     /// <exception cref="HarnessException">git could not say it.</exception>
-    public async Task<(long Bytes, int Longest)> MeasureAsync(string mainCheckoutRoot, string commit, CancellationToken cancellationToken)
+    public async Task<(long Bytes, int Longest, string? GitDirectory)> MeasureAsync(string mainCheckoutRoot, string commit, CancellationToken cancellationToken)
     {
         var common = await CommonOfAsync(mainCheckoutRoot, cancellationToken).ConfigureAwait(false);
-        var (bytes, longest) = (0L, 0);
+        var (bytes, longest, deepest) = (0L, 0, (string?)null);
 
         foreach (var one in (await ListAsync(mainCheckoutRoot, common, commit, cancellationToken).ConfigureAwait(false)).Where(one => one.Missing is null))
         {
             var listed = await gitClient.RunInRepositoryAsync(LenderOf(common, one), ["ls-tree", "-r", "-l", "-z", "--full-tree", one.Commit], cancellationToken).ConfigureAwait(false);
             longest = Math.Max(longest, $"{GitFile.Name}/{one.GitDirectory}/{LongestOfItsOwn}".Length);
+            deepest = deepest?.Length >= one.GitDirectory.Length ? deepest : one.GitDirectory;
 
             // '<mode> <type> <object> <size>TAB<path>', the size padded, and '-' for what is no file.
             foreach (var (fields, path) in Records(listed, $"the files of the submodule '{ReportText.Printable(one.Path)}'"))
@@ -508,7 +509,7 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
             }
         }
 
-        return (bytes, longest);
+        return (bytes, longest, deepest);
     }
 
     /// <summary>The longest name git or this owner makes in a submodule's git directory: a mirror and what a build does in it aside.</summary>
@@ -644,7 +645,7 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
 
         if (await gitClient.RunInRepositoryAsync(lender, ["update-ref", WorktreeKeepalive.BaseRef(name), one.Commit], cancellationToken).ConfigureAwait(false) is { Succeeded: false } kept)
         {
-            return $"its commit {ReportText.Commit(one.Commit)} could not be kept alive in '{ReportText.Printable(lender)}': {kept.FailureMessage}";
+            return GitFailure.Said($"its commit {ReportText.Commit(one.Commit)} could not be kept alive in '{ReportText.Printable(lender)}': {kept.FailureMessage}", kept);
         }
 
         var at = Path.Combine(tree, one.Path);
@@ -680,14 +681,14 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
         if (from is { Succeeded: true, OutputLines: [var was] }
             && await gitClient.RunAsync(at, AgentRepositories.IndexOf(was), cancellationToken: cancellationToken).ConfigureAwait(false) is { Succeeded: false } unread)
         {
-            return $"git could not compare its files with {ReportText.Commit(was)}: {unread.FailureMessage}";
+            return GitFailure.Said($"git could not compare its files with {ReportText.Commit(was)}: {unread.FailureMessage}", unread);
         }
 
         var checkedOut = await gitClient.RunAsync(at, ["checkout", "--quiet", "--force", "--detach", one.Commit], cancellationToken: cancellationToken).ConfigureAwait(false);
 
         if (!checkedOut.Succeeded)
         {
-            return $"git could not check out {ReportText.Commit(one.Commit)} in it: {checkedOut.FailureMessage}";
+            return GitFailure.Said($"git could not check out {ReportText.Commit(one.Commit)} in it: {checkedOut.FailureMessage}", checkedOut);
         }
 
         // Of one just placed too: its directory may have held what an agent wrote there while it was empty.
@@ -697,7 +698,7 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
 
             if (!cleaned.Succeeded)
             {
-                return $"git could not take out of it what it does not track: {cleaned.FailureMessage}";
+                return GitFailure.Said($"git could not take out of it what it does not track: {cleaned.FailureMessage}", cleaned);
             }
 
             // A commit made in it is discarded with the rest, so its log, which a deletion reads, says nothing of it.
@@ -785,7 +786,7 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
     {
         if (asked.NotAsked || asked.TimedOut)
         {
-            throw GitFailure.Of($"git could not be asked what the repository of submodule '{ReportText.Printable(one.Path)}' holds: {asked.FailureSentence}");
+            throw GitFailure.Of($"git could not be asked what the repository of submodule '{ReportText.Printable(one.Path)}' holds: {asked.FailureSentence}", met: asked);
         }
     }
 
@@ -930,7 +931,7 @@ internal sealed class AgentSubmodules(IGitClient gitClient, IFileSystem fileSyst
     {
         if (!result.Succeeded)
         {
-            throw GitFailure.Of($"git could not list {asked}: {result.FailureMessage}");
+            throw GitFailure.Of($"git could not list {asked}: {result.FailureMessage}", met: result);
         }
     }
 }

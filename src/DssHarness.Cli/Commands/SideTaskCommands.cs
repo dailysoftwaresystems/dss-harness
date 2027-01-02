@@ -79,6 +79,12 @@ internal static class RunSideTaskCommand
         Description = "Give the side-task no codebase graph: no graph tool, no repository map, no context pack, nothing synced.",
     };
 
+    private static readonly Option<string[]> EditCheckoutOption = new(SideTaskService.EditCheckoutOption)
+    {
+        HelpName = "folder",
+        Description = "A folder below the main tree that holds a .git of its own, which the side-task's agent may edit: another repository or another worktree is refused to it otherwise, a submodule the main tree records never. Once for each folder; kept for the side-task.",
+    };
+
     internal static Command Create()
     {
         var command = new Command(Name, "An agent outside every workflow: a conversation with a person over the repository's main tree, with no step and no limit of a run's - every action still decided by the engine before it runs and recorded, the built-in refusals kept. A chat in the terminal by default - the agent's text streamed, each action one line as it is decided, Ctrl+C interrupting a turn and a second ending the chat as /exit does - a turn under way cut at its result, so what it used and cost is kept - or one message with --prompt, answered once, Ctrl+C there cutting its turn. Where no turn runs, while it is set up or a model made ready, an interrupt stops it: a one shot's first, a chat's second. Where it cannot be set up it exits 12, 13, 14 or 21 - 14 where its client cannot start, 21 where the install of Claude Code timed out or could not reach the registry; 'help side-tasks' gives every code. Its model is resolved as a step's; its records live under .side-tasks/<task>/, named on every exit and kept until a person removes them.");
@@ -91,6 +97,7 @@ internal static class RunSideTaskCommand
         command.Options.Add(ClientOption);
         command.Options.Add(EffortOption);
         command.Options.Add(NoGraphOption);
+        command.Options.Add(EditCheckoutOption);
         command.Options.Add(OrchestrationArguments.Json);
         GlobalOptions.AddTo(command);
 
@@ -126,6 +133,7 @@ internal static class RunSideTaskCommand
                         {
                             Interrupts = terminal.Interrupts,
                             NoGraph = context.ParseResult.GetValue(NoGraphOption),
+                            EditCheckouts = context.ParseResult.GetValue(EditCheckoutOption) ?? [],
                         },
                         cancellationToken).ConfigureAwait(false);
                 }

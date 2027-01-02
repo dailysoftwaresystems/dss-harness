@@ -13,6 +13,7 @@ using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Walks;
 using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Core.Sync;
@@ -21,6 +22,10 @@ namespace DssHarness.Core.Sync;
 /// A sync into a directory on the machine running the harness. Also what a host runs on its own
 /// side, so one implementation serves every transport and none of them can drift.
 /// </summary>
+/// <remarks>
+/// The one transport a container of this tool's services makes and ends. It opens no connection, so it ends either way the container does:
+/// one that could be ended asynchronously alone would have every container that made it refuse to be disposed plainly.
+/// </remarks>
 public sealed partial class LocalSyncTransport(
     IFileSystem fileSystem,
     IManifestBuilder manifestBuilder,
@@ -28,7 +33,7 @@ public sealed partial class LocalSyncTransport(
     IHostPlatform platform,
     IWindowsPlaces windows,
     ICopyClaims claims,
-    Execution.RunLock runLock) : ISyncTransport
+    Execution.RunLock runLock) : ISyncTransport, IDisposable
 {
     /// <summary>
     /// The file recording that the harness made this copy, inside the copy's own harness directory,
@@ -64,6 +69,11 @@ public sealed partial class LocalSyncTransport(
 
     /// <inheritdoc/>
     public HostId Host { get; } = HostId.Local;
+
+    /// <summary>Ends nothing: nothing here is held past the call that used it.</summary>
+    public void Dispose()
+    {
+    }
 
     /// <inheritdoc/>
     /// <remarks>
@@ -119,6 +129,28 @@ public sealed partial class LocalSyncTransport(
     }
 
     /// <summary>
+    /// Removes the pieces of every file kept in the copy at <paramref name="root"/>, whose sync has finished: whatever a lost
+    /// connection left of a file is in place now, or of one the tree has no longer. Nothing else kept in that directory is
+    /// touched, and what cannot go now - a file another program holds - goes as the next sync finishes: the copy is whole.
+    /// </summary>
+    private void RemoveLeftPieces(string root)
+    {
+        try
+        {
+            using var all = HeldIfThere(root, Path.Combine(Home(root), PiecesDirectory.Replace('/', Path.DirectorySeparatorChar)));
+
+            foreach (var entry in all?.Entries().Where(entry => entry.Kind == PathKind.Directory && FileContentHash.Spells(entry.Said)) ?? [])
+            {
+                all!.DeleteDirectory(entry, CancellationToken.None);
+            }
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            // As said above.
+        }
+    }
+
+    /// <summary>
     /// Creates the copy's root where it is not there and writes its marker: <paramref name="mark"/>, holding
     /// <paramref name="reading"/> where it is given - and no reading where it is not, since a copy a sync began writing,
     /// or marked without saying, holds no reading anybody can name - and the tree of the machine it is of: the one a
@@ -149,7 +181,18 @@ public sealed partial class LocalSyncTransport(
                 $"'{root}' exists and is a file, so the repository copy cannot be created there.");
         }
 
-        return WrittenAsync(root, () => MarkUnheldAsync(root, mark, reading, from), cancellationToken);
+        return WrittenAsync(
+            root,
+            async () =>
+            {
+                await MarkUnheldAsync(root, mark, reading, from).ConfigureAwait(false);
+
+                if (reading is not null)
+                {
+                    RemoveLeftPieces(root);
+                }
+            },
+            cancellationToken);
     }
 
     /// <summary>What <see cref="MarkAsync"/> writes, its place held by the caller (<see cref="WrittenAsync{T}"/>).</summary>
@@ -243,8 +286,8 @@ public sealed partial class LocalSyncTransport(
                 : null,
 
             // Of its own repository alone: inside another's work tree, git answers for that one, which is not the copy's.
-            Repository = exists && await IsItsOwnRepositoryAsync(root, cancellationToken).ConfigureAwait(false)
-                ? await GitOnTheCopyAsync(root, repository => _gitClient.ReadHistoryAsync(repository, wanted, cancellationToken, IsOurs(marker))).ConfigureAwait(false)
+            Repository = exists
+                ? await GitOnTheCopyAsync(root, repository => _gitClient.ReadOwnHistoryAsync(repository, wanted, cancellationToken, IsOurs(marker))).ConfigureAwait(false)
                 : null,
 
             // By the side that holds the copy, or will: asked of the copy, or of the nearest directory of it that is there.
@@ -265,7 +308,7 @@ public sealed partial class LocalSyncTransport(
         => await GitOnTheCopyAsync(root, repository => _gitClient.GetLocationAsync(repository, cancellationToken)).ConfigureAwait(false) is { Prefix.Length: 0 };
 
     /// <summary>
-    /// Runs git on the copy at <paramref name="root"/>: through its door to git (<see cref="RepositoryOf"/>), and git's
+    /// Runs git on the copy at <paramref name="root"/>: through its door to git (<see cref="RepositoryOf(string)"/>), and git's
     /// failure there through the one owner of git run on a copy (<see cref="SyncRefusals.RunOnTheCopyAsync"/>) - every git
     /// command the sync runs on a copy, so none keeps a try of its own.
     /// </summary>
@@ -283,24 +326,30 @@ public sealed partial class LocalSyncTransport(
     /// but to that directory itself, which git reads first and which has it keep the objects, refs and packs in the
     /// repository it names, outside the copy, as a linked worktree's (<see cref="HistoryElsewhereException"/>) - by the one
     /// reading of where it leads (<see cref="Agents.Isolation.AgentIsolation.LeadsToItself(IFileSystem, string)"/>), so the
-    /// one naming its own directory that a leg's isolated run leaves there passes. A copy's history is its own '.git'
+    /// one naming its own directory that a leg's isolated run leaves there passes; and refused where that directory holds a link
+    /// but among its hooks, or its configuration names another work tree (<see cref="GitOwnReach"/>): what git writes there would land outside the copy. A copy's history is its own '.git'
     /// directory, as every sync makes it. A look or a read the machine could not make is its failure, named, and the work
     /// unmeasured (<see cref="SyncRefusals.Unread"/>).
     /// </summary>
     /// <exception cref="HarnessException">
-    /// Its '.git' is a link or a file, or a directory holding a <c>commondir</c> leading elsewhere: the refusal of a copy that
+    /// Its '.git' is a link or a file, or a directory holding a <c>commondir</c> leading elsewhere, a link, or a configuration naming another work tree: the refusal of a copy that
     /// could not be written (<see cref="SyncRefusals.Unwritten"/>), which refuses the copy naming it (<see cref="SyncRefusals.Unmade"/>),
     /// and the remedy of removing it. What its '.git' is, or where its <c>commondir</c> leads, could not be looked at: the machine's failure, the copy
     /// unread (<see cref="SyncRefusals.Unread"/>), its legs unmeasured.
     /// </exception>
     /// <exception cref="UntoldPathException">Where its <c>commondir</c> leads cannot be told past a place, which is named.</exception>
-    private string RepositoryOf(string root)
+    private string RepositoryOf(string root) => RepositoryOf(root, throughout: true);
+
+    /// <summary><see cref="RepositoryOf(string)"/>, asked, where <paramref name="throughout"/> is false, only whether the '.git' is the copy's own: no git is run there by that answer.</summary>
+    private string RepositoryOf(string root, bool throughout)
     {
         var home = Home(root);
         var git = Path.Combine(home, ".git");
         var common = Path.Combine(git, Agents.Isolation.AgentIsolation.CommonDirectoryFile);
         PathKind kind;
         var elsewhere = false;
+        string? link = null;
+        (string File, string Named)? workTree = null;
 
         try
         {
@@ -309,6 +358,15 @@ public sealed partial class LocalSyncTransport(
             // git reads the file at its common directory's name first of any repository: one leading anywhere but to the
             // copy's own git directory keeps its history there.
             elsewhere = kind == PathKind.Directory && !Agents.Isolation.AgentIsolation.LeadsToItself(_fileSystem, git);
+
+            // What git writes in a git directory goes through any link there, and what it writes of the work tree to the one the configuration names.
+            if (throughout && kind == PathKind.Directory && !elsewhere)
+            {
+                link = GitOwnReach.LinkIn(_fileSystem, git);
+
+                // Never read through a link of the copy's own.
+                workTree = link is null ? GitOwnReach.WorkTreeElsewhere(_fileSystem, git, home) : null;
+            }
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
@@ -322,11 +380,13 @@ public sealed partial class LocalSyncTransport(
             PathKind.Link => throw SyncRefusals.Unwritten(Ungit(root), new LinkOnTheWayException(git, git)),
             PathKind.File => throw SyncRefusals.Unwritten(Ungit(root), new NoDirectoryOnTheWayException(git, git)),
             _ when elsewhere => throw SyncRefusals.Unwritten(Ungit(root), new HistoryElsewhereException(common)),
+            _ when link is not null => throw SyncRefusals.Unwritten(Ungit(root), new LinkOnTheWayException(link, link)),
+            _ when workTree is var (file, named) => throw SyncRefusals.Unwritten(Ungit(root), new WorkTreeElsewhereException(file, named)),
             _ => home,
         };
     }
 
-    /// <summary>What a copy refused at its door to git (<see cref="RepositoryOf"/>) is said with, as a clause with no stop.</summary>
+    /// <summary>What a copy refused at its door to git (<see cref="RepositoryOf(string)"/>) is said with, as a clause with no stop.</summary>
     private static string Ungit(string root) => $"git was not run in '{root}', whose repository is its '.git'";
 
     /// <summary>
@@ -370,10 +430,15 @@ public sealed partial class LocalSyncTransport(
         => WrittenAsync(root, () => InitialiseRepositoryUnheldAsync(root, objectFormat, cancellationToken), cancellationToken);
 
     /// <summary>What <see cref="InitialiseRepositoryAsync"/> writes, its place held by the caller (<see cref="WrittenAsync{T}"/>).</summary>
-    private async Task InitialiseRepositoryUnheldAsync(string root, string? objectFormat = null, CancellationToken cancellationToken = default)
+    /// <param name="root">The copy, or a submodule's directory in one.</param>
+    /// <param name="objectFormat">How it names its objects; git's own way where null.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    /// <param name="copy">The copy <paramref name="root"/> is in, whole; null where it is the copy.</param>
+    private async Task InitialiseRepositoryUnheldAsync(string root, string? objectFormat = null, CancellationToken cancellationToken = default, string? copy = null)
     {
         if (await IsItsOwnRepositoryAsync(root, cancellationToken).ConfigureAwait(false))
         {
+            ClearBeside(Home(root), within: null, cancellationToken);
             return;
         }
 
@@ -384,32 +449,50 @@ public sealed partial class LocalSyncTransport(
                 root,
                 async repository =>
                 {
-                    var result = await InitAsync(repository, objectFormat, cancellationToken).ConfigureAwait(false);
+                    var result = await InitAsync(repository, copy, objectFormat, cancellationToken).ConfigureAwait(false);
 
                     // A git that does not know the option knows one way to name objects, and it is this one: asked again without.
                     if (!result.Succeeded && objectFormat == GitHistoryWanted.DefaultObjectFormat)
                     {
-                        result = await InitAsync(repository, null, cancellationToken).ConfigureAwait(false);
+                        result = await InitAsync(repository, copy, null, cancellationToken).ConfigureAwait(false);
                     }
 
                     return result.Succeeded
                         ? true
                         : throw GitFailure.Of(
-                            $"'{root}' could not be made a git repository, which the harness there needs to find anything: {result.FailureSentence}");
+                            $"'{root}' could not be made a git repository, which the harness there needs to find anything: {result.FailureSentence}", met: result);
                 })
             .ConfigureAwait(false);
+    }
+
+    /// <summary>Removes what a making of the repository at <paramref name="repository"/> left beside it that ended before its last step (<see cref="RepositoryBeside.Clear"/>).</summary>
+    private void ClearBeside(string repository, string? within, CancellationToken cancellationToken)
+    {
+        try
+        {
+            RepositoryBeside.Clear(_fileSystem, within, repository, cancellationToken);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw SyncRefusals.Unwritten($"what a sync cut off left beside '{repository}' could not be removed", ex);
+        }
     }
 
     /// <summary>
     /// Makes <paramref name="repository"/> a git repository naming its objects by <paramref name="objectFormat"/>, where one
     /// is given: said always, since a host's own configuration may choose another, and a repository naming them
-    /// another way than the tree's can hold no commit of that tree's.
+    /// another way than the tree's can hold no commit of that tree's. Where a <c>.git</c> stands there already - a
+    /// submodule's, which holds a sync's record first, or one a making cut off left - it is made beside and moved in
+    /// (<see cref="RepositoryBeside"/>).
     /// </summary>
-    private Task<GitCommandResult> InitAsync(string repository, string? objectFormat, CancellationToken cancellationToken)
-        => _gitClient.MakeRepositoryAsync(
-            repository,
-            objectFormat is null ? ["init", "--quiet", "."] : ["init", "--quiet", $"--object-format={objectFormat}", "."],
-            cancellationToken);
+    private Task<GitCommandResult> InitAsync(string repository, string? copy, string? objectFormat, CancellationToken cancellationToken)
+    {
+        string[] arguments = objectFormat is null ? ["init", "--quiet", "."] : ["init", "--quiet", $"--object-format={objectFormat}", "."];
+
+        return _fileSystem.KindOf(Path.Combine(repository, GitFile.Name)) == PathKind.Directory
+            ? RepositoryBeside.MakeAsync(_gitClient, _fileSystem, copy, repository, arguments, fills: true, cancellationToken)
+            : _gitClient.MakeRepositoryAsync(repository, arguments, cancellationToken);
+    }
 
     /// <inheritdoc/>
     public Task SendHistoryAsync(string root, string pack, long offset, byte[] piece, CancellationToken cancellationToken = default)
@@ -579,7 +662,7 @@ public sealed partial class LocalSyncTransport(
     /// <summary>
     /// Whether what the files of the copy at <paramref name="root"/> say of whether they can be run means anything, as its own
     /// repository found, or, for a directory in it that is none's top - what a sweep fetched into a worker's copy - as the
-    /// nearest one that holds it did. Not where its '.git' is one no git of this tool's is run in (<see cref="RepositoryOf"/>):
+    /// nearest one that holds it did. Not where its '.git' is one no git of this tool's is run in (<see cref="RepositoryOf(string)"/>):
     /// then nothing is said of it, and nothing is refused for that here. Nor where no directory is at the root: no git is
     /// started in one, and the listing or the read that follows refuses it in its own words.
     /// </summary>
@@ -621,10 +704,17 @@ public sealed partial class LocalSyncTransport(
 
     /// <inheritdoc/>
     public Task WriteFileAsync(string root, string relativePath, byte[] contents, bool? executable, CancellationToken cancellationToken = default)
-        => WrittenAsync(root, () => WriteFileUnheldAsync(root, relativePath, contents, executable, cancellationToken), cancellationToken);
+        => WrittenAsync(
+            root,
+            () =>
+            {
+                WriteFileUnheld(root, relativePath, contents, executable, cancellationToken);
+                return Task.CompletedTask;
+            },
+            cancellationToken);
 
     /// <summary>What <see cref="WriteFileAsync"/> writes, its place held by the caller (<see cref="WrittenAsync{T}"/>).</summary>
-    private Task WriteFileUnheldAsync(
+    private void WriteFileUnheld(
         string root,
         string relativePath,
         byte[] contents,
@@ -648,8 +738,6 @@ public sealed partial class LocalSyncTransport(
             // which alone tells a link or something of the other kind, which running again meets again, from the machine's.
             throw SyncRefusals.Unwritten($"'{relativePath}' could not be written to '{root}'", ex);
         }
-
-        return Task.CompletedTask;
     }
 
     /// <summary>
@@ -689,26 +777,33 @@ public sealed partial class LocalSyncTransport(
 
     /// <inheritdoc/>
     /// <remarks>
-    /// Written one after another. Nothing here opens a session, so a batch costs exactly what the files
-    /// cost; it exists so that the far side of a connection is asked once rather than once per file, and
-    /// this side answers the same question the same way.
+    /// Written side by side (<see cref="SideBySide"/>), each landing as a file written alone does: what one costs here is mostly
+    /// the system's own looks at a new file, and a first copy writes thousands. No two files of a plan are one name of the copy's. Where one
+    /// cannot be written none is begun after it, and the first of them that failed is the one said. Nothing here opens a session, so
+    /// the batch is here so that the far side of a connection is asked once rather than once per file, and this side answers the same
+    /// question the same way.
     /// </remarks>
     public Task WriteFilesAsync(string root, IReadOnlyList<SyncFileContent> files, CancellationToken cancellationToken = default)
         => WrittenAsync(root, () => WriteFilesUnheldAsync(root, files, cancellationToken), cancellationToken);
 
     /// <summary>What <see cref="WriteFilesAsync"/> writes, its place held by the caller (<see cref="WrittenAsync{T}"/>).</summary>
-    private async Task WriteFilesUnheldAsync(
+    private Task WriteFilesUnheldAsync(
         string root,
         IReadOnlyList<SyncFileContent> files,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(files);
 
-        foreach (var file in files)
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            await WriteFileUnheldAsync(root, file.Path, file.Contents, file.Executable, cancellationToken).ConfigureAwait(false);
-        }
+        _ = SideBySide.Each(
+            files,
+            file =>
+            {
+                WriteFileUnheld(root, file.Path, file.Contents, file.Executable, cancellationToken);
+                return true;
+            },
+            cancellationToken);
+
+        return Task.CompletedTask;
     }
 
     /// <inheritdoc/>
@@ -716,11 +811,103 @@ public sealed partial class LocalSyncTransport(
     /// Kept as every piece arriving in a copy is (<see cref="ArrivingPieces"/>), in the file's directory of pieces held from
     /// the copy's root.
     /// </remarks>
-    public Task WritePieceAsync(string root, string relativePath, long offset, ReadOnlyMemory<byte> piece, CancellationToken cancellationToken = default)
-        => WrittenAsync(root, () => WritePieceUnheldAsync(root, relativePath, offset, piece, cancellationToken), cancellationToken);
+    public Task WritePieceAsync(string root, string relativePath, string content, long offset, ReadOnlyMemory<byte> piece, CancellationToken cancellationToken = default)
+        => WrittenAsync(root, () => WritePieceUnheldAsync(root, relativePath, content, offset, piece, cancellationToken), cancellationToken);
+
+    /// <inheritdoc/>
+    public Task<PiecesHeld> BeginPiecesAsync(string root, string relativePath, FileContent whole, int pieceBytes, CancellationToken cancellationToken = default)
+        => WrittenAsync(root, () => Task.FromResult(BeginPiecesUnheld(root, relativePath, whole, pieceBytes, cancellationToken)), cancellationToken);
+
+    /// <summary>What <see cref="BeginPiecesAsync"/> reads and removes, its place held by the caller (<see cref="WrittenAsync{T}"/>).</summary>
+    private PiecesHeld BeginPiecesUnheld(string root, string relativePath, FileContent whole, int pieceBytes, CancellationToken cancellationToken)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pieceBytes);
+        cancellationToken.ThrowIfCancellationRequested();
+        Resolve(root, relativePath);
+
+        var held = new PiecesHeld([]);
+
+        try
+        {
+            using var kept = HeldIfThere(root, PiecesOf(root, relativePath));
+
+            if (kept is not null)
+            {
+                // Those of another content of the file are nobody's any longer: the one that is carried now replaces it.
+                kept.Empty([RequiredContent(whole.Content)], cancellationToken);
+
+                using var pieces = HeldIfThere(root, PiecesOf(root, relativePath, whole.Content));
+
+                if (pieces is not null)
+                {
+                    held = ArrivingPieces.Held(pieces, whole.Length, pieceBytes, cancellationToken);
+                }
+            }
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw SyncRefusals.Unwritten($"The pieces of '{relativePath}' an earlier carrying left in '{root}' could not be gone on with", ex);
+        }
+
+        RefuseWithoutRoom(root, relativePath, whole.Length, Math.Min(whole.Length, (long)held.Hashes.Count * pieceBytes));
+
+        return held;
+    }
+
+    /// <summary>
+    /// Refuses a file whose pieces to come, and the whole they are then joined to beside its place, need more room than the file
+    /// system has free: told before the first of them crosses, never once most of it has. A room that cannot be read refuses
+    /// nothing: a write that finds none fails by name.
+    /// </summary>
+    private void RefuseWithoutRoom(string root, string relativePath, long length, long held)
+    {
+        long free;
+
+        try
+        {
+            free = _fileSystem.SpaceAt(Home(root)).FreeBytes;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return;
+        }
+
+        // Never summed: two lengths near what a count of bytes holds would pass it.
+        if (free - length < length - held)
+        {
+            throw SyncRefusals.Unwritten(
+                $"'{relativePath}' could not be written to '{root}'",
+                new IOException(
+                    $"it holds {DiskSpace.Size(length)}, {DiskSpace.Size(held)} of them there already, and needs room for the rest and once more for "
+                    + $"the whole, which is written beside its place before it is put there; {DiskSpace.Size(free)} are free"));
+        }
+    }
+
+    /// <summary>The directory <paramref name="directory"/> of the copy held, or <see langword="null"/> where none is there.</summary>
+    private HeldDirectory? HeldIfThere(string root, string directory) => ArrivingPieces.HeldIfThere(_fileSystem, Home(root), directory);
+
+    /// <inheritdoc/>
+    public Task<PiecesHeld> BeginHistoryAsync(string root, string? submodule, string pack, long bytes, int pieceBytes, CancellationToken cancellationToken = default)
+        => WrittenAsync(root, () => BeginHistoryUnheldAsync(root, submodule, pack, bytes, pieceBytes, cancellationToken), cancellationToken);
+
+    /// <summary>What <see cref="BeginHistoryAsync"/> reads and removes, its place held by the caller (<see cref="WrittenAsync{T}"/>).</summary>
+    private Task<PiecesHeld> BeginHistoryUnheldAsync(string root, string? submodule, string pack, long bytes, int pieceBytes, CancellationToken cancellationToken)
+    {
+        if (submodule is null)
+        {
+            return GitOnTheCopyAsync(root, repository => _gitClient.HeldHistoryAsync(repository, pack, bytes, pieceBytes, cancellationToken));
+        }
+
+        // Its repository is made with the first piece of its pack: with none there, none of a pack is.
+        var directory = SubmoduleDirectory(root, submodule);
+
+        return _fileSystem.IsDirectoryOrUnlooked(Path.Combine(directory, ".git"))
+            ? GitOnASubmoduleAsync(root, directory, (git, repository, within) => git.HeldHistoryAsync(repository, pack, bytes, pieceBytes, cancellationToken, within))
+            : Task.FromResult(new PiecesHeld([]));
+    }
 
     /// <summary>What <see cref="WritePieceAsync"/> writes, its place held by the caller (<see cref="WrittenAsync{T}"/>).</summary>
-    private Task WritePieceUnheldAsync(string root, string relativePath, long offset, ReadOnlyMemory<byte> piece, CancellationToken cancellationToken = default)
+    private Task WritePieceUnheldAsync(string root, string relativePath, string content, long offset, ReadOnlyMemory<byte> piece, CancellationToken cancellationToken = default)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         cancellationToken.ThrowIfCancellationRequested();
@@ -738,7 +925,7 @@ public sealed partial class LocalSyncTransport(
                     // a pull's landing, before its first file, is a root that is not there yet.
                     UnfollowedFiles.MakeRoot(_fileSystem, Home(root));
 
-                    return _fileSystem.Hold(Home(root), PiecesOf(root, relativePath), make: true);
+                    return _fileSystem.Hold(Home(root), PiecesOf(root, relativePath, content), make: true);
                 });
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
@@ -769,19 +956,8 @@ public sealed partial class LocalSyncTransport(
 
         try
         {
-            HeldDirectory? pieces;
-
-            try
-            {
-                pieces = _fileSystem.Hold(Home(root), PiecesOf(root, relativePath), make: false);
-            }
-            catch (DirectoryNotFoundException ex) when (ex is not NoDirectoryOnTheWayException)
-            {
-                // None arrived. A file where their directory is to be is no such thing: it is told as what it is.
-                pieces = null;
-            }
-
-            using (pieces)
+            // None where none arrived. A file where their directory is to be is no such thing: it is told as what it is.
+            using (var pieces = HeldIfThere(root, PiecesOf(root, relativePath, whole.Content)))
             {
                 var arrived = pieces is null ? (Names: [], Bytes: 0L) : PiecesSent(root, relativePath).Arrived(pieces);
 
@@ -862,6 +1038,18 @@ public sealed partial class LocalSyncTransport(
             PiecesDirectory.Replace('/', Path.DirectorySeparatorChar),
             FileContentHash.OfText(PathContainment.Forward(relativePath)));
 
+    /// <summary>
+    /// The directory of those (<see cref="PiecesOf(string, string)"/>) the pieces of one content of the file are kept in, named by
+    /// that content's hash: a piece of what the file held before is never gone on from as one of what it holds now.
+    /// </summary>
+    private string PiecesOf(string root, string relativePath, string content) => Path.Combine(PiecesOf(root, relativePath), RequiredContent(content));
+
+    /// <summary><paramref name="content"/>, a hash its sender took, where it is spelt as one: it names a directory here.</summary>
+    private static string RequiredContent(string content)
+        => FileContentHash.Spells(content)
+            ? content
+            : throw SyncServe.DifferentBuilds($"'{content}' is not how a file's content is named. The two ends are different builds.");
+
     /// <summary>The pieces of <paramref name="relativePath"/> sent to the copy at <paramref name="root"/>, as a refusal names them.</summary>
     private static ArrivingPieces PiecesSent(string root, string relativePath) => new($"'{relativePath}'", root, "file");
 
@@ -913,7 +1101,7 @@ public sealed partial class LocalSyncTransport(
     /// its last removal fails - a process whose working directory it is holds it on Windows - and a directory that
     /// holds no file and no link is removed whatever marks it, as there is nothing in it anybody could lose.
     /// </remarks>
-    public Task<CopyRemoval> RemoveCopyAsync(string root, CancellationToken cancellationToken = default)
+    public Task<CopyRemoved> RemoveCopyAsync(string root, CancellationToken cancellationToken = default)
         => Task.FromResult(RemoveCopy(root, within: null, cancellationToken));
 
     /// <summary>
@@ -925,8 +1113,9 @@ public sealed partial class LocalSyncTransport(
     /// <param name="root">The copy, as the configuration spells it.</param>
     /// <param name="within">The run of the removal that holds its place; null where none holds it.</param>
     /// <param name="cancellationToken">Stops the removal between entries.</param>
-    private CopyRemoval RemoveCopy(string root, RunId? within, CancellationToken cancellationToken)
+    private CopyRemoved RemoveCopy(string root, RunId? within, CancellationToken cancellationToken)
     {
+        var freed = new HeldFreed();
         var home = Home(root);
         var there = IsThere(root);
         var aside = RemovalAside.Of(home);
@@ -946,12 +1135,12 @@ public sealed partial class LocalSyncTransport(
 
         if (finished)
         {
-            RemoveWhole(root, aside, aside, cancellationToken);
+            RemoveWhole(root, aside, aside, cancellationToken, freed);
         }
 
         if (!there)
         {
-            return finished ? CopyRemoval.Removed : CopyRemoval.Absent;
+            return finished ? new CopyRemoved(CopyRemoval.Removed, freed.Bytes) : CopyRemoval.Absent;
         }
 
         if (found.Removal == CopyRemoval.Removed)
@@ -961,7 +1150,8 @@ public sealed partial class LocalSyncTransport(
                 throw kept.Keeps($"'{root}' was left whole: {kept.Told()}");
             }
 
-            RemoveWhole(root, aside, aside, cancellationToken);
+            RemoveWhole(root, aside, aside, cancellationToken, freed);
+            return new CopyRemoved(CopyRemoval.Removed, freed.Bytes);
         }
 
         return found.Removal!.Value;
@@ -1063,13 +1253,16 @@ public sealed partial class LocalSyncTransport(
     /// </summary>
     /// <param name="directory">The directory, as this machine spells it.</param>
     /// <param name="cancellationToken">Stops the removal between entries.</param>
-    private void RemoveMarkerLast(string directory, CancellationToken cancellationToken)
+    /// <param name="freed">Told how many bytes each file that goes frees; null where nobody counts.</param>
+    private void RemoveMarkerLast(string directory, CancellationToken cancellationToken, HeldFreed? freed = null)
     {
         // Each entry told by its name alone, through the directory held: never a path looked up again, so a
         // directory swapped for a link between the look and the listing is never followed. What is kept beside the
         // marker goes before it: left by a kill without it, it would be a directory nothing says is the harness's.
-        RemoveAllBut(directory, MarkerPaths, cancellationToken);
-        RemoveAllBut(directory, [HarnessLayout.SyncedCopyMarkerRelative], cancellationToken);
+        RemoveAllBut(directory, MarkerPaths, cancellationToken, freed);
+
+        // The marker is counted here, where it is met: it goes with the directory next, all else gone.
+        RemoveAllBut(directory, [HarnessLayout.SyncedCopyMarkerRelative], cancellationToken, freed, countsKept: true);
         _fileSystem.DeleteDirectory(directory);
     }
 
@@ -1078,11 +1271,12 @@ public sealed partial class LocalSyncTransport(
     /// <param name="directory">Where it lies, as this machine spells it.</param>
     /// <param name="aside">The aside it was renamed to, which a failure names as where the rest of it is; none where it was not.</param>
     /// <param name="cancellationToken">Stops the removal between entries.</param>
-    private void RemoveWhole(string root, string directory, string? aside, CancellationToken cancellationToken)
+    /// <param name="freed">Told how many bytes each file that goes frees; null where nobody counts.</param>
+    private void RemoveWhole(string root, string directory, string? aside, CancellationToken cancellationToken, HeldFreed? freed = null)
     {
         try
         {
-            RemoveMarkerLast(directory, cancellationToken);
+            RemoveMarkerLast(directory, cancellationToken, freed);
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
@@ -1157,6 +1351,15 @@ public sealed partial class LocalSyncTransport(
         var read = Read(root, home, IsThere(root)).Read;
 
         return Task.FromResult(weigh && WorktreeReports.LeftFor(read) is null ? Weighed(read, home) : read);
+    }
+
+    /// <summary>What the marker of the copy at <paramref name="root"/> says of how it came to be, the tree it was last made from, and the machine that made it.</summary>
+    /// <param name="root">The copy.</param>
+    public (CopyOrigin? Origin, string? Tree, string? MadeBy) MadeFrom(string root)
+    {
+        var (read, marker) = Read(root, Home(root), IsThere(root));
+
+        return (read.Origin, marker?.Tree, marker?.CreatedBy);
     }
 
     /// <summary>
@@ -1266,8 +1469,19 @@ public sealed partial class LocalSyncTransport(
         return CopiesIn(InSlot(tree, slot), named);
     }
 
+    /// <summary><see cref="CopiesInSlot(string, string, Func{string, bool})"/> of a tree of this machine's own, whose place names no home.</summary>
+    /// <param name="fileSystem">Looks in the slot.</param>
+    /// <param name="tree">The tree the copies are of.</param>
+    /// <param name="slot">The slot.</param>
+    /// <param name="named">Whether a directory's name in the slot is the name of a copy to list.</param>
+    internal static IReadOnlyList<(string Name, string Path, string Directory)> CopiesInSlot(IFileSystem fileSystem, string tree, string slot, Func<string, bool> named)
+        => CopiesAt(fileSystem, SlotAt(fileSystem, tree, tree, slot), named);
+
     /// <summary>The copies kept at <paramref name="place"/> whose names <paramref name="named"/> takes, in the order of their names; none where it is not there.</summary>
-    private IReadOnlyList<(string Name, string Path, string Directory)> CopiesIn(CopyPlace? place, Func<string, bool> named)
+    private IReadOnlyList<(string Name, string Path, string Directory)> CopiesIn(CopyPlace? place, Func<string, bool> named) => CopiesAt(_fileSystem, place, named);
+
+    /// <summary><see cref="CopiesIn"/>, looked for through <paramref name="fileSystem"/>.</summary>
+    private static IReadOnlyList<(string Name, string Path, string Directory)> CopiesAt(IFileSystem fileSystem, CopyPlace? place, Func<string, bool> named)
     {
         ArgumentNullException.ThrowIfNull(named);
 
@@ -1278,7 +1492,7 @@ public sealed partial class LocalSyncTransport(
 
         var found = new List<(string Name, string Path, string Directory)>();
 
-        foreach (var directory in _fileSystem.EnumerateDirectories(kept.Directory))
+        foreach (var directory in fileSystem.EnumerateDirectories(kept.Directory))
         {
             if (kept.Named(Path.GetFileName(Path.TrimEndingDirectorySeparator(directory)), named) is { } name)
             {
@@ -1349,11 +1563,14 @@ public sealed partial class LocalSyncTransport(
     /// </summary>
     /// <param name="tree">The tree the copies are of.</param>
     /// <param name="slot">The slot.</param>
-    private CopyPlace? InSlot(string tree, string slot)
-    {
-        var directory = Path.Combine(Home(tree), slot);
+    private CopyPlace? InSlot(string tree, string slot) => SlotAt(_fileSystem, Home(tree), tree, slot);
 
-        return _fileSystem.IsDirectoryOrUnlooked(directory)
+    /// <summary><see cref="InSlot"/> of <paramref name="tree"/>, which this machine spells <paramref name="at"/>.</summary>
+    private static CopyPlace? SlotAt(IFileSystem fileSystem, string at, string tree, string slot)
+    {
+        var directory = Path.Combine(at, slot);
+
+        return fileSystem.IsDirectoryOrUnlooked(directory)
             ? new CopyPlace(directory, string.Empty, name => HarnessLayout.InSlot(tree, slot, name), IsSlot: true)
             : null;
     }
@@ -1688,7 +1905,7 @@ public sealed partial class LocalSyncTransport(
 
                 try
                 {
-                    removal = RemoveCopy(root, holding?.Run, cancellationToken);
+                    removal = RemoveCopy(root, holding?.Run, cancellationToken).As;
                 }
                 catch (OperationCanceledException ex) when (cancellationToken.IsCancellationRequested)
                 {
@@ -2738,7 +2955,9 @@ public sealed partial class LocalSyncTransport(
     /// <param name="home">The copy's root.</param>
     /// <param name="kept">The files in it to keep, relative to it with forward separators.</param>
     /// <param name="cancellationToken">Stops the removal between entries.</param>
-    private void RemoveAllBut(string home, IReadOnlyList<string> kept, CancellationToken cancellationToken)
+    /// <param name="freed">Told how many bytes each file that goes frees; null where nobody counts.</param>
+    /// <param name="countsKept">Whether what is kept is told to <paramref name="freed"/> as well, as whoever asks removes it next.</param>
+    private void RemoveAllBut(string home, IReadOnlyList<string> kept, CancellationToken cancellationToken, HeldFreed? freed = null, bool countsKept = false)
     {
         HeldDirectory held;
 
@@ -2753,7 +2972,7 @@ public sealed partial class LocalSyncTransport(
 
         using (held)
         {
-            RemoveAllBut(held, kept, cancellationToken);
+            RemoveAllBut(held, kept, cancellationToken, freed, countsKept);
         }
     }
 
@@ -2762,7 +2981,7 @@ public sealed partial class LocalSyncTransport(
     /// the directories on their way, emptied of all else in turn - each listed, gone into and removed through the directory
     /// held (<see cref="HeldDirectory"/>), never by a path looked up again: one that is a link, or a junction, or is swapped
     /// for one after it was listed, is never entered (<see cref="HeldDirectory.BelowToEmpty(HeldName)"/> refuses it) and is removed as
-    /// itself, as every other entry is (<see cref="HeldDirectory.DeleteDirectory(HeldName, CancellationToken)"/>), so nothing
+    /// itself, as every other entry is (<see cref="HeldDirectory.DeleteDirectory(HeldName, CancellationToken, HeldFreed?)"/>), so nothing
     /// past a link is ever deleted; and one a volume is mounted on is never gone into, as no removal goes into one: refused,
     /// naming it, with nothing on that volume removed.
     /// </summary>
@@ -2770,7 +2989,9 @@ public sealed partial class LocalSyncTransport(
     /// <param name="kept">The entries in it to keep, relative to it with forward separators.</param>
     /// <param name="cancellationToken">Stops the removal between entries.</param>
     /// <exception cref="JunctionRemovalException">A volume is mounted on a directory on the way to what is kept; nothing on it was removed.</exception>
-    private void RemoveAllBut(HeldDirectory directory, IReadOnlyList<string> kept, CancellationToken cancellationToken)
+    /// <param name="freed">Told how many bytes each file that goes frees; null where nobody counts.</param>
+    /// <param name="countsKept">Whether what is kept is told to it as well.</param>
+    private void RemoveAllBut(HeldDirectory directory, IReadOnlyList<string> kept, CancellationToken cancellationToken, HeldFreed? freed = null, bool countsKept = false)
     {
         // Each kept path as the name it begins with here and what it keeps below that name: none for an entry kept whole.
         var named = kept.Select(path => path.Split('/', 2)).Select(parts => (Name: parts[0], Below: parts.Length > 1 ? parts[1] : null)).ToList();
@@ -2781,6 +3002,11 @@ public sealed partial class LocalSyncTransport(
 
             if (named.Any(each => each.Below is null && string.Equals(entry.Said, each.Name, _platform.PathComparison)))
             {
+                if (countsKept && freed is not null && directory.StandingOf(entry) is { Regular: true } standing)
+                {
+                    freed.Bytes += standing.Length;
+                }
+
                 continue;
             }
 
@@ -2790,12 +3016,12 @@ public sealed partial class LocalSyncTransport(
             {
                 using (child)
                 {
-                    RemoveAllBut(child, below, cancellationToken);
+                    RemoveAllBut(child, below, cancellationToken, freed, countsKept);
                 }
             }
             else
             {
-                directory.DeleteDirectory(entry, cancellationToken);
+                directory.DeleteDirectory(entry, cancellationToken, freed);
             }
         }
     }
@@ -3251,11 +3477,119 @@ public sealed partial class LocalSyncTransport(
     /// A pull's path - <paramref name="hidden"/> given - is a way of names, as the machine that asked parted it
     /// (<see cref="Pulled"/>).
     /// </summary>
-    private async Task<SyncFilePiece> ReadAsync(string root, string relativePath, long offset, int count, IReadOnlyList<IsolatedPath>? hidden, CancellationToken cancellationToken)
+    private Task<SyncFilePiece> ReadAsync(string root, string relativePath, long offset, int count, IReadOnlyList<IsolatedPath>? hidden, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(offset);
         ArgumentOutOfRangeException.ThrowIfNegative(count);
 
+        return OpenedAsync(root, relativePath, hidden, read => PieceOfAsync(read, offset, count, cancellationToken));
+    }
+
+    /// <summary>The piece of an opened file from <paramref name="offset"/> on, of at most <paramref name="count"/> bytes (<see cref="ReadAsync"/>).</summary>
+    private static async Task<SyncFilePiece> PieceOfAsync(Stream read, long offset, int count, CancellationToken cancellationToken)
+    {
+        var length = read.Length;
+        var bytes = new byte[(int)Math.Clamp(length - offset, 0, count)];
+
+        if (offset > 0)
+        {
+            read.Seek(offset, SeekOrigin.Begin);
+        }
+
+        await read.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
+
+        if (offset > 0)
+        {
+            return SyncFilePiece.Following(length, bytes);
+        }
+
+        // Where the piece is the whole file, its hash is the piece's; where it only starts it, the rest is read on
+        // from the same open, never held - so the hash is of the very file the piece was read of.
+        var content = bytes.LongLength == length ? FileContentHash.Of(bytes)
+            : FileContentHash.Of(sink =>
+            {
+                sink.Write(bytes);
+                read.CopyTo(sink);
+            });
+
+        return SyncFilePiece.Starting(new FileContent(length, content), bytes, UnfollowedFiles.ExecutableOf(read));
+    }
+
+    /// <inheritdoc/>
+    public async Task<IReadOnlyList<SyncFilePiece>> PullFilesAsync(string root, IReadOnlyList<string> relativePaths, int pieceBytes, IReadOnlyList<IsolatedPath> hidden, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(relativePaths);
+        ArgumentNullException.ThrowIfNull(hidden);
+
+        var pieces = new List<SyncFilePiece>();
+        var held = 0L;
+
+        foreach (var path in relativePaths.Take(SyncServe.MostFilesInABatch))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            SyncFilePiece? piece;
+
+            try
+            {
+                // Weighed as it is opened, before any of it is read: one that does not fit is read once, by the next request.
+                piece = await OpenedAsync(
+                        root,
+                        path,
+                        hidden,
+                        async read => pieces.Count > 0 && held + Math.Min(read.Length, pieceBytes) > pieceBytes
+                            ? null
+                            : await PieceOfAsync(read, 0, pieceBytes, cancellationToken).ConfigureAwait(false))
+                    .ConfigureAwait(false);
+            }
+            catch (Exception unread) when (pieces.Count > 0 && KnownCauses.Answerable(unread))
+            {
+                // Refused by its own request, once those before it are where they go.
+                break;
+            }
+
+            if (piece is null)
+            {
+                break;
+            }
+
+            pieces.Add(piece);
+            held += piece.Bytes.Length;
+        }
+
+        return pieces;
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>Read from one open to the last piece asked after, a piece at a time.</remarks>
+    public Task<PiecesHeld> HashPiecesAsync(string root, string relativePath, int pieceBytes, int count, IReadOnlyList<IsolatedPath>? hidden, CancellationToken cancellationToken = default)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegativeOrZero(pieceBytes);
+        ArgumentOutOfRangeException.ThrowIfNegative(count);
+
+        return OpenedAsync(root, relativePath, hidden, async read =>
+        {
+            var hashes = new List<string>();
+            var bytes = new byte[(int)Math.Min(pieceBytes, read.Length)];
+
+            for (var left = read.Length; left > 0 && hashes.Count < count;)
+            {
+                var piece = bytes.AsMemory(0, (int)Math.Min(bytes.Length, left));
+
+                await read.ReadExactlyAsync(piece, cancellationToken).ConfigureAwait(false);
+                hashes.Add(FileContentHash.Of(piece.Span));
+                left -= piece.Length;
+            }
+
+            return new PiecesHeld(hashes);
+        });
+    }
+
+    /// <summary>
+    /// Opens a file of the copy as <see cref="ReadAsync"/> says and gives it to <paramref name="reading"/>, what keeps either from
+    /// being done said by the one wording of it.
+    /// </summary>
+    private async Task<T> OpenedAsync<T>(string root, string relativePath, IReadOnlyList<IsolatedPath>? hidden, Func<Stream, Task<T>> reading)
+    {
         var path = hidden is null ? Resolve(root, relativePath) : Pulled(root, relativePath);
 
         // What stands where the file is named - a directory, nothing, a link on the way, a place the isolation hides - is no
@@ -3278,31 +3612,7 @@ public sealed partial class LocalSyncTransport(
 
             await using (read.ConfigureAwait(false))
             {
-                var length = read.Length;
-                var bytes = new byte[(int)Math.Clamp(length - offset, 0, count)];
-
-                if (offset > 0)
-                {
-                    read.Seek(offset, SeekOrigin.Begin);
-                }
-
-                await read.ReadExactlyAsync(bytes, cancellationToken).ConfigureAwait(false);
-
-                if (offset > 0)
-                {
-                    return SyncFilePiece.Following(length, bytes);
-                }
-
-                // Where the piece is the whole file, its hash is the piece's; where it only starts it, the rest is read on
-                // from the same open, never held - so the hash is of the very file the piece was read of.
-                var content = bytes.LongLength == length ? FileContentHash.Of(bytes)
-                    : FileContentHash.Of(sink =>
-                    {
-                        sink.Write(bytes);
-                        read.CopyTo(sink);
-                    });
-
-                return SyncFilePiece.Starting(new FileContent(length, content), bytes, UnfollowedFiles.ExecutableOf(read));
+                return await reading(read).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)

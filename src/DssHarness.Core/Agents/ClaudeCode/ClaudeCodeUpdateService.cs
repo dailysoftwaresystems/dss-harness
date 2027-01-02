@@ -24,6 +24,9 @@ namespace DssHarness.Core.Agents.ClaudeCode;
 /// <param name="Version">The version that program answered, where one is ready; null where it was not asked.</param>
 public sealed record ClaudeCodeAnswer(bool Ready, int ExitCode, string Message, IReadOnlyList<string> Details, string? Program = null, string? Version = null)
 {
+    /// <summary>Whether a run's step that needs it installs it or brings it up to date itself, so that what is refused here - to one that only looks - is no fault of the machine's.</summary>
+    internal bool Brought { get; init; }
+
     /// <summary>One Claude Code a run may start, said in the line a run says when it starts: the version its program answered.</summary>
     public static ClaudeCodeAnswer ReadyAt(SemanticVersion version, string program)
     {
@@ -288,7 +291,10 @@ public sealed class ClaudeCodeUpdateService(
                 HarnessExit.ToolMissing,
                 $"this needs a Claude model through the client 'claude-code'{asker.Needing}, "
                     + (held.Version is { } installed ? $"npm holds claude {installed}" : "npm holds no Claude Code")
-                    + $", and this tool needs {Needed}; this only finds Claude Code - installing it and bringing it up to date are a run's step's or a side-task's to do. Run it by hand: {InstallCommand()}");
+                    + $", and this tool needs {Needed}; this only finds Claude Code - installing it and bringing it up to date are a run's step's or a side-task's to do. Run it by hand: {InstallCommand()}") with
+                {
+                    Brought = UpdatesOn(client) && _environment(UpdatesVariable) is not { Length: > 0 },
+                };
         }
 
         if (!UpdatesOn(client) || _environment(UpdatesVariable) is { Length: > 0 })

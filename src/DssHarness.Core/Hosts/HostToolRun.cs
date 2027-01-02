@@ -6,7 +6,11 @@ namespace DssHarness.Core.Hosts;
 /// <summary>How a command of this tool run on a host ended (<see cref="HostToolRun"/>).</summary>
 /// <param name="ExitCode">The command's own code; <see langword="null"/> where it never reported how it finished.</param>
 /// <param name="Unfinished">Why it never did, naming the host and the command; <see langword="null"/> where it did.</param>
-internal sealed record HostToolEnd(int? ExitCode, string? Unfinished);
+/// <param name="Cut">
+/// That the end of what it printed may be missing, naming the host, where the connection was lost as it ended: its end is told on standard error alone, which may
+/// arrive where the last of its output, a stream of its own, did not. The code stands. <see langword="null"/> otherwise.
+/// </param>
+internal sealed record HostToolEnd(int? ExitCode, string? Unfinished, string? Cut = null);
 
 /// <summary>
 /// Runs one DssHarness command on a host that can run it (<see cref="HostReport.Session"/>), in a directory of the host's, each
@@ -100,7 +104,10 @@ internal sealed class HostToolRun(IHostCommandRunner hostCommands, IHarnessOutpu
         // The command's exit code comes from its completion line, never from the transport: ssh exits 255, and
         // wsl.exe with codes of its own, when the connection fails, and neither is the command's result.
         return lines.Finished is { } exitCode
-            ? new HostToolEnd(exitCode, null)
+            ? new HostToolEnd(
+                exitCode,
+                null,
+                HostOutages.LostUnder(result, session.Connection) is null ? null : $"{report.Host}: the connection was lost as the command ended there, so the end of what it printed may be missing here")
             : new HostToolEnd(null, $"{report.Host}: {HostProbes.NeverFinished($"'{string.Join(' ', arguments)}'", result, session.Connection)}");
     }
 }

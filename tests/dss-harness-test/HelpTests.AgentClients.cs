@@ -40,8 +40,8 @@ public sealed partial class HelpTests
 
         Assert.Contains(
             "The requests of one provider and one key go through one lane of the gate: at most "
-                + $"agentClients.<client>.maxParallel of them under way at once ({string.Join(", ", DssHarness.Core.Agents.ClientGateSettings.BuiltIn.Select(bound => $"{bound.Key} {bound.Value}"))} "
-                + "where the entry says none; a client that signs in with a login is one lane by its client, and two keys of one "
+                + "agentClients.<client>.maxParallel of them under way at once (no bound of the lane's own "
+                + "where the entry says none, so that a run's maxReasoningAgents alone says how many work; a client that signs in with a login is one lane by its client, and two keys of one "
                 + "provider two lanes, keyed by a hash of the key). The API clients enter the lane for each request they send, its "
                 + $"input counted as it enters (estimated, its bytes over {DssHarness.Core.Codebase.EstimatedTokens.BytesPerToken}); "
                 + "claude-code, whose requests the engine cannot see one by one, is held in the lane for each launch.",
@@ -62,7 +62,7 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "Left out, the provider's answers pace the client; the orchestrator's maxReasoningAgents bounds agents beside the gate, and both apply",
+            "Left out, the provider's answers pace the client; the orchestrator's maxReasoningAgents bounds agents beside the gate, and where both are said both apply",
             prose,
             StringComparison.Ordinal);
 
@@ -70,7 +70,7 @@ public sealed partial class HelpTests
 
         Assert.Contains(
             "The requests of one provider and one key go through one lane of the gate: at most "
-                + "`agentClients.<client>.maxParallel` of them under way at once (3 for claude-code, 4 for claude-api and 2 for glm where",
+                + "`agentClients.<client>.maxParallel` of them under way at once (no bound of the lane's own where",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(

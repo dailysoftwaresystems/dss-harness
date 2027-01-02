@@ -1578,8 +1578,14 @@ public sealed class ArtifactCarryTests
         string[] written = [.. Enumerable.Range(0, lost).Select(KeptAt)];
         var maybe = $"'{written[^1]}', which may have been put in place before it stopped, was";
 
-        Assert.Equal((HarnessExit.HostUnavailable, "ssh vps: the connection ended before it answered."), (outcome.ExitCode, outcome.Message));
-        Assert.Equal(written, carriage.Transport.Written);
+        Assert.Equal(
+            (HarnessExit.HostUnavailable,
+                "ssh vps: the host was lost 4 times - the connection ended; tried again after 5s: the connection ended; tried again after 10s: the connection "
+                + "ended; tried again after 30s: the connection ended"),
+            (outcome.ExitCode, outcome.Message));
+
+        // The write whose answer was lost is made three times more, as the schedule waits, its answer lost each time.
+        Assert.Equal([.. written, .. Enumerable.Repeat(written[^1], 3)], carriage.Transport.Written);
         Assert.Equal(written, carriage.Transport.Deleted);
         Assert.All(written, file => Assert.False(File.Exists(Path.Combine(carriage.Copy, file)), $"'{file}' stayed in the copy"));
         Assert.EndsWith(
@@ -1588,6 +1594,33 @@ public sealed class ArtifactCarryTests
                 + ". That run has nothing there.",
             Assert.Single(ErrorLines(carriage), line => line.Contains("the carry stopped part way", StringComparison.Ordinal)),
             StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A file put in place whose answer was lost stays counted as one that may be there, whatever the next try of it ends with -
+    /// here a refusal that proves only that this try put nothing there - so it is taken back and said. Red where the last try
+    /// alone told: the file stayed in the copy, unsaid.
+    /// </summary>
+    [Fact]
+    public async Task AFileWhoseAnswerWasLost_AndWhoseNextTryIsRefused_IsTakenBack_AndSaid()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var writes = 0;
+        var carriage = await WithAHostAsync(
+            temp,
+            token,
+            losesAnswerOfWrite: 1,
+            whileWriting: () => ++writes == 1 ? Task.CompletedTask
+                : Task.FromException(SyncRefusals.Unwritten("a file could not be written", new IOException("There is not enough space on the disk."))));
+
+        var outcome = await carriage.Service.SyncHostsAsync(temp.Path, null, new SyncOptions { Artifact = RunId }, [], token);
+
+        Assert.NotEqual(HarnessExit.Success, outcome.ExitCode);
+        Assert.Equal((2, 1), (writes, carriage.Transport.Written.Count));
+        Assert.Equal([KeptAt(0)], carriage.Transport.Deleted);
+        Assert.False(File.Exists(Path.Combine(carriage.Copy, KeptAt(0))), "the file whose answer was lost stayed in the copy");
+        Assert.Contains($"'{KeptAt(0)}', which may have been put in place before it stopped, was taken back", carriage.Harness.StandardError.ToString(), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1643,7 +1676,7 @@ public sealed class ArtifactCarryTests
             temp,
             cancellationToken,
             count: 3,
-            whileWriting: () => ++writes != 3 + stopsAt ? Task.CompletedTask
+            whileWriting: () => ++writes < 3 + stopsAt ? Task.CompletedTask
                 : Task.FromException(refused
                     ? SyncRefusals.Unmade("'pack' is a link, which a sync never goes through.")
                     : HostOutages.Unreported("ssh vps: the connection ended.", HostAgentProtocol.NewNonce(), new HostCallEnd.Lost("the connection ended", Unreached: false))));
@@ -2784,7 +2817,7 @@ public sealed class ArtifactCarryTests
             {
                 told.Add(string.Join(" | ", hardStop.Lines));
 
-                return ++writes != 3 ? Task.CompletedTask
+                return ++writes < 3 ? Task.CompletedTask
                     : Task.FromException(refused
                         ? SyncRefusals.Unmade("'pack' is a link, which a sync never goes through.")
                         : HostOutages.Unreported("ssh vps: the connection ended.", HostAgentProtocol.NewNonce(), new HostCallEnd.Lost("the connection ended", Unreached: false)));
@@ -2802,7 +2835,9 @@ public sealed class ArtifactCarryTests
         Assert.Equal(
             refused
                 ? [Left(0), Left(0, 1), Left(0, 1, 2), Left(0, 1), Left(1)]
-                : [Left(0), Left(0, 1), Left(0, 1, 2), Left(0, 1, 2), Left(1, 2), Left(2)],
+
+                // The write the host was lost at is made three times more, as the schedule waits.
+                : [Left(0), Left(0, 1), Left(0, 1, 2), Left(0, 1, 2), Left(0, 1, 2), Left(0, 1, 2), Left(0, 1, 2), Left(1, 2), Left(2)],
             told);
         Assert.Empty(hardStop.Lines);
     }
@@ -2942,8 +2977,9 @@ public sealed class ArtifactCarryTests
         var told = new List<string>();
 
         var raised = await Assert.ThrowsAsync<HarnessException>(() => SyncPieces.SendAsync(
-            SyncFilePiece.Starting(new FileContent(3, "unread"), [1, 2, 3]),
+            SyncFilePiece.Starting(new FileContent(3, SyncKit.AnyContent), [1, 2, 3]),
             (_, _) => throw new InvalidOperationException("the file is one piece"),
+            (_, _) => throw new InvalidOperationException("no piece of the file was held"),
             transport,
             root,
             "big.bin",
@@ -2987,8 +3023,9 @@ public sealed class ArtifactCarryTests
         var told = new List<string>();
 
         var raised = await Assert.ThrowsAsync<HarnessException>(() => SyncPieces.SendAsync(
-            SyncFilePiece.Starting(new FileContent(3, "unread"), [1, 2, 3]),
+            SyncFilePiece.Starting(new FileContent(3, SyncKit.AnyContent), [1, 2, 3]),
             (_, _) => throw new InvalidOperationException("the file is one piece"),
+            (_, _) => throw new InvalidOperationException("no piece of the file was held"),
             transport,
             root,
             "big.bin",
@@ -3026,8 +3063,9 @@ public sealed class ArtifactCarryTests
 
         var told = new List<string>();
         var raised = await Assert.ThrowsAsync<HarnessException>(() => SyncPieces.SendAsync(
-            SyncFilePiece.Starting(new FileContent(3, "unread"), [1, 2, 3]),
+            SyncFilePiece.Starting(new FileContent(3, SyncKit.AnyContent), [1, 2, 3]),
             (_, _) => throw new InvalidOperationException("the file is one piece"),
+            (_, _) => throw new InvalidOperationException("no piece of the file was held"),
             SyncKit.Transport(new HarnessFactory()),
             root,
             path,
@@ -3183,7 +3221,7 @@ public sealed class ArtifactCarryTests
 
         var local = SyncKit.Transport(harness, fileSystem);
 
-        var transport = new RecordingTransport(throughAnAgent ? SyncKit.AgentHere(harness) : local, reports: onHost)
+        await using var transport = new RecordingTransport(throughAnAgent ? SyncKit.AgentHere(harness) : local, reports: onHost)
         {
             Spelling = spelling,
             HostHidden = hostHidden ?? [],
@@ -3237,6 +3275,83 @@ public sealed class ArtifactCarryTests
             runLock: lockDenied ? new RunLock(new Held(harness.FileSystem, locks, denied: true), harness.Output, harness.Identity, harness.HostCopyRecord) : null);
 
         return new Carriage(harness, service, transport, copy, spelt);
+    }
+
+    /// <summary>
+    /// A carry a person typed whose host is lost within a file goes on, once the host is back, at the first piece not there -
+    /// nothing before it is sent again, and the file is there whole - and says the wait and where it goes on from. Red where the
+    /// carry ended as the host was lost.
+    /// </summary>
+    [Fact]
+    public async Task ACarryWhoseHostIsLostWithinAFile_GoesOnWhereItStood()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var carriage = await WithAHostAsync(temp, token, pieces: 2);
+        var lost = false;
+
+        carriage.Transport.AfterPiece = (_, offset) =>
+        {
+            if (offset == 4 && !lost)
+            {
+                lost = true;
+                throw HostOutages.Unreported("ssh vps: the connection ended.", HostAgentProtocol.NewNonce(), new HostCallEnd.Lost("the connection ended", Unreached: false));
+            }
+        };
+
+        var outcome = await carriage.Service.SyncHostsAsync(temp.Path, null, new SyncOptions { Artifact = RunId }, [], token);
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.Equal([0L, 2, 4, 6], carriage.Transport.PiecesSent.Select(sent => sent.Offset));
+        Assert.Equal([(KeptAt(0), 0), (KeptAt(0), 3)], carriage.Transport.Begun);
+        Assert.Equal("carried", await File.ReadAllTextAsync(Path.Combine(carriage.Copy, KeptAt(0).Replace('/', Path.DirectorySeparatorChar)), token));
+        Assert.Contains("tries again in 5s", carriage.Harness.StandardError.ToString(), StringComparison.Ordinal);
+        Assert.Contains("6 bytes of 7 bytes are there from before", carriage.Harness.StandardOutput.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A pull a person typed whose host is lost within a file goes on at the first piece not here, and the files after it follow.
+    /// Red where the pull ended as the host was lost.
+    /// </summary>
+    [Fact]
+    public async Task APullWhoseHostIsLostWithinAFile_GoesOnWhereItStood()
+    {
+        using var temp = new TempDirectory();
+        using var landing = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var harness = new HarnessFactory();
+
+        temp.WriteFile("big.bin", "abcdefg");
+        temp.WriteFile("small.txt", "s");
+
+        var read = new List<long>();
+        var from = new RecordingTransport(SyncKit.Transport(harness), reports: HostId.Ssh("vps"))
+        {
+            Pieces = 2,
+            PullingAt = (path, offset) =>
+            {
+                if (path != "big.bin")
+                {
+                    return;
+                }
+
+                read.Add(offset);
+
+                if (offset == 4 && read.Count(at => at == 4) == 1)
+                {
+                    throw HostOutages.Unreported("ssh vps: the connection ended.", HostAgentProtocol.NewNonce(), new HostCallEnd.Lost("the connection ended", Unreached: false));
+                }
+            },
+        };
+        var pulled = await SyncKit.Service(harness).PullAsync(from, temp.Path, landing.Path, ["big.bin", "small.txt"], [], token);
+
+        Assert.Null(pulled.Stopped);
+        Assert.Equal(["big.bin", "small.txt"], pulled.Files);
+
+        // The one lost is read again; none before it is.
+        Assert.Equal([0L, 2, 4, 4, 6], read);
+        Assert.Equal("abcdefg", await File.ReadAllTextAsync(landing.Combine("big.bin"), token));
+        Assert.Equal("s", await File.ReadAllTextAsync(landing.Combine("small.txt"), token));
     }
 
     /// <summary>The real file system, except that a share's path is asked nothing of: no test reaches WSL's.</summary>

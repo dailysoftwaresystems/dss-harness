@@ -531,6 +531,7 @@ public sealed partial class FlowPreExistingTests
             asked.Problem);
         Assert.Equal(["fix", "workaround", "plan", "ignore", "abort", "idea"], asked.Held.Select(option => option.Answer));
         Assert.Equal([(2.5m, null), (0.5m, "The last line is still dropped")], asked.Held.Take(2).Select(option => (option.Days, option.Leaves)));
+        Assert.Equal(("given", "fix", 2.5m, "agent", null), (asked.Recommendation.State, asked.Recommendation.Answer, asked.Recommendation.Days, asked.Recommendation.By, asked.Recommendation.Advice));
         Assert.Null(asked.Blocks);
         Assert.Equal([FlowWaits.IssuesDecided], flow.Flow.Steps.Single(step => step.Instance == "notes").WaitsOn);
 
@@ -996,6 +997,443 @@ public sealed partial class FlowPreExistingTests
         Assert.Equal(["triage"], flow.VisitsRaisedBy());
         Assert.Equal("workaround", Assert.Single(flow.Listed).Decided!.Answer);
         Assert.Single(flow.Questions, question => question.Kind == FlowQuestions.OlderIssue);
+    }
+
+    /// <summary>
+    /// A triage that finds its issue to be another's, or to share its cause, gives no solution, for that one's fix settles both: nobody is asked for one, though its issue
+    /// stops a step, and what is built is the solution of the issue it names - the best one where a workaround was built of it or a person ignored it, the first one's where that
+    /// issue is a repeat itself. A join late for the fix it joined has a visit of its own, told that solution too. Red where the engine wants a solution of every such answer.
+    /// </summary>
+    /// <param name="course">What the later triage answers.</param>
+    /// <param name="stands">How the issue it names stands: being fixed, fixed, being triaged, worked around, ignored, planned, or a repeat of the first in its turn.</param>
+    /// <param name="built">How many visits build the solution.</param>
+    /// <param name="named">The id it names that issue by: its triage's, or the one the run's list holds it under.</param>
+    [Theory]
+    [InlineData("duplicate", "fix", 1)]
+    [InlineData("join", "fix", 2)]
+    [InlineData("join", "fixed", 2)]
+    [InlineData("duplicate", "triaged", 1)]
+    [InlineData("join", "triaged", 1)]
+    [InlineData("duplicate", "workaround", 1)]
+    [InlineData("join", "workaround", 1)]
+    [InlineData("duplicate", "ignore", 1)]
+    [InlineData("duplicate", "ignore", 1, "pe-1")]
+    [InlineData("duplicate", "plan", 1, "pe-1")]
+    [InlineData("duplicate", "repeat", 1)]
+    [InlineData("join", "repeat", 2)]
+    public async Task ARepeatThatStopsAStep_GivesNoSolution_AndItsFixGoesByThatOfTheIssueItNames(string course, string stands, int built, string named = "triage")
+    {
+        const string Reporter = "    type: reason\n    prompt: work.md\n    outputs: work.json\n    onPreExisting: triage\n";
+        var done = FlowStepResult.Ended(passed: true, HarnessExit.Success);
+        var asked = stands is "workaround" or "ignore" or "plan";
+        OverSessions flow = null!;
+        var runner = new FakeRunner()
+            .On("first", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole in the parser")]))
+            .OnAsync("second", (run, over) => run.Visit > 1 ? Task.FromResult(done)
+                : flow.AfterAsync(over, "triage", stands == "triaged" ? FlowInstanceState.Running : FlowInstanceState.Done, FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("the parser stops here", blocks: stands != "repeat")])))
+            .OnAsync("third", (run, over) => run.Visit > 1 || stands != "repeat" ? Task.FromResult(done)
+                : flow.AfterAsync(over, "triage+2", FlowInstanceState.Done, FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a line is lost", blocks: true)])))
+            .OnAsync("triage", (run, over) =>
+            {
+                if (run.Spelling == "triage")
+                {
+                    var first = AsksAbout(run.Issue!.Title, workaround: true);
+                    first.Output!["course"] = asked ? "ask" : "fix";
+                    return stands == "triaged" ? flow.AfterAsync(over, "triage+2", FlowInstanceState.Done, first) : Task.FromResult(first);
+                }
+
+                // As a model answers it: the other's fix settles it, so it has no solution to give.
+                var repeat = Naming(course, run.Issue!.Title, course == "join" ? "joins" : "duplicates", run.Spelling == "triage+3" ? "triage+2" : named);
+                repeat.Output!["blocks"] = run.Issue.Blocks;
+                repeat.Output["solution"] = string.Empty;
+                repeat.Output["days"] = 0;
+                repeat.Output["size"] = new JsonObject { ["files"] = new JsonArray(), ["build"] = "", ["measureFirst"] = new JsonArray() };
+                return Task.FromResult(repeat);
+            });
+        _ = runner.On("plans", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["title"] = "Mend it", ["plan"] = "Read each line whole." }));
+        using var made = flow = new OverSessions(
+            Parse((AroundAWorkaround(asked ? stands : null, holds: stands != "triaged") + "\n  - name: plans\n    type: reason\n    prompt: plan.md\n    outputs: plan.json\n    raised: plan\n    onPreExisting: triage\n")
+                .Replace("name: flow\n", "name: flow\nmaxReasoningAgents: 8\n", StringComparison.Ordinal)
+                .Replace("  - name: triage\n", $"  - name: third\n    dependsOn: [second]\n{Reporter}  - name: triage\n", StringComparison.Ordinal)),
+            runner);
+        List<string> visits = [];
+        var ended = await flow.SessionAsync();
+
+        for (var session = 0; ended == FlowRunStatus.Paused && session < 8; session++)
+        {
+            // The later step begins before the first one's fix ends, save where that was done before.
+            var open = flow.Engine.OpenQuestions.OrderBy(question => question.AskedBy(flow.Engine) == "hold" == (stands == "fixed")).First();
+            Assert.True(open.Kind == "pause", $"{open.Kind} of {open.AskedBy(flow.Engine)}: {open.Problem}");
+
+            if (open.AskedBy(flow.Engine) != "hold")
+            {
+                visits.Add(open.Problem);
+            }
+
+            _ = flow.Answer("pause", open.AskedBy(flow.Engine)!, "ok");
+            ended = await flow.SessionAsync();
+        }
+
+        Assert.Equal(FlowRunStatus.Done, ended);
+        Assert.Equal([.. stands == "workaround" ? ["Skip the second parse closes []"] : Array.Empty<string>(), .. Enumerable.Repeat("Parse each line once closes []", built)], visits);
+        Assert.True(flow.Engine.Instances.ContainsKey(stands == "repeat" ? "third+2" : "second+2"), OlderIssueRules.Standing(flow.Engine));
+    }
+
+    /// <summary>
+    /// A builder whose tree never gets what was fixed - its take-in conflicts with its own work, or the recovery declares none - and that tells of the failure again at each
+    /// visit, in other words each time, never goes round: sent back it is told that the main tree has the fix, and what of it its own tree left out, so its old tree excuses its
+    /// report once, and what it tells after that is counted against the recovery's own bound, at which a person is asked. Red where its old tree excuses every report.
+    /// </summary>
+    /// <param name="takesIn">Whether the recovery declares a take-in, which conflicts.</param>
+    /// <param name="mends">Whether the builder tells of it as a handler of its red tests, which no redirect sends back but the fix raises again.</param>
+    /// <param name="stop">How the process that holds the run stops as the second fix is made, for another to take the run up, which counts what was spent of the records alone: paused by a person, or killed; null where it does not.</param>
+    /// <param name="joins">Whether each later triage says that its issue shares the cause of the last one's, though that was fixed before, and so has a fix of its own; it answers <c>fix</c>, naming it, otherwise.</param>
+    [Theory]
+    [InlineData(true, false, null)]
+    [InlineData(false, false, null)]
+    [InlineData(true, true, null)]
+    [InlineData(false, true, null)]
+    [InlineData(true, false, "paused")]
+    [InlineData(true, true, "paused")]
+    [InlineData(false, false, "paused")]
+    [InlineData(true, false, "killed")]
+    [InlineData(true, true, "killed")]
+    [InlineData(false, false, "killed")]
+    [InlineData(true, false, null, true)]
+    [InlineData(false, true, null, true)]
+    [InlineData(false, false, "paused", true)]
+    [InlineData(false, false, "killed", true)]
+    public async Task ABuilderWhoseTreeNeverTakesTheFixIn_AndTellsAtEveryVisit_EndsAtTheRecoverysBound(bool takesIn, bool mends, string? stop, bool joins = false)
+    {
+        var fixes = 0;
+        OverSessions flow = null!;
+        var done = FlowStepResult.Ended(passed: true, HarnessExit.Success);
+        List<string?> told = [];
+        var runner = new FakeRunner()
+            .On("own", run => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["agent"] = run.Made!.Name }))
+            .On("tests", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "a leg failed"))
+            .On("think", run =>
+            {
+                told.Add(run.Handoff);
+                return told.Count > 40 ? throw new InvalidOperationException("the builder is sent back without end")
+                    : FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue($"a hole in the parser, said {told.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)}", blocks: true)]);
+            })
+            .On("take-in", run => FlowStepResult.Standing(new FlowDryRun(RequestStanding.Refused, [], [], [RefusalKind.Conflict], "src/Parser.cs conflicts") { Conflicting = ["src/Parser.cs"], Agent = run.Target, Target = run.Target }))
+            .OnAsync("triage", async (run, over) =>
+            {
+                // By the prompt's one rule: the last issue its look finds whose fix is not marked is the one it repeats; else that fix did not hold.
+                var lines = await run.Issues!(null, over);
+
+                if (joins && lines.Count > 0)
+                {
+                    var again = Naming("join", run.Issue!.Title, "joins", lines[^1][..lines[^1].IndexOf(": ", StringComparison.Ordinal)]);
+                    (again.Output!["blocks"], again.Output["solution"], again.Output["days"]) = (true, string.Empty, 0);
+                    return again;
+                }
+
+                if (lines.LastOrDefault(line => !line.Contains("[fixed before yours was met]", StringComparison.Ordinal)) is not { } line)
+                {
+                    return lines.Count == 0 ? Course("fix", run.Issue!.Title) : Naming("fix", run.Issue!.Title, "duplicates", lines[^1][..lines[^1].IndexOf(": ", StringComparison.Ordinal)]);
+                }
+
+                var repeat = Naming("duplicate", run.Issue!.Title, "duplicates", line[..line.IndexOf(": ", StringComparison.Ordinal)]);
+                (repeat.Output!["blocks"], repeat.Output["solution"], repeat.Output["days"]) = (true, string.Empty, 0);
+                return repeat;
+            })
+            .On("mend", (FlowStepRun _) =>
+            {
+                if (++fixes == 2 && stop == "paused")
+                {
+                    flow.Engine.RequestPause("interrupt");
+                }
+                else if (fixes == 2 && stop == "killed")
+                {
+                    flow.CutAt(1);
+                }
+
+                return done;
+            });
+        using var made = flow = new OverSessions(
+            Parse("name: flow\nrecover:\n  onSuccess: failed-step\n  onFailure: pause\n  maxVisits: 3\n  steps:\n    - name: mend\n      type: orient\n"
+                + (takesIn ? "    - name: take-in\n      type: refresh\n      of: source\n      all: true\n      answers:\n        foldConflicts: fail\n      onFailure: continue\n" : string.Empty)
+                + "steps:\n  - name: own\n    type: create-agent\n    agent: worker.md\n"
+                + (mends ? "  - name: tests\n    type: test\n    in: own\n    dependsOn: [own]\n" : string.Empty)
+                + $"  - name: think\n    type: reason\n    in: own\n{(mends ? "    on:\n      step: tests\n      outcome: failure\n    then: tests\n    maxVisits: 20\n" : "    dependsOn: [own]\n")}    prompt: work.md\n    outputs: work.json\n    onPreExisting: triage\n"
+                + "  - name: triage\n    type: reason\n    prompt: triage.md\n    outputs: pre-existing.json\n    raised: preExisting\n    onAddress: recover\n"),
+            runner);
+
+        var ended = await flow.SessionAsync();
+
+        if (stop is not null)
+        {
+            // What an engine does after its process was killed reaches no record, so nothing of it is held to anything.
+            Assert.Equal(stop == "killed", flow.Cut);
+            Assert.True(stop == "killed" || (fixes == 2 && flow.Engine.OpenQuestions.Count == 0));
+            flow.Resume();
+            ended = await flow.SessionAsync();
+        }
+
+        Assert.Equal(FlowRunStatus.Paused, ended);
+
+        Assert.Equal("recoveryBound", Assert.Single(flow.Engine.OpenQuestions).Kind);
+
+        // The fix whose end a kill took is made again, as the same visit's.
+        Assert.Equal(["recover.mend", "recover+2.mend", "recover+3.mend"], runner.Started.Select(started => started.Instance).Where(started => started.EndsWith(".mend", StringComparison.Ordinal)).Distinct());
+        Assert.Null(told[0]);
+        Assert.All(told.Skip(1), said => Assert.Contains(takesIn ? "the main tree has what was fixed. Its own tree could not take all of it in: " : "the main tree has what was fixed, but its own tree has not taken it in: ", said, StringComparison.Ordinal));
+        Assert.All(told.Skip(1), said => Assert.Contains(takesIn ? "Do not report the issue again for what that puts right; what stops you still once it is done, report." : "report the issue again and say that your tree lacks its fix.", said, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// A problem that is another each time - told by a builder each fix sends back, or by the step that mends the one before, in its place - has a count of its own each time, so
+    /// none is ever over it: what ends the run's going round is how many fixes stand one behind the other, which every session reads of the records. Past the recovery's own
+    /// bound a person is asked, once, told what was fixed before, the first of it first; each <c>more</c> gives one fix. Red where each new problem begins at none.
+    /// </summary>
+    /// <param name="inside">Whether the step that mends tells the next problem, so each fix waits for the one after; the builder does otherwise.</param>
+    /// <param name="stop">How the process that holds the run stops as the second fix is made, for another to take the run up: paused by a person, or killed; null where it does not.</param>
+    [Theory]
+    [InlineData(false, null)]
+    [InlineData(true, null)]
+    [InlineData(false, "paused")]
+    [InlineData(true, "paused")]
+    [InlineData(false, "killed")]
+    [InlineData(true, "killed")]
+    public async Task ANewProblemBehindEachFix_IsAskedOfAPersonAtTheRecoverysBound(bool inside, string? stop)
+    {
+        var fixes = 0;
+        OverSessions flow = null!;
+        var done = FlowStepResult.Ended(passed: true, HarnessExit.Success);
+        var runner = new FakeRunner()
+            .On("think", (FlowStepRun run) => !inside || run.Spelling == "think" ? StoppedBy($"problem {(inside ? "1" : NumberOf(run.Spelling))}") : done)
+            .On("mend", (FlowStepRun run) =>
+            {
+                if (++fixes == 2 && stop == "paused")
+                {
+                    flow.Engine.RequestPause("interrupt");
+                }
+                else if (fixes == 2 && stop == "killed")
+                {
+                    flow.CutAt(1);
+                }
+
+                return inside ? StoppedBy($"problem {(int.Parse(NumberOf(run.Spelling), System.Globalization.CultureInfo.InvariantCulture) + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)}") : done;
+            })
+            .On("triage", run => Course("fix", run.Issue!.Title));
+        using var made = flow = new OverSessions(Parse(MendsLikeAnItem(8, Reporting("think")).Replace("maxVisits: 5", "maxVisits: 3", StringComparison.Ordinal)), runner);
+
+        var ended = await flow.SessionAsync();
+
+        if (stop is not null)
+        {
+            Assert.Equal(stop == "killed", flow.Cut);
+            flow.Resume();
+            ended = await flow.SessionAsync();
+        }
+
+        Assert.Equal(FlowRunStatus.Paused, ended);
+        Asked("'problem 4' is to be fixed at its root, met behind 3 times that the recovery put something right, each behind the one before: 'problem 1', then 'problem 2', then 'problem 3'");
+        Assert.Equal([1, 2, 3], flow.Engine.Instances.Values.Where(step => step.IsRecoveryVisit).Select(visit => visit.Behind!.Count));
+
+        // One answer gives one fix, and what is met behind that is asked of again.
+        _ = flow.Answer("recoveryBound", "triage+4", "more");
+        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+        Asked("'problem 5' is to be fixed at its root, met behind 4 times that the recovery put something right, each behind the one before: 'problem 1', then 'problem 2', then 'problem 3', then 'problem 4'");
+
+        void Asked(string problem)
+        {
+            var asked = Assert.Single(flow.Engine.OpenQuestions);
+            Assert.Equal(("recoveryBound", problem), (asked.Kind, asked.Problem));
+        }
+
+        static string NumberOf(string spelling) => spelling.IndexOf('+', StringComparison.Ordinal) is > 0 and var at ? new string([.. spelling[(at + 1)..].TakeWhile(char.IsAsciiDigit)]) : "1";
+    }
+
+    /// <summary>
+    /// An agent names, of two that are the one it repeats, the issue whose fix is still at work, though one before it, which that one says did not hold, is fixed: met in a tree that
+    /// only lacks that first fix, its step waits for no second one. Its answer is of the one that is fixed. Red where it names the one at work.
+    /// </summary>
+    [Fact]
+    public async Task ARepeatThatNamesAFixAtWork_IsOfTheOneBeforeIt_ThatIsDoneAndOnlyMissingInItsTree()
+    {
+        var done = FlowStepResult.Ended(passed: true, HarnessExit.Success);
+        var runner = new FakeRunner();
+        var (second, told) = (new StepStarts.Gate(runner.Starts), new StepStarts.Gate(runner.Starts));
+        _ = runner
+            .On("own", run => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject { ["agent"] = run.Made!.Name }))
+            .On("think", (FlowStepRun run) => run.Spelling switch { "think" => StoppedBy("a hole"), "think+2" => StoppedBy("the hole, still there"), _ => done })
+            .OnAsync("read", async (run, over) =>
+            {
+                if (run.Spelling != "read")
+                {
+                    return done;
+                }
+
+                // It began before the first fix, and tells once the second is at work.
+                await second.Hand(over);
+                return StoppedBy("the hole, as another sees it");
+            })
+            .OnAsync("mend", async (run, over) =>
+            {
+                if (run.Spelling == "recover+2.mend")
+                {
+                    second.SetResult();
+                    await told.Hand(over);
+                }
+
+                return done;
+            })
+            .On("triage", run =>
+            {
+                switch (run.Issue!.Title)
+                {
+                    case "a hole":
+                        return Course("fix", run.Issue.Title);
+                    case "the hole, still there":
+                        return Naming("fix", run.Issue.Title, "duplicates", "triage");
+                    default:
+                        told.SetResult();
+                        var repeat = Naming("duplicate", run.Issue.Title, "duplicates", "triage+2");
+                        (repeat.Output!["blocks"], repeat.Output["solution"], repeat.Output["days"]) = (true, string.Empty, 0);
+                        return repeat;
+                }
+            });
+
+        // It reads in a tree of its own, or no fix would be given one while it reads.
+        using var flow = new OverSessions(
+            Parse(MendsLikeAnItem(8, $"{Reporting("think")}\n  - name: own\n    type: create-agent\n    agent: worker.md\n{Reporting("read")}\n    in: own\n    dependsOn: [own]")), runner);
+
+        Assert.True(await flow.SessionAsync() == FlowRunStatus.Done, OlderIssueRules.Standing(flow.Engine));
+        var steps = flow.Engine.Instances.Values.ToDictionary(step => step.Spelling, StringComparer.Ordinal);
+        Assert.Equal("triage", steps["triage+3"].Output!["duplicates"]!.GetValue<string>());
+        Assert.Equal(steps["recover"].Id, steps["read"].LeftBy);
+        Assert.Equal(2, steps.Values.Count(step => step.IsRecoveryVisit));
+    }
+
+    /// <summary>
+    /// An answer a configuration gives at that bound a number of times is given so often along the whole line, though each fix of it is of another problem, whose own count
+    /// begins at none: then its <c>then</c> is, and the run ends with nobody there. Red where each new problem is given it anew.
+    /// </summary>
+    /// <param name="fails">Whether what each fix is behind is the same step failing anew, which is counted as one, and no answer of it twice.</param>
+    /// <param name="resumed">Whether another process takes the run up after the answer was given.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AnAnswerConfiguredForTheRecoverysBound_RunsOut_ThoughEachFixIsOfANewProblem(bool fails, bool resumed)
+    {
+        var fixes = 0;
+        OverSessions flow = null!;
+        var done = FlowStepResult.Ended(passed: true, HarnessExit.Success);
+        var runner = new FakeRunner()
+            .On("think", (FlowStepRun _) => fails ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "it failed") : StoppedBy($"problem {(fixes + 1).ToString(System.Globalization.CultureInfo.InvariantCulture)}"))
+            .On("mend", (FlowStepRun _) =>
+            {
+                if (++fixes == 4 && resumed)
+                {
+                    flow.Engine.RequestPause("interrupt");
+                }
+
+                return fixes > 20 ? throw new InvalidOperationException("the answer never runs out") : done;
+            })
+            .On("triage", run => Course("fix", run.Issue!.Title));
+        using var made = flow = new OverSessions(
+            Parse(MendsLikeAnItem(8, fails ? "  - name: think\n    type: orient\n    onFailure: recover" : Reporting("think")).Replace("maxVisits: 5", "maxVisits: 3", StringComparison.Ordinal).Replace("name: flow\n", "name: flow\nanswers:\n  recoveryBound:\n    answer: more\n    times: 2\n    then: fail\n", StringComparison.Ordinal)), runner);
+
+        var ended = await flow.SessionAsync();
+
+        if (resumed)
+        {
+            Assert.Equal((FlowRunStatus.Paused, 0), (ended, flow.Engine.OpenQuestions.Count));
+            flow.Resume();
+            _ = await flow.SessionAsync();
+        }
+
+        Assert.Equal(5, fixes);
+        Assert.Equal([0, 0, 0, 1, 2], flow.Engine.Instances.Values.Where(step => step.IsRecoveryVisit).Select(visit => visit.Behind!.Answers));
+    }
+
+    /// <summary>
+    /// What a fix stands behind goes with all that the fix sends the run back to, by whatever count of its own that runs again: a handler told an issue, was raised again once it
+    /// was fixed, and its <c>then</c> had a group drawn anew; a step of that group fails, and its mending stands behind the first. Red where the group, whose scope is new, begins at none.
+    /// </summary>
+    /// <param name="cut">Whether another process takes the run up as the group is drawn anew.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AGroupDrawnAnewBehindAFix_StandsBehindIt_WithAllThatIsInIt(bool cut)
+    {
+        OverSessions flow = null!;
+        var reviews = 0;
+        var done = FlowStepResult.Ended(passed: true, HarnessExit.Success);
+        var failed = FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "it failed");
+        var runner = new FakeRunner()
+            .On("first", (FlowStepRun run) =>
+            {
+                if (cut && run.Spelling == "first+2")
+                {
+                    flow.CutAt(1);
+                }
+
+                return done;
+            })
+            .On("review", (FlowStepRun _) => ++reviews == 1 ? failed : done)
+            .On("rework", (FlowStepRun run) => run.Spelling == "rework" ? StoppedBy("a line dropped") : done)
+            .On("work", (FlowStepRun run) => run.Spelling == "part+2.work" ? failed : done)
+            .On("mend", (FlowStepRun _) => done)
+            .On("triage", run => Course("fix", run.Issue!.Title));
+        using var made = flow = new OverSessions(
+            Parse("name: flow\nrecover:\n  onSuccess: failed-step\n  onFailure: pause\n  maxVisits: 5\n  steps:\n    - name: mend\n      type: orient\n"
+                + "steps:\n  - name: first\n    type: orient\n  - name: part\n    dependsOn: [first]\n    steps:\n      - name: work\n        type: orient\n        onFailure: recover\n"
+                + "  - name: review\n    type: orient\n    dependsOn: [part]\n"
+                + "  - name: rework\n    type: reason\n    on:\n      step: review\n      outcome: failure\n    then: first\n    prompt: work.md\n    outputs: work.json\n    onPreExisting: triage\n"
+                + "  - name: triage\n    type: reason\n    prompt: triage.md\n    outputs: pre-existing.json\n    raised: preExisting\n    onAddress: recover\n"),
+            runner);
+
+        var ended = await flow.SessionAsync();
+
+        if (cut)
+        {
+            Assert.True(flow.Cut);
+            flow.Resume();
+            ended = await flow.SessionAsync();
+        }
+
+        Assert.True(ended == FlowRunStatus.Done, OlderIssueRules.Standing(flow.Engine));
+        var steps = flow.Engine.Instances.Values.ToDictionary(step => step.Spelling, step => step.Behind?.Count ?? 0, StringComparer.Ordinal);
+
+        // A visit the run was sent back from says what sent it: the next takes it over from there.
+        Assert.Equal((1, 1, 1), (steps["recover"], steps["rework"], steps["part"]));
+        Assert.Equal((1, 1, 1), (steps["rework+2"], steps["first+2"], steps["part+2"]));
+        Assert.Equal((2, 2, 2), (steps["part+2.recover"], steps["part+2.work"], steps["part+2.work+2"]));
+    }
+
+    /// <summary>
+    /// A repeat that stops a step and gives no solution is refused still where the issue it names has none to go by: one only listed without one, or one ignored in an earlier
+    /// run, whose list keeps none. What is said names that issue.
+    /// </summary>
+    /// <param name="named">The id it names.</param>
+    [Theory]
+    [InlineData("triage")]
+    [InlineData("pe-1")]
+    [InlineData("r0/pe-1")]
+    public async Task ARepeatThatStopsAStep_IsAskedForASolution_WhereTheIssueItNamesHasNone(string named)
+    {
+        var ignored = new FlowEarlierIssue("r0", new PreExistingIssue("pe-1", "a hole in the parser", "It drops a line.", ["src/Parser.cs"], new("read", "abc"), "none held", "think", DateTimeOffset.UnixEpoch, new("ignore", "a person")));
+        var repeat = Naming("duplicate", "the parser stops here", "duplicates", named);
+        repeat.Output!["blocks"] = true;
+        repeat.Output["solution"] = string.Empty;
+        repeat.Output["days"] = 0;
+        var runner = new FakeRunner()
+            .On("first", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole in the parser")]))
+            .On("second", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("the parser stops here", blocks: true)]))
+            .On("triage", run => run.Spelling == "triage" ? Course("list", run.Issue!.Title) : repeat);
+        using var flow = new OverSessions(Parse(AroundAWorkaround(null, holds: true)), runner, new KeepingIssues(ignored));
+
+        Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
+        _ = flow.Answer("pause", "hold", "ok");
+        _ = await flow.SessionAsync();
+        Assert.Equal($"its answer's issue cannot be given to the recovery: its solution says nothing, and '{named}', which it names, gives none", flow.Engine.Instances["triage+2"].Error);
     }
 
     /// <summary>
@@ -3060,6 +3498,9 @@ public sealed partial class FlowPreExistingTests
                 {
                     case "triage":
                         return AsksAbout(run.Issue!.Title);
+                    case "triage+3":
+                        // It stops a step, so its fix would go first: sent once the first's is at work, it waits behind that one.
+                        return await flow.AfterAsync(over, "recover", FlowInstanceState.Running, Course("fix", run.Issue!.Title));
                     case "triage+4":
                         _ = await flow.AfterAsync(over, "triage+3", FlowInstanceState.Done, nothing);
                         sent = flow.Engine.Instances["triage+3"].Output!["course"]!.GetValue<string>();
@@ -3071,6 +3512,7 @@ public sealed partial class FlowPreExistingTests
         static string After(string name, string before) => $"  - name: {name}\n    type: reason\n    prompt: work.md\n    outputs: work.json\n    onPreExisting: triage\n    dependsOn: [{before}]\n";
         using var made = flow = new OverSessions(
             Parse(TwoReporters
+                .Replace("name: flow\n", "name: flow\nmaxReasoningAgents: 9\n", StringComparison.Ordinal)
                 .Replace("  - name: second\n", After("other", "first") + After("third", "other") + "  - name: second\n    dependsOn: [other]\n", StringComparison.Ordinal)
                 .Replace("onAddress: recover", "onAddress: recover\n    commit: abc123\n    answers:\n      olderIssue: ignore", StringComparison.Ordinal)),
             runner);
@@ -3526,15 +3968,23 @@ public sealed partial class FlowPreExistingTests
         answer.Output!["blocks"] = true;
         answer.Output["solution"] = solution;
         answer.Output["days"] = days;
+        IReadOnlyList<string> told = [];
         var runner = new FakeRunner()
             .On("think", asked => asked == 1
                 ? FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole in the parser", blocks: true)])
                 : FlowStepResult.Ended(passed: true, HarnessExit.Success))
-            .On("triage", answer);
+            .OnAsync("triage", async (run, over) =>
+            {
+                told = await run.AnswerRefused!(answer.Output, over);
+                return answer;
+            });
         using var flow = new OverSessions(Parse(AsksAPerson), runner);
 
         Assert.Equal(error is null ? FlowRunStatus.Done : FlowRunStatus.Paused, await flow.SessionAsync());
         Assert.Equal(error, flow.Engine.Instances["triage"].Error);
+
+        // Its agent was told so as it answered, in the words its step would end by.
+        Assert.Equal(error is null ? [] : [error], told);
     }
 
     /// <summary>
@@ -3546,14 +3996,22 @@ public sealed partial class FlowPreExistingTests
     {
         var empty = APlan;
         empty.Output!["plan"] = " \n";
+        IReadOnlyList<string> told = [], toldOfAPlan = ["not asked"];
         var runner = new FakeRunner()
             .On("think", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole in the parser")]))
-            .On("plans", empty)
+            .OnAsync("plans", async (run, over) =>
+            {
+                told = await run.AnswerRefused!(empty.Output, over);
+                toldOfAPlan = await run.AnswerRefused(APlan.Output!, over);
+                return empty;
+            })
             .On("triage", run => AsksAbout(run.Issue!.Title));
         using var flow = new OverSessions(Parse(AsksAPerson.Replace("onAddress: recover", "onAddress: recover\n    answers:\n      olderIssue: plan", StringComparison.Ordinal)), runner);
 
         Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
         Assert.Equal((HarnessExit.ConfigInvalid, "its answer is no plan: its plan says nothing"), (flow.Engine.Instances["plans"].Exit, flow.Engine.Instances["plans"].Error));
+        Assert.Equal(["its answer is no plan: its plan says nothing"], told);
+        Assert.Empty(toldOfAPlan);
 
         using var without = new OverSessions(Parse(AsksAPerson[..AsksAPerson.IndexOf("  - name: plans", StringComparison.Ordinal)]), runner);
         Assert.Equal(FlowRunStatus.Paused, await without.SessionAsync());
@@ -3580,7 +4038,7 @@ public sealed partial class FlowPreExistingTests
         FlowEarlierIssue Earlier(string id, PreExistingDecision decided)
             => new("r0", new PreExistingIssue(id, "a hole in the parser", "It drops a line.", ["src/Parser.cs"], new("read", "abc"), "none held", "think", DateTimeOffset.UnixEpoch, decided));
 
-        IReadOnlyList<string> found = [];
+        IReadOnlyList<string> found = [], told = [];
         var answer = Naming("duplicate", "a hole in the parser", "duplicates", names);
         answer.Output!["blocks"] = blocks;
         var runner = new FakeRunner()
@@ -3590,6 +4048,7 @@ public sealed partial class FlowPreExistingTests
             .OnAsync("triage", async (run, over) =>
             {
                 found = await run.Issues!("HOLE", over);
+                told = await run.AnswerRefused!(answer.Output, over);
                 return answer;
             });
         using var flow = new OverSessions(
@@ -3606,6 +4065,7 @@ public sealed partial class FlowPreExistingTests
             ],
             found);
         Assert.Equal(error, flow.Engine.Instances["triage"].Error);
+        Assert.Equal(error is null ? [] : [error], told);
         Assert.DoesNotContain(flow.Questions, question => question.Kind == FlowQuestions.OlderIssue);
         Assert.Equal(blocks && error is null ? ["triage"] : [], flow.VisitsRaisedBy());
     }
@@ -4511,13 +4971,21 @@ public sealed partial class FlowPreExistingTests
     {
         var answer = AsksAbout("a hole in the parser");
         answer.Output![member] = Output(value);
+        IReadOnlyList<string> told = [];
         var runner = new FakeRunner()
             .On("think", asked => FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: asked == 1 ? [Issue("a hole in the parser", blocks: member == "blocks")] : []))
-            .On("triage", answer);
+            .OnAsync("triage", async (run, over) =>
+            {
+                told = await run.AnswerRefused!(answer.Output, over);
+                return answer;
+            });
         using var flow = new OverSessions(Parse(AsksAPerson), runner);
 
         Assert.Equal(error is null ? FlowRunStatus.Done : FlowRunStatus.Paused, await flow.SessionAsync());
         Assert.Equal(error, flow.Engine.Instances["triage"].Error);
+
+        // Its agent was told so as it answered, in the words its step would end by.
+        Assert.Equal(error is null ? [] : [error], told);
         Assert.DoesNotContain(flow.Questions, question => question.Kind == FlowQuestions.OlderIssue);
         Assert.Equal(error is null, flow.Engine.Instances.ContainsKey("recover"));
     }
@@ -6159,8 +6627,9 @@ public sealed partial class FlowPreExistingTests
                     _ = DssHarness.Core.Work.Uncounted(() =>
                     {
                         Assert.Equal("gate", Assert.Single(coordinator.OpenQuestions).AskedBy(coordinator));
+                        // Those that stop a step first; the others are, by the names of the triages between, the issue those fixed, and need no visit.
                         Assert.Equal(
-                            [.. Enumerable.Range(1, size).Concat(Enumerable.Range((2 * size) + 1, size)).Select(Triage)],
+                            [.. Enumerable.Range((2 * size) + 1, size).Select(Triage)],
                             coordinator.Instances.Values.Where(instance => instance.Place.IsRecovery && instance.State == FlowInstanceState.Done).OrderBy(visit => visit.MadeAt).Select(visit => visit.RaisedBy!.Spelling));
                         return true;
                     });
@@ -6335,6 +6804,57 @@ public sealed partial class FlowPreExistingTests
 
     /// <summary>The title of the issue at <paramref name="at"/>.</summary>
     private static string JoinedHole(int at) => $"hole {at.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+
+    /// <summary>
+    /// What a test step showed in an attempt before its last is known by every session of the run: an agent tells of that test in its own words once the step passed on a person's
+    /// retry, and the remedy's tests are asked for it, in the session that saw it red and in one that took the run up since. Red where only the last answer is read of the records.
+    /// </summary>
+    /// <param name="takenUp">Whether another session takes the run up between the retry and the agent's word.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatAnEarlierAttemptShowed_IsAskedOfARemedy_ByEverySession(bool takenUp)
+    {
+        const string Shown = """{"red":[{"leg":"linux","tests":[{"test":"T0.Holds","unit":"T0","failure":{"title":"The test 'T0.Holds' is red","where":"T0.Holds"}}]}]}""";
+        const string Reason = "    type: reason\n    prompt: p.md\n    outputs: o.json\n";
+        using var temp = new TempDirectory();
+        var definition = Parse(
+            "name: flow\nrecover:\n  onSuccess: failed-step\n  onFailure: pause\n  steps:\n    - name: check\n      type: test\nsteps:\n  - name: verify\n    type: test\n    onFailure: pause\n"
+            + $"  - name: between\n    type: orient\n    onFailure: pause\n    dependsOn: [verify]\n  - name: look\n{Reason}    onPreExisting: triage\n    dependsOn: [between]\n  - name: triage\n{Reason}    raised: preExisting\n    onAddress: recover\n");
+        var harness = new HarnessFactory();
+        var layout = OrchestratorLayout.Of(new HarnessLayout(temp.Path, temp.Path), "r1");
+        var store = new OrchestrationStore(harness.FileSystem, harness.Output);
+        var clock = new TimerClock();
+        IReadOnlyList<FlowRedToMend>? asked = null;
+        var runner = new FakeRunner()
+            .On("verify", visit => visit == 1
+                ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "red", output: JsonNode.Parse(Shown))
+                : FlowStepResult.Ended(passed: true, HarnessExit.Success, output: new JsonObject()))
+            .On("between", visit => takenUp && visit == 1 ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "not yet") : FlowStepResult.Ended(passed: true, HarnessExit.Success))
+            .On("look", visit => FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: visit == 1 ? [new FlowPreExistingReport("the rounding is wrong", "it rounds up", "T0.Holds", "seen", Blocks: true)] : []))
+            .On("triage", run => Course("fix", run.Issue!.Title, "T0.Holds"))
+            .On("check", run =>
+            {
+                asked = run.ToMend;
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success);
+            });
+
+        for (var session = 1; asked is null; session++)
+        {
+            Assert.True(session <= 4, "the run goes round");
+            using var records = new FlowRunRecords(harness.FileSystem, store, layout, FlowRunContext.Of("r1", definition, startedAt: clock.GetUtcNow()), clock);
+            var engine = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, records: records, resume: session == 1 ? null : new FlowResume(store, layout, harness.FileSystem).Load(definition, store.ReadDefinition(layout)!));
+
+            if (session > 1)
+            {
+                Assert.True(engine.TryAnswer(Assert.Single(engine.OpenQuestions).Id, "retry", null, out var refused), refused);
+            }
+
+            _ = await engine.EndsAsync(TestContext.Current.CancellationToken);
+        }
+
+        Assert.Equal([new FlowRedToMend("linux", "T0.Holds", "T0")], asked);
+    }
 
     /// <summary>
     /// The run's one reader of the issues taken before a triage's own owns the reading of a fix that did not hold for a
@@ -6700,12 +7220,15 @@ public sealed partial class FlowPreExistingTests
 
     /// <summary>
     /// A look still unread as a session ends by its token is answered as the run stands, never cancelled into a failure of
-    /// the agent's tool, for a look only reads: think looks while it runs, its look reaching the loop as the loop takes what
-    /// ended beside it and the session's token ends the session there - the next pass meets the token and the look is in the
+    /// the agent's tool, for a look only reads, and so is an answer its agent waits to be told of: a triage looks, or answers, while it runs, and that reaching the loop as the loop takes what
+    /// ended beside it and the session's token ends the session there - the next pass meets the token and it is in the
     /// channel as the session hands back what is left. Red where the hand-back cancels it.
     /// </summary>
-    [Fact]
-    public async Task ALookUnreadAsASessionEndsByItsToken_IsAnsweredAsTheRunStands_NeverCancelled()
+    /// <param name="judged">Whether it is an answer to be judged, and not a look.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ALookUnreadAsASessionEndsByItsToken_IsAnsweredAsTheRunStands_NeverCancelled(bool judged)
     {
         var definition = Parse("""
             name: flow
@@ -6717,6 +7240,7 @@ public sealed partial class FlowPreExistingTests
                 onPreExisting: triage
               - name: beside
                 type: orient
+                dependsOn: [think]
               - name: triage
                 type: reason
                 prompt: triage.md
@@ -6725,12 +7249,15 @@ public sealed partial class FlowPreExistingTests
                 onAddress: recover
                 onFailure: continue
             """);
-        Func<string?, CancellationToken, Task<IReadOnlyList<string>>>? issues = null;
-        var runner = new FakeRunner();
+        Func<Task<IReadOnlyList<string>>>? asks = null;
+        var runner = new FakeRunner()
+            .On("think", FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [Issue("a hole in the parser")]));
         var holding = new StepStarts.Gate<FlowStepResult>(runner.Starts);
-        _ = runner.OnAsync("think", (run, ended) =>
+        _ = runner.OnAsync("triage", (run, ended) =>
         {
-            issues = run.Issues;
+            asks = () => judged
+                ? run.AnswerRefused!(new JsonObject { ["course"] = "nowhere" }, CancellationToken.None)
+                : run.Issues!(null, CancellationToken.None);
             return holding.Hand(ended);
         });
         using var ending = CancellationTokenSource.CreateLinkedTokenSource(TestContext.Current.CancellationToken);
@@ -6739,8 +7266,8 @@ public sealed partial class FlowPreExistingTests
         {
             if (kind == FlowChangeKind.Step && instance == "beside" && to == nameof(FlowInstanceState.Done))
             {
-                // On the loop's thread, as it takes beside's ending: think looks, and the session's token comes.
-                look = issues!(null, CancellationToken.None);
+                // On the loop's thread, as it takes beside's ending: the triage looks, or answers, and the session's token comes.
+                look = asks!();
                 ending.Cancel();
             }
         });
@@ -6749,8 +7276,10 @@ public sealed partial class FlowPreExistingTests
         _ = await Assert.ThrowsAnyAsync<OperationCanceledException>(async () => await coordinator.EndsAsync(ending.Token)).WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
 
         Assert.NotNull(look);
-        Assert.Equal([], await look.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken));
-        Assert.Equal(FlowInstanceState.Running, coordinator.Instances["think"].State);
+        var answered = await look.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
+        Assert.Equal(judged ? 1 : 0, answered.Count);
+        Assert.All(answered, refused => Assert.StartsWith("its answer's course 'nowhere' is none of", refused, StringComparison.Ordinal));
+        Assert.Equal(FlowInstanceState.Running, coordinator.Instances["triage"].State);
         _ = holding.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
     }
 
@@ -7179,7 +7708,7 @@ public sealed partial class FlowPreExistingTests
         Assert.Equal([stopped.Id], worked[1].Before);
         Assert.Equal(worked[0].Agent, worked[1].Agent);
         Assert.Equal(
-            [null, $"This step ran before, as '{stopped.Spelling}', and runs again now. The issue that stopped it, 'a hole in the parser' (src/Parser.cs), is fixed now. What it did stands where it was left, and its tree has what was fixed: go on from there, and do again only what that changes."],
+            [null, $"This step ran before, as '{stopped.Spelling}', and runs again now. The issue that stopped it, 'a hole in the parser' (src/Parser.cs), is fixed now. What it did stands where it was left, {(steps.Contains("create-agent", StringComparison.Ordinal) ? "and the main tree has what was fixed, but its own tree has not taken it in: go on from there, and where your work cannot go on without it, report the issue again and say that your tree lacks its fix." : "and its tree has what was fixed: go on from there, and do again only what that changes.")}"],
             told);
     }
 
@@ -8032,7 +8561,8 @@ public sealed partial class FlowPreExistingTests
 
     /// <summary>A group whose step <c>think</c> an issue stops, with a handler on its success, beside a member that fails and one still at work as it does.</summary>
     /// <param name="handler">Whether <c>think</c> is a handler itself, whose <c>then</c> goes back to what failed.</param>
-    private static WorkflowDefinition InAGroupThatFails(bool handler)
+    /// <param name="beneath">Whether it is a handler of that handler, <c>first</c>, whose <c>then</c> waits for it.</param>
+    private static WorkflowDefinition InAGroupThatFails(bool handler, bool beneath)
         => Parse($$"""
             name: flow
             recover:
@@ -8054,7 +8584,8 @@ public sealed partial class FlowPreExistingTests
                     prompt: work.md
                     outputs: work.json
                     onPreExisting: triage
-                    {{(handler ? "on: {step: look, outcome: failure}\n        then: look" : "dependsOn: [look]")}}
+                    {{(beneath ? "on: {step: first, outcome: success}\n      - name: first\n        type: orient\n        on: {step: look, outcome: failure}\n        then: look"
+                        : handler ? "on: {step: look, outcome: failure}\n        then: look" : "dependsOn: [look]")}}
                   - name: told
                     type: orient
                     on: {step: think, outcome: success}
@@ -8077,13 +8608,15 @@ public sealed partial class FlowPreExistingTests
     /// records alone say the step waits still, where its fix raises it in the group that is over, or where its half-made work is gone on from.
     /// </summary>
     /// <param name="handler">Whether the step is a handler.</param>
+    /// <param name="beneath">Whether it is a handler of a handler, whose <c>then</c> waits for it.</param>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AStoppedStepOfAGroupThatFailed_WaitsForNothing_AndIsNotRunAgain(bool handler)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AStoppedStepOfAGroupThatFailed_WaitsForNothing_AndIsNotRunAgain(bool handler, bool beneath)
     {
         OverSessions flow = null!;
-        var definition = InAGroupThatFails(handler);
+        var definition = InAGroupThatFails(handler, beneath);
         var runner = new FakeRunner()
             .On("look", handler ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "still red") : FlowStepResult.Ended(passed: true, HarnessExit.Success))
             .On("think", asked => FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: asked == 1 ? [Issue("a hole in the parser", blocks: true)] : null))
@@ -8098,8 +8631,8 @@ public sealed partial class FlowPreExistingTests
         _ = flow.Answer("pause", "recover.mend", "ok");
         var ended = await flow.SessionAsync();
         Assert.True(ended == FlowRunStatus.Done, OlderIssueRules.Standing(flow.Engine));
-        Assert.Equal(["check", "look", "slow", "think", "triage"], runner.Started.Select(started => started.Instance.Split('.')[^1]).Order(StringComparer.Ordinal));
-        Assert.DoesNotContain(flow.Said.Details, said => said.Detail.Contains("to go on, which waits", StringComparison.Ordinal) || said.Detail.Contains("work.think", StringComparison.Ordinal) && said.Detail.StartsWith("the run is sent", StringComparison.Ordinal));
+        Assert.Equal([.. beneath ? ["check", "first"] : (string[])["check"], "look", "slow", "think", "triage"], runner.Started.Select(started => started.Instance.Split('.')[^1]).Order(StringComparer.Ordinal));
+        Assert.DoesNotContain(flow.Said.Details, said => said.Detail.Contains("to go on, which waits", StringComparison.Ordinal) || said.Detail.Contains("'work.", StringComparison.Ordinal) && said.Detail.StartsWith("the run is sent", StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -8107,10 +8640,12 @@ public sealed partial class FlowPreExistingTests
     /// Red where that session settles the ending a stopped handler answers, or raises what a stopped step's success does.
     /// </summary>
     /// <param name="handler">Whether the step is a handler.</param>
+    /// <param name="beneath">Whether it is a handler of a handler, whose <c>then</c> waits for it.</param>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AStoppedStepOfAGroupThatFailed_IsGoneOnPastByNoSession_WhereverTheProcessEnds(bool handler)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AStoppedStepOfAGroupThatFailed_IsGoneOnPastByNoSession_WhereverTheProcessEnds(bool handler, bool beneath)
     {
         for (var write = 1; ; write++)
         {
@@ -8121,7 +8656,7 @@ public sealed partial class FlowPreExistingTests
                 .OnAsync("check", (_, over) => flow.AfterAsync(over, "recover.mend", FlowInstanceState.Paused, FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "it is red")))
                 .OnAsync("slow", (_, over) => flow.AfterAsync(over, "work.check", FlowInstanceState.Failed, FlowStepResult.Ended(passed: true, HarnessExit.Success)))
                 .On("triage", run => Course("fix", run.Issue!.Title));
-            using var made = flow = new OverSessions(InAGroupThatFails(handler), runner);
+            using var made = flow = new OverSessions(InAGroupThatFails(handler, beneath), runner);
             flow.CutAt(write);
             var ended = await flow.SessionAsync();
             var cut = flow.Cut;
@@ -8146,7 +8681,7 @@ public sealed partial class FlowPreExistingTests
             ended = await flow.SessionAsync();
             Assert.True(ended == FlowRunStatus.Done, $"cut at write {write}: {OlderIssueRules.Standing(flow.Engine)}");
             Assert.True(
-                !runner.Started.Any(started => started.Instance is "work.told" or "work.look+2" or "work.think+2"),
+                !runner.Started.Any(started => started.Instance is "work.told" or "work.look+2" or "work.think+2" or "work.first+2"),
                 $"cut at write {write}: {string.Join(", ", runner.Started.Select(started => started.Instance))}");
 
             if (!cut)
@@ -8159,7 +8694,8 @@ public sealed partial class FlowPreExistingTests
 
     /// <summary>A group whose failure ends the run, whose step <c>think</c> an issue stops: what its success raises, and handlers its ending passes by, beside a member that fails and one still at work as it does.</summary>
     /// <param name="handler">Whether <c>think</c> is a handler itself, whose <c>then</c> goes back to what failed.</param>
-    private static WorkflowDefinition InAGroupWhoseFailureEndsTheRun(bool handler)
+    /// <param name="beneath">Whether it is a handler of that handler, <c>first</c>, whose <c>then</c> waits for it.</param>
+    private static WorkflowDefinition InAGroupWhoseFailureEndsTheRun(bool handler, bool beneath)
         => Parse($$"""
             name: flow
             recover:
@@ -8181,7 +8717,8 @@ public sealed partial class FlowPreExistingTests
                     prompt: work.md
                     outputs: work.json
                     onPreExisting: triage
-                    {{(handler ? "on: {step: look, outcome: failure}\n        then: look" : "dependsOn: [look]")}}
+                    {{(beneath ? "on: {step: first, outcome: success}\n      - name: first\n        type: orient\n        on: {step: look, outcome: failure}\n        then: look"
+                        : handler ? "on: {step: look, outcome: failure}\n        then: look" : "dependsOn: [look]")}}
                   - name: told
                     type: orient
                     on: {step: think, outcome: success}
@@ -8211,13 +8748,15 @@ public sealed partial class FlowPreExistingTests
     /// group open over a handler its ending passes by.
     /// </summary>
     /// <param name="handler">Whether the step is a handler.</param>
+    /// <param name="beneath">Whether it is a handler of a handler, whose <c>then</c> waits for it.</param>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task AStoppedStepOfAGroupWhoseFailureEndedTheRun_RunsAgainInTheNextSession_BeforeWhatItsEndingLeadsTo(bool handler)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AStoppedStepOfAGroupWhoseFailureEndedTheRun_RunsAgainInTheNextSession_BeforeWhatItsEndingLeadsTo(bool handler, bool beneath)
     {
         OverSessions flow = null!;
-        var definition = InAGroupWhoseFailureEndsTheRun(handler);
+        var definition = InAGroupWhoseFailureEndsTheRun(handler, beneath);
         var checks = 0;
         var runner = new FakeRunner()
             .On("look", (Func<FlowStepRun, FlowStepResult>)(run => handler && run.Spelling == "work.look" ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "still red") : FlowStepResult.Ended(passed: true, HarnessExit.Success)))
@@ -8231,13 +8770,13 @@ public sealed partial class FlowPreExistingTests
 
         Assert.Equal(FlowRunStatus.Failed, await flow.SessionAsync());
         Assert.Equal(FlowInstanceState.Failed, flow.Engine.Instances["work"].State);
-        Assert.Equal(["work.check", "work.look", "work.slow", "work.think", "triage"], runner.Started.Select(started => started.Instance).OrderBy(started => started == "triage").ThenBy(started => started, StringComparer.Ordinal));
+        Assert.Equal([.. beneath ? ["work.check", "work.first"] : (string[])["work.check"], "work.look", "work.slow", "work.think", "triage"], runner.Started.Select(started => started.Instance).OrderBy(started => started == "triage").ThenBy(started => started, StringComparer.Ordinal));
         flow.Resume();
         _ = flow.Answer("pause", "recover.mend", "ok");
         var ended = await flow.SessionAsync();
         Assert.True(ended == FlowRunStatus.Done, OlderIssueRules.Standing(flow.Engine));
         string[] next = handler ? ["work.think+2", "work.look+2", "work.told"] : ["work.think+2", "work.told"];
-        Assert.Equal(next.Order(StringComparer.Ordinal), runner.Started.Select(started => started.Instance).Skip(5).Where(started => started != "work.check").Order(StringComparer.Ordinal));
+        Assert.Equal(next.Order(StringComparer.Ordinal), runner.Started.Select(started => started.Instance).Skip(beneath ? 6 : 5).Where(started => started != "work.check").Order(StringComparer.Ordinal));
         Assert.Equal("work.think+2", flow.Engine.Instances["work.told"].RaisedBy!.Spelling);
         Assert.Equal((FlowInstanceState.Skipped, FlowInstanceState.Skipped), (flow.Engine.Instances["work.spare"].State, flow.Engine.Instances["work.never"].State));
     }
@@ -8248,10 +8787,12 @@ public sealed partial class FlowPreExistingTests
     /// again before what its stopped step owes is written: no session owes it any more.
     /// </summary>
     /// <param name="handler">Whether the step is a handler.</param>
+    /// <param name="beneath">Whether it is a handler of a handler, whose <c>then</c> waits for it.</param>
     [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public async Task TheTakeUpOfAGroupAStoppedStepIsIn_IsMadeWhole_WhereverTheProcessEnds(bool handler)
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task TheTakeUpOfAGroupAStoppedStepIsIn_IsMadeWhole_WhereverTheProcessEnds(bool handler, bool beneath)
     {
         for (var write = 1; ; write++)
         {
@@ -8265,7 +8806,7 @@ public sealed partial class FlowPreExistingTests
                     : flow.AfterAsync(over, "recover.mend", FlowInstanceState.Paused, FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "it is red")))
                 .OnAsync("slow", (_, over) => flow.AfterAsync(over, "work.check", FlowInstanceState.Failed, FlowStepResult.Ended(passed: true, HarnessExit.Success)))
                 .On("triage", run => Course("fix", run.Issue!.Title));
-            using var made = flow = new OverSessions(InAGroupWhoseFailureEndsTheRun(handler), runner);
+            using var made = flow = new OverSessions(InAGroupWhoseFailureEndsTheRun(handler, beneath), runner);
 
             Assert.Equal(FlowRunStatus.Failed, await flow.SessionAsync());
             flow.Resume();
@@ -9413,7 +9954,9 @@ public sealed partial class FlowPreExistingTests
     public async Task AnIdleAgent_GivesItsSeatUp_WhereNothingRunsAndASettledOneWaits()
     {
         OverSessions flow = null!;
+        // Its triage reads a commit, so it holds nothing of the main tree the second agent is made of.
         var text = PastTheAgents(1, "think")
+            .Replace("    onAddress: recover\n", "    onAddress: recover\n    commit: abc123\n", StringComparison.Ordinal)
             .Replace("    of: one1\n    dependsOn: [think]\n", "    of: one1\n    dependsOn: [after]\n", StringComparison.Ordinal)
             .Replace("  - name: close1\n", "  - name: after\n    type: reason\n    in: one1\n    prompt: work.md\n    outputs: work.json\n    dependsOn: [think]\n  - name: two\n    type: create-agent\n    agent: worker.md\n    dependsOn: [one1]\n  - name: long\n    type: reason\n    in: two\n    prompt: work.md\n    outputs: work.json\n    onFailure: continue\n    dependsOn: [two]\n  - name: close1\n", StringComparison.Ordinal);
         var runner = new FakeRunner()
@@ -9437,7 +9980,9 @@ public sealed partial class FlowPreExistingTests
     public async Task AStepGivenASeat_StandsBeforeWhatAStartOfTheSameWalkFrees()
     {
         OverSessions flow = null!;
+        // Its triage reads a commit, so it holds nothing of the main tree the second agent is made of.
         var text = PastTheAgents(1, "think")
+            .Replace("    onAddress: recover\n", "    onAddress: recover\n    commit: abc123\n", StringComparison.Ordinal)
             .Replace("    of: one1\n    dependsOn: [think]\n", "    of: one1\n    dependsOn: [after]\n", StringComparison.Ordinal)
             .Replace("  - name: close1\n", "  - name: next\n    type: orient\n    dependsOn: [ask]\n  - name: after\n    type: reason\n    in: one1\n    prompt: work.md\n    outputs: work.json\n    dependsOn: [think]\n  - name: two\n    type: create-agent\n    agent: worker.md\n    dependsOn: [one1]\n  - name: long\n    type: reason\n    in: two\n    prompt: work.md\n    outputs: work.json\n    dependsOn: [two]\n  - name: shut\n    type: delete-agent\n    of: two\n    dependsOn: [long]\n  - name: ask\n    type: pause\n    question: may it go ahead?\n    options: [approve, revise]\n    answers:\n      pause: approve\n    dependsOn: [shut]\n  - name: close1\n", StringComparison.Ordinal);
         var runner = new FakeRunner()
@@ -9806,8 +10351,14 @@ public sealed partial class FlowPreExistingTests
                 var runner = OfOneIssue(size);
                 IReadOnlyList<string?> paused = [];
                 FlowCoordinator coordinator = null!;
-                _ = runner.On("mend", (FlowStepRun _) =>
+
+                // The first one's triage goes before the steps still to run, so its fix ends only once each of them met the issue and repeats it.
+                var met = new StepStarts.Gate(runner.Starts);
+                var watched = new Watched(runner.Starts, null, snapshot => snapshot.Steps.Count(step => step is { Place.Name: "triage", State: FlowInstanceState.Done }) == size);
+                watched.Once(() => met.TrySetResult());
+                _ = runner.OnAsync("mend", async (_, over) =>
                 {
+                    await met.Hand(over);
                     paused = DssHarness.Core.Work.Uncounted(() => coordinator.Instances.Values.Where(step => step.Step.Type == "create-agent").Select(step => step.PausedFor).Distinct().ToList());
                     return FlowStepResult.Ended(passed: true, HarnessExit.Success);
                 });
@@ -9817,7 +10368,7 @@ public sealed partial class FlowPreExistingTests
                     _ = runner.On($"think{at}", MeetsItOnce);
                 }
 
-                coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+                coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: watched);
 
                 return async () =>
                 {
@@ -11068,7 +11619,7 @@ public sealed partial class FlowPreExistingTests
             "it is stopped by the issue 'a line dropped', whose fix, 'recover', it is a step of itself, and by the issue 'a word split', whose fix, 'recover', it is a step of itself: none of them would ever end",
             Assert.Single(flow.Engine.OpenQuestions).Problem,
             StringComparison.Ordinal);
-        _ = flow.Answer("failure", "recover.mend", "retry");
+        _ = flow.Answer("failure", "recover.mend", "goOn");
         Assert.True(await flow.SessionAsync() == FlowRunStatus.Done, OlderIssueRules.Standing(flow.Engine));
         Assert.Single(flow.Questions);
 
@@ -11097,7 +11648,7 @@ public sealed partial class FlowPreExistingTests
         Assert.Equal(asks ? "recover.mend" : "recover", Assert.Single(flow.Engine.OpenQuestions).AskedBy(flow.Engine));
         Assert.Equal(FlowInstanceState.Done, flow.Engine.Instances["recover+2"].State);
         Assert.DoesNotContain(runner.Started, started => started.Instance is "recover.mend+2" or "recover.check");
-        _ = flow.Answer("failure", asks ? "recover.mend" : "recover", "retry");
+        _ = flow.Answer("failure", asks ? "recover.mend" : "recover", asks ? "goOn" : "retry");
         Assert.True(await flow.SessionAsync() == FlowRunStatus.Done, OlderIssueRules.Standing(flow.Engine));
         Assert.Single(flow.Questions);
     }
@@ -11109,9 +11660,9 @@ public sealed partial class FlowPreExistingTests
     /// <param name="answer">What the person answers its failure.</param>
     /// <param name="later">Whether that fix ends only after the answer, before the step has started.</param>
     [Theory]
-    [InlineData("retry", false)]
+    [InlineData("goOn", false)]
     [InlineData("fix", false)]
-    [InlineData("retry", true)]
+    [InlineData("goOn", true)]
     public async Task AStepACircleFailed_ToldToRunAgain_RunsOnce_OnTheTreeWithWhatWasFixedSince(string answer, bool later)
     {
         var told = new List<string?>();
@@ -11231,7 +11782,7 @@ public sealed partial class FlowPreExistingTests
         using var flow = new OverSessions(Parse(MendsLikeAnItem(3, Reporting("think"))), runner);
 
         Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
-        _ = flow.Answer("failure", "recover.mend", "retry");
+        _ = flow.Answer("failure", "recover.mend", "goOn");
         var open = Assert.Single(flow.Engine.OpenQuestions);
 
         if (resumed)
@@ -11273,7 +11824,7 @@ public sealed partial class FlowPreExistingTests
         using var flow = new OverSessions(Parse(text), runner);
 
         Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
-        _ = flow.Answer("failure", "recover.repair", "retry");
+        _ = flow.Answer("failure", "recover.repair", "goOn");
         Assert.True(await flow.SessionAsync() == FlowRunStatus.Done, $"{OlderIssueRules.Standing(flow.Engine)}\n{string.Join("; ", flow.Engine.OpenQuestions.Select(asked => asked.Problem))}");
         Assert.Equal(
             ["recover.check", "recover.repair", "recover.repair+2", "recover.check+2", "recover.folded"],
@@ -11431,7 +11982,7 @@ public sealed partial class FlowPreExistingTests
             flow.Resume();
         }
 
-        _ = flow.Answer("failure", closes, "retry");
+        _ = flow.Answer("failure", closes, "goOn");
         Assert.True(await flow.SessionAsync() == FlowRunStatus.Done, OlderIssueRules.Standing(flow.Engine));
         _ = Assert.Single(flow.Questions);
         Assert.Equal(visits + (course == "fix" ? 1 : 0), flow.VisitsRaisedBy().Count());
@@ -11470,7 +12021,7 @@ public sealed partial class FlowPreExistingTests
             "it is stopped by the issue 'a word split', whose fix waits for 'recover' to end, which it is a step of itself: neither would ever end",
             flow.Engine.Instances["recover.mend"].Error);
 
-        _ = flow.Answer("failure", "recover.mend", "retry");
+        _ = flow.Answer("failure", "recover.mend", "goOn");
         Assert.True(await flow.SessionAsync() == FlowRunStatus.Done, OlderIssueRules.Standing(flow.Engine));
     }
 
@@ -11494,28 +12045,71 @@ public sealed partial class FlowPreExistingTests
     }
 
     /// <summary>
-    /// A step that meets again the issue whose circle was cut is stopped by it again, for it said so: its triage is made anew, and the
-    /// person is asked again; skipped, it is over, and the rest goes on. Red where the second report is taken for the first and the step goes on half made.
+    /// A person has a step whose wait closed a circle go on without that fix: offered so in the place of <c>retry</c>, which would have it meet the same issue in the same tree. It
+    /// runs again told so, and where it tells the issue again, in the same words or in others, the circle does not stand again: both fixes are made, one after the other, and
+    /// nobody is asked twice. Red where the second report stops it as the first did.
     /// </summary>
-    [Fact]
-    public async Task AStepThatMeetsAgainTheIssueOfACircle_IsStoppedAgain_AndSkippedItIsOver()
+    /// <param name="again">What it tells as it runs again.</param>
+    /// <param name="stop">How the process that holds the run stops as it runs again, for another to take the run up; null where it does not.</param>
+    [Theory]
+    [InlineData("hole 1", null)]
+    [InlineData("the first hole, once more", null)]
+    [InlineData("hole 1", "paused")]
+    [InlineData("the first hole, once more", "paused")]
+    [InlineData("hole 1", "killed")]
+    [InlineData("the first hole, once more", "killed")]
+    public async Task AStepLetGoOfACircle_IsNotStoppedByItsIssueAgain(string again, string? stop)
     {
+        OverSessions flow = null!;
+        var done = FlowStepResult.Ended(passed: true, HarnessExit.Success);
+        List<string?> told = [];
         var runner = RoundAfter(2, "duplicate");
-        _ = runner.On("mend", (FlowStepRun run) => run.Spelling switch
+        _ = runner.On("mend", (FlowStepRun run) =>
         {
-            "recover.mend" => StoppedBy("hole 2"),
-            "recover+2.mend" => StoppedBy("hole 1"),
-            _ => FlowStepResult.Ended(passed: true, HarnessExit.Success),
+            if (run.Spelling == "recover.mend")
+            {
+                return run.Attempt == 1 ? StoppedBy("hole 2") : done;
+            }
+
+            if (run.Spelling != "recover+2.mend")
+            {
+                return done;
+            }
+
+            told.Add(FlowTemplate.Joined(run.Prompts!["prompt"]));
+
+            if (told.Count == 2 && stop == "paused")
+            {
+                flow.Engine.RequestPause("interrupt");
+            }
+            else if (told.Count == 2 && stop == "killed")
+            {
+                flow.CutAt(1);
+            }
+
+            return StoppedBy(told.Count == 1 ? "hole 1" : again);
         });
-        using var flow = new OverSessions(Parse(MendsLikeAnItem(1, Reporting("think"))), runner);
+        _ = runner.On("triage", run => run.Spelling != "triage" && run.Issue!.Title is "hole 1" or "the first hole, once more" && run.Spelling != "triage" ? Naming("duplicate", run.Issue!.Title, "duplicates", "triage") : Course("fix", run.Issue!.Title));
+        using var made = flow = new OverSessions(Parse(MendsLikeAnItem(1, Reporting("think"))), runner, files: (_, _) => "Do your work.");
 
         Assert.Equal(FlowRunStatus.Paused, await flow.SessionAsync());
-        _ = flow.Answer("failure", "recover+2.mend", "retry");
-        Assert.True(await flow.SessionAsync() == FlowRunStatus.Paused, OlderIssueRules.Standing(flow.Engine));
-        Assert.DoesNotContain("recover+2.check", runner.Started.Select(started => started.Instance));
-        _ = flow.Answer("failure", "recover+2.mend", "skip");
-        Assert.True(await flow.SessionAsync() == FlowRunStatus.Done, OlderIssueRules.Standing(flow.Engine));
-        Assert.Equal(["recover+2.mend", "recover+2.mend"], runner.Started.Select(started => started.Instance).Where(started => started.StartsWith("recover+2.mend", StringComparison.Ordinal) && !started.EndsWith("mended", StringComparison.Ordinal)));
+        Assert.EndsWith("neither would ever end", flow.Engine.Instances["recover+2.mend"].Error, StringComparison.Ordinal);
+        Assert.Equal(["fix", "goOn", "abort", "skip"], Assert.Single(flow.Engine.OpenQuestions).Held.Select(option => option.Answer).Where(answer => answer != "idea"));
+        _ = flow.Answer("failure", "recover+2.mend", "goOn");
+        var ended = await flow.SessionAsync();
+
+        if (stop is not null)
+        {
+            Assert.Equal(stop == "killed", flow.Cut);
+            flow.Resume();
+            ended = await flow.SessionAsync();
+        }
+
+        Assert.True(ended == FlowRunStatus.Done, OlderIssueRules.Standing(flow.Engine));
+        _ = Assert.Single(flow.Questions);
+        Assert.DoesNotContain("Go on without waiting", told[0], StringComparison.Ordinal);
+        Assert.Contains("\n\nGo on without waiting for the fix of 'hole 1': it waits for your work in its turn, so it is made after yours. ", told[1], StringComparison.Ordinal);
+        Assert.All(flow.Engine.Instances.Values.Where(step => step.IsRecoveryVisit), visit => Assert.Equal(FlowInstanceState.Done, visit.State));
     }
 
     /// <summary>
@@ -11540,7 +12134,7 @@ public sealed partial class FlowPreExistingTests
             {
                 // A run nothing of which goes on till a question is answered is not taken up before it is; one whose question owes
                 // its recommendation still is, for that session to seek it.
-                if (flow.Engine.OpenQuestions is [var open, ..] && flow.Engine.TryAnswer(open.Id, "retry", null, out _))
+                if (flow.Engine.OpenQuestions is [var open, ..] && flow.Engine.TryAnswer(open.Id, "goOn", null, out _))
                 {
                     Assert.Equal(("failure", "recover+2.mend"), (open.Kind, open.AskedBy(flow.Engine)));
                     _ = asked.Add(open.Id);
@@ -11609,7 +12203,7 @@ public sealed partial class FlowPreExistingTests
 
         foreach (var asking in new[] { "recover+3.mend", "recover+4.mend" })
         {
-            _ = flow.Answer("failure", asking, "retry");
+            _ = flow.Answer("failure", asking, "goOn");
         }
 
         Assert.True(await flow.SessionAsync() == FlowRunStatus.Done, OlderIssueRules.Standing(flow.Engine));
@@ -11628,7 +12222,7 @@ public sealed partial class FlowPreExistingTests
             size =>
             {
                 var runner = RoundAfter(size, closed ? "duplicate" : string.Empty);
-                var coordinator = TestAdvice.Coordinator(Parse(MendsLikeAnItem(1, Reporting("think"))), runner, new RunnerFacts(), new JumpingClock());
+                var coordinator = TestAdvice.Coordinator(Parse(MendsLikeAnItem(1, Reporting("think")).Replace("maxVisits: 5", "maxVisits: 99", StringComparison.Ordinal)), runner, new RunnerFacts(), new JumpingClock());
                 return Task.FromResult<Func<Task>>(async () =>
                 {
                     var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
@@ -19823,7 +20417,7 @@ public sealed partial class FlowPreExistingTests
         var layout = OrchestratorLayout.Of(new HarnessLayout(repository.Path, repository.Path), "r1");
         var place = new FlowRunPlace(repository.Path, "r1", null, definition);
         var clock = new ManualClock();
-        var check = new PlanCheckRunner(harness.ContextLoader, harness.Platform, new PlanValidator(harness.FileSystem, harness.PathBudget, harness.Platform));
+        var check = new PlanCheckRunner(harness.ContextLoader, harness.Platform, new PlanValidator(harness.FileSystem, harness.PathBudget, harness.Platform, harness.GitClient, harness.Output));
         static JsonObject Settling(string name, string issue)
         {
             var item = WorkItem(name);

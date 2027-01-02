@@ -59,10 +59,10 @@ public abstract record RetryTry<T>
 
 /// <summary>What a run of tries is told as, how it paces the waits no cause names, how long the user lets it last, and its clock.</summary>
 /// <param name="Subject">What the run tries for, as a line names it after <c>waits for</c>: <c>the forge's checks</c>.</param>
-/// <param name="Tell">Told each wait before a try, as it begins and every <see cref="Waits.SaidEvery"/> while it lasts.</param>
+/// <param name="Tell">Told each wait before a try, as it begins and every <see cref="Waits.SaidEvery"/> while it lasts; for what is held on this machine, as <see cref="Held"/> says.</param>
 /// <param name="FirstWait">
 /// The first wait no cause names the length of - the caller's own pace, or a planned value - doubled each such wait up
-/// to <see cref="Waits.SaidEvery"/>, then kept there: a cadence, never a bound, since the tries go on. More than nothing,
+/// to <see cref="Waits.SaidEvery"/> - <see cref="Waits.LooksAgainEvery"/> for what is <see cref="Held"/> - then kept there: a cadence, never a bound, since the tries go on. More than nothing,
 /// or the tries would follow each other without a pause; a first wait longer than <see cref="Waits.SaidEvery"/> is kept as
 /// given, since the caller's pace is never shortened.
 /// </param>
@@ -79,7 +79,23 @@ public abstract record RetryTry<T>
 /// <see cref="RetryEndKind.Spent"/>: the schedule is the run's bound. A cause that names its own wait is waited as given,
 /// and takes no place in the schedule.
 /// </param>
-public sealed record RetryWatch(string Subject, Action<WaitTold> Tell, TimeSpan FirstWait, TimeSpan? Bound, TimeProvider Clock, IReadOnlyList<TimeSpan>? Schedule = null);
+public sealed record RetryWatch(string Subject, Action<WaitTold> Tell, TimeSpan FirstWait, TimeSpan? Bound, TimeProvider Clock, IReadOnlyList<TimeSpan>? Schedule = null)
+{
+    /// <summary>
+    /// Whether what the tries wait for is held on this machine - a file another program has open - where a look costs next to
+    /// nothing: the doubling wait stops at <see cref="Waits.LooksAgainEvery"/>, so one let go is taken up within about that,
+    /// however long it was held. So many waits are not each told: the first as it begins, the next after
+    /// <see cref="Waits.SaidSoon"/>, and from there every <see cref="Waits.SaidEvery"/>. False for what is asked of another
+    /// machine or service, which a longer wait spares.
+    /// </summary>
+    public bool Held { get; init; }
+
+    /// <summary>
+    /// Who holds what is waited for, as a line names it, asked where a wait of <see cref="Held"/> is told again, never at its
+    /// first line, which an ordinary short hold ends on; null, or answering null, where the system does not say.
+    /// </summary>
+    public Func<string?>? Holder { get; init; }
+}
 
 /// <summary>How a run of tries ended, what it gave, how many tries it made, and the last failure or cause it met.</summary>
 /// <typeparam name="T">What a try answers.</typeparam>

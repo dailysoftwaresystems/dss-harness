@@ -52,9 +52,12 @@ internal sealed record MutationSubject
 
     /// <summary>
     /// The longest path a build of the project makes below its build directory, which each worker's paths are reckoned
-    /// with; <see langword="null"/> for <c>worktrees.pathBudgetReserve</c>, the leg's own project's.
+    /// with; <see langword="null"/> for what <see cref="Reserves"/> say of the leg's variant.
     /// </summary>
     public int? PathReserve { get; init; }
+
+    /// <summary>How long a path below its build directory a build of the leg's own project is counted to make: none where this machine holds no path to a limit.</summary>
+    public PathReserves Reserves { get; init; } = PathReserves.None;
 
     /// <summary>
     /// What a self-test makes of each arm's verdict as the judge reached it, given the arm's id: the arm held to the
@@ -323,7 +326,7 @@ internal sealed class MutationLegRunner(
             if (plan.RunsNone)
             {
                 // No room for even one worker, which turns the leg away as a leg whose build does not fit is turned away.
-                var turned = ReachedVerdict.Of(LegVerdict.SkippedUnavailable, plan.Fewer);
+                var turned = ReachedVerdict.Of(LegVerdict.SkippedUnavailable, plan.Fewer) with { PathTooLong = plan.PathTooLong };
 
                 return Line([turned], [.. driven.Select(arm => (arm, Undriven(arm, turned))), .. unselected], []);
             }
@@ -549,7 +552,7 @@ internal sealed class MutationLegRunner(
 
             if (plan.RunsNone)
             {
-                var turned = ReachedVerdict.Of(LegVerdict.SkippedUnavailable, plan.Fewer);
+                var turned = ReachedVerdict.Of(LegVerdict.SkippedUnavailable, plan.Fewer) with { PathTooLong = plan.PathTooLong };
 
                 own.Add(turned);
 
@@ -962,7 +965,7 @@ internal sealed class MutationLegRunner(
         /// <summary>
         /// Whether worker <paramref name="number"/>'s build stays within this machine's path limit, reckoned as a worktree's
         /// is: the worker, its build directory below it, and below that the longest path a build of the project makes -
-        /// <c>worktrees.pathBudgetReserve</c>, or the subject's own - with <c>worktrees.pathBudgetMargin</c> to spare. The
+        /// as <see cref="PathReserves"/> count it, or the subject's own - with <c>worktrees.pathBudgetMargin</c> to spare. The
         /// dependency sources it is given are within the limit too, and reckon it where the longest path among them is the
         /// longer.
         /// </summary>
@@ -976,8 +979,11 @@ internal sealed class MutationLegRunner(
             return CopyPathBudget.Check(_runner._pathBudget, _config.Worktrees, worker, WorkerBuild(number), reserve, GivenBelow(worker));
         }
 
-        /// <summary>The longest path a build of the subject's project makes below its build directory: the subject's own, or <c>worktrees.pathBudgetReserve</c>.</summary>
-        private int Reserve => _subject.PathReserve ?? _config.Worktrees.PathBudgetReserve;
+        /// <summary>The longest path a build of the subject's project makes below its build directory: the subject's own, or what <see cref="Counted"/> says.</summary>
+        private int Reserve => _subject.PathReserve is { } own ? Math.Max(own, _subject.Reserves.Removed(_leg.Variant)) : Counted?.Length ?? 0;
+
+        /// <summary>What a build of the leg's variant is counted to make.</summary>
+        private CountedReserve? Counted => _subject.Reserves.For(_leg.Variant);
 
         /// <summary>
         /// The longest path worker <paramref name="number"/>'s build makes below it: its build directory, the separator
@@ -1007,15 +1013,23 @@ internal sealed class MutationLegRunner(
         {
             var budget = Budget(number);
             var reckoned = GivenBelow(Worker(number)) > BuildBelow(number) ? "as the longest path among the dependency sources it is given and worktrees.pathBudgetMargin reckon them"
-                : _subject.PathReserve is { } reserve ? $"as the {reserve} its project's build makes below its build directory and worktrees.pathBudgetMargin reckon them"
-                : "as worktrees.pathBudgetReserve and pathBudgetMargin reckon them";
+                : _subject.PathReserve is not null ? $"as the {Reserve} its project's build makes below its build directory and worktrees.pathBudgetMargin reckon them"
+                : Counted?.Source switch
+                {
+                    ReserveSource.Measured => $"as the {Counted.Length} the last build of '{Counted.Variant}' in {Counted.Said} made below its build directory and worktrees.pathBudgetMargin reckon them",
+                    ReserveSource.Guessed => $"as worktrees.pathBudgetMargin and {Counted.Length} below its build directory, a guess for no build of it was made on this machine yet - {Counted.Said} - reckon them",
+                    ReserveSource.Removed => $"as the {Counted.Length} {Counted.Said} itself makes below a build directory and removes again and worktrees.pathBudgetMargin reckon them",
+                    ReserveSource.Declared => "as worktrees.pathBudgetReserve and pathBudgetMargin reckon them",
+                    _ => "as worktrees.pathBudgetMargin reckons them",
+                };
 
             return $"worker {number} would be kept at '{Worker(number)}', in the tree's {HarnessLayout.MutationsDirectoryName}, "
                 + $"and build {_leg.Variant.DirectoryName} in '{WorkerBuild(number)}', where its build needs paths of {budget.RequiredLength} "
                 + $"characters, {reckoned}, and every path must stay under {budget.Limit}: keep the tree at a shorter path, or set "
                 + "worktrees.pathLimit where every tool its build runs takes longer ones"
-                + (_subject.PathReserve is null && PathReserve.Fits(_config.Worktrees, budget, reserve => Budget(number, reserve)) is { } fits
-                    ? $", or worktrees.pathBudgetReserve, {_config.Worktrees.PathBudgetReserve} now, to {fits} where no build of yours makes a "
+                + (_subject.PathReserve is null && Counted is { Source: not ReserveSource.Measured } counted
+                    && PathReserves.Fits(budget, counted, reserve => Budget(number, _subject.Reserves.With(reserve).For(_leg.Variant)?.Length ?? 0)) is { } fits
+                    ? $", or worktrees.pathBudgetReserve{(counted.Source is ReserveSource.Declared ? $", {counted.Length} now," : string.Empty)} to {fits} where no build of yours makes a "
                         + "longer path below its build directory"
                     : string.Empty);
         }
@@ -1230,7 +1244,7 @@ internal sealed class MutationLegRunner(
                         string.Empty)
                     : null;
 
-                (admitted, var refusal) = await AskAsync(new UnitAdmission($"worker-{number}", room, First()), arm: null, cancellationToken).ConfigureAwait(false);
+                (admitted, var refusal) = await AskAsync(new UnitAdmission($"worker-{number}", room, First()) { CountedAs = "workers" }, arm: null, cancellationToken).ConfigureAwait(false);
 
                 if (refusal is not null)
                 {
@@ -1239,6 +1253,7 @@ internal sealed class MutationLegRunner(
                 }
 
                 using var told = admitted?.Tells();
+                using var counted = admitted?.Counted();
 
                 _work.Progress($"worker {number}: making '{worker}' the tree as it was read, for {_leg.Variant.DirectoryName}");
                 await _runner._copies.SyncAsync(_reading, worker, cancellationToken).ConfigureAwait(false);
@@ -1269,6 +1284,8 @@ internal sealed class MutationLegRunner(
 
                     return null;
                 }
+
+                counted?.Whole = true;
 
                 return await _runner._builder.ReadGraphAsync(_config, request, cancellationToken).ConfigureAwait(false);
             }
@@ -1383,7 +1400,7 @@ internal sealed class MutationLegRunner(
 
             try
             {
-                var (admitted, refusal) = await AskAsync(new UnitAdmission(arm.Id, null, First()), arm, cancellationToken).ConfigureAwait(false);
+                var (admitted, refusal) = await AskAsync(new UnitAdmission(arm.Id, null, First()) { CountedAs = "arms" }, arm, cancellationToken).ConfigureAwait(false);
 
                 using (admitted)
                 {
@@ -1394,6 +1411,7 @@ internal sealed class MutationLegRunner(
                     }
 
                     using var told = admitted?.Tells();
+                    using var counted = admitted?.Counted();
 
                     _work.Progress($"arm {arm.Id}, on worker {number}" + (_why.TryGetValue(arm.Id, out var why) ? $": pending, {why.Said}" : string.Empty));
 
@@ -1418,6 +1436,9 @@ internal sealed class MutationLegRunner(
                     }
 
                     var observed = await ObserveAsync(number, arm, graph, records, bound, cancellationToken).ConfigureAwait(false);
+
+                    // One that was judged did all an arm does; any other may have taken less.
+                    counted?.Whole = !observed.Ended && observed.Verdict.Verdict is LegVerdict.Passed or LegVerdict.Failed;
 
                     return new Driven(
                         Record(arm, observed.Verdict, number, started, observed.Report, records, await JudgingAsync(arm).ConfigureAwait(false), observed: !observed.Ended),
@@ -1860,10 +1881,12 @@ internal sealed class MutationLegRunner(
                 new LegPaths(worker, buildDirectory)
                 {
                     Identity = _leg.IdentityFor(_work.RunId.Value),
+                    BuildType = BuildAdapters.Find(_subject.Project.Type)?.BuildTypeOf(_config, _leg.Variant.Config),
+                    BuiltConfiguration = CMakeCache.BuiltIn(_runner._fileSystem, buildDirectory),
                     Compilers = _runner._toolchains.NamedFor(_subject.Project, buildDirectory),
                     ResultsDirectory = Path.Combine(records, Testing.TestResults.DirectoryName),
                 },
-                _leg.InCopy ? invocation?.RemoteExcludes ?? [] : [],
+                [.. _leg.InCopy ? invocation?.RemoteExcludes ?? [] : [], .. invocation is null ? [] : Testing.TestService.NotRunIsolated(invocation)],
                 worker,
                 _leg.Environment,
                 _leg.Host.ProgramDirectories,
@@ -2199,6 +2222,8 @@ internal sealed class MutationLegRunner(
                 Arms = ordered,
                 TimingNotes = [.. _timing.Order(StringComparer.Ordinal)],
                 PendingSweep = pending,
+                PathTooLong = own.Any(reached => reached.PathTooLong),
+                Mend = own.FirstOrDefault(reached => reached.Verdict == verdict)?.Mend,
                 Controls = [.. _controlEntries.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair => pair.Value)],
             };
         }

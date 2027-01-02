@@ -3672,7 +3672,7 @@ public sealed class RemoteLegRunnerTests
 
                     nonce = host.Request.Nonce;
                     host.Ask(2, "first");
-                    answered = await command.StandardInputLines!.NextAsync(TestContext.Current.CancellationToken);
+                    answered = (await command.StandardInputLines!.NextAsync(TestContext.Current.CancellationToken))?.Text;
                 }
                 else
                 {

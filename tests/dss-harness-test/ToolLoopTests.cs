@@ -134,9 +134,10 @@ public sealed class ToolLoopTests : IDisposable
         _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.CreateFile, ("path", "made.txt"), ("content", "x"))));
         var place = new DssHarness.Core.FileSystem.UntoldPathException(Path.Combine(_worktree, "made.txt"), _worktree, "is a directory this process may not look in");
         AgentRunResult? told = null;
+        using var behind = await AgentToolRuntimeTests.MetAsync(place);
 
         var raised = await Assert.ThrowsAsync<DssHarness.Core.FileSystem.UntoldPathException>(
-            () => Ran(Run() with { Graph = new AgentGraphSupport(null, AfterWriteAsync: (_, _) => Task.FromException<string?>(place)), Raised = ended => told = ended }));
+            () => Ran(Run() with { Graph = new AgentGraphSupport(null, Behind: behind), Raised = ended => told = ended }));
 
         Assert.Same(place, raised);
         Assert.Equal((1, 1, 1, FakeChat.Used()), (told!.Turns, told.ToolCalls, told.FilesWritten, told.Usage!.Total));
@@ -354,15 +355,15 @@ public sealed class ToolLoopTests : IDisposable
             .Fail(new ChatFailure(ChatFailureKind.RateLimited, "slow down", RetryAfter: TimeSpan.FromSeconds(7)))
             .Answer(FakeChat.Said("ok"));
 
-        var before = DateTimeOffset.UtcNow;
+        // A clock of the test's own, which stands: the machine's may be set back between two looks at it.
+        var clock = new TimerClock();
 
-        var result = await Ran(Run());
+        var result = await Ran(Run(), loop: Loop(clock: clock));
 
-        var after = DateTimeOffset.UtcNow;
         Assert.Equal((AgentRunStatus.Completed, 3, 1), (result.Status, result.Retries, result.Turns));
         Assert.Equal([TimeSpan.FromSeconds(2), TimeSpan.FromSeconds(4), TimeSpan.FromSeconds(7)], _waits);
         Assert.Equal(_waits, _events.All.OfType<WaitingToRetry>().Select(waiting => waiting.Delay));
-        Assert.All(_events.All.OfType<WaitingToRetry>(), waiting => Assert.InRange(waiting.Until, before + waiting.Delay, after + waiting.Delay));
+        Assert.All(_events.All.OfType<WaitingToRetry>(), waiting => Assert.Equal(clock.GetUtcNow() + waiting.Delay, waiting.Until));
         Assert.Equal([(1, 3), (2, 3), (3, 3)], _events.All.OfType<WaitingToRetry>().Select(waiting => (waiting.Attempt, waiting.Of)));
         Assert.Equal("the answer failed part way: cut", Assert.Single(_events.All.OfType<TurnRestarted>()).Why);
         Assert.All(_chat.Requests, request => Assert.Equal([FakeChat.User(Asked)], request.Messages));
@@ -1482,7 +1483,7 @@ public sealed class ToolLoopTests : IDisposable
         Assert.Equal(["posted after"], run.Messages.Untaken.Select(message => message.Text));
     }
 
-    /// <summary>An answer that does not read against the step's schema is sent back with its problems, twice at most, then the run's output is invalid.</summary>
+    /// <summary>An answer that does not read against the step's schema is sent back with its problems while its model has a try left, then the run's output is invalid.</summary>
     [Fact]
     public async Task AnAnswerOutsideItsSchema_IsSentBack_ThenTheOutputIsInvalid()
     {
@@ -3443,7 +3444,7 @@ public sealed class ToolLoopTests : IDisposable
         yield return new ChatPart.Answered(turn);
     }
 
-    private static readonly AgentOutput Schema = new("result", """{ "type": "object", "additionalProperties": false, "required": ["a"], "properties": { "a": { "type": "string" } } }""");
+    private static AgentOutput Schema => new("result", """{ "type": "object", "additionalProperties": false, "required": ["a"], "properties": { "a": { "type": "string" } } }""");
 
     private static ChatCall View(string id, string path) => FakeChat.Call(id, AgentTools.ViewFile, ("path", path));
 

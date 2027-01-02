@@ -236,6 +236,44 @@ internal static class TestingPlatformConfiguration
     }
 
     /// <summary>
+    /// Every scalar of <paramref name="held"/>, however many sections it is in: by the name the platform gives it, those of its
+    /// sections before its own and <c>:</c> between, as the frameworks read their settings of it (<c>mstest:parallelism:workers</c>).
+    /// </summary>
+    /// <param name="held">What the file holds.</param>
+    /// <exception cref="JsonException">It is no JSON object.</exception>
+    public static IReadOnlyList<(string Name, string Value)> Scalars(byte[] held)
+    {
+        ArgumentNullException.ThrowIfNull(held);
+
+        using var stream = new MemoryStream(held);
+        var scalars = new List<(string, string)>();
+        var asked = new Stack<(string Name, JsonPart Value)>([(string.Empty, JsonDepth.ParseDocument(stream, JsonDepth.Document with { AllowTrailingCommas = true, CommentHandling = JsonCommentHandling.Skip }).RootElement)]);
+
+        while (asked.TryPop(out var one))
+        {
+            Work.Step();
+
+            if (one.Value.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var part in one.Value.EnumerateObject())
+                {
+                    asked.Push((one.Name.Length == 0 ? part.Name : $"{one.Name}:{part.Name}", part.Value));
+                }
+            }
+            else if (one.Name.Length == 0)
+            {
+                throw new JsonException("a test application's configuration is no object");
+            }
+            else if (ScalarOf(one.Value) is { } scalar)
+            {
+                scalars.Add((one.Name, scalar));
+            }
+        }
+
+        return scalars;
+    }
+
+    /// <summary>
     /// Whether a value turns its option on, as the platform reads one of <see cref="OptionsSection"/>: anything but
     /// <c>false</c>, as a boolean or as text, or an array of none.
     /// </summary>

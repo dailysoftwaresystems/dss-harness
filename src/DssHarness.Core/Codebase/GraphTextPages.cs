@@ -1,6 +1,7 @@
 using System.Text;
 using DssHarness.Core.Output;
 using DssHarness.Core.Pages;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Codebase;
 
@@ -38,12 +39,11 @@ public sealed record GraphTextPage(int Page, string Text, IReadOnlyList<GraphTex
 /// <summary>What a page's last line is made from: which page, the lines it gives, how many pages the text holds, and its tokens.</summary>
 /// <param name="Page">The page, from 1.</param>
 /// <param name="Lines">The lines it gives.</param>
-/// <param name="Pages">How many pages the text holds: known on every page, for every line is laid before any page is written.</param>
+/// <param name="Pages">How many pages the text holds: known on every page of a text laid whole; of one laid as it is asked (<see cref="GraphTextPages.AsAsked"/>), how many are laid.</param>
 /// <param name="Tokens">The page's estimated tokens without its last line: the line says the whole page's.</param>
-public sealed record GraphTextPageEnd(int Page, IReadOnlyList<GraphTextLine> Lines, int Pages, int Tokens)
+/// <param name="Last">Whether no page follows it.</param>
+public sealed record GraphTextPageEnd(int Page, IReadOnlyList<GraphTextLine> Lines, int Pages, int Tokens, bool Last)
 {
-    /// <summary>Whether no page follows it.</summary>
-    public bool Last => Page == Pages;
 
     /// <summary>The nodes the page lists, by id, each once (<see cref="GraphTextLine.NodesOf"/>).</summary>
     public IReadOnlyList<string> Nodes => GraphTextLine.NodesOf(Lines);
@@ -55,7 +55,9 @@ public sealed record GraphTextPageEnd(int Page, IReadOnlyList<GraphTextLine> Lin
 /// bytes: page 1 goes in the step's message, and every later page is the text going on, so a text of any length is given
 /// whole. The text is laid whole as it is made: every line is read once, in order, and laid on its page before any page
 /// is written, so every page's last line knows how many pages there are, the first as well as the last, and a page asked
-/// again is the one written. A page holds whole lines, each costing its bytes and its line's end and its section's
+/// again is the one written. One whose lines cost more than its pages are asked for, a context pack, is laid as each page is
+/// first asked instead (<see cref="AsAsked"/>): its lines are read on from where the page before ended, each once as well, and
+/// a page knows whether another follows, never how many. A page holds whole lines, each costing its bytes and its line's end and its section's
 /// caption where the page begins the section, within the page's room less its first line and <see cref="LastLineRoom"/>
 /// for its last - or, in the exact-room form, of all the room and no reserve; a line that does not fit begins the next
 /// page, and a line wider than a whole page is given in pieces by the one rule a piece is cut by
@@ -67,6 +69,38 @@ public sealed class GraphTextPages
     public const int LastLineRoom = 200;
 
     private readonly List<GraphTextPage> _pages = [];
+    private readonly Lock _asking = new();
+    private readonly Func<GraphTextPageEnd, string?> _last;
+
+    /// <summary>What lays the pages not laid yet; null once every line is laid.</summary>
+    private Laying? _laying;
+
+    /// <summary>What ended the laying before the text's end: raised again of each page after, never told as a text that ends there.</summary>
+    private System.Runtime.ExceptionServices.ExceptionDispatchInfo? _failed;
+
+    private GraphTextPages(Laying laying, Func<GraphTextPageEnd, string?> last)
+    {
+        _laying = laying;
+        _last = last;
+    }
+
+    /// <summary>
+    /// The pages of <paramref name="lines"/>, each of <paramref name="tokens"/> estimated tokens, laid as each is first asked:
+    /// page 1 reads the lines it gives and whether one follows, and each later page goes on from there.
+    /// </summary>
+    /// <param name="lines">The text's lines, in order: read once, as far as the pages asked.</param>
+    /// <param name="tokens">The estimated tokens of a page, its first and last lines among them; at least one.</param>
+    /// <param name="first">The first line of each page, by its number.</param>
+    /// <param name="last">The last line of each page, from what it holds; null for a page that ends with its lines.</param>
+    /// <param name="arranged">How a page's lines are written, from the order they were laid in: as they are, where it is null.</param>
+    public static GraphTextPages AsAsked(IEnumerable<GraphTextLine> lines, int tokens, Func<int, string> first, Func<GraphTextPageEnd, string?> last, Func<IReadOnlyList<GraphTextLine>, IReadOnlyList<GraphTextLine>>? arranged = null)
+    {
+        ArgumentNullException.ThrowIfNull(lines);
+        ArgumentNullException.ThrowIfNull(first);
+        ArgumentNullException.ThrowIfNull(last);
+
+        return new GraphTextPages(new Laying(lines, RoomOf(tokens), LastLineRoom, first, arranged ?? (given => given)), last);
+    }
 
     /// <summary>The pages of <paramref name="lines"/>, each of <paramref name="tokens"/> estimated tokens, laid whole.</summary>
     /// <param name="lines">The text's lines, in order: read once, to their end.</param>
@@ -100,34 +134,103 @@ public sealed class GraphTextPages
         // Every page's lines are laid to the text's end before any page is written: only then is how many there are
         // known, and every page's last line says it.
         var laid = new Laying(lines, room, lastLineRoom, first, arranged ?? (given => given)).All();
+        _last = last;
 
         for (var at = 0; at < laid.Count; at++)
         {
-            var (given, said) = laid[at];
-            var body = string.Join('\n', said);
-            var draft = new GraphTextPageEnd(at + 1, given, laid.Count, EstimatedTokens.Of(body));
-            var text = last(draft) is { } closing
-
-                // The line says the page's tokens, itself among them: made again with the count its first making gives.
-                ? body + "\n" + last(draft with { Tokens = EstimatedTokens.Of(body + "\n" + closing) })
-                : body;
-
-            _pages.Add(new GraphTextPage(at + 1, text, given, EstimatedTokens.Of(text), draft.Last));
+            Write(laid[at].Lines, laid[at].Said, laid.Count, isLast: at == laid.Count - 1);
         }
     }
 
-    /// <summary>How many pages the text holds; none where page 1 cannot hold its own first and last lines.</summary>
-    public int Count => _pages.Count;
+    /// <summary>How many pages the text holds, each laid to say it; none where page 1 cannot hold its own first and last lines.</summary>
+    public int Count => All.Count;
 
-    /// <summary>Every page of the text, in order.</summary>
-    public IReadOnlyList<GraphTextPage> All => _pages;
+    /// <summary>Every page of the text, in order, each laid to say it.</summary>
+    public IReadOnlyList<GraphTextPage> All
+    {
+        get
+        {
+            LaidTo(int.MaxValue);
+            return _pages;
+        }
+    }
 
     /// <summary>Page <paramref name="page"/>; null where the text ends before it, or has no page at all.</summary>
     /// <param name="page">The page asked, from 1.</param>
     public GraphTextPage? Page(int page)
     {
         ArgumentOutOfRangeException.ThrowIfLessThan(page, 1);
-        return page <= _pages.Count ? _pages[page - 1] : null;
+        LaidTo(page);
+
+        lock (_asking)
+        {
+            return page <= _pages.Count ? _pages[page - 1] : null;
+        }
+    }
+
+    /// <summary>
+    /// Ends the laying, once no page is being laid: the pages laid stay, and one not laid yet is told as one no longer to be had.
+    /// What the lines were read from may be let go after.
+    /// </summary>
+    internal void End()
+    {
+        lock (_asking)
+        {
+            if (_laying is not null)
+            {
+                _failed ??= Unlaid("what it was made from was let go");
+            }
+        }
+    }
+
+    /// <summary>Why a page after those laid is not to be had.</summary>
+    private static System.Runtime.ExceptionServices.ExceptionDispatchInfo Unlaid(string why)
+        => System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(new InvalidOperationException($"the text's later pages can no longer be laid: {why}"));
+
+    /// <summary>Lays the pages up to <paramref name="page"/>, or to the text's end before it.</summary>
+    private void LaidTo(int page)
+    {
+        lock (_asking)
+        {
+            while (_laying is { } laying && _pages.Count < page)
+            {
+                _failed?.Throw();
+
+                try
+                {
+                    if (laying.Lay(_pages.Count + 1) is not { } laid)
+                    {
+                        _laying = null;
+                        break;
+                    }
+
+                    var follows = laying.More();
+                    Write(laid.Lines, laid.Said, _pages.Count + 1, isLast: !follows);
+                    _laying = follows ? laying : null;
+                }
+                catch (Exception ex)
+                {
+                    // A stop is the asking call's alone: whoever asks after it is told that the laying ended, never that it was stopped itself.
+                    _failed = KnownCauses.Stop(ex) ? Unlaid("the call that asked for one was stopped as it was laid") : System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(ex);
+                    throw;
+                }
+            }
+        }
+    }
+
+    /// <summary>Writes the next page, of the lines <paramref name="given"/>, <paramref name="said"/> before its last line.</summary>
+    private void Write(IReadOnlyList<GraphTextLine> given, IReadOnlyList<string> said, int pages, bool isLast)
+    {
+        var page = _pages.Count + 1;
+        var body = string.Join('\n', said);
+        var draft = new GraphTextPageEnd(page, given, pages, EstimatedTokens.Of(body), isLast);
+        var text = _last(draft) is { } closing
+
+            // The line says the page's tokens, itself among them: made again with the count its first making gives.
+            ? body + "\n" + _last(draft with { Tokens = EstimatedTokens.Of(body + "\n" + closing) })
+            : body;
+
+        _pages.Add(new GraphTextPage(page, text, given, EstimatedTokens.Of(text), isLast));
     }
 
     /// <summary>The bytes of a page of <paramref name="tokens"/> estimated tokens.</summary>
@@ -164,7 +267,7 @@ public sealed class GraphTextPages
     /// <summary>The bytes a line costs a page: its UTF-8 bytes and its line's end.</summary>
     private static int Bytes(string line) => Encoding.UTF8.GetByteCount(line) + 1;
 
-    /// <summary>The laying of a text's lines on its pages, each read once, in order, to the text's end.</summary>
+    /// <summary>The laying of a text's lines on its pages, each read once, in order.</summary>
     private sealed class Laying(IEnumerable<GraphTextLine> lines, long room, int lastLineRoom, Func<int, string> first, Func<IReadOnlyList<GraphTextLine>, IReadOnlyList<GraphTextLine>> arranged)
     {
         private readonly IEnumerator<GraphTextLine> _lines = lines.GetEnumerator();
@@ -192,7 +295,7 @@ public sealed class GraphTextPages
         }
 
         /// <summary>Whether a line is left to give after the pages laid: one held, or one more to read.</summary>
-        private bool More()
+        public bool More()
         {
             if (_held is not null)
             {
@@ -215,7 +318,7 @@ public sealed class GraphTextPages
         }
 
         /// <summary>Page <paramref name="number"/>'s lines and what it says before its last line; null where no line is left, or page 1 cannot hold its first and last lines.</summary>
-        private (IReadOnlyList<GraphTextLine> Lines, IReadOnlyList<string> Said)? Lay(int number)
+        public (IReadOnlyList<GraphTextLine> Lines, IReadOnlyList<string> Said)? Lay(int number)
         {
             if (number > 1 && !More())
             {

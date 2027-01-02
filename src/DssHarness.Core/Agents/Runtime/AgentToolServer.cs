@@ -111,6 +111,7 @@ public sealed class AgentToolServer(IServedTools tools)
                     ["name"] = tool.Name,
                     ["description"] = tool.Description,
                     ["inputSchema"] = Json.JsonDepth.ParseNode(tool.Schema),
+                    ["annotations"] = new JsonObject { ["readOnlyHint"] = tool.ReadsAlone },
                 })]),
             })),
             "tools/call" => CallOf(asked, request["params"] as JsonObject),

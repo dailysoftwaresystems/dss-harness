@@ -177,6 +177,42 @@ public sealed class IsolatedFilesTests
     }
 
     /// <summary>
+    /// An empty directory judged before and made a link in its place, by which it stays the very directory it was, is walked as the link it is: what it leads to is found, and nothing of a hidden place. Red where a look
+    /// begins at the link itself.
+    /// </summary>
+    [Fact]
+    public void ADirectoryJudgedBefore_MadeALinkInItsPlace_IsWalkedAsTheLink()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            Assert.Skip("Only Windows makes a link of a directory that is there.");
+            return;
+        }
+
+        using var temp = new TempDirectory();
+        var files = new IsolatedFiles(new Asked());
+        temp.WriteFile(Path.Combine("other", "in", "a.txt"), "other");
+        temp.WriteFile(Path.Combine("secrets", "in", "a.txt"), "secret");
+        var way = temp.Combine("tree", "src");
+        var file = Path.Combine(way, "in", "a.txt");
+        Directory.CreateDirectory(way);
+
+        using (TestIsolation.Hiding(temp.Combine("secrets")))
+        {
+            Assert.False(files.FileExists(file));
+            Assert.False(files.FileExists(Path.Combine(way, "none", "none.txt")));
+            TestLinks.JunctionInPlace(way, temp.Combine("other"));
+            Assert.Equal((true, "other"), (files.FileExists(file), files.ReadAllText(file)));
+            Directory.Delete(way);
+            Directory.CreateDirectory(way);
+            Assert.False(files.FileExists(file));
+            TestLinks.JunctionInPlace(way, temp.Combine("secrets"));
+            Assert.False(files.FileExists(file));
+            Assert.ThrowsAny<IOException>(() => files.OpenRead(file));
+        }
+    }
+
+    /// <summary>
     /// A link in a directory judged before that leads above where a look at it begins, by its parents, is walked there as from the root: to what a plain place holds, and to nothing of a hidden one. Red where a look
     /// begun at a directory takes a <c>..</c> past it by its handle alone, or the names it leads to for judged.
     /// </summary>
@@ -876,6 +912,39 @@ public sealed class IsolatedFilesTests
         Assert.Empty(holding.FindHeld(temp.Combine("way"), TestContext.Current.CancellationToken));
         Assert.Equal([plain], holding.FindHeld(temp.Path, TestContext.Current.CancellationToken).Select(entry => entry.Path));
         Assert.Equal((4, 4, 0, 0), (real.DirectorySize(temp.Path), real.DirectorySize(temp.Combine("src")), real.DirectorySize(temp.Combine("way")), real.DirectorySize(temp.Combine("none"))));
+    }
+
+    /// <summary>
+    /// A directory another process removes while a list is below it is passed by while isolated, as one gone since it was
+    /// listed is: every list and measure goes on, and holds what stands beside it. Red where the walk ends at a directory
+    /// gone (IsolatedFiles.Below): an agent's search then failed over a directory that was not there any more.
+    /// </summary>
+    [Fact]
+    public void ADirectoryThatGoesWhileAListIsBelowIt_IsPassedBy_WhileIsolated()
+    {
+        foreach (var asking in new Func<IsolatedFiles, string, int>[]
+        {
+            (files, tree) => files.EnumerateFiles(tree, recursive: true).Count(),
+            (files, tree) => files.EnumerateWrittenFiles(tree).Count(),
+            (files, tree) => files.EnumerateReachableFiles(tree, (_, _) => { }).Count(),
+            (files, tree) => (int)files.DirectorySize(tree),
+        })
+        {
+            using var temp = new TempDirectory();
+            var tree = temp.Combine("tree");
+            var going = Path.Combine(tree, "a", "b");
+
+            Directory.CreateDirectory(Path.Combine(going, "c"));
+            temp.WriteFile(Path.Combine("tree", "a", "k"), "k");
+            temp.WriteFile(Path.Combine("tree", "z", "v"), "v");
+
+            using var held = TestIsolation.Hiding(temp.Combine("secrets"));
+            var named = LinkPaths.Resolve(going);
+            var native = new GoneWhileBelowNative(named, () => Directory.Delete(going, recursive: true));
+
+            Assert.Equal(2, asking(new IsolatedFiles(new HeldThrough(new PhysicalFileSystem(new HarnessFactory().FilePermissions), native)), tree));
+            Assert.Equal(1, native.Done);
+        }
     }
 
     /// <summary>
@@ -1788,7 +1857,7 @@ public sealed class IsolatedFilesTests
         public bool Swapped { get; private set; }
 
         /// <summary>
-        /// Has <paramref name="swap"/> run as soon as <paramref name="at"/> is next opened to pass through it, or where
+        /// Has <paramref name="swap"/> run as soon as <paramref name="at"/> is next opened to pass through it or to begin a look at, or where
         /// <paramref name="afterThePass"/> says so, as soon as it is next told from every other without opening it.
         /// </summary>
         public void Arm(string at, Action swap, bool afterThePass) => (_armed, Swapped) = ((at, swap, afterThePass), false);

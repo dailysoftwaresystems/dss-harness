@@ -125,11 +125,17 @@ public static partial class HelpTopics
             + $"and stops as an interrupt stops it - each leg stopped where it stands, its ledger written with what was reached, exit {HarnessExit.Cancelled} "
             + $"- and {RunStopService.CommandName} waits for it while it lives, said every five minutes, saying "
             + $"the run stopped only where its dispatcher took the stop: one that ended on its own first is nothing it stopped ({HarnessExit.Refused}), and one whose record of that cannot be read is said not known ({HarnessExit.FileFailed}). "
+            + "Each leg it left with no line is then said with how far it had come - how long its tests ran, how many had ended, which were "
+            + "red by then, and its log - by the run itself, by " + RunStopService.CommandName + " and as legsLeft in --json: what its runner does not say is untold, "
+            + "never 0, and none of it is a verdict, so no leg is passed by it. A host that ran such a leg is asked once its run there has ended, and the log of "
+            + "what it was in is brought back into this run's records before it gives them up: one try, never of a host that was lost, and a second Ctrl+C ends it. "
+            + $"What a kill or --now left on a host, or a workflow's step that was stopped, which waits for no host, '{RunStateService.CommandName} <run id> --hosts' reads there. "
             + "--now ends the dispatcher's process where it stands, with all it started, and its ledger is never written. A second Ctrl+C is the "
             + "hard stop: the dispatcher ends where it stands, as a kill ends it, and its ledger is never written. On Windows every phase "
             + "a leg runs on its own machine, its keepAwake command, and the ssh or wsl.exe that carries a leg to a host, is bound to its "
             + "dispatcher - a set-up's up command apart - and ends with it "
-            + $"however it ends, a kill among them. On Linux and macOS a kill of the dispatcher alone does not reach its legs, and "
+            + "however it ends, a kill among them; after a kill Windows ends the leg's programs in an order of its own, and one that was just starting may show a window with 0xC0000142, which says nothing of the program. "
+            + $"On Linux and macOS a kill of the dispatcher alone does not reach its legs, and "
             + $"{RunStopService.CommandName} --now does. A leg's run on an ssh host is held there apart from its connection ('help legs'): "
             + $"Ctrl+C and {RunStopService.CommandName} reach it at once - and while its leg waits to try its lost host again, end "
             + "that wait at once, the run left held there - while --now, a second Ctrl+C or a kill leave it running there until "
@@ -196,7 +202,7 @@ public static partial class HelpTopics
             + "a link the copy holds on the way to a "
             + "file or at its .git, or one at or on the way to the tree's configuration, a file on the way to the copy's root, "
             + "anything put at a directory's name in the copy since a rename of it held it, "
-            + "a .git file keeping the copy's history outside it, a .git directory whose commondir leads elsewhere, "
+            + "a .git file keeping the copy's history outside it, a .git directory whose commondir leads elsewhere, that holds a link or whose configuration names another work tree, "
             + "something the sync does not manage in the copy, of "
             + "the other kind where the tree has a file "
             + $"or a directory, the copy does not hold what was read - is refused ({HarnessExit.Refused}), naming what was in "
@@ -239,7 +245,10 @@ public static partial class HelpTopics
             + "start a program - no process, memory or open file left - is unmeasured too, never failed: neither says anything of "
             + "the work. A step of a run stopped so before its legs, one that only reads, or one that writes before it begins to, is run again after 10, 30 and 60 s, "
             + "saying why, and no agent is asked to mend it; once a leg told what it reached, that stands. A shard with no room to start is unmeasured "
-            + "itself, and a red shard beside it is the leg's still.");
+            + "itself, and a red shard beside it is the leg's still. A git this tool would not run in a place an agent may write is no such "
+            + "silence: it is refused each time, so the leg is file-failed and the step ends at its first attempt, exit 16, in the refusal's words - "
+            + "save where only the work of another dssharness that still runs is in the way: the refusal names its run or command, its process and since when, and "
+            + "a step of a run waits for it (the question launchElsewhere) and goes on by itself once it has ended; answer fail to have the step fail instead.");
         builder.AppendLine();
         builder.AppendLine("A run's closing line names its verdict with the count of legs that reached it, and");
         builder.AppendLine("then the rest, worst first - 'poisoned: 2 of 8 leg(s); 3 failed, 3 passed' - never");

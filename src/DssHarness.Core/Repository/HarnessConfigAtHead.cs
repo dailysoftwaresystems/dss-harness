@@ -69,7 +69,7 @@ public static class HarnessConfigAtHead
         var unheld = Unheld(worktreesRoot);
         var differing = (await git.ReadStatusAsync(tree, cancellationToken).ConfigureAwait(false))
             .SelectMany(entry => entry.Paths)
-            .Where(name => Within(name.Text) is { } rest && !PathPatterns.Matches(unheld, HarnessLayout.DirectoryName + rest))
+            .Where(name => Within(name.Text) is { } rest && !TreeFloor.Covers(unheld, HarnessLayout.DirectoryName + rest))
             .Select(name => (name.Quoted, Left: leftBehind?.Invoke(name.Text)))
             .Where(name => name.Left != PathKind.None)
             .DistinctBy(name => name.Quoted, StringComparer.Ordinal)
@@ -193,7 +193,7 @@ public static class HarnessConfigAtHead
     /// <summary>
     /// The paths of the tree's <see cref="HarnessLayout.DirectoryName"/> no commit holds by design - the tool's own state
     /// there (<see cref="HarnessLayout.StatePaths"/>) and the credential slots (<see cref="HarnessLayout.SecretSlots"/>) -
-    /// as patterns from the tree's top: what the check leaves out of what differs, and what a call's run is never given of
+    /// as paths from the tree's top, each in any spelling of it (<see cref="TreeFloor.Covers"/>): what the check leaves out of what differs, and what a call's run is never given of
     /// a commit.
     /// </summary>
     /// <param name="worktreesRoot">The configured worktrees root, among the tool's own state.</param>

@@ -76,6 +76,44 @@ public sealed class MachineWideFileTests
     }
 
     /// <summary>
+    /// A line told while a file is changed is said once the outermost change has let its file go, in the order told, whether that change
+    /// stands or fails, and at once where none is held. Red where it is said inside: a reader that stopped would hold the file.
+    /// </summary>
+    [Fact]
+    public void ALineToldAfterwards_WaitsForTheOutermostChange_WhetherItStandsOrFails()
+    {
+        using var temp = new TempDirectory();
+        var (outer, inner) = (temp.Combine("outer.json"), temp.Combine("inner.json"));
+        var said = new List<string>();
+        void Tell(string line) => MachineWideFile.Afterwards(() => said.Add($"{line}, held elsewhere: {!FreeForAnother(outer)}"));
+
+        Tell("none held");
+
+        MachineWideFile.Update(TestFiles.Here, outer, MachineWideFile.Window, () =>
+        {
+            Tell("outer");
+            return MachineWideFile.Update(TestFiles.Here, inner, MachineWideFile.Window, () =>
+            {
+                Tell("inner");
+                Assert.Single(said);
+                return 0;
+            });
+        });
+
+        _ = Assert.Throws<InvalidOperationException>(() => MachineWideFile.Update<int>(TestFiles.Here, outer, MachineWideFile.Window, () =>
+        {
+            Tell("failed");
+            throw new InvalidOperationException("the work failed");
+        }));
+
+        Assert.Equal(["none held, held elsewhere: False", "outer, held elsewhere: False", "inner, held elsewhere: False", "failed, held elsewhere: False"], said);
+
+        // Another thread's change goes through while the line is said, so the file is let go by then.
+        static bool FreeForAnother(string path)
+            => Task.Run(() => MachineWideFile.Update(TestFiles.Here, path, MachineWideFile.Window, () => true)).WaitAsync(TestBound.Hang).GetAwaiter().GetResult();
+    }
+
+    /// <summary>
     /// The lines an update gives to say once the file is let go are each said in turn whatever came before, and what could
     /// not be said is raised together once, in one step - every line's failure kept, the first first - in work linear in how
     /// many lines there are, never each raised again beside all before it (MachineWideFile.Update, EachPart.Met). Red where

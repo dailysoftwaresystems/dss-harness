@@ -105,7 +105,9 @@ public sealed class SyncModeTests
         await RunsAsync(harness, temp, Script, true, token);
         await harness.CommitAllAsync(temp.Path, "a script to run", token);
 
-        ISyncTransport Transport() => throughAnAgent ? SyncKit.AgentHere(harness) : SyncKit.Transport(harness);
+        await using ISyncTransport reached = throughAnAgent ? SyncKit.AgentHere(harness) : SyncKit.Transport(harness);
+
+        ISyncTransport Transport() => reached;
 
         try
         {
@@ -195,7 +197,7 @@ public sealed class SyncModeTests
 
         async Task<SyncResult> SyncAsync()
         {
-            var transport = new RecordingTransport(throughAnAgent ? SyncKit.AgentHere(harness, pieceBytes) : SyncKit.Transport(harness));
+            await using var transport = new RecordingTransport(throughAnAgent ? SyncKit.AgentHere(harness, pieceBytes) : SyncKit.Transport(harness));
             var result = await service.SyncAsync(temp.Path, transport, copy, new SyncOptions(), token);
 
             sent.AddRange(transport.PiecesSent);
@@ -314,7 +316,7 @@ public sealed class SyncModeTests
         var token = TestContext.Current.CancellationToken;
         var harness = new HarnessFactory();
         var service = SyncKit.Service(harness);
-        ISyncTransport transport = throughAnAgent ? SyncKit.AgentHere(harness) : SyncKit.Transport(harness);
+        await using ISyncTransport transport = throughAnAgent ? SyncKit.AgentHere(harness) : SyncKit.Transport(harness);
         var made = temp.Combine("worker", "deps", "x");
 
         ItsOwnersToRun(temp.WriteFile("there/bin/tool", "#!/bin/sh\n"));

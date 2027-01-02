@@ -78,9 +78,6 @@ public sealed partial class CtestShards : ITestShardStrategy
     /// <summary>How the listing's <c>About</c> keeps an entry whose program no strategy can say the tests of.</summary>
     internal const string Unknown = "unknown=";
 
-    /// <summary>The options that name the configuration ctest runs the tests of.</summary>
-    private static readonly string[] ConfigurationOptions = ["-C", "--build-config"];
-
     /// <summary>Why no program is chosen by an ask that never asked for them.</summary>
     internal const string NotAsked = "which files the changes come to that a program may be made of was not asked, as no leg the ask was made for starts programs, so no entry is chosen by its program";
 
@@ -95,6 +92,9 @@ public sealed partial class CtestShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public string Runner => Ctest.Program;
+
+    /// <inheritdoc/>
+    public string? TakesWhole => null;
 
     /// <inheritdoc/>
     /// <remarks>Measured of ctest 4.3.2: it ends 8 where a test failed, where none was found and it is to fail for that, and where every test passed and a command it runs before or after them, or a file of its tests, failed.</remarks>
@@ -518,7 +518,7 @@ public sealed partial class CtestShards : ITestShardStrategy
     /// <param name="cancellationToken">Stops the build tool's answer.</param>
     private static async Task<StartedPrograms> StartedOfAsync(SplitTests tests, IReadOnlyList<CtestTest> listed, CancellationToken cancellationToken)
     {
-        var programs = tests.Programs(Ctest.Values(tests.Command.Arguments, ConfigurationOptions).Values.LastOrDefault());
+        var programs = tests.Programs(Ctest.ConfigurationIn(tests.Command.Arguments));
         var paths = PathCase.In(tests.Files, tests.Tree);
         var comparison = PathCase.ComparisonOf(paths);
         var real = new RealPaths(tests.Files);

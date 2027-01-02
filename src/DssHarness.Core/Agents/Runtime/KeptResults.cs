@@ -17,7 +17,8 @@ namespace DssHarness.Core.Agents.Runtime;
 /// answer gives the first page of. A call's whole result is the file beside the stream its records keep it in
 /// (<see cref="AgentCallRecords.ResultFile"/>) - an answer longer than a page, a command's log - and its pages are laid from
 /// that file once (<see cref="TextPages"/>), not numbered, with the blocks its writer kept beside it
-/// (<see cref="TextBlocks"/>) - a page that begins among a declaration's hits giving the declaration's line again first - at
+/// (<see cref="TextBlocks"/>) - a page that begins among a search's hits giving their
+/// file's path and their declaration's line again first - at
 /// the room of a tool's answer to a model, and kept for the conversation's life under the call's own key
 /// (<see cref="PageKey.OfCall"/>) in the conversation's kept answers, the
 /// step's <c>graph-pages</c> directory, which is put away when the conversation ends - so every page of a result, a resumed

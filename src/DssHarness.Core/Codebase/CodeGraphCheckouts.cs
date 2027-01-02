@@ -128,7 +128,7 @@ public sealed class CodeGraphCheckouts
         var objects = Path.Combine(folder, GitFile.Name, "objects");
 
         return GitDirectoryFiles.Read(fileSystem, folder, Path.Combine(objects, GitAlternates.Information, GitAlternates.FileName), workWrites: _ => true) is { } named
-            && Work.Each(GitAlternates.Named(named, objects)).Any(store => PathContainment.AreSame(fileSystem.ResolveLinks(store), Path.Combine(lender, "objects"), PathCase.Compared));
+            && Work.Each(GitAlternates.Named(named, objects)).Any(store => !GitPointers.IsAway(fileSystem, store, folder) && PathContainment.AreSame(fileSystem.ResolveLinks(store), Path.Combine(lender, "objects"), PathCase.Compared));
     }
 
     private static async Task<(string Directory, bool Shared)?> StandingAsync(IFileSystem fileSystem, string folder, CancellationToken cancellationToken)

@@ -337,6 +337,7 @@ public sealed class RunnerLegs(
             LocalTrees = where,
             Watch = prepared.Watch,
             WaitsForLocks = prepared.WaitsForLocks,
+            BringsLeftBack = prepared.BringsLeftBack,
             WorkOf = string.Join(' ', prepared.ManualSteps.Prepend(runnerName).Append(workload.Build ? "built" : "unbuilt")),
             Isolation = prepared.Isolation,
             TreeHold = prepared.TreeHold,

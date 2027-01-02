@@ -40,7 +40,8 @@ internal static class PlaywrightReport
     /// </summary>
     /// <param name="open">Opens the report.</param>
     /// <param name="each">Told each test.</param>
-    public static (string? Root, string? Version, string? Problem) Read(Func<Stream> open, Action<PlaywrightTest> each)
+    /// <param name="workers">Told how many workers the run it is of has, as the report says it: its command's, else its configuration's, else Playwright's own.</param>
+    public static (string? Root, string? Version, string? Problem) Read(Func<Stream> open, Action<PlaywrightTest> each, Action<int>? workers = null)
     {
         ArgumentNullException.ThrowIfNull(open);
         ArgumentNullException.ThrowIfNull(each);
@@ -69,6 +70,11 @@ internal static class PlaywrightReport
 
                     root = ResultFiles.TextOf(ResultFiles.Member(config, "rootDir"));
                     version = ResultFiles.TextOf(ResultFiles.Member(config, "version"));
+
+                    if (ResultFiles.Member(config, "workers") is JsonValue said && said.TryGetValue<int>(out var most))
+                    {
+                        workers?.Invoke(most);
+                    }
                 }
                 else if (name == "suites" && tokens.TokenType == JsonTokenType.StartArray)
                 {

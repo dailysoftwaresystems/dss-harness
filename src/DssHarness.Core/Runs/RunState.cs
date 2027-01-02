@@ -130,6 +130,12 @@ public sealed record LegState
     /// <summary>What the host that ran it answered of its own run, where it was asked (<see cref="HostRunStates"/>).</summary>
     public HostRunAnswer? There { get; init; }
 
+    /// <summary>What its host told of it as a stop left it there, kept as the run ended (<see cref="LeftOnHosts"/>), what could not be brought back said beside it; <see langword="null"/> of any other leg.</summary>
+    public HostRunAnswer? Left { get; init; }
+
+    /// <summary>The logs a stop's end brought back from its host, each of a phase it was in.</summary>
+    public IReadOnlyList<string> Brought { get; init; } = [];
+
     /// <summary>What of the leg is not told, and why, each a sentence.</summary>
     public IReadOnlyList<string> Untold { get; init; } = [];
 }

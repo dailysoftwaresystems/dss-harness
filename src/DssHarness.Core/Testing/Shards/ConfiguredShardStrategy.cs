@@ -48,6 +48,9 @@ public sealed class ConfiguredShardStrategy : ITestShardStrategy
     public string Runner => "the invocation's shard form";
 
     /// <inheritdoc/>
+    public string? TakesWhole => "the invocation's shard form is given the units its list names, never one test of them";
+
+    /// <inheritdoc/>
     public string? Untold => "its runner is known only by the invocation's own shard form, which says nothing of what that runner ends with or reports beside its tests";
 
     /// <inheritdoc/>

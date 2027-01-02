@@ -81,6 +81,9 @@ public sealed class JestShards : ITestShardStrategy
     public string Runner => "jest";
 
     /// <inheritdoc/>
+    public string? TakesWhole => "jest is given files here, never one test of them";
+
+    /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Jest];
 
     /// <inheritdoc/>
@@ -130,6 +133,9 @@ public sealed class JestShards : ITestShardStrategy
 
         return answer.ExitCode == 0 && lists is [var paths]
             ? new TestListing(new SourceFiles(tests.Files, tests.Start).Units(paths))
+            {
+                OneAtATime = OneWorker.Of(Options.Read(start.Own), ["--maxWorkers", "-w"], ["--runInBand", "-i"]) ?? await ConfiguredAsync(tests, start, cancellationToken).ConfigureAwait(false),
+            }
             : throw new HarnessException(
                 HarnessExit.CommandFailed,
                 "jest did not list the files it would test as one line of JSON"
@@ -177,6 +183,41 @@ public sealed class JestShards : ITestShardStrategy
     internal static RunnerStart? StartIn(RunnerTree? tree, TestCommand command) => RunnerStart.OfNode(tree, command, "jest", Modules);
 
     private static RunnerStart? StartOf(SplitTests tests, TestCommand command) => RunnerStart.OfNode(tests, command, "jest", Modules);
+
+    /// <summary>
+    /// Why no two shards run at once by jest's configuration, whatever form it is in: jest says it as it has resolved it, on a
+    /// machine of many processors (<see cref="ShardReporters.ManyProcessors"/>). One worker is the author's word; and a
+    /// runner of a project's own may say it is serial, which only its code tells. <see langword="null"/> where neither is so.
+    /// </summary>
+    private static async Task<string?> ConfiguredAsync(SplitTests tests, RunnerStart start, CancellationToken cancellationToken)
+    {
+        const string Own = "jest-runner";
+
+        var asked = start.Giving(tests.Command, Options.Read(start.Own).With(["--showConfig"], null, List, Json, Report));
+        var answer = await tests.Ask(ShardReporters.ManyProcessors(tests, asked, cancellationToken), cancellationToken).ConfigureAwait(false);
+
+        // What a package manager prints, or a configuration, is around the one object, whose braces stand alone on their lines.
+        var lines = Processes.LineSplitter.LinesOf(answer.Output).ToList();
+        var (from, to) = (lines.IndexOf("{"), lines.LastIndexOf("}"));
+
+        try
+        {
+            if (answer.ExitCode == 0 && from >= 0 && to > from && JsonDepth.ParseNode(string.Join('\n', lines[from..(to + 1)]), JsonDepth.LastStands) is JsonObject said
+                && ResultFiles.Member(ResultFiles.Member(said, "globalConfig"), "maxWorkers") is JsonValue workers && workers.TryGetValue(out int most) && ResultFiles.Member(said, "configs") is JsonArray configs)
+            {
+                return most == 1 ? "its configuration gives jest one worker, which runs its files one at a time"
+                    : configs.Select(config => ResultFiles.TextOf(ResultFiles.Member(config, "runner"))).OfType<string>().FirstOrDefault(runner => !runner.Split('/', '\\').Contains(Own, StringComparer.Ordinal)) is { } runner
+                        ? $"its configuration has jest run files by '{runner}', which may run them one at a time and says so in its code alone"
+                        : null;
+            }
+        }
+        catch (JsonException)
+        {
+            // No configuration of jest's: said below.
+        }
+
+        return "how many workers jest's configuration gives it could not be asked";
+    }
 
     /// <summary>The paths <paramref name="line"/> lists; null where it is no list of them.</summary>
     private static IReadOnlyList<string>? PathsOf(string line)

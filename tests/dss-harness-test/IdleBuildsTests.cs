@@ -5,6 +5,7 @@ using DssHarness.Core.Hosts;
 using DssHarness.Core.Mutations;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Runs;
+using DssHarness.Core.Space;
 using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Tests;
@@ -31,7 +32,7 @@ public sealed class IdleBuildsTests
     /// built, the room before and after - and the note left where the build was says when, and for which leg.
     /// </summary>
     [Fact]
-    public void TheLeastRecentlyBuilt_IsRemovedFirst_AndNoMoreOnceTheNeedIsCovered()
+    public async Task TheLeastRecentlyBuilt_IsRemovedFirst_AndNoMoreOnceTheNeedIsCovered()
     {
         using var temp = new TempDirectory();
         var idle = Idle(temp);
@@ -39,7 +40,7 @@ public sealed class IdleBuildsTests
         var newer = Built(temp, "newer", Newer);
         var bytes = Size(older.Build);
 
-        var made = idle.MakeRoom(Scope(temp, older, newer), Read, 1, 1)!;
+        var made = (await idle.MakeRoomAsync(Scope(temp, older, newer), Read, 1, 1, TestContext.Current.CancellationToken))!;
 
         Assert.Equal([new ReclaimedBuild("worktree o1/older", older.Build, bytes, Older)], made.Removed);
         Assert.Empty(made.Left);
@@ -55,16 +56,45 @@ public sealed class IdleBuildsTests
         Assert.False(File.Exists(ReclaimedBuildNote.PathOf(newer.Build)));
     }
 
+    /// <summary>
+    /// A build in which a repository holds work found nowhere else is left, said with why, and the next least recently built makes the room;
+    /// where it is the only one, none is made.
+    /// </summary>
+    [Fact]
+    public async Task ABuildWithWorkInARepositoryItFetched_IsLeft_AndTheNextIsRemoved()
+    {
+        using var temp = new TempDirectory();
+        var idle = Idle(temp);
+        var older = Built(temp, "older", Older);
+        var newer = Built(temp, "newer", Newer);
+        var fetched = Directory.CreateDirectory(Path.Combine(older.Build, "_deps", "lib-src")).FullName;
+        Assert.True((await new HarnessFactory().GitClient.RunAsync(fetched, ["init", "-q"], cancellationToken: TestContext.Current.CancellationToken)).Succeeded);
+        File.WriteAllText(Path.Combine(fetched, "mine.txt"), "mine");
+        var left = $"worktree o1/older's build at '{older.Build}' was left, as it holds the repository "
+            + $"'{Path.GetRelativePath(older.Root, fetched)}', which holds 1 changed file not committed";
+
+        var alone = (await idle.MakeRoomAsync(Scope(temp, older), Read, 1, 1, TestContext.Current.CancellationToken))!;
+
+        Assert.Empty(alone.Removed);
+        Assert.StartsWith(left, Assert.Single(alone.Left), StringComparison.Ordinal);
+
+        var made = (await idle.MakeRoomAsync(Scope(temp, older, newer), Read, 1, 1, TestContext.Current.CancellationToken))!;
+
+        Assert.Equal([newer.Build], made.Removed.Select(build => build.Directory));
+        Assert.StartsWith(left, Assert.Single(made.Left), StringComparison.Ordinal);
+        Assert.True(File.Exists(Path.Combine(fetched, "mine.txt")));
+    }
+
     /// <summary>A leg short of more than one build holds goes on to the next least recently built, in that order.</summary>
     [Fact]
-    public void ALegShortOfMoreThanOneBuild_RemovesTheNextLeastRecentlyBuilt_InThatOrder()
+    public async Task ALegShortOfMoreThanOneBuild_RemovesTheNextLeastRecentlyBuilt_InThatOrder()
     {
         using var temp = new TempDirectory();
         var idle = Idle(temp);
         var newer = Built(temp, "newer", Newer);
         var older = Built(temp, "older", Older);
 
-        var made = idle.MakeRoom(Scope(temp, newer, older), Read, Size(older.Build) + 1, Size(older.Build) + 1)!;
+        var made = (await idle.MakeRoomAsync(Scope(temp, newer, older), Read, Size(older.Build) + 1, Size(older.Build) + 1, TestContext.Current.CancellationToken))!;
 
         Assert.Equal([older.Build, newer.Build], made.Removed.Select(build => build.Directory));
         Assert.False(Directory.Exists(newer.Build));
@@ -93,7 +123,7 @@ public sealed class IdleBuildsTests
                 PlacedLeg.BuildLock(HostId.Local, held.Root, Variant, RunId.New(), "build"),
                 TestContext.Current.CancellationToken));
 
-        var made = idle.MakeRoom(Scope(temp, held, free) with { Layout = hostCopies ? null : MainLayout(temp) }, Read, 1, 1)!;
+        var made = (await idle.MakeRoomAsync(Scope(temp, held, free) with { Layout = hostCopies ? null : MainLayout(temp) }, Read, 1, 1, TestContext.Current.CancellationToken))!;
 
         Assert.True(Directory.Exists(held.Build));
         Assert.Equal([free.Build], made.Removed.Select(build => build.Directory));
@@ -121,9 +151,9 @@ public sealed class IdleBuildsTests
             new FilesystemsOf(harness.FileSystem, _ => "/data"),
             own,
             () => (run ??= runLock.TryAcquireAsync(MainLayout(temp), building, CancellationToken.None)).Wait(CancellationToken.None));
-        var idle = new IdleBuilds(runLock, disk, AdmissionKit.Slots(harness, temp.Combine("admission.json")), new ManualClock());
+        var idle = new IdleBuilds(runLock, disk, AdmissionKit.Slots(harness, temp.Combine("admission.json")), new ManualClock(), new RepositoryLoss(harness.GitClient, harness.FileSystem, harness.Platform, harness.Output));
 
-        var made = idle.MakeRoom(Scope(temp, taken), Read, 1, 1)!;
+        var made = (await idle.MakeRoomAsync(Scope(temp, taken), Read, 1, 1, TestContext.Current.CancellationToken))!;
 
         Assert.NotNull(run);
 
@@ -167,7 +197,7 @@ public sealed class IdleBuildsTests
                 MutationWorkers.SweepLock(HostId.Local, WorkerFamily.Of(swept.Root, VariantKey.CopyKeyOf(Variant)), RunId.New(), "check-mutations"),
                 TestContext.Current.CancellationToken));
 
-        var made = idle.MakeRoom(Scope(temp, swept), Read, 1, 1)!;
+        var made = (await idle.MakeRoomAsync(Scope(temp, swept), Read, 1, 1, TestContext.Current.CancellationToken))!;
 
         Assert.True(Directory.Exists(swept.Build));
         Assert.Empty(made.Removed);
@@ -181,7 +211,7 @@ public sealed class IdleBuildsTests
     /// are none - removing one there gives the leg nothing - and where nothing is left to remove, nothing is made.
     /// </summary>
     [Fact]
-    public void WhatNoBuildRecorded_AnAside_AndABuildOnAnotherFilesystem_AreNeverRemoved()
+    public async Task WhatNoBuildRecorded_AnAside_AndABuildOnAnotherFilesystem_AreNeverRemoved()
     {
         using var temp = new TempDirectory();
         var elsewhere = Built(temp, "elsewhere", Older);
@@ -200,7 +230,7 @@ public sealed class IdleBuildsTests
             "leg 'native' of the main checkout",
             Run);
 
-        Assert.Null(idle.MakeRoom(trees, Read, 1L << 40, 1L << 40));
+        Assert.Null(await idle.MakeRoomAsync(trees, Read, 1L << 40, 1L << 40, TestContext.Current.CancellationToken));
         Assert.True(Directory.Exists(elsewhere.Build));
         Assert.True(Directory.Exists(unrecorded));
         Assert.True(Directory.Exists(aside));
@@ -212,7 +242,7 @@ public sealed class IdleBuildsTests
     /// all would still not let it go on. Said, with what they come to and what it lacks.
     /// </summary>
     [Fact]
-    public void WhereAllThatCouldBeRemoved_ComesToLessThanTheLeast_NoneIsRemoved()
+    public async Task WhereAllThatCouldBeRemoved_ComesToLessThanTheLeast_NoneIsRemoved()
     {
         using var temp = new TempDirectory();
         var idle = Idle(temp);
@@ -220,7 +250,7 @@ public sealed class IdleBuildsTests
         var newer = Built(temp, "newer", Newer);
         var all = Size(older.Build) + Size(newer.Build);
 
-        var made = idle.MakeRoom(Scope(temp, older, newer), Read, all + 1, all + 1)!;
+        var made = (await idle.MakeRoomAsync(Scope(temp, older, newer), Read, all + 1, all + 1, TestContext.Current.CancellationToken))!;
 
         Assert.Empty(made.Removed);
         Assert.Empty(made.Left);
@@ -237,14 +267,14 @@ public sealed class IdleBuildsTests
     /// floor, which the least alone would leave it short of a moment later.
     /// </summary>
     [Fact]
-    public void CoveringTheLeast_ItRemovesOnTowardsTheMost()
+    public async Task CoveringTheLeast_ItRemovesOnTowardsTheMost()
     {
         using var temp = new TempDirectory();
         var idle = Idle(temp);
         var older = Built(temp, "older", Older);
         var newer = Built(temp, "newer", Newer);
 
-        var made = idle.MakeRoom(Scope(temp, older, newer), Read, 1, Size(older.Build) + 1)!;
+        var made = (await idle.MakeRoomAsync(Scope(temp, older, newer), Read, 1, Size(older.Build) + 1, TestContext.Current.CancellationToken))!;
 
         Assert.Equal([older.Build, newer.Build], made.Removed.Select(build => build.Directory));
     }
@@ -254,7 +284,7 @@ public sealed class IdleBuildsTests
     /// said, and the leg goes on to the next - never failing the leg, nor the floor watch it runs in.
     /// </summary>
     [Fact]
-    public void ABuildWhoseTreesLockCannotBeRead_IsLeft_AndTheNextIsRemoved()
+    public async Task ABuildWhoseTreesLockCannotBeRead_IsLeft_AndTheNextIsRemoved()
     {
         using var temp = new TempDirectory();
         var idle = Idle(temp);
@@ -262,7 +292,7 @@ public sealed class IdleBuildsTests
         var free = Built(temp, "free", Newer);
         temp.WriteFile(Path.Combine("unread", HarnessLayout.DirectoryName, "lock.json"), "{ not json");
 
-        var made = idle.MakeRoom(Scope(temp, unread, free) with { Layout = null }, Read, 1, 1)!;
+        var made = (await idle.MakeRoomAsync(Scope(temp, unread, free) with { Layout = null }, Read, 1, 1, TestContext.Current.CancellationToken))!;
 
         Assert.True(Directory.Exists(unread.Build));
         Assert.Equal([free.Build], made.Removed.Select(build => build.Directory));
@@ -275,7 +305,7 @@ public sealed class IdleBuildsTests
     /// listed are, which is said of the root.
     /// </summary>
     [Fact]
-    public void ABuildThatCannotBeLookedAt_IsLeftAlone_TheTreesOtherStillRemoved()
+    public async Task ABuildThatCannotBeLookedAt_IsLeftAlone_TheTreesOtherStillRemoved()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -285,7 +315,7 @@ public sealed class IdleBuildsTests
 
         Directory.CreateDirectory(beside);
 
-        var made = idle.MakeRoom(Scope(temp, tree), Read, 1, 1)!;
+        var made = (await idle.MakeRoomAsync(Scope(temp, tree), Read, 1, 1, TestContext.Current.CancellationToken))!;
 
         Assert.Equal([tree.Build], made.Removed.Select(build => build.Directory));
         Assert.Equal([$"worktree o1/tree's build at '{beside}' could not be looked at: {UnlookedAt.Why}"], made.Left);
@@ -295,7 +325,7 @@ public sealed class IdleBuildsTests
         var root = Path.Combine(other.Root, VariantKey.BuildRootName);
         var unlisted = Idle(temp, looked: new UnlookedAt(harness.FileSystem, root));
 
-        Assert.Equal([$"worktree o1/other's builds at '{root}' could not be looked at: {UnlookedAt.Why}"], unlisted.MakeRoom(Scope(temp, other), Read, 1, 1)!.Left);
+        Assert.Equal([$"worktree o1/other's builds at '{root}' could not be looked at: {UnlookedAt.Why}"], (await unlisted.MakeRoomAsync(Scope(temp, other), Read, 1, 1, TestContext.Current.CancellationToken))!.Left);
         Assert.True(Directory.Exists(other.Build));
     }
 
@@ -304,14 +334,14 @@ public sealed class IdleBuildsTests
     /// passed over in silence, as one on another filesystem is.
     /// </summary>
     [Fact]
-    public void ABuildWhoseRoomCannotBeMeasured_IsLeftAndNamed_TheOthersStillRemoved()
+    public async Task ABuildWhoseRoomCannotBeMeasured_IsLeftAndNamed_TheOthersStillRemoved()
     {
         using var temp = new TempDirectory();
         var unmeasured = Built(temp, "unmeasured", Older);
         var free = Built(temp, "free", Newer);
         var idle = Idle(temp, path => path.StartsWith(unmeasured.Root, StringComparison.Ordinal) ? throw new IOException("the disk would not say.") : "/data");
 
-        var made = idle.MakeRoom(Scope(temp, unmeasured, free), Read, 1, 1)!;
+        var made = (await idle.MakeRoomAsync(Scope(temp, unmeasured, free), Read, 1, 1, TestContext.Current.CancellationToken))!;
 
         Assert.Equal([free.Build], made.Removed.Select(build => build.Directory));
         Assert.Equal([$"worktree o1/unmeasured's build at '{unmeasured.Build}' was left, as the room at it could not be measured: the disk would not say"], made.Left);
@@ -323,14 +353,14 @@ public sealed class IdleBuildsTests
     /// builds could not be looked at, passed over while room is made from the rest: nothing is removed.
     /// </summary>
     [Fact]
-    public void ABuildWhoseRoomIsUntoldPastAPlace_IsRaised_NeverATreeThatCouldNotBeLookedAt()
+    public async Task ABuildWhoseRoomIsUntoldPastAPlace_IsRaised_NeverATreeThatCouldNotBeLookedAt()
     {
         using var temp = new TempDirectory();
         var older = Built(temp, "older", Older);
         var untold = new UntoldPathException(older.Build, older.Root, "is a directory this process may not look in");
         var idle = Idle(temp, path => path.StartsWith(older.Root, StringComparison.Ordinal) ? throw untold : "/data");
 
-        Assert.Same(untold, Assert.Throws<UntoldPathException>(() => idle.MakeRoom(Scope(temp, older), Read, 1, 1)));
+        Assert.Same(untold, await Assert.ThrowsAsync<UntoldPathException>(() => idle.MakeRoomAsync(Scope(temp, older), Read, 1, 1, TestContext.Current.CancellationToken)));
         Assert.True(Directory.Exists(older.Build));
     }
 
@@ -339,7 +369,7 @@ public sealed class IdleBuildsTests
     /// and is told who is; once that one has given its making back, the next makes room.
     /// </summary>
     [Fact]
-    public void ALegFindingAnotherMakingRoomThere_RemovesNothing_AndIsToldWhoIs()
+    public async Task ALegFindingAnotherMakingRoomThere_RemovesNothing_AndIsToldWhoIs()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -353,7 +383,7 @@ public sealed class IdleBuildsTests
         {
             Assert.True(other.Held);
 
-            made = idle.MakeRoom(Scope(temp, older), Read, 1, 1)!;
+            made = (await idle.MakeRoomAsync(Scope(temp, older), Read, 1, 1, TestContext.Current.CancellationToken))!;
         }
 
         var behind = made.Behind!;
@@ -365,7 +395,7 @@ public sealed class IdleBuildsTests
             $"{behind.Describe()} is making room on '/data' from other trees' idle builds, so this leg removes none beside it, and reads the room "
                 + "again once it has",
             made.Describe());
-        Assert.Equal([older.Build], idle.MakeRoom(Scope(temp, older), Read, 1, 1)!.Removed.Select(build => build.Directory));
+        Assert.Equal([older.Build], (await idle.MakeRoomAsync(Scope(temp, older), Read, 1, 1, TestContext.Current.CancellationToken))!.Removed.Select(build => build.Directory));
     }
 
     /// <summary>
@@ -373,13 +403,13 @@ public sealed class IdleBuildsTests
     /// no longer lacks, and nothing is removed for it.
     /// </summary>
     [Fact]
-    public void RoomMadeSinceTheLegReadIt_CountsAsMade()
+    public async Task RoomMadeSinceTheLegReadIt_CountsAsMade()
     {
         using var temp = new TempDirectory();
         var idle = Idle(temp);
         var older = Built(temp, "older", Older);
 
-        Assert.Null(idle.MakeRoom(Scope(temp, older), Read with { FreeBytes = Read.FreeBytes - 100 }, 100, 100));
+        Assert.Null(await idle.MakeRoomAsync(Scope(temp, older), Read with { FreeBytes = Read.FreeBytes - 100 }, 100, 100, TestContext.Current.CancellationToken));
         Assert.True(Directory.Exists(older.Build));
     }
 
@@ -430,7 +460,7 @@ public sealed class IdleBuildsTests
     /// from nothing, is left the note that says why. Red where a removal that raises loses what it had done.
     /// </summary>
     [Fact]
-    public void ARemovalThatCouldNotFinish_IsCountedAndSaidByWhatItDid()
+    public async Task ARemovalThatCouldNotFinish_IsCountedAndSaidByWhatItDid()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -443,9 +473,9 @@ public sealed class IdleBuildsTests
             new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord),
             disk,
             AdmissionKit.Slots(harness, temp.Combine("admission.json")),
-            new ManualClock());
+            new ManualClock(), new RepositoryLoss(harness.GitClient, harness.FileSystem, harness.Platform, harness.Output));
 
-        var room = idle.MakeRoom(Scope(temp, older, newer), Read, 100, 100);
+        var room = await idle.MakeRoomAsync(Scope(temp, older, newer), Read, 100, 100, TestContext.Current.CancellationToken);
 
         Assert.NotNull(room);
         Assert.Empty(room.Removed);
@@ -464,7 +494,7 @@ public sealed class IdleBuildsTests
     /// and the second tree's next build starts from nothing without saying why.
     /// </summary>
     [Fact]
-    public void APlaceThatCouldNotBeTold_OnceABuildHadGone_IsAnsweredBesideWhatWent()
+    public async Task APlaceThatCouldNotBeTold_OnceABuildHadGone_IsAnsweredBesideWhatWent()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -478,9 +508,9 @@ public sealed class IdleBuildsTests
             new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord),
             new Untells(new FilesystemsOf(harness.FileSystem, _ => "/data"), own, untold),
             AdmissionKit.Slots(harness, temp.Combine("admission.json")),
-            new ManualClock());
+            new ManualClock(), new RepositoryLoss(harness.GitClient, harness.FileSystem, harness.Platform, harness.Output));
 
-        var room = idle.MakeRoom(Scope(temp, first, second, third), Read, bytes * 3, bytes * 3)!;
+        var room = (await idle.MakeRoomAsync(Scope(temp, first, second, third), Read, bytes * 3, bytes * 3, TestContext.Current.CancellationToken))!;
 
         Assert.Same(untold, room.Untold);
         Assert.Equal([new ReclaimedBuild("worktree o1/first", first.Build, bytes, Older)], room.Removed);
@@ -501,7 +531,7 @@ public sealed class IdleBuildsTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public void APlaceMetOnceABuildHadGoneWhole_LeavingItsNoteOrReadingTheRoomAfter_IsAnsweredBesideWhatWent(bool note)
+    public async Task APlaceMetOnceABuildHadGoneWhole_LeavingItsNoteOrReadingTheRoomAfter_IsAnsweredBesideWhatWent(bool note)
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
@@ -521,9 +551,9 @@ public sealed class IdleBuildsTests
             new RunLock(harness.FileSystem, harness.Output, harness.Identity, harness.HostCopyRecord),
             disk,
             AdmissionKit.Slots(harness, temp.Combine("admission.json")),
-            new ManualClock());
+            new ManualClock(), new RepositoryLoss(harness.GitClient, harness.FileSystem, harness.Platform, harness.Output));
 
-        var room = idle.MakeRoom(Scope(temp, first, second, third), Read, bytes * 3, bytes * 3)!;
+        var room = (await idle.MakeRoomAsync(Scope(temp, first, second, third), Read, bytes * 3, bytes * 3, TestContext.Current.CancellationToken))!;
 
         Assert.Same(Assert.Single(disk.Raised), room.Untold);
         Assert.Equal(note ? ["worktree o1/first", "worktree o1/second"] : ["worktree o1/first", "worktree o1/second", "worktree o1/third"], room.Removed.Select(build => build.Tree));
@@ -718,7 +748,7 @@ public sealed class IdleBuildsTests
         var harness = new HarnessFactory();
         var room = new FilesystemsOf(looked ?? harness.FileSystem, filesystemOf ?? (_ => "/data"));
 
-        return new IdleBuilds(new RunLock(room, harness.Output, harness.Identity, harness.HostCopyRecord), room, slots ?? AdmissionKit.Slots(harness, temp.Combine("admission.json")), new ManualClock());
+        return new IdleBuilds(new RunLock(room, harness.Output, harness.Identity, harness.HostCopyRecord), room, slots ?? AdmissionKit.Slots(harness, temp.Combine("admission.json")), new ManualClock(), new RepositoryLoss(harness.GitClient, harness.FileSystem, harness.Platform, harness.Output));
     }
 
     /// <summary>The trees given, each a worktree named by its directory, held by the main checkout's lock, room made for leg native.</summary>

@@ -20,7 +20,7 @@ public sealed class GitDifferingTests
         var harness = new HarnessFactory();
         await FilledAsync(harness, elsewhere);
         await FilledAsync(harness, temp);
-        await harness.RunGitAsync(temp.Path, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", elsewhere.Path, "lib"], Token);
+        await harness.AddSubmoduleAsync(temp.Path, elsewhere.Path, "lib", Token);
         await harness.CommitAllAsync(temp.Path, "a submodule", Token);
         var lib = temp.Combine("lib");
 

@@ -122,6 +122,7 @@ public sealed class WorkerRoomTests
 
         Assert.Equal((count, fewer, unmeasured), (plan.Count, plan.Fewer, plan.Unchecked));
         Assert.Equal(count == 0, plan.RunsNone);
+        Assert.Equal(within == 0, plan.PathTooLong);
     }
 
     /// <summary>
@@ -138,7 +139,7 @@ public sealed class WorkerRoomTests
         Assert.Throws<ArgumentException>(() => WorkerRoom.Plan([1], 2, " ", Room(Gibibyte), null));
         Assert.Throws<ArgumentException>(() => WorkerRoom.Plan([1], 1, "worker 2 is past the limit", Room(Gibibyte), null));
         Assert.Throws<ArgumentNullException>(() => WorkerRoom.Plan([1], 1, null, null, null));
-        Assert.Equal(WorkerPlan.None("worker 1 is past the limit"), WorkerRoom.Plan([], 1, "worker 1 is past the limit", null, null));
+        Assert.Equal(WorkerPlan.TooDeep("worker 1 is past the limit"), WorkerRoom.Plan([], 1, "worker 1 is past the limit", null, null));
         Assert.Throws<ArgumentOutOfRangeException>(() => WorkerPlan.Running(0));
         Assert.Throws<ArgumentException>(() => WorkerPlan.None(" "));
     }

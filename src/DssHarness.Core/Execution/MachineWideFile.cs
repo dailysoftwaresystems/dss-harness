@@ -26,7 +26,7 @@ internal static class MachineWideFile
     /// onto a machine - waits for another process's change of it: for as long as that process holds it, and no bound of
     /// the code's own. A process that ends holding it lets it go by the system's own hand, so a wait for a dead holder ends
     /// as it ends; one for a live holder busy for minutes - a disk that stalls, a machine that sleeps - waits for it, said
-    /// every five minutes (<see cref="Waits.SaidEvery"/>) to whoever the operation tells its waits to.
+    /// after five seconds and then every five minutes (<see cref="WaitWatch.Held"/>) to whoever the operation tells its waits to.
     /// </summary>
     public static readonly TimeSpan Window = Timeout.InfiniteTimeSpan;
 
@@ -96,14 +96,16 @@ internal static class MachineWideFile
             return null;
         }
 
-        if (holds && PowerCuts.Ended(fileSystem, path, unread))
+        string? stands = null;
+
+        if (holds && PowerCuts.Ended(fileSystem, path, unread, out stands))
         {
             return null;
         }
 
         var refused = KnownCauses.FileFailure(unread)
             ? KnownCauses.InAFileEveryRunDecidesBy(unread, _ => refusal(unread))
-            : new HarnessException(HarnessExit.Refused, Damaged(refusal(unread), remedy), unread);
+            : new HarnessException(HarnessExit.Refused, Damaged(stands is null ? refusal(unread) : $"{refusal(unread)} {stands}", remedy), unread);
 
         Unreads.AddOrUpdate(refused, refused);
         return refused;
@@ -150,7 +152,8 @@ internal static class MachineWideFile
                 () => AsItIs() is var read && FileHolds.HeldWhy(read.Unread) is { } why ? FileHolds.Held<Reading<T>>(why) : new RetryTry<Reading<T>>.Done(read),
                 Waits.Told,
                 clock ?? TimeProvider.System,
-                cancellationToken),
+                cancellationToken,
+                files: [path]),
             AsItIs);
 
         Reading<T> AsItIs() => TryRead<T>(fileSystem, path, out var value, out var unread) ? new(value, null) : new(null, unread);
@@ -249,6 +252,40 @@ internal static class MachineWideFile
             throw KnownCauses.InAFileEveryRunDecidesBy(ex, why => $"{file} could not be written: {why} {consequence}");
         }
     }
+
+    /// <summary>
+    /// Changes one small record, written whole under its own machine-wide step, so two processes changing it at once both
+    /// count: what each history a machine keeps of its units, and what it remembers of its legs, are changed by.
+    /// </summary>
+    /// <typeparam name="T">The record.</typeparam>
+    /// <param name="fileSystem">Reads and writes it.</param>
+    /// <param name="path">Its file, whose directory is made where it is not there.</param>
+    /// <param name="said">The file, as a failure to write it names it.</param>
+    /// <param name="consequence">What follows where it could not be written.</param>
+    /// <param name="change">What it becomes of what is kept - null where nothing is there, or it could not be read; null to leave it as it is.</param>
+    /// <param name="unread">
+    /// Says the refusal of a record that cannot be read, for one whose loss would mislead; <see langword="null"/> where such
+    /// a record begins again.
+    /// </param>
+    /// <exception cref="HarnessException">It could not be written, or read where <paramref name="unread"/> refuses that.</exception>
+    public static void Keep<T>(IFileSystem fileSystem, string path, string said, string consequence, Func<T?, T?> change, Func<Exception, string>? unread = null)
+        where T : class
+        => Update(fileSystem, path, Window, () =>
+        {
+            var kept = unread is not null ? Read<T>(fileSystem, path, unread, "Remove that file: the next run writes it again.")
+                : TryRead<T>(fileSystem, path, out var read, out _) ? read : null;
+
+            if (change(kept) is { } changed)
+            {
+                Written(said, consequence, () =>
+                {
+                    fileSystem.CreateDirectory(Path.GetDirectoryName(path)!);
+                    JsonStateFile.Write(fileSystem, path, changed, CancellationToken.None);
+                });
+            }
+
+            return 0;
+        });
 
     /// <summary>
     /// Runs <paramref name="work"/> with no other process inside the same file's update, waiting for another process's
@@ -460,6 +497,26 @@ internal static class MachineWideFile
     }
 
     /// <summary>
+    /// Says <paramref name="line"/> once every file this thread is changing is let go - at once where it changes none: whoever
+    /// reads what the tool prints may stop reading, and a line written while a record is held would then hold it from every
+    /// other process for as long. Said whether the change stood or failed, for it tells what was met, not what was changed.
+    /// </summary>
+    /// <param name="line">Says the line.</param>
+    internal static void Afterwards(Action line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+
+        if (Outermost.Value is { } handed)
+        {
+            handed.Add(line);
+        }
+        else
+        {
+            line();
+        }
+    }
+
+    /// <summary>
     /// Says each of <paramref name="lines"/> in turn whatever came before it, and answers what could not be said, the claim
     /// <paramref name="left"/> after them, together once, in one step - work linear in how many lines there are
     /// (<see cref="EachPart.Met"/>) - once what the change took is given back by <paramref name="giveBack"/>, what that met
@@ -500,7 +557,7 @@ internal static class MachineWideFile
     /// file every run decides by waits through. Another process's update is waited for for as long as that process holds
     /// the file, or for <paramref name="window"/> where the caller gives a bound of its own: the system lets go a mutex
     /// whose holder ended holding it, so the wait ends where the holder lets go or dies, never at a number of the code's
-    /// own. It is told as every wait is (<see cref="Waits.ForAsync{T}"/>), every <see cref="Waits.SaidEvery"/>, as waiting
+    /// own. It is told as every wait for what is held here is (<see cref="WaitWatch.Held"/>), as waiting
     /// for another process's change of the file by its path, and ended by <paramref name="cancellationToken"/>.
     /// </summary>
     /// <remarks>

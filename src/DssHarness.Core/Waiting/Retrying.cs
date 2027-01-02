@@ -11,9 +11,10 @@ namespace DssHarness.Core.Waiting;
 /// </summary>
 /// <remarks>
 /// A cause that passes by nature is waited out for as long as it lasts, its own word on how long waited exactly as given;
-/// any other wait doubles from the caller's first wait up to <see cref="Waits.SaidEvery"/>, or is the next of the schedule
+/// any other wait doubles from the caller's first wait up to <see cref="Waits.SaidEvery"/> - up to
+/// <see cref="Waits.LooksAgainEvery"/> for what is held on this machine (<see cref="RetryWatch.Held"/>) - or is the next of the schedule
 /// the run is held to (<see cref="RetryWatch.Schedule"/>), which ends the run once it is spent. Each wait is told as it begins
-/// and every <see cref="Waits.SaidEvery"/> while it lasts, waited in pieces no longer than that on the watch's clock, and
+/// and every <see cref="Waits.SaidEvery"/> while it lasts - those for what is held here as <see cref="RetryWatch.Held"/> says - waited in pieces no longer than that on the watch's clock, and
 /// ended by the caller's token; the run ends early only at the bound the user configured. The first try is always made: a
 /// stop ends a run only in a wait between two tries, so a record of what already happened is written whatever stop came
 /// before it, and a try whose work must not begin once its caller has stopped asks its own token first.
@@ -73,6 +74,7 @@ public static class Retrying
         var scheduled = 0;
         var tries = 0;
         string? last = null;
+        var said = new Said();
 
         try
         {
@@ -139,7 +141,7 @@ public static class Retrying
                             $"a try came to '{tried?.GetType().Name ?? "nothing"}', which is no try of a retry's: a try is done, passing, moved, failed or final");
                 }
 
-                if (!await WaitAsync(watch, started, last, wait, cancellationToken).ConfigureAwait(false))
+                if (!await WaitAsync(watch, started, said, last, wait, cancellationToken).ConfigureAwait(false))
                 {
                     return new RetryEnd<T>(RetryEndKind.Bound, default, tries, last);
                 }
@@ -160,7 +162,7 @@ public static class Retrying
             }
 
             var due = doubled;
-            doubled = Doubled(doubled, watch.FirstWait);
+            doubled = Doubled(doubled, watch.FirstWait, watch.Held ? Waits.LooksAgainEvery : Waits.SaidEvery);
             return due;
         }
     }
@@ -175,7 +177,10 @@ public static class Retrying
     /// <param name="last">The wait before; <see langword="null"/> where there was none.</param>
     /// <param name="first">The first wait: the caller's own pace, or a planned value; more than nothing.</param>
     /// <exception cref="ArgumentOutOfRangeException"><paramref name="first"/> is no time, or less.</exception>
-    public static TimeSpan Doubled(TimeSpan? last, TimeSpan first)
+    public static TimeSpan Doubled(TimeSpan? last, TimeSpan first) => Doubled(last, first, Waits.SaidEvery);
+
+    /// <summary><see cref="Doubled(TimeSpan?, TimeSpan)"/>, kept at <paramref name="most"/> once it is reached.</summary>
+    private static TimeSpan Doubled(TimeSpan? last, TimeSpan first, TimeSpan most)
     {
         ArgumentOutOfRangeException.ThrowIfLessThanOrEqual(first, TimeSpan.Zero);
 
@@ -184,25 +189,41 @@ public static class Retrying
             return first;
         }
 
-        if (before >= Waits.SaidEvery)
+        if (before >= most)
         {
             return before;
         }
 
-        return before + before < Waits.SaidEvery ? before + before : Waits.SaidEvery;
+        return before + before < most ? before + before : most;
+    }
+
+    /// <summary>When a run of tries last said where it stands, and when it says so again.</summary>
+    private sealed class Said
+    {
+        /// <summary>When it last did, as a timestamp of the watch's clock; null before its first line.</summary>
+        public long? At { get; private set; }
+
+        /// <summary>How long after that line the next is due.</summary>
+        public TimeSpan Every { get; private set; }
+
+        /// <summary>Notes a line said at <paramref name="now"/>.</summary>
+        /// <param name="now">The moment, as a timestamp of the watch's clock.</param>
+        /// <param name="held">Whether the run waits for what is held on this machine (<see cref="RetryWatch.Held"/>).</param>
+        public void Note(long now, bool held) => (Every, At) = (held && At is null ? Waits.SaidSoon : Waits.SaidEvery, now);
     }
 
     /// <summary>
     /// Waits <paramref name="wait"/> before the next try, told as it begins and every <see cref="Waits.SaidEvery"/> while it
-    /// lasts; false where the user's bound came first, which ends the wait at the bound. The one place a stop ends a run of
+    /// lasts, or as <see cref="RetryWatch.Held"/> says; false where the user's bound came first, which ends the wait at the bound. The one place a stop ends a run of
     /// tries: asked before the wait begins, while it lasts or as it ends, it ends the wait, and no try follows it.
     /// </summary>
     /// <param name="watch">What the run is told as, the user's bound, and its clock.</param>
     /// <param name="started">When the run began, as a timestamp of the watch's clock: each line says how long it has waited.</param>
+    /// <param name="said">When the run last said where it stands.</param>
     /// <param name="reason">The cause or failure the wait is for, as a line says it.</param>
     /// <param name="wait">How long to wait.</param>
     /// <param name="cancellationToken">Ends the wait, by throwing.</param>
-    private static async Task<bool> WaitAsync(RetryWatch watch, long started, string reason, TimeSpan wait, CancellationToken cancellationToken)
+    private static async Task<bool> WaitAsync(RetryWatch watch, long started, Said said, string reason, TimeSpan wait, CancellationToken cancellationToken)
     {
         var clock = watch.Clock;
         var begun = clock.GetTimestamp();
@@ -215,8 +236,11 @@ public static class Retrying
 
         // A stop asked while the try ran ends the run here, before a wait is told that no try would follow.
         cancellationToken.ThrowIfCancellationRequested();
-        watch.Tell(new WaitTold(watch.Subject, waited, null, Again(reason, wait)));
-        var saidAt = begun;
+
+        if (!watch.Held || said.At is not { } before || clock.GetElapsedTime(before, begun) >= said.Every)
+        {
+            Tell(begun, wait);
+        }
 
         while (true)
         {
@@ -236,15 +260,15 @@ public static class Retrying
                 return true;
             }
 
-            var sinceSaid = clock.GetElapsedTime(saidAt, now);
+            var sinceSaid = clock.GetElapsedTime(said.At!.Value, now);
 
-            if (sinceSaid >= Waits.SaidEvery)
+            if (sinceSaid >= said.Every)
             {
-                watch.Tell(new WaitTold(watch.Subject, waited, null, Again(reason, wait - lasted)));
-                (saidAt, sinceSaid) = (now, TimeSpan.Zero);
+                Tell(now, wait - lasted);
+                sinceSaid = TimeSpan.Zero;
             }
 
-            var pause = Waits.Shorter(wait - lasted, Waits.SaidEvery - sinceSaid);
+            var pause = Waits.Shorter(wait - lasted, said.Every - sinceSaid);
 
             if (watch.Bound is { } left)
             {
@@ -252,6 +276,12 @@ public static class Retrying
             }
 
             await Task.Delay(pause, clock, cancellationToken).ConfigureAwait(false);
+        }
+
+        void Tell(long now, TimeSpan left)
+        {
+            watch.Tell(new WaitTold(watch.Subject, clock.GetElapsedTime(started, now), watch.Held && said.At is not null ? watch.Holder?.Invoke() : null, Again(reason, left)));
+            said.Note(now, watch.Held);
         }
     }
 

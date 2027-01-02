@@ -15,7 +15,14 @@ namespace DssHarness.Core.Waiting;
 /// code's own: a slow thing is waited for, and only the person says how long is too long.
 /// </param>
 /// <param name="Clock">Measures the wait and times its pauses.</param>
-public sealed record WaitWatch(string Subject, Action<WaitTold> Tell, TimeSpan? Bound, TimeProvider Clock);
+public sealed record WaitWatch(string Subject, Action<WaitTold> Tell, TimeSpan? Bound, TimeProvider Clock)
+{
+    /// <summary>
+    /// Whether what is waited for is held on this machine - a record's lock another process holds - rather than a work that
+    /// takes its time: such a wait ends in moments where all is well, so it is first told after <see cref="Waits.SaidSoon"/>.
+    /// </summary>
+    public bool Held { get; init; }
+}
 
 /// <summary>Where a wait stands as it is told: what it waits for, how long it has, who holds it, and what it has to add.</summary>
 /// <param name="Subject">What is waited for (<see cref="WaitWatch.Subject"/>).</param>

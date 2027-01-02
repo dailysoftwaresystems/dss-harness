@@ -61,7 +61,7 @@ public sealed class RoomFloorTests
         using var temp = new TempDirectory();
         var room = new Room(new HarnessFactory().FileSystem) { Free = 100L << 30 };
         var said = new List<string>();
-        var watch = RoomFloorWatch.Start(
+        var watch = await RoomFloorWatch.StartAsync(
             room,
             RoomFloor.Of("native", 2L << 30),
             temp.Path,
@@ -105,7 +105,7 @@ public sealed class RoomFloorTests
         var floor = RoomFloor.Of("native", 2L << 30) with
         {
             Need = 3L << 30,
-            MakeRoom = (read, least, most) =>
+            MakeRoom = (read, least, most, _) =>
             {
                 asked.Add((read.Filesystem, read.FreeBytes, least, most));
 
@@ -114,11 +114,11 @@ public sealed class RoomFloorTests
                     room.Free = 8L << 30;
                 }
 
-                return new MadeRoom(made ? 7L << 30 : 0, saidMade);
+                return Task.FromResult<MadeRoom?>(new MadeRoom(made ? 7L << 30 : 0, saidMade));
             },
         };
 
-        await using var watch = RoomFloorWatch.Start(room, floor, temp.Path, (_, cancel) => Task.Delay(Timeout.Infinite, cancel), said.Add, TestContext.Current.CancellationToken);
+        await using var watch = await RoomFloorWatch.StartAsync(room, floor, temp.Path, (_, cancel) => Task.Delay(Timeout.Infinite, cancel), said.Add, TestContext.Current.CancellationToken);
 
         Assert.Equal([("/data", 1L << 30, 1L << 30, 4L << 30)], asked);
         Assert.Equal([saidMade], said);
@@ -144,15 +144,15 @@ public sealed class RoomFloorTests
         var making = 0;
         var floor = RoomFloor.Of("native", 2L << 30) with
         {
-            MakeRoom = (_, _, _) =>
+            MakeRoom = (_, _, _, _) =>
             {
                 making++;
                 room.Free = 8L << 30;
-                return new MadeRoom(7L << 30, "removed ~7 GiB of other trees' idle builds");
+                return Task.FromResult<MadeRoom?>(new MadeRoom(7L << 30, "removed ~7 GiB of other trees' idle builds"));
             },
         };
 
-        await using var watch = RoomFloorWatch.Start(room, floor, temp.Path, (_, cancel) => Task.Delay(Timeout.Infinite, cancel), _ => { }, TestContext.Current.CancellationToken);
+        await using var watch = await RoomFloorWatch.StartAsync(room, floor, temp.Path, (_, cancel) => Task.Delay(Timeout.Infinite, cancel), _ => { }, TestContext.Current.CancellationToken);
         var began = watch.Mark;
         room.Free = 1L << 30;
 
@@ -178,7 +178,7 @@ public sealed class RoomFloorTests
         var room = new Room(new HarnessFactory().FileSystem) { Free = 10L << 30 };
         var floor = RoomFloor.Of("native", 2L << 30);
 
-        await using var watch = RoomFloorWatch.Start(room, floor, temp.Path, (_, cancel) => Task.Delay(Timeout.Infinite, cancel), _ => { }, TestContext.Current.CancellationToken);
+        await using var watch = await RoomFloorWatch.StartAsync(room, floor, temp.Path, (_, cancel) => Task.Delay(Timeout.Infinite, cancel), _ => { }, TestContext.Current.CancellationToken);
         var began = watch.Mark;
         var refused = new IOException("Access to the path '/data/x' is denied.");
 
@@ -197,7 +197,7 @@ public sealed class RoomFloorTests
     /// a room that could not be read, which builds on unwatched: no build is watched, and nothing is said.
     /// </summary>
     [Fact]
-    public void AWatchsFirstReading_PastAnUntoldPlace_IsRaised_NeverReadAsARoomThatCouldNotBeRead()
+    public async Task AWatchsFirstReading_PastAnUntoldPlace_IsRaised_NeverReadAsARoomThatCouldNotBeRead()
     {
         using var temp = new TempDirectory();
         var untold = new UntoldPathException(temp.Path, "/data/locked", "is a directory this process may not look in");
@@ -207,7 +207,7 @@ public sealed class RoomFloorTests
         Assert.Same(untold, Assert.Throws<UntoldPathException>(() => DiskSpace.Measure(room, temp.Path)));
         Assert.Same(
             untold,
-            Assert.Throws<UntoldPathException>(() => RoomFloorWatch.Start(
+            await Assert.ThrowsAsync<UntoldPathException>(() => RoomFloorWatch.StartAsync(
                 room,
                 RoomFloor.Of("native", 2L << 30),
                 temp.Path,
@@ -231,7 +231,7 @@ public sealed class RoomFloorTests
         var untold = new UntoldPathException(temp.Path, "/data/locked", "is a directory this process may not look in");
         var said = new List<string>();
 
-        await using var watch = RoomFloorWatch.Start(room, RoomFloor.Of("native", 2L << 30), temp.Path, ticks.WaitAsync, said.Add, TestContext.Current.CancellationToken);
+        await using var watch = await RoomFloorWatch.StartAsync(room, RoomFloor.Of("native", 2L << 30), temp.Path, ticks.WaitAsync, said.Add, TestContext.Current.CancellationToken);
         var began = watch.Mark;
 
         await ticks.Waiting(1);
@@ -265,15 +265,15 @@ public sealed class RoomFloorTests
         const string Made = "removed ~7 GiB of other trees' idle builds";
         var floor = RoomFloor.Of("native", 2L << 30) with
         {
-            MakeRoom = (_, _, _) =>
+            MakeRoom = (_, _, _, _) =>
             {
                 room.Untold = untold;
-                return new MadeRoom(7L << 30, Made);
+                return Task.FromResult<MadeRoom?>(new MadeRoom(7L << 30, Made));
             },
         };
         var said = new List<string>();
 
-        await using var watch = RoomFloorWatch.Start(room, floor, temp.Path, ticks.WaitAsync, said.Add, TestContext.Current.CancellationToken);
+        await using var watch = await RoomFloorWatch.StartAsync(room, floor, temp.Path, ticks.WaitAsync, said.Add, TestContext.Current.CancellationToken);
 
         await ticks.Waiting(1);
         room.Free = 1L << 30;
@@ -302,22 +302,22 @@ public sealed class RoomFloorTests
         const string Made = "removed ~7 GiB of other trees' idle builds";
         var floor = RoomFloor.Of("native", 2L << 30) with
         {
-            MakeRoom = (_, _, _) =>
+            MakeRoom = (_, _, _, _) =>
             {
                 room.Free += 7L << 30;
-                return new MadeRoom(7L << 30, Made) { Untold = untold };
+                return Task.FromResult<MadeRoom?>(new MadeRoom(7L << 30, Made) { Untold = untold });
             },
         };
         var said = new List<string>();
 
         if (!background)
         {
-            Assert.Same(untold, Assert.Throws<UntoldPathException>(() => RoomFloorWatch.Start(room, floor, temp.Path, ticks.WaitAsync, said.Add, TestContext.Current.CancellationToken)));
+            Assert.Same(untold, await Assert.ThrowsAsync<UntoldPathException>(() => RoomFloorWatch.StartAsync(room, floor, temp.Path, ticks.WaitAsync, said.Add, TestContext.Current.CancellationToken)));
             Assert.Equal([Made], said);
             return;
         }
 
-        await using var watch = RoomFloorWatch.Start(room, floor, temp.Path, ticks.WaitAsync, said.Add, TestContext.Current.CancellationToken);
+        await using var watch = await RoomFloorWatch.StartAsync(room, floor, temp.Path, ticks.WaitAsync, said.Add, TestContext.Current.CancellationToken);
 
         await ticks.Waiting(1);
         room.Free = 1L << 30;
@@ -343,16 +343,16 @@ public sealed class RoomFloorTests
         var making = 0;
         var floor = RoomFloor.Of("native", 2L << 30) with
         {
-            MakeRoom = (_, _, _) =>
+            MakeRoom = (_, _, _, _) =>
             {
                 making++;
                 room.Free = 8L << 30;
-                return new MadeRoom(7L << 30, "removed ~7 GiB of other trees' idle builds");
+                return Task.FromResult<MadeRoom?>(new MadeRoom(7L << 30, "removed ~7 GiB of other trees' idle builds"));
             },
         };
         var said = new List<string>();
 
-        await using var watch = RoomFloorWatch.Start(room, floor, temp.Path, ticks.WaitAsync, said.Add, TestContext.Current.CancellationToken);
+        await using var watch = await RoomFloorWatch.StartAsync(room, floor, temp.Path, ticks.WaitAsync, said.Add, TestContext.Current.CancellationToken);
         var began = watch.Mark;
 
         await ticks.Waiting(1);
@@ -385,11 +385,11 @@ public sealed class RoomFloorTests
         const string Behind = "leg 'native' of worktree o1/xa (pid 12) is making room on '/data' from other trees' idle builds";
         var floor = RoomFloor.Of("native", 2L << 30) with
         {
-            MakeRoom = (_, _, _) => new MadeRoom(0, Behind) { Behind = true },
+            MakeRoom = (_, _, _, _) => Task.FromResult<MadeRoom?>(new MadeRoom(0, Behind) { Behind = true }),
         };
         var said = new List<string>();
 
-        await using var watch = RoomFloorWatch.Start(room, floor, temp.Path, ticks.WaitAsync, said.Add, TestContext.Current.CancellationToken);
+        await using var watch = await RoomFloorWatch.StartAsync(room, floor, temp.Path, ticks.WaitAsync, said.Add, TestContext.Current.CancellationToken);
 
         Assert.Null(watch.Why);
         Assert.False(watch.Stopping.IsCancellationRequested);
@@ -412,7 +412,7 @@ public sealed class RoomFloorTests
         using var temp = new TempDirectory();
         var room = new Room(new HarnessFactory().FileSystem) { Free = 100L << 30 };
 
-        await using var watch = RoomFloorWatch.Start(
+        await using var watch = await RoomFloorWatch.StartAsync(
             room,
             RoomFloor.Of("native", 2048L << 30),
             temp.Path,

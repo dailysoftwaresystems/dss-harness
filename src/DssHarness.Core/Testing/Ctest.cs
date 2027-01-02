@@ -379,6 +379,26 @@ internal static class Ctest
     public static bool Is(string runner)
         => Processes.ProgramTable.IsNamed(runner, Program) || Processes.ProgramTable.IsNamed(runner, Program + "3");
 
+    /// <summary>The configuration <paramref name="args"/> have ctest run the tests of, as written; null where they name none.</summary>
+    /// <param name="args">An invocation's own arguments.</param>
+    internal static string? ConfigurationIn(IReadOnlyList<string> args) => Values(args, [ConfigurationArg, "--build-config"]).Values.LastOrDefault();
+
+    /// <summary>
+    /// What tells <paramref name="runner"/> to run the tests of <paramref name="built"/>, the one configuration of several its build directory was built as, where <paramref name="args"/> name none; nothing for any other runner, or build.
+    /// </summary>
+    /// <param name="runner">The program the tests are run by.</param>
+    /// <param name="args">The invocation's own arguments.</param>
+    /// <param name="built">The configuration built; null where the build holds one, or nothing says which.</param>
+    /// <remarks>
+    /// Measured with CMake 4.3.2 and Ninja Multi-Config: told none, ctest runs no test of <c>add_test(NAME ...)</c>, and one of <c>add_test(name program)</c> on whichever configuration's program it finds, a release one that an earlier build left ahead
+    /// of the debug one just built. Told one beside a test preset that names another, it takes the one it is told.
+    /// </remarks>
+    internal static IReadOnlyList<string> ConfigurationOf(string runner, IReadOnlyList<string> args, string? built)
+        => built is not null && Is(runner) && ConfigurationIn(args) is null ? [ConfigurationArg, built] : [];
+
+    /// <summary>The option that names the configuration ctest runs the tests of.</summary>
+    private const string ConfigurationArg = "-C";
+
     /// <summary>One of ctest's options that choose its tests.</summary>
     /// <param name="Spellings">Its spellings.</param>
     /// <param name="Excludes">Whether it leaves out the tests it matches, rather than choosing them.</param>

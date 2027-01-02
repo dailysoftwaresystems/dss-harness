@@ -96,6 +96,18 @@ public interface ICodebaseGraphService
     Task<CodebaseGraphChecked> CheckAsync(CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// What each file of <paramref name="paths"/> declares as it stands on the disk now, read alone: by its language's implementation, with the
+    /// settings and under the build units the request's view holds, so each declaration is named as the graph names it - and bound to nothing,
+    /// linked into nothing and recorded nowhere. It waits for no sync of the tree and makes none wait: what an answer that names one file just
+    /// written tells of it, while the sync that takes the file in is still to come.
+    /// </summary>
+    /// <param name="request">The tree and how the workflow shapes it.</param>
+    /// <param name="paths">The files, relative to the tree with forward separators.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    /// <returns>Each file's extract, by its path; none of one the graph lists none of, that is not there, or that does not read as its language now.</returns>
+    Task<IReadOnlyDictionary<string, FileExtract>> ReadAloneAsync(CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// What says the character set of each file of the request's tree, by its path relative to the tree with forward separators, there or not, where its bytes do not say it themselves: what the tree's builds name for its language
     /// (<see cref="ICodeGraphResolver.CharsetOf"/>), as they stand when the first is asked - the one rule a sync reads such a file by, for one who reads or writes the file beside the graph. What is given serves one call, whose builds are read once
     /// whatever files it asks of; null of a file where no build says one of its language. It starts no toolchain and writes nothing.
@@ -350,7 +362,12 @@ public sealed class CodebaseGraphRead : IDisposable
     /// sweep takes out an extract its records name while it reads them as asked; null for a view of no run's graph, made
     /// in memory alone.
     /// </summary>
-    private IDisposable? _reading;
+    private readonly IDisposable? _reading;
+
+    /// <summary>How many hold the view's read: its taker until it is disposed, and each that goes on reading it after (<see cref="Hold"/>).</summary>
+    private int _holds = 1;
+
+    private int _disposed;
 
     /// <summary>
     /// The stop of the call a view is asked by now, where that call named one (<see cref="AskedBy"/>). A view is made by one
@@ -387,9 +404,8 @@ public sealed class CodebaseGraphRead : IDisposable
     /// <summary>
     /// Makes <paramref name="cancellationToken"/> the stop every read of a view waits on (<see cref="Extract(string)"/>) for
     /// the call under way, until the answer is disposed, which puts back the one before: what each call that asks a view it
-    /// may not have made names as it begins - each tool call of an agent (<c>AgentToolRuntime</c>), the context pack of each
-    /// message of a side-task's (<c>SideTaskGraph.MakePack</c>, under the side-task's stop joined with the cut of the
-    /// message's turn) - so that call's stop, the first Ctrl+C, a safe pause or the turn's cut, ends such a wait. A read no
+    /// may not have made names as it begins - each tool call of an agent (<c>AgentToolRuntime</c>), one that has a context
+    /// pack made among them - so that call's stop, the first Ctrl+C, a safe pause or the turn's cut, ends such a wait. A read no
     /// asking call named a stop for waits on the stop the view was made under.
     /// </summary>
     /// <param name="cancellationToken">The asking call's stop.</param>
@@ -478,8 +494,58 @@ public sealed class CodebaseGraphRead : IDisposable
     /// <param name="path">The file's path, relative to the tree with forward separators.</param>
     public FileExtract? Extract(string path) => Extract(path, _stored);
 
-    /// <summary>Lets go of what the answer holds of the graph, once however often it is disposed.</summary>
-    public void Dispose() => Interlocked.Exchange(ref _reading, null)?.Dispose();
+    /// <summary>Ends the taker's use of the view, once however often it is disposed: what it holds of the graph is let go once no other holds it (<see cref="Hold"/>).</summary>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        {
+            LetGo();
+        }
+    }
+
+    /// <summary>
+    /// One more hold of the view's read, for what goes on reading it after its taker may have ended - a side-task's context
+    /// pack, whose later pages are laid from the view its message was packed from though a sync's took its place since -
+    /// until the answer is disposed; null where every hold was let go already.
+    /// </summary>
+    internal IDisposable? Hold()
+    {
+        for (var holds = Volatile.Read(ref _holds); holds > 0;)
+        {
+            var was = Interlocked.CompareExchange(ref _holds, holds + 1, holds);
+
+            if (was == holds)
+            {
+                return new Held(this);
+            }
+
+            holds = was;
+        }
+
+        return null;
+    }
+
+    private void LetGo()
+    {
+        if (Interlocked.Decrement(ref _holds) == 0)
+        {
+            _reading?.Dispose();
+        }
+    }
+
+    /// <summary>One hold of a view's read (<see cref="Hold"/>), let go once however often it is disposed.</summary>
+    private sealed class Held(CodebaseGraphRead read) : IDisposable
+    {
+        private int _done;
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _done, 1) == 0)
+            {
+                read.LetGo();
+            }
+        }
+    }
 
     /// <summary>
     /// The extract of the file at <paramref name="path"/> as <see cref="Extract(string)"/> finds it - the one place its order
@@ -3679,6 +3745,8 @@ public sealed class CodebaseGraphService(
                 Whole = whole ? true : null,
                 Took = took is [_, ..] ? took : null,
                 Checked = looked is [_, ..] ? looked : null,
+                Lent = AnyOf(_lending.Where(language => language.Value.Lent).Select(language => language.Key)),
+                NotLent = AnyOf(_lending.Where(language => language.Value.NotLent is not null).Select(language => $"{language.Key}: {language.Value.NotLent}")),
             };
             Log(line, changed: line is { Extracted: > 0 } or { Removed: > 0 } or { Resolved: not null } or { Rebuilt: not null } or { SeededFrom: not null } or { Rewritten: not null });
             _service._output.Publish(new GraphSynced(_run.GraphDirectory, _view, _request.Why, listed, _extracted, _reused, removed, seconds));
@@ -3757,7 +3825,18 @@ public sealed class CodebaseGraphService(
             {
                 Whole(language, WholeJudged, why);
             }
+
+            foreach (var (language, judged) in preparation.Lending)
+            {
+                _lending[language] = judged;
+            }
         }
+
+        /// <summary>What the last judgement of this sync said of lending each language the main checkout's binding (<see cref="ResolverPreparation.Lending"/>).</summary>
+        private readonly SortedDictionary<string, (bool Lent, string? NotLent)> _lending = new(StringComparer.Ordinal);
+
+        /// <summary>What <paramref name="said"/> holds, as a line of <c>sync.jsonl</c> says it: null of nothing.</summary>
+        private static IReadOnlyList<string>? AnyOf(IEnumerable<string> said) => said.ToList() is { Count: > 0 } any ? any : null;
 
         /// <summary>
         /// Says to the next sweep that a record now holding <paramref name="after"/> was written in place of one holding
@@ -5784,6 +5863,50 @@ public sealed class CodebaseGraphService(
     }
 
     /// <inheritdoc/>
+    public Task<IReadOnlyDictionary<string, FileExtract>> ReadAloneAsync(CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(paths);
+        return HoldingAsync(request, () => ReadAloneHeldAsync(request, paths, cancellationToken), cancellationToken);
+    }
+
+    /// <summary><see cref="ReadAloneAsync"/>, the tree's toolchain held: each file read as a side of a change is (<see cref="CompareHeldAsync"/>), from the disk.</summary>
+    private async Task<IReadOnlyDictionary<string, FileExtract>> ReadAloneHeldAsync(CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken)
+    {
+        var never = NeverListed(request.WorktreesRoot);
+        var listed = paths.Where(path => Holds(path, never, request.Shape, _platform.PathComparison)).ToHashSet(StringComparer.Ordinal);
+        var read = new Dictionary<string, FileExtract>(StringComparer.Ordinal);
+
+        if (listed.Count == 0)
+        {
+            return read;
+        }
+
+        var settings = SettingsOf(request, cancellationToken);
+        var units = await UnitsOfAsync(request, listed, new HashSet<string>(StringComparer.Ordinal), cancellationToken).ConfigureAwait(false);
+        var readings = ReadingsOf(request, request.Tree, cancellationToken);
+        await ReadyAsync(readings, [.. listed], request.Shape, cancellationToken).ConfigureAwait(false);
+
+        foreach (var path in listed)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var side = await DecodedAsync(
+                Path.Combine(request.Tree, path.Replace('/', Path.DirectorySeparatorChar)),
+                digest: null,
+                (decoded, length) => SideOf(Read(path, FileContentHash.OfText(path), decoded, length, request.Shape, written: null, settings, readings, units), decoded, FileContentHash.OfText(path)),
+                cancellationToken,
+                CharsetOf(readings, path, request.Shape)).ConfigureAwait(false);
+
+            if (side.Text?.Extract is { } extract)
+            {
+                read[path] = extract;
+            }
+        }
+
+        return read;
+    }
+
+    /// <inheritdoc/>
     public Task<CodebaseGraphCompared> CompareAsync(CodebaseGraphSync request, IReadOnlyList<CodeFileSides> files, bool reach, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -6196,6 +6319,12 @@ public sealed class CodebaseGraphService(
                 Saying = tree is { Linked: null, Lookups: { Unread: false } lookups } ? keys => SayingOf(run, tree, lookups, keys) : null,
             };
 
+            // A tree lent the main checkout's binding keeps nothing of its own to bind a side by: it is bound itself first.
+            if (texts.Count > 0 && await resolver.LentAsync(version.Tree, cancellationToken).UnwoundAsync().ConfigureAwait(false))
+            {
+                await _resolvers.BindAsync(resolver, version.Tree with { MadeFrom = null }, path => tree.Files!.GetValueOrDefault(path)?.Extract, _resolvers.Preparation(), cancellationToken).UnwoundAsync().ConfigureAwait(false);
+            }
+
             IReadOnlyDictionary<string, FileExtract> bound;
 
             try
@@ -6338,7 +6467,7 @@ public sealed class CodebaseGraphService(
 
         foreach (var resolver in _resolvers.All)
         {
-            var tree = new CodeGraphTree(treePath, ResolvedPlace(run, view, resolver), entries) { LinkedFiles = linkedFiles };
+            var tree = new CodeGraphTree(treePath, ResolvedPlace(run, view, resolver), entries) { LinkedFiles = linkedFiles, MadeFrom = view == BaseView ? null : FromBase(run, resolver) };
             var last = told?.GetValueOrDefault(resolver.Language);
             var again = unbound.Contains(resolver.Language) ? WholeToldFailed
                 : last?.Failed is not null && !comparing ? WholeToldUntold
@@ -6486,7 +6615,7 @@ public sealed class CodebaseGraphService(
 
         foreach (var resolver in _resolvers.All)
         {
-            var units = await CodeGraphResolvers.UnitsOfAsync(resolver, new CodeGraphTree(tree, ResolvedPlace(run, view, resolver), entries) { LinkedFiles = linked, TakenOut = takenOut }, held, changed, path => _extractors.LanguagesOf(path, shape.Languages, shape.Claims), cancellationToken).ConfigureAwait(false);
+            var units = await CodeGraphResolvers.UnitsOfAsync(resolver, new CodeGraphTree(tree, ResolvedPlace(run, view, resolver), entries) { LinkedFiles = linked, TakenOut = takenOut, MadeFrom = view == BaseView ? null : FromBase(run, resolver) }, held, changed, path => _extractors.LanguagesOf(path, shape.Languages, shape.Claims), cancellationToken).ConfigureAwait(false);
 
             foreach (var language in resolver.Languages)
             {

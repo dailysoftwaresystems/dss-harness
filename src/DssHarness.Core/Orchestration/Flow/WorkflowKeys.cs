@@ -22,7 +22,7 @@ public static class WorkflowKeys
         new("maxReasoningAgents", "reasoning agents a run has at once; absent, 2"),
         new("maxParallelProcesses", $"processes the steps of a run that run legs have at once: one each, and a test step with shards one for each shard, of those free as it starts and at least one; absent, {WorkflowDefinition.DefaultParallelProcesses}"),
         new("maxOpenAgents", "agents at work with a worktree of their own at once; absent, maxReasoningAgents. A paused one is not counted - its step was stopped by an older issue, or its fix was given up - so there may be more worktrees than this; it takes a place again before its step runs on, ahead of new work. It is a limit and orders nothing: dependsOn does"),
-        new("maxRetries", "retries an incomplete step is given, and a reasoning step whose agent failed, on each model it may use; absent, 3"),
+        new("maxRetries", "retries an incomplete step is given, and a reasoning step on each model it may use - its launch begun anew where the agent failed, its answer sent back where it does not read or is no better, in one count; absent, 3"),
         new("backoffSeconds", $"seconds a reasoning step waits before it is tried again, twice as long before each later try, at most {WorkflowStep.MostBackoffSeconds}; absent, {WorkflowStep.DefaultBackoffSeconds}"),
         new("maxInstances", $"the most step instances a run may have, each step skipped or never run among them; one past it is refused, whatever would make it; absent, {WorkflowDefinition.DefaultMaxInstances}"),
         new("pushCheckpoints", "push checkpoint commits as they are made; absent, the final push alone"),
@@ -69,7 +69,7 @@ public static class WorkflowKeys
         new("steps", $"the recovery's own steps; each {ConfigKeys.TakesKeysOf(typeof(WorkflowStep))}, reads the step that failed as source, and sees every step of the flow") { Required = true },
         new("onSuccess", "where the run goes once the recovery's steps are done: failed-step, the step that gave it its failure, which runs again from where it stopped") { Required = true },
         new("onFailure", "what a failure inside the recovery does once its steps' retries are spent: pause, a person is asked, or stop - never recover, since no step calls itself") { Required = true },
-        new("maxVisits", $"how often the recovery may take one thing - the failures of one step in one scope, or one issue sent to fix - from 1 to {FlowRecover.MostVisits}; absent, {FlowRecover.MostVisits}; past it the run asks (recoveryBound), with the advisor's recommended fix. It bounds that loop alone: the recovery takes any number of steps' failures and issues, each counted on its own"),
+        new("maxVisits", $"how often the recovery may take one thing - the failures of one step in one scope, or one issue sent to fix - from 1 to {FlowRecover.MostVisits}; absent, {FlowRecover.MostVisits}; past it the run asks (recoveryBound), with the advisor's recommended fix. It bounds that loop alone: the recovery takes any number of steps' failures and issues, each counted on its own. The same number is the most fixes that may stand one behind the other, each brought about by the one before it, whatever each was for: a failure or an issue met behind that many is asked about too, and neither a round nor a plan update begins the count again"),
     ];
 
     /// <summary>What one declared input takes.</summary>
@@ -106,7 +106,7 @@ public static class WorkflowKeys
         new("usd", "what the run's reasoning may cost, in dollars, at most the largest number a cost is counted in (about 7.9e28); at least one of usd, tokens, minutes"),
         new("tokens", "what the run's reasoning may spend, in tokens"),
         new("minutes", "how long the run's reasoning may run, in minutes"),
-        new("reservePercent", "the share of the budget left when the run pauses instead of spending it; absent, 10"),
+        new("reservePercent", "the share of the budget left when the run asks before it starts one more reason step; absent, 10"),
     ];
 
     /// <summary>What the <c>advisor</c> section takes.</summary>
@@ -118,7 +118,7 @@ public static class WorkflowKeys
         new("model", "the model outright, whose provider, key and client follow from it"),
         new("effort", "the effort the model is asked for: one level for every model it may run on, or a map of all and models' codes giving each its own"),
         new("client", "the client, where the provider is reached two ways"),
-        new("retries", "how often its agent is tried again where it failed, on each model it may use; absent, maxRetries"),
+        new("retries", "how often its agent is tried again on each model it may use - its launch begun anew where the agent failed, its answer sent back where it does not read or is no better, in one count; absent, maxRetries"),
         new("backoffSeconds", $"seconds it waits before it is tried again, twice as long before each later try, at most {WorkflowStep.MostBackoffSeconds}; absent, the workflow's backoffSeconds"),
     ];
 
@@ -128,7 +128,7 @@ public static class WorkflowKeys
         new("agent", "the agent definition, as agents/<name>.md in the workflow's directory") { Required = true },
         new("statusPrompt", "the prompt file a status question is answered with") { Required = true },
         new("askPrompt", "the prompt file a free question is answered with") { Required = true },
-        new("retries", "how often its agent is tried again where it failed, on each model it may use; absent, maxRetries"),
+        new("retries", "how often its agent is tried again on each model it may use - its launch begun anew where the agent failed, its answer sent back where it does not read or is no better, in one count; absent, maxRetries"),
         new("backoffSeconds", $"seconds it waits before it is tried again, twice as long before each later try, at most {WorkflowStep.MostBackoffSeconds}; absent, the workflow's backoffSeconds"),
         new("tier", "a name for a class of model: one of the configuration's tierConfig, its models in the order they are tried"),
         new("model", "the model outright, whose provider, key and client follow from it"),
@@ -142,7 +142,7 @@ public static class WorkflowKeys
         new("input", "the text input an amendment adds to; absent, a run takes no amended request; at least one of input and changedAnswerMinutes"),
         new("changedAnswerMinutes", "how long the last answer a person gave can be changed for, from 1 to 60 minutes; absent, an answer is never changed"),
         new("before", "the step past which nothing is planned again"),
-        new("step", "the step that plans the update, by its path from the flow's root") { Required = true },
+        new("step", "the step that plans the update, by its path from the flow's root - outside every forEach group, always group and handler's group") { Required = true },
         new("then", "the step the updated plan goes to next, beside the step that planned it"),
         new("judged", "the member of that step's answer that says whether a person's disagreement with one work item holds, before anything is planned; absent, it is planned as any amendment"),
         new("scope", "an expression yielding the pieces of the update") { Required = true },

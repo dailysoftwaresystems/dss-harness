@@ -27,7 +27,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// <para>
 /// Every run starts its compiler from one file that every other run of the project may write as it reads it: <c>dart
 /// test</c> copies over it as it ends, and <c>flutter test</c> as it runs, with nothing to keep two apart. So no two of one
-/// leg's shards run at once (<see cref="OneAtATime"/>). Two that do were measured to fail: of 100 runs of <c>dart test</c>,
+/// leg's shards run at once (<see cref="TestListing.OneAtATime"/>). Two that do were measured to fail: of 100 runs of <c>dart test</c>,
 /// four at a time over one project, 6 exited 255 as they ended, the file being there when they copied over it, some with
 /// their report cut short; of 48 of <c>flutter test</c>, one could not load its file for the same reason and never ended,
 /// and the compiler of another exited.
@@ -73,6 +73,9 @@ public abstract class DartRunnerShards : ITestShardStrategy
     public string Runner => $"{Program} {Test}";
 
     /// <inheritdoc/>
+    public string? TakesWhole => $"{Program} {Test} is given files here, never one test of them";
+
+    /// <inheritdoc/>
     public IReadOnlyList<string> Frameworks => [Codebase.CodeTestFrameworks.Dart];
 
     /// <inheritdoc/>
@@ -86,8 +89,8 @@ public abstract class DartRunnerShards : ITestShardStrategy
     /// <inheritdoc/>
     public int? NoTests => 79;
 
-    /// <inheritdoc/>
-    public virtual string? OneAtATime => $"each run of {Runner} writes the one file that every other's compiler starts from";
+    /// <summary>Why no two of its runs may run at once (<see cref="TestListing.OneAtATime"/>).</summary>
+    private string OneAtATime => $"each run of {Runner} writes the one file that every other's compiler starts from";
 
     /// <inheritdoc/>
     /// <remarks>
@@ -284,7 +287,7 @@ public abstract class DartRunnerShards : ITestShardStrategy
 
         if (!told)
         {
-            return new TestListing(sources.Units(await LoadedAsync(null).ConfigureAwait(false)));
+            return new TestListing(sources.Units(await LoadedAsync(null).ConfigureAwait(false))) { OneAtATime = OneAtATime };
         }
 
         var loaded = new HashSet<string>(StringComparer.Ordinal);
@@ -298,7 +301,7 @@ public abstract class DartRunnerShards : ITestShardStrategy
 
         var doubted = asked.Select(unit => unit.Name).ToHashSet(StringComparer.Ordinal);
 
-        return new TestListing([.. units.Where(unit => !doubted.Contains(unit.Name) || loaded.Contains(unit.Name))]);
+        return new TestListing([.. units.Where(unit => !doubted.Contains(unit.Name) || loaded.Contains(unit.Name))]) { OneAtATime = OneAtATime };
 
         // The files it loads of those it is told to test - its command's own, where none is given - no test of which has
         // the name it is told to run.

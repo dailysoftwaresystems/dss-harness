@@ -25,16 +25,16 @@ public sealed partial class AgentToolRuntimeTests
         async Task<string> Search(params (string, object?)[] members) => (await Call(runtime, AgentTools.SearchFiles, [("pattern", "code"), .. members])).Text;
         async Task<string> Find(params (string, object?)[] members) => (await Call(runtime, AgentTools.FindFiles, members)).Text;
 
-        Assert.Equal($".harness-configured/b.c:1: code\nsrc/a.c:1: code\n{OwnLeftOut}", await Search());
+        Assert.Equal($".harness-configured/b.c\n 1: code\nsrc/a.c\n 1: code\n{OwnLeftOut}", await Search());
         Assert.Equal(await Search(), await Search(("path", ".")));
         Assert.Equal($".harness-configured/b.c\nREADME.md\nsrc/a.c\n{OwnLeftOut}", await Find(("pattern", "**/*")));
 
         // What the glob does not take is not said to be left out.
-        Assert.Equal(".harness-configured/b.c:1: code\nsrc/a.c:1: code", await Search(("glob", "*.c")));
-        Assert.Equal("src/a.c:1: code", await Search(("path", "src")));
+        Assert.Equal(".harness-configured/b.c\n 1: code\nsrc/a.c\n 1: code", await Search(("glob", "*.c")));
+        Assert.Equal("src/a.c\n 1: code", await Search(("path", "src")));
 
-        Assert.Equal(".harness-config/config.json:1: code\n.harness-config/workflows/flow/flow.yml:1: code", await Search(("path", ".harness-config")));
-        Assert.Equal(".harness-config/workflows/flow/flow.yml:1: code", await Search(("path", ".harness-config/workflows")));
+        Assert.Equal(".harness-config/config.json\n 1: code\n.harness-config/workflows/flow/flow.yml\n 1: code", await Search(("path", ".harness-config")));
+        Assert.Equal(".harness-config/workflows/flow/flow.yml\n 1: code", await Search(("path", ".harness-config/workflows")));
         Assert.Equal(".harness-config/config.json\n.harness-config/workflows/flow/flow.yml", await Find(("pattern", "**/*"), ("path", ".harness-config")));
     }
 
@@ -74,16 +74,16 @@ public sealed partial class AgentToolRuntimeTests
         async Task<(bool, string)> Grep(params (string, object?)[] members)
             => Said(await Call(runtime, AgentTools.GitHistory, [("op", "grep"), ("commit", AtRef("HEAD")), ("pattern", "code"), .. members]));
 
-        Assert.Equal((true, $"src/a.c:1: code\nsrc/b.h:1: code\nsrcs/c.c:1: code\n{OwnLeftOut}"), await Grep());
+        Assert.Equal((true, $"src/a.c\n 1: code\nsrc/b.h\n 1: code\nsrcs/c.c\n 1: code\n{OwnLeftOut}"), await Grep());
         Assert.Equal(await Grep(), await Grep(("path", ".")));
-        Assert.Equal((true, "src/a.c:1: code\nsrcs/c.c:1: code"), await Grep(("glob", "*.c")));
+        Assert.Equal((true, "src/a.c\n 1: code\nsrcs/c.c\n 1: code"), await Grep(("glob", "*.c")));
         Assert.Equal((true, "no file but the harness's own is taken\n[1 file(s) of the harness's own left out: path '.harness-config' reaches them]"), await Grep(("glob", "*.json")));
 
-        Assert.Equal((true, "src/a.c:1: code\nsrc/b.h:1: code"), await Grep(("path", "src")));
-        Assert.Equal((true, "src/a.c:1: code"), await Grep(("path", "src/a.c")));
+        Assert.Equal((true, "src/a.c\n 1: code\nsrc/b.h\n 1: code"), await Grep(("path", "src")));
+        Assert.Equal((true, "src/a.c\n 1: code"), await Grep(("path", "src/a.c")));
         Assert.Equal((true, "no file's path under 'src' at HEAD matches the glob '*.ts'"), await Grep(("path", "src"), ("glob", "*.ts")));
-        Assert.Equal((true, ".harness-config/config.json:1: code\n.harness-config/workflows/flow/flow.yml:1: code"), await Grep(("path", ".harness-config")));
-        Assert.Equal((true, ".harness-config/config.json:1: code"), await Grep(("path", ".harness-config/config.json")));
+        Assert.Equal((true, ".harness-config/config.json\n 1: code\n.harness-config/workflows/flow/flow.yml\n 1: code"), await Grep(("path", ".harness-config")));
+        Assert.Equal((true, ".harness-config/config.json\n 1: code"), await Grep(("path", ".harness-config/config.json")));
         Assert.Equal((false, "HEAD holds nothing at 'src/none.c', no file or directory"), await Grep(("path", "src/none.c")));
     }
 
@@ -103,9 +103,9 @@ public sealed partial class AgentToolRuntimeTests
         var runtime = Open();
         async Task<string> Search(string path) => (await Call(runtime, AgentTools.SearchFiles, ("pattern", "two"), ("path", path), ("context", 1))).Text;
 
-        Assert.Equal("src/a.c-1- one\nsrc/a.c:2: two\nsrc/a.c-3- three", await Search("src/a.c"));
-        Assert.Equal("made/c.c:1: two", await Search("made/c.c"));
-        Assert.Equal(".harness-config/config.json:1: two", await Search(".harness-config/config.json"));
+        Assert.Equal("src/a.c\n 1- one\n 2: two\n 3- three", await Search("src/a.c"));
+        Assert.Equal("made/c.c\n 1: two", await Search("made/c.c"));
+        Assert.Equal(".harness-config/config.json\n 1: two", await Search(".harness-config/config.json"));
         Assert.Equal("no line matches, in 1 file(s) read", await Search(".gitignore"));
         Assert.Equal("there is no file or directory at 'src/none.c'", await Search("src/none.c"));
     }
@@ -131,9 +131,9 @@ public sealed partial class AgentToolRuntimeTests
         {
             var path = $".harness-config/{name}";
 
-            Assert.Equal((true, $"{path}:1: code"), Said(await Call(runtime, AgentTools.SearchFiles, ("pattern", "code"), ("path", path))));
+            Assert.Equal((true, $"{path}\n 1: code"), Said(await Call(runtime, AgentTools.SearchFiles, ("pattern", "code"), ("path", path))));
             Assert.Equal(
-                (true, $"{path}:1: code"),
+                (true, $"{path}\n 1: code"),
                 Said(await Call(runtime, AgentTools.GitHistory, ("op", "grep"), ("commit", AtRef("HEAD")), ("pattern", "code"), ("path", path))));
         }
     }
@@ -153,7 +153,7 @@ public sealed partial class AgentToolRuntimeTests
         TestLinks.OrSkip(() => File.CreateSymbolicLink(Path.Combine(_worktree, "OUT.md"), outside));
         var runtime = Open();
 
-        Assert.Equal((true, "CLAUDE.md:1: code"), Said(await Call(runtime, AgentTools.SearchFiles, ("pattern", "code"), ("path", "CLAUDE.md"))));
+        Assert.Equal((true, "CLAUDE.md\n 1: code"), Said(await Call(runtime, AgentTools.SearchFiles, ("pattern", "code"), ("path", "CLAUDE.md"))));
 
         var refused = await Call(runtime, AgentTools.SearchFiles, ("pattern", "code"), ("path", "OUT.md"));
         Assert.False(refused.Ok);

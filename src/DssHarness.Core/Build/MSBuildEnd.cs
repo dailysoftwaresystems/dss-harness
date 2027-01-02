@@ -23,8 +23,21 @@ internal sealed record MSBuildEnd(bool Cut, bool Killed)
     /// </summary>
     private static readonly Regex Took = LinearRegex.Compile(@"^\S.*(\d\d:\d\d:\d\d([.,]\d+)?|\d[.,]\d+s)\s*$");
 
-    /// <summary>An error as MSBuild says one, whatever its language: its code, where it has one, after the word it never translates.</summary>
-    private static readonly Regex Error = LinearRegex.Compile(@"\berror ([A-Z]+[0-9]+ ?)?:");
+    /// <summary>
+    /// An error as MSBuild says one, whatever its language: after the word it never translates its code, where it has one, which a project or a task may spell as it will - <c>error my-gate:</c> - and before that word,
+    /// of what it is where the task says so - <c>a.txt(3,4): shop gate error GATE1: ...</c>. Measured with the .NET SDK 11.0.101. What follows is no part of it: one of a project file itself names no
+    /// project after it, and one of a solution names that. Where it stands in a file any word is its code; where only a name stands before it, or nothing, a code that is a plain word is none, for a sentence holds the
+    /// word too: <c>log : error handling: ...</c>.
+    /// </summary>
+    private static readonly Regex Error = LinearRegex.Compile(
+        $@"\(\d+(?:[,-]\d+)*\) ?: (?:[^:]*\s)?error (?:[^\s:]+ ?)?:|(?:^\s*|: )error {CodeUnplaced} ?:|: error :|: [^:]*\serror {CodeUnplaced} ?:");
+
+    /// <summary>A code of an error that stands at no place of a file: no plain word.</summary>
+    internal const string CodeUnplaced = @"[^\s:]*[\d_-][^\s:]*";
+
+    /// <summary>Whether <paramref name="line"/> says an error as MSBuild says one.</summary>
+    /// <param name="line">A line, with no colors.</param>
+    internal static bool SaysError(string line) => Error.IsMatch(line);
 
     /// <summary>That a node of MSBuild's, which built a part of it, was gone before its time.</summary>
     private const string NodeGone = "error MSB4166:";

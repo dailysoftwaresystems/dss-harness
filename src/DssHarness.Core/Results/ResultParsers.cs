@@ -464,6 +464,8 @@ internal static class ParsedText
 
 /// <summary>
 /// MSBuild's canonical form, read for every tool that prints it: <c>origin : [fatal] error|warning CODE: text [project]</c>,
+/// the code spelt as its project or task spells it, and in <c>fatal</c>'s place what a task says it is of (<c>shop gate error GATE1:</c>) -
+/// where no place is given, only with a code that is no plain word, for a sentence holds the word error too -
 /// the origin a file with its place - <c>path(line)</c>, <c>path(line,col)</c>, <c>path(line-line)</c>,
 /// <c>path(line,col-col)</c>, <c>path(line,col,line,col)</c> - or a tool's or a project's name. MSBuild and csc print it,
 /// and so do MSVC's cl and link and tsc with <c>--pretty false</c>; each diagnostic's tool is the one its code belongs to -
@@ -479,11 +481,11 @@ internal static class ParsedText
 internal sealed class MsBuildParser : IBuiltInParser
 {
     private static readonly Regex Placed = LinearRegex.Compile(
-        @"^\s*(?<file>.+)\((?<place>\d+(?:[,-]\d+){0,3})\)\s*:\s*(?<fatal>fatal\s+)?(?<severity>error|warning|note)(?:\s+(?<code>[A-Za-z]+\d+))?\s*:\s*(?<message>.*?)(?:\s+\[(?<project>[^\[\]]+)\])?\s*$",
+        @"^\s*(?<file>.+)\((?<place>\d+(?:[,-]\d+){0,3})\)\s*:\s*(?:(?<fatal>fatal)\s+|[^:]*\s)?(?<severity>error|warning|note)(?:\s+(?<code>[^\s:]+))?\s*:\s*(?<message>.*?)(?:\s+\[(?<project>[^\[\]]+)\])?\s*$",
         RegexOptions.IgnoreCase);
 
     private static readonly Regex Unplaced = LinearRegex.Compile(
-        @"^\s*(?<origin>(?:[A-Za-z]:)?[^:]+?)\s+:\s+(?<fatal>fatal\s+|command line\s+)?(?<severity>error|warning)(?:\s+(?<code>[A-Za-z]+\d+))?\s*:\s*(?<message>.*?)(?:\s+\[(?<project>[^\[\]]+)\])?\s*$",
+        $@"^\s*(?<origin>(?:[A-Za-z]:)?[^:]+?)\s+:\s+(?:(?:fatal\s+|command line\s+)?(?<severity>error|warning)(?:\s+(?<code>{MSBuildEnd.CodeUnplaced}))?|[^:]*\s(?<severity>error|warning)\s+(?<code>{MSBuildEnd.CodeUnplaced}))\s*:\s*(?<message>.*?)(?:\s+\[(?<project>[^\[\]]+)\])?\s*$",
         RegexOptions.IgnoreCase);
 
     private static readonly Regex Summary = LinearRegex.Compile(@"^\s*Build (?:FAILED|succeeded)\.\s*$");

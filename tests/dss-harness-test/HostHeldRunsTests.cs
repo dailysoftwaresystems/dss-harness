@@ -479,9 +479,8 @@ public sealed class HostHeldRunsTests
         var stop = HostAgentProtocol.ControlLine(nonce, HostRunControl.Stop);
         var away = HostAgentProtocol.ControlLine(nonce, HostRunControl.Away);
 
-        // The machine stops the run, or leaves, once the wait for the first agent is said, the wait going on; that agent ends
-        // an hour on the rig's clock later, where the wait never ends at the machine.
-        var from = rig.Clock.GetTimestamp();
+        // The machine stops the run, or leaves, once the wait for the first agent is said, the wait going on. That agent runs on for as
+        // long as the row does: the machine is heard beside the wait, whose looks pass the rig's clock's time.
         rig.Identity.Runs(
             6003,
             until: () =>
@@ -498,10 +497,10 @@ public sealed class HostHeldRunsTests
                     }
                 }
 
-                return rig.Clock.GetElapsedTime(from) >= TimeSpan.FromHours(1);
+                return false;
             });
 
-        var code = await rig.Held.RelayAsync(Resume(nonce, outputRead: 0, errorRead: 0), input, output, error, Token);
+        var code = await WithinTheBoundAsync(stopped => rig.Held.RelayAsync(Resume(nonce, outputRead: 0, errorRead: 0), input, output, error, stopped));
 
         Assert.Equal(HarnessExit.Cancelled, code);
         Assert.Equal([HostAgentProtocol.StartedLine(nonce)], Lines(output));
@@ -534,9 +533,8 @@ public sealed class HostHeldRunsTests
         var (output, error) = (new StringWriter(), new StringWriter());
         const string subject = "the earlier run of the leg to stop";
 
-        // The machine writes its stop once the wait is said, the wait going on - the stop ends it before it looks again; the
-        // earlier run ends an hour on the rig's clock later, where the wait never ends at the stop.
-        var from = rig.Clock.GetTimestamp();
+        // The machine writes its stop once the wait is said, the wait going on. The earlier run runs on for as long as the row does:
+        // the stop is heard beside the wait, whose looks pass the rig's clock's time.
         rig.Identity.Runs(
             5009,
             until: () =>
@@ -547,10 +545,10 @@ public sealed class HostHeldRunsTests
                     input.Write(HostAgentProtocol.ControlLine(nonce, HostRunControl.Stop));
                 }
 
-                return rig.Clock.GetElapsedTime(from) >= TimeSpan.FromHours(1);
+                return false;
             });
 
-        var code = await rig.Held.RelayAsync(Held(nonce), input, output, error, Token);
+        var code = await WithinTheBoundAsync(stop => rig.Held.RelayAsync(Held(nonce), input, output, error, stop));
 
         Assert.Equal(HarnessExit.Cancelled, code);
         Assert.Equal(new HostRunProcess(Agent, Processes.Stamp(Agent), Boot), preparing);
@@ -583,13 +581,11 @@ public sealed class HostHeldRunsTests
         rig.Touch(nonce);
         var output = new Relayed(HostAgentProtocol.RelayedLine(nonce));
         var error = new StringWriter();
-        var from = rig.Clock.GetTimestamp();
 
-        // Runs on well past the 8 s a beat of a second lets pass, then ends with no report: a relay that never heard the
-        // silence ends as that end says.
-        rig.Identity.Runs(Keeper, until: () => rig.Clock.GetElapsedTime(from) >= TimeSpan.FromHours(1));
-
-        var code = await rig.Held.RelayAsync(Resume(nonce, outputRead: 0, errorRead: 1, beat: 1), new EndingOnce(output.Seen), output, error, Token);
+        // Runs on for as long as the row does: the relay's looks pass its clock's time beside the watch of the beat, so an end
+        // by that clock may come before the watch was run at all. A relay that never hears the silence is stopped by the bound.
+        rig.Identity.Runs(Keeper);
+        var code = await WithinTheBoundAsync(stop => rig.Held.RelayAsync(Resume(nonce, outputRead: 0, errorRead: 1, beat: 1), new EndingOnce(output.Seen), output, error, stop));
 
         Assert.Equal(HarnessExit.Success, code);
         Assert.Equal([HostAgentProtocol.StartedLine(nonce), HostAgentProtocol.ResumedLine(nonce, HostRunState.Attached)], Lines(output));
@@ -611,24 +607,42 @@ public sealed class HostHeldRunsTests
         rig.Write(nonce, HostRunJournal.ErrorFile, HostAgentProtocol.StartedLine(nonce), HostAgentProtocol.CompletionLine(nonce, HarnessExit.Success));
         rig.Touch(nonce);
         var answer = HostAgentProtocol.AnswerLine(nonce, "shards", "3");
-        var from = rig.Clock.GetTimestamp();
         string[]? input = null;
 
-        // Ends once the answer has reached the run's input - or, where it never does, an hour on the rig's clock later.
+        // Ends once the answer has reached the run's input, and not before: the answer is passed on beside the relay's looks, which pass the rig's clock's time.
         rig.Identity.Runs(
             Keeper,
-            until: () => rig.Shared(nonce, HostRunJournal.InputFile).Contains(answer) || rig.Clock.GetElapsedTime(from) >= TimeSpan.FromHours(1),
+            until: () => rig.Shared(nonce, HostRunJournal.InputFile).Contains(answer),
             ended: () => input = rig.Shared(nonce, HostRunJournal.InputFile));
 
-        var code = await rig.Held.RelayAsync(
+        var code = await WithinTheBoundAsync(stop => rig.Held.RelayAsync(
             Resume(nonce, outputRead: 0, errorRead: 1),
             Input(HostAgentProtocol.BeatLine, answer, HostAgentProtocol.ControlLine(nonce, HostRunControl.Ack)),
             new StringWriter(),
             new StringWriter(),
-            Token);
+            stop));
 
         Assert.Equal(HarnessExit.Success, code);
         Assert.Equal([HostAgentProtocol.ControlLine(nonce, HostRunControl.Back), HostAgentProtocol.BeatLine, answer], input!);
+    }
+
+    /// <summary>
+    /// Runs <paramref name="relay"/>, whose row waits for what another thread of it does while a process it watches runs on: one that
+    /// never hears it is stopped by the row's own bound, by no time of the rig's clock, which the relay's looks pass.
+    /// </summary>
+    /// <param name="relay">The relay, given the stop it ends at.</param>
+    private static async Task<int> WithinTheBoundAsync(Func<CancellationToken, Task<int>> relay)
+    {
+        using var over = CancellationTokenSource.CreateLinkedTokenSource(Token);
+
+        try
+        {
+            return await relay(over.Token).WaitAsync(TestBound.Hang, Token);
+        }
+        finally
+        {
+            await over.CancelAsync();
+        }
     }
 
     /// <summary>
@@ -2979,7 +2993,7 @@ public sealed class HostHeldRunsTests
 
     /// <summary>
     /// A request carrying what no request of its kind does - a hold or a cleared build directory on any but a run, a held
-    /// run's asker, room or runs left on any but a held run, the run taken up or the lines read of it on any but a request
+    /// run's asker, room or runs left on any but a held run, further requests on any but a run that is not held, the run taken up or the lines read of it on any but a request
     /// to take one up again - or a count of lines read below none, is refused where it is read, each stray named, and
     /// nothing is started; every request a machine that asks as this build does sends carries none.
     /// </summary>
@@ -2987,6 +3001,7 @@ public sealed class HostHeldRunsTests
     [InlineData("resume-held", "the resume request carries 'holdSeconds', which only a run request carries")]
     [InlineData("run-resumes", "the run request carries 'resumeOf', which only a request to take a held run up again carries; and 'outputLinesRead', which only a request to take a held run up again carries")]
     [InlineData("run-unheld", "the run request carries 'asker', which only a held run request carries; and 'room', which only a held run request carries; and 'left', which only a held run request carries")]
+    [InlineData("held-further", "the run request carries 'further', which only a run request that is not held carries")]
     [InlineData("info-clears", "the info request carries 'clearBuildDirectory', which only a run request carries")]
     [InlineData("resume-below", "the request says the machine that asked read -1 lines of the run's output and 0 of its errors, and a count of lines read is 0 or more")]
     public async Task ARequestCarryingWhatIsNoRequestsOfItsKind_IsRefused_NamingEachStray(string carried, string why)
@@ -2998,6 +3013,7 @@ public sealed class HostHeldRunsTests
             "resume-held" => new HostAgentRequest { Kind = HostAgentRequestKind.Resume, ResumeOf = "n-12", HoldSeconds = 330 },
             "run-resumes" => new HostAgentRequest { Kind = HostAgentRequestKind.Run, Nonce = "n-12", Directory = Copy, Arguments = ["build"], ResumeOf = "n-11", OutputLinesRead = 4 },
             "run-unheld" => Held("n-12", hold: 0, asker: new HostRunAsker("desk", 4242, "s1"), room: "build", left: ["n-11"]),
+            "held-further" => new HostAgentRequest { Kind = HostAgentRequestKind.Run, Nonce = "n-12", Directory = Copy, Arguments = ["build"], HoldSeconds = 330, Further = true },
             "info-clears" => new HostAgentRequest { Kind = HostAgentRequestKind.Info, Nonce = "n-12", ClearBuildDirectory = true },
             "resume-below" => new HostAgentRequest { Kind = HostAgentRequestKind.Resume, ResumeOf = "n-12", OutputLinesRead = -1 },
             _ => throw new ArgumentOutOfRangeException(nameof(carried), carried, "no such request"),
@@ -3024,6 +3040,7 @@ public sealed class HostHeldRunsTests
                 Held("n-12", asker: new HostRunAsker("desk", 4242, "s1"), room: "build", left: ["n-11"]),
                 Resume("n-12", outputRead: 4, errorRead: 2),
                 new HostAgentRequest { Kind = HostAgentRequestKind.Run, Nonce = "n-12", Directory = Copy, Arguments = ["build"], ClearBuildDirectory = true },
+                new HostAgentRequest { Kind = HostAgentRequestKind.Run, Nonce = "n-12", Directory = Copy, Arguments = ["build"], Further = true },
                 new HostAgentRequest { Kind = HostAgentRequestKind.Info, Nonce = "n-12" },
                 new HostAgentRequest { Kind = HostAgentRequestKind.Hold, Nonce = "n-12", HoldAwakeSeconds = 0 },
             ],
@@ -3042,12 +3059,13 @@ public sealed class HostHeldRunsTests
         const string RunOrHoldOnly = "a run or hold request";
         const string RunOnly = "a run request";
         const string HeldOnly = "a held run request";
+        const string UnheldOnly = "a run request that is not held";
         const string ResumeOnly = "a request to take a held run up again";
         const string BeatingOnly = "a run request or one to take a held run up again";
 
         string[] looks = ["emulators", "developerEnvironments", "programs", "toolSearchDirectories", "floors", "inDeveloperEnvironments", "spaceAt", "builds"];
         string[] keepsAwake = ["keepAwake", "keepAwakeEnvironment", "keepAwakeDirectories"];
-        string[] runs = ["directory", "arguments", "runId", "priority", "shardsAtOnce", "asksForShards", "asksForSlots", "waitsForLocks", "diskImageDrive", "machineAdmission", "distributions"];
+        string[] runs = ["directory", "arguments", "runId", "priority", "shardsAtOnce", "asksForShards", "asksForSlots", "memoryRestSeconds", "waitsForLocks", "diskImageDrive", "machineAdmission", "distributions"];
         string[] helds = ["asker", "room", "left"];
         string[] resumes = ["resumeOf", "outputLinesRead", "errorLinesRead"];
 
@@ -3056,18 +3074,18 @@ public sealed class HostHeldRunsTests
             [HostAgentRequestKind.Info] =
             [
                 ("holdAwakeSeconds", HoldOnly), .. Of(RunOrHoldOnly, keepsAwake), .. Of(RunOnly, runs), ("beatSeconds", BeatingOnly), ("holdSeconds", RunOnly),
-                ("clearBuildDirectory", RunOnly), .. Of(HeldOnly, helds), .. Of(ResumeOnly, resumes),
+                ("clearBuildDirectory", RunOnly), ("further", UnheldOnly), .. Of(HeldOnly, helds), .. Of(ResumeOnly, resumes),
             ],
-            [HostAgentRequestKind.Run] = [.. Of(InfoOnly, looks), ("holdAwakeSeconds", HoldOnly), .. Of(ResumeOnly, resumes)],
+            [HostAgentRequestKind.Run] = [.. Of(InfoOnly, looks), ("holdAwakeSeconds", HoldOnly), ("further", UnheldOnly), .. Of(ResumeOnly, resumes)],
             [HostAgentRequestKind.Hold] =
             [
-                .. Of(InfoOnly, looks), .. Of(RunOnly, runs), ("beatSeconds", BeatingOnly), ("holdSeconds", RunOnly), ("clearBuildDirectory", RunOnly),
+                .. Of(InfoOnly, looks), .. Of(RunOnly, runs), ("beatSeconds", BeatingOnly), ("holdSeconds", RunOnly), ("clearBuildDirectory", RunOnly), ("further", UnheldOnly),
                 .. Of(HeldOnly, helds), .. Of(ResumeOnly, resumes),
             ],
             [HostAgentRequestKind.Resume] =
             [
                 .. Of(InfoOnly, looks), ("holdAwakeSeconds", HoldOnly), .. Of(RunOrHoldOnly, keepsAwake), .. Of(RunOnly, runs),
-                ("nonce", "an info, run or hold request"), ("holdSeconds", RunOnly), ("clearBuildDirectory", RunOnly), .. Of(HeldOnly, helds),
+                ("nonce", "an info, run or hold request"), ("holdSeconds", RunOnly), ("clearBuildDirectory", RunOnly), ("further", UnheldOnly), .. Of(HeldOnly, helds),
             ],
         };
 
@@ -3123,6 +3141,7 @@ public sealed class HostHeldRunsTests
             ShardsAtOnce = 3,
             AsksForShards = true,
             AsksForSlots = true,
+            MemoryRestSeconds = 15,
             WaitsForLocks = true,
             DiskImageDrive = "C:\\",
             MachineAdmission = new DssHarness.Core.Configuration.AdmissionSettings(),
@@ -3134,6 +3153,7 @@ public sealed class HostHeldRunsTests
             OutputLinesRead = 4,
             ErrorLinesRead = 2,
             ClearBuildDirectory = true,
+            Further = true,
             Asker = new HostRunAsker("desk", 4242, "s1"),
             Room = "build",
             Left = ["n-10"],

@@ -23,6 +23,7 @@ using DssHarness.Core.Runners;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Secrets;
 using DssHarness.Core.SetUps;
+using DssHarness.Core.Space;
 using DssHarness.Core.Sync;
 using DssHarness.Core.Tools;
 using DssHarness.Core.Worktrees;
@@ -72,6 +73,20 @@ public static partial class HelpTopics
             + "a build of that tree takes, kept while its agent lives so each build there stays incremental. clean leaves "
             + "them; the agent's deletion takes its copy away, and the run's deletion takes away every one left. A copy of the main "
             + $"tree's HEAD, {OrchestratorLayout.AdvisorCopyName}, is there from the first question its advisor reads one for, with nothing built in it.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "What nothing uses any more goes by itself, with nobody asked and no setting for it. A slice's agent is deleted as it is "
+            + "folded in or given up, with its worktree, all built in it and the copies hosts keep of it. As a run ends, done or "
+            + "failed, it takes away, here and on every host this repository's records name: the copies a run that is done kept, the "
+            + "agents that only read it left, the copies hosts keep of worktrees that are gone, and the legs' copies and "
+            + "mutation workers of a variant no leg names any more, with its builds in the copies syncs made on hosts - which a build or a test takes too, of the trees and hosts it "
+            + "worked in. The builds of such variants in trees of yours are left, for a file of yours may lie in one: one line says how many they are and their size, and free-disk shows them, for you to choose of. All this goes by those records alone and searches no disk, so nothing of another repository and nothing you made is "
+            + "met. What is held, changed, used within a day where no leg names it, or cannot be looked at stays, each said once with "
+            + "why; a host that does not answer is asked again as the next run ends. A run that is not done keeps all it holds, for it can "
+            + "be gone on with: the end of another names it, since when it stands, what its builds hold and the command that gives it up. What the "
+            + "next run builds in stays. It changes nothing of how the run ended, and is in --json as freed, and in "
+            + "read-orchestrator-state. free-disk lists all the rest, for you to choose of.");
         builder.AppendLine();
         AppendWrapped(
             builder,
@@ -179,6 +194,68 @@ public static partial class HelpTopics
         builder.AppendLine("always carries it, as each host's 'space' and a WSL distribution's");
         builder.AppendLine("'diskImageSpace' - or why it could not be measured, as 'spaceUnmeasured' and");
         builder.AppendLine("'diskImageUnmeasured' in their place.");
+        builder.AppendLine();
+        builder.AppendLine($"{FreeDiskService.CommandName} lists what this machine's repositories hold that can go, each with its");
+        builder.AppendLine("size, when it was last written, and whether it is recommended - the records and logs of");
+        builder.AppendLine("runs that are over, legs' builds and copies, mutation workers, worktrees, orchestrators");
+        builder.AppendLine("whose run is done, codebase graphs, what a build of the repository's own tools left");
+        builder.AppendLine("that git ignores, and remote workflows no run used - and at a terminal deletes what you");
+        builder.AppendLine($"choose of it: numbers and ranges, or '{ItemPick.Recommended}', then one 'yes' to the total.");
+        builder.AppendLine("The largest are told as they are met; the list has the largest first, a line each, and one");
+        builder.AppendLine("line for the smaller ones of a kind together, which chooses all of them. --json has each.");
+        builder.AppendLine($"  {ToolPackage.Command} {FreeDiskService.CommandName}");
+        builder.AppendLine($"  {ToolPackage.Command} {FreeDiskService.CommandName} <folder>... --older-than 30");
+        builder.AppendLine($"  {ToolPackage.Command} {FreeDiskService.CommandName} --machines {SpaceMachines.All}");
+        builder.AppendLine($"  {ToolPackage.Command} {FreeDiskService.CommandName} --machines 'ssh vps,wsl Ubuntu'");
+        builder.AppendLine($"  {ToolPackage.Command} {FreeDiskService.CommandName} --keep <repository>");
+        builder.AppendLine($"  {ToolPackage.Command} {FreeDiskService.CommandName} --listing <listing> --delete <id>,<id>");
+        builder.AppendLine("The repositories are those a command of this tool ran in on this machine, and those");
+        builder.AppendLine("below the folders you name; nothing else of the disk is looked at. Recommended is what");
+        builder.AppendLine($"nothing holds, can be made again or is of no more use, and was not written for {FreeDiskService.DefaultUnusedDays}");
+        builder.AppendLine("days, or those --older-than names - and only in a repository you said you do not keep:");
+        builder.AppendLine("one you were never asked about is asked about first, and until then nothing of it is");
+        builder.AppendLine("recommended. --keep and --unkeep, each with a repository's main checkout, say it at any");
+        builder.AppendLine("time; what a kept one holds is listed all the same. The mark is yours and this machine's,");
+        builder.AppendLine("never the repository's configuration.");
+        builder.AppendLine("A whole repository is an item too, never recommended. It cannot be chosen while it alone");
+        builder.AppendLine("holds anything: files not committed, those git was told not to look at among them, commits no");
+        builder.AppendLine("remote has, a stash, a worktree of it, files git ignores that nothing makes again, or objects");
+        builder.AppendLine("another repository of the list borrows. The same is asked of each submodule, checked out or not,");
+        builder.AppendLine("and of each repository a build put into it; what cannot be asked keeps it. A build, or a leg's");
+        builder.AppendLine("copy, that holds such a repository stays too, when a run's end cleans up as well; clean removes");
+        builder.AppendLine("the build you name, and says first what it holds. A worktree git");
+        builder.AppendLine("records that this tool did not make goes where a branch keeps all its work. A copy a sync made");
+        builder.AppendLine("here that no settings name any more is found by the marker in it, below the folders you name");
+        builder.AppendLine("and beside the repositories known. A tree's runs long over are one item, and those of late");
+        builder.AppendLine("another.");
+        builder.AppendLine("What a run, a sweep or an engine holds is in use and cannot be chosen, nor can a worktree");
+        builder.AppendLine("whose own deletion would refuse it - for work not committed or that no branch keeps - or");
+        builder.AppendLine("an orchestrator a resume goes on with: a paused, stopped or failed run. An orchestrator's");
+        builder.AppendLine("evidence is kept. Of the folders git ignores only those a build made are listed, told by");
+        builder.AppendLine("the project file beside them that git holds - bin and obj, target, node_modules -, and");
+        builder.AppendLine("packages are recommended only where a lock file beside them says which to fetch again.");
+        builder.AppendLine("Each is looked at again right before it goes, and one a run took meanwhile, or a link");
+        builder.AppendLine($"stands in the way of, is left and said: the command then exits {HarnessExit.Refused}. What was freed is");
+        builder.AppendLine("the room the disks have more than before.");
+        builder.AppendLine("With nobody at a terminal it lists and asks nothing. --json gives the listing's name and");
+        builder.AppendLine("each item's id, and --listing with --delete deletes those ids and nothing else. A listing");
+        builder.AppendLine("ends when another is made on this machine, after a day, and as a repository is marked:");
+        builder.AppendLine("list again then. An id is its item's in every listing. A command taken for an agent's");
+        builder.AppendLine("lists alone, and neither deletes nor marks.");
+        builder.AppendLine($"--machines looks at other machines beside this one: '{SpaceMachines.All}' for every ssh host and WSL");
+        builder.AppendLine("distribution the repositories found here declare, or their names. Each is asked once and");
+        builder.AppendLine("side by side, by the DssHarness there, which looks and deletes by these same rules; the");
+        builder.AppendLine("list says whose settings reached it, and one that does not answer is said while the");
+        builder.AppendLine("others go on. Each line, and each id, is of its own machine, and a choice may span them.");
+        builder.AppendLine("What is kept here is kept in the copies of it on hosts. A copy whose tree is gone from");
+        builder.AppendLine("here is one item, whole, removed as 'clean --gone-copies' removes one.");
+        builder.AppendLine($"Your own agent, given the server of '{CodebaseGraphQueryService.CommandName} {CodebaseGraphServer.Option}', has two");
+        builder.AppendLine($"tools for it: {FreeDiskTools.ListTool}, which only reads, and {FreeDiskTools.DeleteTool}, which takes a");
+        builder.AppendLine("listing and ids of it, and deletes only what you tick in the form your client shows you.");
+        builder.AppendLine("A client that cannot ask you deletes nothing and gives the command to type. An agent of");
+        builder.AppendLine("a run has neither.");
+        builder.AppendLine($"The repositories are kept in <user data>/dssharness/{MachineRepositories.Prefix}-<machine id>.json, and");
+        builder.AppendLine($"each listing for a day in the directory {FreeDiskService.CommandName}-<machine id> beside it.");
 
         return builder.ToString();
     }

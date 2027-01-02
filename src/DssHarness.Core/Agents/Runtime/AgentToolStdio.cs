@@ -20,7 +20,8 @@ namespace DssHarness.Core.Agents.Runtime;
 /// notification a line of its own before the call's reply.
 /// </remarks>
 /// <param name="server">The server whose messages are carried.</param>
-public sealed class AgentToolStdio(AgentToolServer server)
+/// <param name="person">Whom a tool of the server asks through its client; none where no tool asks anybody.</param>
+public sealed class AgentToolStdio(AgentToolServer server, McpPerson? person = null)
 {
     private readonly AgentToolServer _server = server ?? throw new ArgumentNullException(nameof(server));
 
@@ -34,12 +35,12 @@ public sealed class AgentToolStdio(AgentToolServer server)
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(output);
 
-        using var session = new Session(_server, output, cancellationToken);
+        using var session = new Session(_server, person, output, cancellationToken);
         await session.RunAsync(new StreamReader(input, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false), leaveOpen: true)).ConfigureAwait(false);
     }
 
     /// <summary>One client's messages, from its first to the end of its input.</summary>
-    private sealed class Session(AgentToolServer server, Stream output, CancellationToken cancellationToken) : IDisposable
+    private sealed class Session(AgentToolServer server, McpPerson? person, Stream output, CancellationToken cancellationToken) : IDisposable
     {
         private readonly CancellationTokenSource _ended = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         private readonly SemaphoreSlim _writing = new(1, 1);
@@ -55,6 +56,8 @@ public sealed class AgentToolStdio(AgentToolServer server)
 
         public async Task RunAsync(TextReader messages)
         {
+            person?.ReachedBy(WriteAsync);
+
             try
             {
                 // A read of a console's input hears no stop, so the wait for it does.
@@ -147,7 +150,8 @@ public sealed class AgentToolStdio(AgentToolServer server)
 
             if (request["method"] is null && (request.ContainsKey("result") || request.ContainsKey("error")))
             {
-                // A response: the server asks its client nothing, so it answers no request of its own.
+                // A response: to what a tool asked the client's person, and to nothing else, for the server asks nothing.
+                person?.Answered(request);
                 return Task.FromResult<JsonNode?>(null);
             }
 
@@ -159,6 +163,11 @@ public sealed class AgentToolStdio(AgentToolServer server)
             if (request["method"]?.GetValueKind() != JsonValueKind.String && request["id"] is null)
             {
                 return Task.FromResult<JsonNode?>(AgentToolServer.Unread(AgentToolServer.InvalidRequest, "the message names no method"));
+            }
+
+            if (request["method"] is JsonValue method && method.TryGetValue<string>(out var asked) && asked == "initialize")
+            {
+                person?.Greeted(request);
             }
 
             var read = server.Read(request);

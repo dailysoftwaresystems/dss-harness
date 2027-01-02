@@ -135,8 +135,14 @@ public static class AffectedDoubtKinds
     /// <summary>The run has no codebase graph to ask what the changes reach: every leg runs whole.</summary>
     public const string NoGraph = "noGraph";
 
+    /// <summary>
+    /// What the work is there to mend has the leg run: its run as a whole is what failed, naming no test, and only the whole leg says whether that is gone; or, said beside what it chose, the
+    /// leg is none its step names and ran for that alone.
+    /// </summary>
+    public const string Mended = "mended";
+
     /// <summary>Every kind a selection says, the graph's first.</summary>
-    public static IReadOnlyList<string> All { get; } = [.. GraphAffectedDoubts.All, Runner, Match, NoGraph];
+    public static IReadOnlyList<string> All { get; } = [.. GraphAffectedDoubts.All, Runner, Match, NoGraph, Mended];
 }
 
 /// <summary>One thing that could not be told of what a change affects, with why: it chooses no test, and where it is <see cref="Unbounded"/> leaves a leg whole.</summary>

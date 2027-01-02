@@ -124,6 +124,10 @@ yours to work through.
 When you report, a person is first asked about anything you could not do; then the engine builds your worktree and
 runs your tests itself. A red result comes back to you with the output, so report what you saw.
 
+## A test that cannot run
+
+{text.testsKept}
+
 ## Issues that were there before
 
 {text.issuesBefore}

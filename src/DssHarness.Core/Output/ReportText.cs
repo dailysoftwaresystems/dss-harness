@@ -340,6 +340,29 @@ public static class ReportText
     }
 
     /// <summary>
+    /// <paramref name="text"/> as code of a forge's Markdown, on one line and as it is whatever it holds: fenced by more back quotes than stand together in it, so none ends
+    /// it, and nothing in it is a link, a mark-up or a name that is notified. The one owner of a name in text a forge shows.
+    /// </summary>
+    /// <param name="text">The text.</param>
+    public static string AsCode(string text)
+    {
+        ArgumentNullException.ThrowIfNull(text);
+
+        var shown = Printable(text);
+        var (longest, run) = (0, 0);
+
+        foreach (var each in shown)
+        {
+            run = each == '`' ? run + 1 : 0;
+            longest = Math.Max(longest, run);
+        }
+
+        var fence = new string('`', longest + 1);
+
+        return longest == 0 ? $"{fence}{shown}{fence}" : $"{fence} {shown} {fence}";
+    }
+
+    /// <summary>
     /// Text of any number of lines as a terminal is given it, whoever wrote it - an agent, a file, a record: its lines and its
     /// tabs as they are, and every other control character as the escape <see cref="Quoted"/> writes it as (<c>\u001b</c>), so
     /// none moves the cursor, clears, colours or hides what stands beside it, or reaches the clipboard. Text that holds none is

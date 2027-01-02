@@ -1,6 +1,7 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Anchors;
 using DssHarness.Core.Application;
+using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
@@ -50,6 +51,9 @@ public sealed class FlowStepRunnerTests : IDisposable
         steps:
           - name: orient
             type: orient
+          - name: make
+            type: create-agent
+            agent: worker.md
         """);
 
     /// <summary>A repository with the harness initialised by <paramref name="config"/>, committed, on branch 'work'.</summary>
@@ -632,7 +636,8 @@ public sealed class FlowStepRunnerTests : IDisposable
         var harness = new HarnessFactory();
         var judge = new Judge();
         Func<DssHarness.Core.Agents.AgentOutputJudged, Task<IReadOnlyList<string>>>? corrections = null;
-        var runners = new FlowStepRunners([new Reasoner(run => corrections = run.AnswerCorrections), judge], harness.GraphSyncs);
+        Func<JsonNode, string, bool>? judgedAfter = null;
+        var runners = new FlowStepRunners([new Reasoner(run => (corrections, judgedAfter) = (run.AnswerCorrections, run.AnswerJudgedAfter)), judge], harness.GraphSyncs);
 
         FlowAnswerCheck Check(string name, Func<JsonNode, FlowValue?> items)
             => new(Run(new WorkflowStep { Name = name, Type = "validate-plan" }, "/repo") with { Place = null }, [new FlowAnswerRead("items", (output, unread) => unread.Contains("items") ? null : items(output))]);
@@ -648,6 +653,10 @@ public sealed class FlowStepRunnerTests : IDisposable
         Assert.Equal(["decided is wrong"], await corrections(new(JsonNode.Parse("""{"items":[]}""")!)));
         Assert.Equal(["decided"], judge.Asked);
 
+        // What a check judges of the answer is the members it reads: what is wrong in any other is nobody's after it.
+        var given = JsonNode.Parse("""{"items":[],"evidence":[]}""")!;
+        Assert.Equal((true, false), (judgedAfter!(given, "items"), judgedAfter(given, "evidence")));
+
         // Nor by a member of an answer that does not read.
         Assert.Empty(await corrections(new(JsonNode.Parse("""{}""")!) { Unread = new HashSet<string> { "items" } }));
         Assert.Equal(["decided is wrong"], await corrections(new(JsonNode.Parse("""{"items":[]}""")!) { Unread = new HashSet<string> { "scope" } }));
@@ -656,6 +665,12 @@ public sealed class FlowStepRunnerTests : IDisposable
         Assert.True((await runners.RunAsync(asked with { AnswerTurnsDown = _ => false }, Token)).Passed);
         Assert.Empty(await corrections(new(JsonNode.Parse("""{"items":[]}""")!) { Unread = new HashSet<string> { "scope" } }));
         Assert.Equal(["decided is wrong"], await corrections(new(JsonNode.Parse("""{"items":[]}""")!)));
+
+        // One that turns the idea down is judged by none, whatever it holds.
+        Assert.True((await runners.RunAsync(asked with { AnswerTurnsDown = _ => true }, Token)).Passed);
+        Assert.False(judgedAfter(given, "items"));
+        Assert.True((await runners.RunAsync(asked with { AnswerChecks = [] }, Token)).Passed);
+        Assert.Null(judgedAfter);
     }
 
     /// <summary>Runs a reason step by handing its run to the test.</summary>
@@ -1017,7 +1032,7 @@ public sealed class FlowStepRunnerTests : IDisposable
     private static DssHarness.Core.Codebase.CodebaseGraphSync GraphRequest(OrchestrationKit kit)
         => new(new HarnessLayout(kit.Main, kit.Main), kit.Layout, DssHarness.Core.Codebase.CodebaseGraphShape.Default, OrchestrationKit.Settings.Root, Rebuild: false, "test");
 
-    private static PlanValidator Validator(HarnessFactory harness) => new(harness.FileSystem, harness.PathBudget, harness.Platform);
+    private static PlanValidator Validator(HarnessFactory harness) => new(harness.FileSystem, harness.PathBudget, harness.Platform, harness.GitClient, harness.Output);
 
     /// <summary>A work item that owns, reuses and creates as it should.</summary>
     private static JsonObject Item(string name, string owned = "src/one/**", string? reuses = "file.txt")
@@ -1037,7 +1052,11 @@ public sealed class FlowStepRunnerTests : IDisposable
         };
 
     private static async Task<IReadOnlyList<string>> CheckAsync(HarnessFactory harness, TempDirectory repository, params JsonNode?[] items)
-        => Validator(harness).Check(items, await harness.ContextLoader.LoadAsync(repository.Path, Token), "r1", Flow, await harness.StartTreeAsync(repository.Path, Token));
+    {
+        var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
+
+        return Validator(harness).Check(items, context, "r1", Flow, await harness.StartTreeAsync(repository.Path, Token), await Validator(harness).ReservesAsync(context, Token));
+    }
 
     /// <summary>A plan whose items each own their own paths, reuse what is there and name what they create passes.</summary>
     [Fact]
@@ -1130,7 +1149,7 @@ public sealed class FlowStepRunnerTests : IDisposable
         Assert.Empty(await CheckAsync(harness, repository, Item("shallow", "src/a.cs")));
 
         var problem = Assert.Single(await CheckAsync(harness, repository, Item("deep", $"src/{deep}/**")));
-        Assert.StartsWith("work item 'deep' would work in paths too long for this machine - its worktree, with the copies its legs keep inside it and the deepest file it owns: ", problem, StringComparison.Ordinal);
+        Assert.StartsWith("work item 'deep' would work in paths too long for this machine - the deepest of its agents' worktrees with the copies and workers its leg steps keep inside it, and the deepest file it owns: ", problem, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1145,28 +1164,34 @@ public sealed class FlowStepRunnerTests : IDisposable
         var (harness, repository) = await RepositoryAsync(new HarnessConfig
         {
             BuildConfigs = { ["debug"] = new BuildConfiguration() },
-            Legs = { ["native"] = new LegConfig { Os = platform.PlatformKey, Processor = platform.Processor, Config = "debug", LocalCopy = true } },
+            Toolchains = { ["gcc"] = new ToolchainConfig { Env = { ["CC"] = "gcc" } } },
+            Legs = { ["native"] = new LegConfig { Os = platform.PlatformKey, Processor = platform.Processor, Config = "debug", Toolchain = "gcc", LocalCopy = true } },
             // A limit of its own, so every system measures the path: one with no limit of its own reckons none.
             Worktrees = new WorktreeSettings { PathBudgetReserve = 100, PathLimit = 100_000 },
         });
         var built = Parse("""
             name: flow
             steps:
+              - name: make
+                type: create-agent
+                agent: worker.md
               - name: build
                 type: build
+                in: make
             """);
         var deep = string.Join('/', Enumerable.Repeat("deeper", 30));
         var context = await harness.ContextLoader.LoadAsync(repository.Path, Token);
+        var reserves = TestReserves.Of(context.Config.Worktrees);
         var written = $"src/{deep}".Length;
-        var inCopy = FlowRunPaths.AtStart(harness.PathBudget, context, "r1", built, platform.PlatformKey, written).Result.RequiredLength;
+        var inCopy = FlowRunPaths.AtStart(harness.PathBudget, context, "r1", built, platform.PlatformKey, reserves, written)!.Result.RequiredLength;
         var limited = context with { Config = new HarnessConfig { BuildConfigs = context.Config.BuildConfigs, Legs = context.Config.Legs, Worktrees = new WorktreeSettings { PathLimit = inCopy, PathBudgetReserve = 100 } } };
 
-        Assert.True(FlowRunPaths.AtStart(harness.PathBudget, limited, "r1", built, platform.PlatformKey).Result.IsWithinBudget, "the copy and its build alone fit");
+        Assert.True(FlowRunPaths.AtStart(harness.PathBudget, limited, "r1", built, platform.PlatformKey, reserves)!.Result.IsWithinBudget, "the copy and its build alone fit");
         var tree = await harness.StartTreeAsync(repository.Path, Token);
-        Assert.Empty(Validator(harness).Check([Item("deep", $"src/{deep}/**")], limited, "r1", Flow, tree));
-        Assert.Empty(Validator(harness).Check([Item("shallow", "src/a/**")], limited, "r1", built, tree));
+        Assert.Empty(Validator(harness).Check([Item("deep", $"src/{deep}/**")], limited, "r1", Flow, tree, reserves));
+        Assert.Empty(Validator(harness).Check([Item("shallow", "src/a/**")], limited, "r1", built, tree, reserves));
 
-        var problem = Assert.Single(Validator(harness).Check([Item("deep", $"src/{deep}/**")], limited, "r1", built, tree));
+        var problem = Assert.Single(Validator(harness).Check([Item("deep", $"src/{deep}/**")], limited, "r1", built, tree, reserves));
         Assert.StartsWith("work item 'deep' would work in paths too long for this machine - ", problem, StringComparison.Ordinal);
     }
 
@@ -1418,6 +1443,42 @@ public sealed class FlowStepRunnerTests : IDisposable
                 "work item 'b' reuses 'src/old.cs', which is not in the main tree: a plan builds on what is there",
             ],
             await ProblemsAsync(round, [], joins: null));
+    }
+
+    /// <summary>
+    /// A diagnosis whose items leave out what the recovery is there to mend - a red test, or a leg whose build failed - is told so as it answers and as it is checked: each is
+    /// named in the mends of one item, by itself, by its unit or by its leg for all that was red there. Red where such a diagnosis is taken, for no remedy's tests would show the failure gone.
+    /// </summary>
+    /// <param name="mends">What the one item names.</param>
+    /// <param name="problems">How many problems are found.</param>
+    /// <param name="several">Whether it has a second item: one alone is held to all, and need name nothing.</param>
+    [Theory]
+    [InlineData("", 2)]
+    [InlineData("Cart.Adds", 2)]
+    [InlineData("Cart", 1)]
+    [InlineData("Cart mac", 0)]
+    [InlineData("linux mac", 0)]
+    [InlineData("", 0, false)]
+    [InlineData("Cart.Adds", 0, false)]
+    public async Task ADiagnosisThatLeavesOutWhatItIsToMend_IsToldSo(string mends, int problems, bool several = true)
+    {
+        var (harness, repository) = await RepositoryAsync();
+        await harness.CommitAllAsync(repository.Path, "the start", Token);
+        var runner = new PlanCheckRunner(harness.ContextLoader, harness.Platform, Validator(harness));
+        var step = new WorkflowStep { Name = "remedy-check", Type = "validate-plan", Items = "diagnose.items" };
+        var item = Item("a", "src/feature/**");
+        item["mends"] = new JsonArray([.. mends.Split(' ', StringSplitOptions.RemoveEmptyEntries).Select(name => (JsonNode)name)]);
+        var read = new Dictionary<string, FlowValue>
+        {
+            ["items"] = FlowValue.Of(several ? new JsonArray(item, Item("b", "src/two/**")) : new JsonArray(item)),
+            ["mend"] = FlowValue.Of(new JsonArray(new FlowRedToMend("linux", "Cart.Adds", "Cart").Value(), new FlowRedToMend("linux", "Cart.Rounds", "Cart").Value(), new FlowRedToMend("mac", null, null, Build: true).Value())),
+        };
+
+        var told = await runner.AnswerProblemsAsync(Run(step, repository.Path, read), Token);
+        var found = (await runner.RunAsync(Run(step, repository.Path, read), Token)).Output!["problems"]!.AsArray().Select(problem => problem!.GetValue<string>());
+
+        Assert.Equal(problems, told.Count(problem => problem.StartsWith("no item's mends names", StringComparison.Ordinal)));
+        Assert.Equal(told, found);
     }
 
     /// <summary>
@@ -2077,7 +2138,7 @@ public sealed class FlowStepRunnerTests : IDisposable
                 JsonNode?[] items = [.. Enumerable.Range(0, size).Select(at => (JsonNode?)Item($"item{at}", $"src/item{at}/**"))];
                 JsonNode?[] pieces = [.. items.Select(item => (JsonNode?)Piece("added", (JsonObject)item!.DeepClone()))];
 
-                return () => Assert.Empty(validator.CheckPieces(pieces, items, null, FlowNames.None, context, "r1", Flow, startTree, out _));
+                return () => Assert.Empty(validator.CheckPieces(pieces, items, null, FlowNames.None, context, "r1", Flow, startTree, PathReserves.None, out _));
             },
             20,
             "the items an update places");
@@ -2090,7 +2151,7 @@ public sealed class FlowStepRunnerTests : IDisposable
                 JsonNode?[] pieces = [.. items.Select(item => (JsonNode?)Piece("changed", (JsonObject)item!.DeepClone()))];
                 var known = FlowNames.Of([.. Enumerable.Range(0, size).Select(at => $"item{at}")]);
 
-                return () => Assert.Empty(validator.CheckPieces(pieces, items, round, known, context, "r1", Flow, startTree, out _));
+                return () => Assert.Empty(validator.CheckPieces(pieces, items, round, known, context, "r1", Flow, startTree, PathReserves.None, out _));
             },
             20,
             "the items an update changes in the round it joins");
@@ -2369,6 +2430,103 @@ public sealed class FlowStepRunnerTests : IDisposable
     }
 
     /// <summary>
+    /// An agent's worktree a path in which would be too long for this machine, met while the run is under way, fails no step: its person is asked, told which path, by how much, what the length is
+    /// counted by and what puts it right, with nothing made; and once it is put right the step makes the agent. So with an agent that works and with one that only reads.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AWorktreeTooDeepForTheMachine_IsAskedOf_AndMadeOnceItIsPutRight(bool readsOnly)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var tree = kit.Worktree("late");
+        var os = kit.Harness.Platform.PlatformKey;
+
+        HarnessConfig Config(int limit) => new()
+        {
+            BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Toolchains = { ["gcc"] = new ToolchainConfig { Env = { ["CC"] = "gcc" } } },
+            Projects = [new ProjectConfig { Name = "app", Type = "cmake" }],
+            Legs = { ["here"] = new LegConfig { Os = os, Processor = "x86_64", Toolchain = "gcc", Config = "debug" } },
+            Worktrees = new WorktreeSettings { Root = OrchestrationKit.Settings.Root, PathLimit = limit, PathBudgetMargin = 2, EvidenceRoots = ["evidence"] },
+        };
+
+        // A build made since the run started: 200 characters below its build directory.
+        var built = Path.Combine(kit.Main, "build", "x86_64-gcc-debug");
+        Directory.CreateDirectory(built);
+        await File.WriteAllTextAsync(Path.Combine(built, BuildRecord.FileName), "clean\nx86_64-gcc-debug\ndeepest 200\nbuilt for app\n", Token);
+        var needed = tree.Length + "/build/x86_64-gcc-debug/".Length + 200 + 2;
+        kit.Harness.WriteConfig(kit.Main, Config(needed - 4));
+
+        var runner = new CreateAgentRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService);
+        var run = Run(readsOnly ? new WorkflowStep { Name = "look", Type = "reason" } : CreateStep, kit.Main, made: new FlowMadeAgent("late", "model-b"), run: "o1");
+
+        async Task<FlowStepResult> MakeAsync()
+        {
+            var made = await runner.MakeAsync(run, readsOnly, Token);
+            return made.Passed && readsOnly && await runner.ReadyAsync(run, "late", named: true, Token) is { } unready ? unready : made;
+        }
+
+        var met = await MakeAsync();
+        var asked = met.Asked;
+
+        Assert.True(asked is not null, met.Error ?? "made");
+        Assert.Equal((FlowQuestions.PathTooLong, "retry, abort"), (asked.Kind, string.Join(", ", asked.Options)));
+        Assert.Contains($"needs {needed} characters but must stay under {needed - 4}, 5 too many. ", asked.Problem, StringComparison.Ordinal);
+        Assert.Contains(" 200 of those characters are the longest path the last build of 'x86_64-gcc-debug' made below its build directory, in the main checkout: ", asked.Problem, StringComparison.Ordinal);
+        Assert.Contains("Then answer retry, and the run goes on from here.", asked.Problem, StringComparison.Ordinal);
+        Assert.False(Directory.Exists(tree));
+
+        kit.Harness.WriteConfig(kit.Main, Config(needed + 1));
+        run = run with { Attempt = 2 };
+        var after = await MakeAsync();
+
+        Assert.True(after.Passed, after.Error ?? after.Asked?.Problem);
+        Assert.True(Directory.Exists(tree));
+    }
+
+    /// <summary>
+    /// The tree of an agent that only reads, gone as a later step of it starts and too deep by then, is asked of as it is where
+    /// it is made with the agent, and that step goes on once it is put right; anything else that keeps the tree from being
+    /// brought fails the step, nobody asked.
+    /// </summary>
+    [Fact]
+    public async Task AReadersTreeTooDeepAsALaterStepStarts_IsAskedOf_AndMadeOnceItIsPutRight()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var tree = kit.Worktree("late");
+        var runner = new CreateAgentRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService);
+        var first = Run(new WorkflowStep { Name = "look", Type = "reason" }, kit.Main, made: new FlowMadeAgent("late", "model-b"), run: "o1");
+
+        void Limit(int limit) => kit.Harness.WriteConfig(kit.Main, new HarnessConfig
+        {
+            Worktrees = new WorktreeSettings { Root = OrchestrationKit.Settings.Root, PathLimit = limit, PathBudgetMargin = 2, EvidenceRoots = ["evidence"] },
+        });
+
+        var made = await runner.MakeAsync(first, readsOnly: true, Token);
+        Assert.True(made.Passed, made.Error ?? made.Asked?.Problem);
+
+        AgentFoldTests.RemoveTree(tree);
+        Limit(tree.Length);
+        var later = Run(new WorkflowStep { Name = "again", Type = "reason" }, kit.Main, run: "o1");
+        var met = await runner.ReadyAsync(later, "late", named: true, Token);
+
+        Assert.NotNull(met);
+        Assert.True(met.Asked is not null, met.Error);
+        Assert.Equal((FlowQuestions.PathTooLong, "retry, abort"), (met.Asked.Kind, string.Join(", ", met.Asked.Options)));
+        Assert.False(Directory.Exists(tree));
+
+        Limit(tree.Length + 1_000);
+        var unnamed = await runner.ReadyAsync(Run(new WorkflowStep { Name = "again", Type = "reason", Commit = new string('0', 40) }, kit.Main, run: "o1"), "late", named: true, Token);
+        Assert.True(unnamed is { Passed: false, Asked: null }, "a commit the repository does not hold fails the step");
+
+        Assert.Null(await runner.ReadyAsync(later with { Attempt = 2 }, "late", named: true, Token));
+        Assert.True(Directory.Exists(tree));
+    }
+
+    /// <summary>
     /// The engine decides how many of its agents are at work, and one that is paused keeps its worktree beside them: a step's
     /// agent is made past the orchestrator's limit, which holds whoever makes one by hand. Red where a paused agent's worktree
     /// has the fix's agent refused.
@@ -2448,23 +2606,26 @@ public sealed class FlowStepRunnerTests : IDisposable
 
     /// <summary>
     /// An agent git did not make the tree of ends its step unmeasured, to be run again, and any other failure of its making
-    /// as that ended: the answer carries whether git did not answer it, never its code.
+    /// as that ended - a git this tool would not run there among them, which it would not the next time either: the answer
+    /// carries whether git did not answer it, never its code.
     /// </summary>
     [Theory]
-    [InlineData(true, LegExit.InputsMoved)]
-    [InlineData(false, HarnessExit.FileFailed)]
-    public async Task CreateAgent_WhoseTreeGitDidNotMake_EndsUnmeasured(bool git, int exit)
+    [InlineData("silent", LegExit.InputsMoved)]
+    [InlineData("refused", HarnessExit.FileFailed)]
+    [InlineData("file", HarnessExit.FileFailed)]
+    public async Task CreateAgent_WhoseTreeGitDidNotMake_EndsUnmeasured(string how, int exit)
     {
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
-        var failed = git ? DssHarness.Core.Git.GitFailure.Answer("the tree could not be made") : CommandOutcome.Failed(HarnessExit.FileFailed, "the tree could not be made");
+        var met = how == "refused" ? new DssHarness.Core.Git.GitCommandResult(128, string.Empty, "refused", TimedOut: false) { NotAsked = true } : null;
+        var failed = how != "file" ? DssHarness.Core.Git.GitFailure.Answer("the tree could not be made", met: met) : CommandOutcome.Failed(HarnessExit.FileFailed, "the tree could not be made");
         var agents = NSubstitute.Substitute.For<IAgentService>();
         _ = NSubstitute.SubstituteExtensions.Returns(agents.CreateAsync(NSubstitute.Arg.Any<AgentCreateRequest>(), NSubstitute.Arg.Any<CancellationToken>()), UseCaseResult<AgentCreated>.From(failed));
 
         var result = await new CreateAgentRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents)
             .RunAsync(Run(CreateStep, kit.Main, made: new FlowMadeAgent("ag", "model-b"), run: "o1"), Token);
 
-        Assert.Equal((false, exit, git), (result.Passed, result.Exit, result.NotAnswered));
+        Assert.Equal((false, exit, how == "silent"), (result.Passed, result.Exit, result.NotAnswered));
         Assert.StartsWith("the tree could not be made", result.Error, StringComparison.Ordinal);
     }
 

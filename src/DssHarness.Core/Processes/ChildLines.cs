@@ -10,7 +10,7 @@ namespace DssHarness.Core.Processes;
 /// </summary>
 public sealed class ChildLines
 {
-    private readonly Channel<string> _lines = Channel.CreateUnbounded<string>();
+    private readonly Channel<ChildLine> _lines = Channel.CreateUnbounded<ChildLine>();
 
     /// <summary>Has <paramref name="line"/> written, after every one before it: from any thread, waiting for nothing.</summary>
     /// <param name="line">The line, without its ending.</param>
@@ -18,7 +18,19 @@ public sealed class ChildLines
     {
         ArgumentNullException.ThrowIfNull(line);
 
-        _lines.Writer.TryWrite(line);
+        _lines.Writer.TryWrite(new ChildLine(line, null));
+    }
+
+    /// <summary>
+    /// Has the line <paramref name="line"/> writes written, its ending with it, after every one before it: for one too long to
+    /// be held as text, as a request that carries a piece of a file is. From any thread, waiting for nothing.
+    /// </summary>
+    /// <param name="line">Writes one whole line, and its ending.</param>
+    public void Write(ChildInput line)
+    {
+        ArgumentNullException.ThrowIfNull(line);
+
+        _lines.Writer.TryWrite(new ChildLine(null, line));
     }
 
     /// <summary>
@@ -29,7 +41,7 @@ public sealed class ChildLines
 
     /// <summary>The next line to write, once there is one; <see langword="null"/> once they have ended and every one was taken.</summary>
     /// <param name="cancellationToken">Stops the wait, with no line taken.</param>
-    internal async Task<string?> NextAsync(CancellationToken cancellationToken)
+    internal async Task<ChildLine?> NextAsync(CancellationToken cancellationToken)
     {
         while (await _lines.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
         {
@@ -42,3 +54,8 @@ public sealed class ChildLines
         return null;
     }
 }
+
+/// <summary>A further line for a child's standard input (<see cref="ChildLines"/>): its text, without its ending, or what writes it whole.</summary>
+/// <param name="Text">The text; <see langword="null"/> where <paramref name="Input"/> writes it.</param>
+/// <param name="Input">Writes the line and its ending; <see langword="null"/> where it is text.</param>
+internal sealed record ChildLine(string? Text, ChildInput? Input);

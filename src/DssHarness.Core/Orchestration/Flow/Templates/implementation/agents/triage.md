@@ -12,7 +12,11 @@ answer decides how the rest of the run goes, so it has to be true of the request
 1. Read the request for what it asks, and again for what it takes for granted. Where it names a file, an issue or a
    page, read that too.
 2. Look in the code for what the work will touch. Search before you assume: the names a request uses are often not the
-   names the code uses.
+   names the code uses. Where you are given the graph, ask it first: its find for a name, its body for the code of one,
+   its sites and its uses for every place that decides or reads a thing. Search the text for what the graph does not see.
+   Read until you can answer, and leave the rest to the planner, who reads the code again to plan: the places of the same
+   kind, the tests to name and the fault shown by a run are the plan's. Run a test or a build only where a blocker or a stop
+   hangs on what it shows. Say each place you read that matters in `reading`, with its lines, so nobody looks for it again.
 3. Decide whether the request already holds an implementation plan. A plan names the changes to make, in an order,
    against this code. A goal, a wish or a list of requirements is not one. A plan can be in the request's own text, in
    a file the request names, or given to the run as its plan input; check that a file it names is there and read it.
@@ -51,8 +55,9 @@ choices, the one you recommend, and why.
 
 ## What you do not do
 
-You do not plan the work and you do not change anything. The planner builds on what you find; if you slip a design
-into your summary, it is taken as the person's.
+You change nothing, and you plan no work but the small one your task lets you build yourself, in the one item it asks for.
+Of everything else the planner builds on what you find; if you slip a design into your summary, it is taken as the
+person's.
 
 ## Before you answer
 

@@ -1,3 +1,4 @@
+using DssHarness.Core.Hosts;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -6,6 +7,54 @@ namespace DssHarness.Tests;
 
 public sealed partial class ArchitectureTests
 {
+    /// <summary>
+    /// The members that take the CLI where it was built, which reads or loads it and starts nothing: started there it keeps its records and locks in the machine
+    /// user's own folder, which no variable moves, and every run of theirs reads what the row wrote. Every other member takes the one on trial.
+    /// </summary>
+    private static readonly string[] TakeTheBuiltCli =
+    [
+        "ArchitectureTests.Waits|NoTestStartsTheCliWhereItWasBuilt",
+        "ArchitectureTests|CoreTypesTheCommandLineReferences",
+        "ArchitectureTests|TheCommandLine_ReferencesNoContainer",
+        "CliEndToEndTests|ABuildHandedToAHost_LeavesTheReleasesRecordsAsTheyAre_AndReadsTheMachinesSettings",
+        "CliRunner|BuiltAssemblyPath",
+        "CliRunner|LaidOnTrial",
+        "CliRunner|LocateCliAssembly",
+        "CliRunner|Trials",
+        "HarnessReadVerbsTests|Commands",
+        "TestMatrixTests|TheSuite_NamesTheCliByWhereItLiesFromItself",
+    ];
+
+    [Fact]
+    public void NoTestStartsTheCliWhereItWasBuilt()
+    {
+        var found = new SortedSet<string>(StringComparer.Ordinal);
+
+        foreach (var file in Directory.EnumerateFiles(Path.Combine(Prose.RepositoryRoot(), "tests", "dss-harness-test"), "*.cs"))
+        {
+            var text = File.ReadAllText(file);
+
+            if (!text.Contains("BuiltAssemblyPath", StringComparison.Ordinal) && !text.Contains("DssHarnessCliPath", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            foreach (var token in CSharpSyntaxTree.ParseText(text, cancellationToken: TestContext.Current.CancellationToken).GetRoot(TestContext.Current.CancellationToken).DescendantTokens())
+            {
+                if (token.ValueText is "BuiltAssemblyPath" or "DssHarnessCliPath")
+                {
+                    var member = token.Parent!.AncestorsAndSelf().OfType<MemberDeclarationSyntax>().First();
+                    found.Add($"{Path.GetFileNameWithoutExtension(file)}|{(member as MethodDeclarationSyntax)?.Identifier.ValueText ?? (member as PropertyDeclarationSyntax)?.Identifier.ValueText ?? member.Kind().ToString()}");
+                }
+            }
+        }
+
+        Assert.Equal(TakeTheBuiltCli.Order(StringComparer.Ordinal), found);
+        Assert.NotNull(OwnBuildPlace.TrialAccountOf(CliRunner.CliAssemblyPath));
+        Assert.Equal(Path.GetDirectoryName(CliRunner.CliAssemblyPath), Path.GetDirectoryName(OwnBuildPlace.TrialAccountOf(CliRunner.CliAssemblyPath)));
+        Assert.Equal(Path.GetDirectoryName(CliRunner.CliAssemblyPath), Path.GetDirectoryName(CliRunner.CliProgram));
+    }
+
     /// <summary>
     /// A row waits for the event itself (<see cref="TestWaits"/>, or a task given <see cref="TestBound.Hang"/>), never for a
     /// time: a machine that is slow passes any time a row is written with, and the row is then red, or sees nothing, for no
@@ -146,7 +195,7 @@ public sealed partial class ArchitectureTests
             ("FakeClaude|Once", 1),
             ("FakeClaude|Run", 2),
             ("QuietProcessRunner|RunAsync", 1),
-            ("TestChild|CloseInputThenSleep", 1),
+            ("TestChild|CloseInputThenSleep", 2),
             ("TestChild|DenyTerminate", 1),
             ("TestChild|InterruptOwnConsole", 1),
             ("TestChild|NoteTermAndSleep", 1),
@@ -175,11 +224,17 @@ public sealed partial class ArchitectureTests
         ],
         ["the owners of a wait, which look again after it, and what counts a run's quiet by its passes"] =
         [
+            ("FlowOlderFailuresTests|SessionAsync", 1),
             ("HostCopiesTests|FindHeld", 1),
             ("LearnedProcess|AwaitGone", 1),
             ("RandomIssues|SessionAsync", 1),
+            ("ShareListener|StartAsync", 1),
             ("TestBound|Until", 1),
             ("TestBound|UntilAsync", 1),
+        ],
+        ["that nothing came: the system tells this process of a visitor a moment after it answered him, and nothing marks that no more will be told"] =
+        [
+            ("ShareListener|HeardAsync", 1),
         ],
         ["a row run by hand against the real program or the network, whose times are what it records"] =
         [
@@ -198,7 +253,6 @@ public sealed partial class ArchitectureTests
             ("AgentRunnerTests|AReaderThatStopsEarly_LeavesTheRunToFinishAlone_AndItsFailureIsSeenTo", 1),
             ("AnchorRegistryServiceTests|TheRegistryLock_WaitsWhileTheHolderLives", 1),
             ("ClaudeCodeProtocolTests|Dispose", 2),
-            ("ClaudeCodeProtocolTests|ReadForAsync", 1),
             ("CleanServiceTests|ALegCopyACleanRemoves_IsMovedAsideWhileItsOwnLockIsHeldOff", 1),
             ("CliEndToEndTests|AHold_OutlivesTheAgentThatStartedIt_AndEndsWhenItIsEnded", 1),
             ("CliEndToEndTests|ALegAHostRunsForAnotherMachine_AsksItsSlotsUnderTheRunThatSentIt_SoAWaitBehindThatRunsLegsIsNotCounted", 1),
@@ -227,12 +281,12 @@ public sealed partial class ArchitectureTests
             ("CodeGraphContractTests|Concurrent_Fails_OnAnAnswerSharedStateSpoils", 1),
             ("CodebaseGraphServiceTests|SyncsAskedAtOnce_WaitForEachOther", 1),
             ("CodebaseGraphServiceTests|SyncsOfOneView_WaitForEachOther_AndOfDifferentViews_RunSideBySide", 1),
-            ("ConnectionLivenessTests|SilentAsync", 1),
             ("ConnectionLivenessTests|OverHttp11_ASlowAnswerIsReadWhole_AndOneWhoseSocketGoesIsCut", 1),
             ("ContainExecTests|OutputAfterTheChildEnds_IsReadToEof", 1),
             ("EventHarnessOutputTests|Emit", 1),
             ("HostAgentServiceTests|ACommandPastItsPointOfNoReturn_IsGivenItsOwnTimeToFinish_OnceCancelled", 1),
             ("HostAgentServiceTests|ARunAskedToSetUp_IsGivenTheTimeToBringItsSetUpsDown_OnceCancelled", 1),
+            ("HollowedMountsTests|KindOf", 1),
             ("LegAdmissionTests|ManyLegsAskingAtOnce_NeverRunMoreThanTheSlots", 2),
             ("LegRunServiceTests|ASetUpComesDownWhole_HoweverLongAfterTheInterruptionTheLegLetsGo", 1),
             ("MutationLegRunnerTests|TwoWorkers_ShareOneControlOfTheirBinary", 1),

@@ -152,6 +152,8 @@ internal static class AgentWorktrees
         // the repository of its own it was made with: one of git's linked worktrees there is none of its.
         return identity.Membership switch
         {
+            // Every check of its deletion had passed: nothing of it is asked again, and its removal finishes what is left.
+            WorktreeMembership.BeingDeleted => new WorktreeStanding(Standing.Gone, null, null),
             WorktreeMembership.AgentRepository => new WorktreeStanding(Standing.Registered, identity.AdministrativeDirectory, null),
             WorktreeMembership.OfThisRepository => new WorktreeStanding(Standing.Foreign, null, "it is one of git's linked worktrees, and its record says it was made a repository of its own"),
             WorktreeMembership.OfAnotherRepository => new WorktreeStanding(Standing.Foreign, null, "it is a repository whose own configuration names no agent of this main checkout at its address, or which does not borrow this main checkout's objects"),

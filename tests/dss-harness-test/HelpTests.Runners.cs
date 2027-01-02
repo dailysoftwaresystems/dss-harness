@@ -628,7 +628,7 @@ public sealed partial class HelpTests
 
         Assert.Contains(
             $"A file of any size crosses, whichever way it goes. One larger than {SyncServe.LargestBatch.ToString(CultureInfo.InvariantCulture)} "
-            + "bytes crosses a piece of that many at a time, a request each, and is never held whole on either side: each piece is "
+            + "bytes crosses a piece of that many at a time, every piece over one connection, and is never held whole on either side: each piece is "
             + "checked against the hash the side that read it took, and the file is put in place only once every piece has arrived "
             + "and what they hold together is what the whole file was read as.",
             text,

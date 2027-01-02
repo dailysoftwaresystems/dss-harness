@@ -298,7 +298,7 @@ public sealed class OwnedRecordTests
         kept.Write(store, run, second);
 
         Assert.Equal(0, files.Refusals);
-        output.Received(2).Info(ToolPackage.Id, Arg.Is<string>(line => line.Contains($" for '{log}' to be read for a change of it: another program holds it ({HeldReads.Why})", StringComparison.Ordinal)));
+        output.Received(1).Info(ToolPackage.Id, Arg.Is<string>(line => line.Contains($" for '{log}' to be read for a change of it: another program holds it ({HeldReads.Why})", StringComparison.Ordinal)));
         Assert.Equal(second, kept.Read(Store(), run));
     }
 

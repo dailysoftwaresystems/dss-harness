@@ -85,10 +85,18 @@
          never without it; product code, with its own tests (ShardReporterTests). -->
     <None Remove="Testing/Shards/Reporters/jasmine-reporter.cjs" />
     <EmbeddedResource Include="Testing/Shards/Reporters/jasmine-reporter.cjs" LogicalName="DssHarness.Core.Testing.Shards.Reporters.Jasmine" />
+    <None Remove="Testing/Shards/Reporters/node-processors.cjs" />
+    <EmbeddedResource Include="Testing/Shards/Reporters/node-processors.cjs" LogicalName="DssHarness.Core.Testing.Shards.Reporters.NodeProcessors" />
     <None Remove="Testing/Shards/Reporters/node-reporter.mjs" />
     <EmbeddedResource Include="Testing/Shards/Reporters/node-reporter.mjs" LogicalName="DssHarness.Core.Testing.Shards.Reporters.Node" />
+    <None Remove="Testing/Shards/Reporters/playwright-workers.cjs" />
+    <EmbeddedResource Include="Testing/Shards/Reporters/playwright-workers.cjs" LogicalName="DssHarness.Core.Testing.Shards.Reporters.PlaywrightWorkers" />
+    <None Remove="Testing/Shards/Reporters/pytest-groups.py" />
+    <EmbeddedResource Include="Testing/Shards/Reporters/pytest-groups.py" LogicalName="DssHarness.Core.Testing.Shards.Reporters.PytestGroups" />
     <None Remove="Testing/Shards/Reporters/unittest-runner.py" />
     <EmbeddedResource Include="Testing/Shards/Reporters/unittest-runner.py" LogicalName="DssHarness.Core.Testing.Shards.Reporters.Unittest" />
+    <None Remove="Testing/Shards/Reporters/vitest-workers.mjs" />
+    <EmbeddedResource Include="Testing/Shards/Reporters/vitest-workers.mjs" LogicalName="DssHarness.Core.Testing.Shards.Reporters.VitestWorkers" />
   </ItemGroup>
 
   <ItemGroup>

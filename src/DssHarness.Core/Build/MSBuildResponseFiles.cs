@@ -767,7 +767,7 @@ internal static class MSBuildResponseFiles
     /// quote after an even number of backslashes opens or closes a quoted part and is gone, two in quotes stand for one, and
     /// the backslashes before a quote are halved; with how many it took away (<paramref name="removed"/>).
     /// </summary>
-    private static string Unquoted(string input, out int removed)
+    internal static string Unquoted(string input, out int removed)
     {
         var unquoted = new StringBuilder(input.Length);
         var quoted = false;

@@ -137,7 +137,7 @@ public sealed class CheckoutGraph(
         }
         else
         {
-            await _tool.RefreshAsync(token => ViewAsync([], token), cancellationToken).ConfigureAwait(false);
+            await _tool.RefreshAsync(token => ViewAsync([], token), _tool.Writes, cancellationToken).ConfigureAwait(false);
         }
 
         _synced = synced.Base;

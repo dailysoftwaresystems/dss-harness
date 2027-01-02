@@ -12,6 +12,7 @@ using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
+using DssHarness.Core.Space;
 using DssHarness.Core.Sync;
 using DssHarness.Core.Worktrees;
 
@@ -27,6 +28,33 @@ public sealed class CleanServiceTests
     private const string HostName = "pi";
 
     private const string HostTree = "/home/pi/repo";
+
+    /// <summary>
+    /// A clean removes the build it was asked for whatever is in it, and says first what a person changed in a repository the build
+    /// fetched; a dry run says it too.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ACleanOverWorkInARepositoryTheBuildFetched_SaysItFirst_AndRemovesItAllTheSame(bool dryRun)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var config = OneLocalLeg(harness);
+        var directory = BuildDirectory(temp, harness, config);
+        var fetched = Directory.CreateDirectory(Path.Combine(directory, "_deps", "lib-src")).FullName;
+        Assert.True((await harness.GitClient.RunAsync(fetched, ["init", "-q"], cancellationToken: TestContext.Current.CancellationToken)).Succeeded);
+        File.WriteAllText(Path.Combine(fetched, "mine.txt"), "mine");
+
+        var (outcome, _) = await CleanAsync(temp, harness, config, dryRun: dryRun);
+
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
+        Assert.Equal(dryRun, Directory.Exists(fetched));
+        Assert.Contains(
+            $"'{directory}' {(dryRun ? "would go" : "goes")}, and it holds the repository '{Path.Combine("_deps", "lib-src")}', which holds 1 changed file not committed",
+            harness.StandardError.ToString(),
+            StringComparison.Ordinal);
+    }
 
     /// <summary>
     /// A leg on this machine has its build directory removed, and its line says what it held and the room
@@ -918,7 +946,7 @@ public sealed class CleanServiceTests
         var transport = Substitute.For<ISyncTransport>();
         transport.RemoveWorkersAsync(OnMac, Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(WorkersRemoval.None);
         transport.ReadMarkerAsync(OnMac, Arg.Any<bool>(), Arg.Any<CancellationToken>()).Returns(marker);
-        transport.RemoveCopyAsync(OnMac, Arg.Any<CancellationToken>()).Returns(CopyRemoval.Removed);
+        transport.RemoveCopyAsync(OnMac, Arg.Any<CancellationToken>()).Returns(new CopyRemoved(CopyRemoval.Removed));
         var others = Substitute.For<ISyncTransportFactory>();
         others.For(Arg.Any<HostReport>()).Returns(transport);
 
@@ -984,6 +1012,9 @@ public sealed class CleanServiceTests
             Asked.Add((host, measureOnly));
             return Task.FromResult(answer(host));
         }
+
+        public Task<HostCopyRemoval> RemoveGoneCopyAsync(HarnessContext context, HostCopyEntry copy, CancellationToken cancellationToken = default)
+            => Task.FromResult(HostCopyRemoval.None);
 
         public Task<HostCopyRemoval> RemoveUnderAsync(HarnessContext context, string directory, RemovalRecords records, CancellationToken cancellationToken = default)
             => Task.FromResult(HostCopyRemoval.None);
@@ -3360,6 +3391,7 @@ public sealed class CleanServiceTests
             harness.Platform,
             harness.Output,
             trees ?? new KnownTrees(),
-            hostCopies ?? new NoHostCopies());
+            hostCopies ?? new NoHostCopies(),
+            new RepositoryLoss(harness.GitClient, fileSystem ?? harness.FileSystem, harness.Platform, harness.Output));
     }
 }

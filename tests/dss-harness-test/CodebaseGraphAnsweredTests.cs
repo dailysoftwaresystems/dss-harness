@@ -225,9 +225,7 @@ public sealed class CodebaseGraphAnsweredTests
         var related = (await CodebaseGraphToolTests.AskAsync(tool, """{"op":"related","symbol":"Job.Go","relation":"callers"}""")).Text;
         var node = (await CodebaseGraphToolTests.AskAsync(tool, """{"op":"node","symbol":"Job.Go"}""")).Text.Split('\n');
 
-        string Handle(string id) => queries.Card(id).Handle;
-
-        Assert.Equal($"callers of 'Job.Go': 2 reference(s) in 1 file(s): src/ 2\nsrc/runner.toy\n  {Handle("toy:Runner.Main")} Runner.Main | through IRun.Go\n    3 call IRun.Go\n  {Handle("toy:Other.Main")} Other.Main\n    6 call Job.Go", related);
+        Assert.Equal($"callers of 'Job.Go': 2 reference(s) in 1 file(s): src/ 2\nsrc/runner.toy\n  Runner.Main through IRun.Go 3\n  Other.Main 6", related);
         Assert.Equal([GraphLines.Of(queries.Card("toy:Job.Go")), .. related[(related.IndexOf(": ", StringComparison.Ordinal) + 2)..].Split('\n')], node);
         Assert.Equal(2, queries.Card("toy:Job.Go").Callers);
     }

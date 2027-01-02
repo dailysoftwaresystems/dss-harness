@@ -1731,7 +1731,7 @@ public sealed class MutationServiceTests
             config,
             reading: SyncKit.Service(
                 harness,
-                fileSystem: new WrittenAsTheSecondLookBegins(
+                fileSystem: new MovesBeforeTheSecondLook(
                     harness.FileSystem,
                     temp.Path,
                     () =>
@@ -1785,39 +1785,6 @@ public sealed class MutationServiceTests
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.Empty(new ArmVerdictRecord(harness.FileSystem, context.Layout).Read("pi").Arms);
-    }
-
-    /// <summary>
-    /// The real file system, save that <paramref name="move"/> runs once, as the tree's root is listed again after its
-    /// files began to be hashed: as a reading's second look begins, every hash taken.
-    /// </summary>
-    private sealed class WrittenAsTheSecondLookBegins(IFileSystem inner, string root, Action move) : PassThroughFileSystem(inner)
-    {
-        private bool _listed;
-        private bool _hashing;
-        private bool _moved;
-
-        public override Stream OpenRead(string path)
-        {
-            // Read once the root was first listed: a file of the tree being hashed, never a setting read before the listing.
-            _hashing |= _listed;
-            return base.OpenRead(path);
-        }
-
-        public override IEnumerable<string> EnumerateFiles(string path, bool recursive)
-        {
-            if (_hashing && !_moved && !recursive
-                && string.Equals(Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
-            {
-                _moved = true;
-                move();
-            }
-
-            _listed |= !recursive
-                && string.Equals(Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
-
-            return base.EnumerateFiles(path, recursive);
-        }
     }
 
     /// <summary>The run request a host was sent, read from what its transport carried.</summary>
@@ -2006,6 +1973,7 @@ public sealed class MutationServiceTests
         Assert.Equal(MutationFixture.Project.BuildOutputs, subject.Project.BuildOutputs);
         Assert.Null(subject.Tests);
         Assert.Null(subject.PathReserve);
+        Assert.Equal((CMakeAdapter.MeasuredOfOneProject, ReserveSource.Guessed), subject.Reserves.For(variant) is { } counted ? (counted.Length, counted.Source) : default);
         Assert.Null(subject.ExpectedBuildBytes);
         Assert.Equal(("arms.txt", 3, 4.0), (subject.Settings.Registry, subject.Settings.Workers, subject.Settings.RunTimeFactor));
         Assert.Equal(MutationFixture.Designed.Keys.Order(StringComparer.Ordinal), subject.Arms.Driven.Select(arm => arm.Id).Order(StringComparer.Ordinal));
@@ -2337,6 +2305,9 @@ public sealed class MutationServiceTests
         TimeProvider? clock = null)
     {
         processes ??= Substitute.For<IProcessRunner>();
+        hosts ??= new ScriptedHostCommands((_, command) => throw HostResults.Unexpected(command));
+
+        var copies = SyncKit.CopiesSyncedBy(sync);
 
         return new LegRunService(
             loader,
@@ -2347,8 +2318,8 @@ public sealed class MutationServiceTests
             sync,
 
             // Each host's copy as the run's sync leaves it: a sync double writes nothing.
-            SyncKit.CopiesSyncedBy(sync),
-            new RemoteLegRunner(hosts ?? new ScriptedHostCommands((_, command) => throw HostResults.Unexpected(command)), harness.Output, clock: clock),
+            copies,
+            new RemoteLegRunner(hosts, harness.Output, clock: clock),
             AdmissionKit.Admission(harness, temp.Combine("state", "admission.json"), gauge ?? new ScriptedGauge(10), new ManualClock()),
             new ScriptedPageCache(),
             trees ?? new KnownTrees(),
@@ -2363,6 +2334,8 @@ public sealed class MutationServiceTests
             harness.Windows,
             harness.Output,
             new RunStops(harness.FileSystem, harness.Identity, harness.Output, new LogOwnership(harness.FileSystem, harness.Output, harness.Identity)),
+            harness.RunStates(),
+            new LeftOnHosts(new HostRunStates(inspector, hosts, harness.Output), copies, sync, harness.FileSystem, harness.Output, TimeProvider.System),
             HostDoubles.MachineSettings(harness.FileSystem));
     }
 

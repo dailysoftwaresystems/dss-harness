@@ -394,7 +394,7 @@ internal sealed class WorkerCopies(
     /// <inheritdoc/>
     public async Task<CopyRemoval> RemoveAsync(string worker, CancellationToken cancellationToken)
     {
-        var removal = await _transport.RemoveCopyAsync(worker, cancellationToken).ConfigureAwait(false);
+        var removal = (await _transport.RemoveCopyAsync(worker, cancellationToken).ConfigureAwait(false)).As;
 
         // The claim goes with the copy it claimed, and stays beside one that is not the harness's to remove.
         if (removal is CopyRemoval.Removed or CopyRemoval.Absent)

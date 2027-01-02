@@ -730,7 +730,7 @@ public sealed class ClaudeCodeProtocolTests
     }
 
     /// <summary>
-    /// A call with the host silent is waited for: nothing more is written, as long as the silence holds - and an
+    /// A call with the host silent is waited for: nothing more is written until the host says something it knows, an interrupt here - and an
     /// answer in a shape the recording does not know is the same silence, which is what the real child does to a
     /// flat envelope (<c>probe.md</c>: a flat shape is not heard at all). Each shape names the ask and an allow, so
     /// only the envelope, read as JSON, tells them from the one that is heard.
@@ -749,10 +749,17 @@ public sealed class ClaudeCodeProtocolTests
 
         await WriteAsync(child, shape);
 
-        var after = await ReadForAsync(child, TimeSpan.FromSeconds(2));
+        // The fake reads its lines in turn, so the interrupt finds the call as the shape left it: waiting still, its turn cut short. One that heard the shape ran the read and completed its turn first.
+        await WriteAsync(child, """
+            {"type":"control_request","request_id":"host-2","request":{"subtype":"interrupt"}}
+            """);
 
-        Assert.DoesNotContain("\"type\":\"result\"", after, StringComparison.Ordinal);
-        Assert.DoesNotContain("\"type\":\"tool_result\"", after, StringComparison.Ordinal);
+        Assert.Equal(("error_during_execution", "aborted_streaming", true, false), Shape(await EndedAsync(child)));
+
+        lock (child.Seen)
+        {
+            Assert.DoesNotContain(child.Seen, line => line.Contains("\"type\":\"tool_result\"", StringComparison.Ordinal));
+        }
     }
 
     /// <summary>The fake runs the model <c>--model</c> names, as written, and names it in <c>system/init</c> and in every message.</summary>
@@ -1114,31 +1121,6 @@ public sealed class ClaudeCodeProtocolTests
                     throw new TimeoutException($"the line waited for never came; what came:\n{string.Join("\n", child.Seen)}");
                 }
             }
-        }
-    }
-
-    /// <summary>Reads all that comes inside <paramref name="bound"/>, and returns it as one text.</summary>
-    private static async Task<string> ReadForAsync(FakeClaude child, TimeSpan bound)
-    {
-        _ = Task.Run(async () =>
-        {
-            while (await child.Lines.Reader.WaitToReadAsync(CancellationToken.None))
-            {
-                while (child.Lines.Reader.TryRead(out var line))
-                {
-                    lock (child.Seen)
-                    {
-                        child.Seen.Add(line);
-                    }
-                }
-            }
-        });
-
-        await Task.Delay(bound, TestContext.Current.CancellationToken);
-
-        lock (child.Seen)
-        {
-            return string.Join("\n", child.Seen);
         }
     }
 

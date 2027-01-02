@@ -40,7 +40,8 @@ public sealed class HarnessFactory
     /// started for; the real runner alone where this is left out.
     /// </param>
     /// <param name="files">What every file the services read passes through, over the real file system; the real one alone where this is left out.</param>
-    public HarnessFactory(bool verbose = false, HomeShorthand? home = null, Func<IProcessRunner, IProcessRunner>? processes = null, Func<IFileSystem, IFileSystem>? files = null)
+    /// <param name="pins">The trees isolated work writes, which its git is run by; none where not given.</param>
+    public HarnessFactory(bool verbose = false, HomeShorthand? home = null, Func<IProcessRunner, IProcessRunner>? processes = null, Func<IFileSystem, IFileSystem>? files = null, GitDirectoryPins? pins = null)
     {
         // This machine as a user's process on it, whatever account runs the suite - an administrator's on a hosted Windows
         // runner, where every agent the real answer reaches would be refused as elevated; a test of that refusal asks for
@@ -58,7 +59,7 @@ public sealed class HarnessFactory
         ProcessRunner = processes is null ? runner : processes(runner);
         _heard = processes is not null;
         ProcessTable = ProcessTableFactory.Create(Platform, ProcessRunner);
-        GitClient = new GitClient(ProcessRunner, Output, Windows, localVariables: LocalVariables);
+        GitClient = new GitClient(ProcessRunner, Output, Windows, localVariables: LocalVariables, pins: pins);
         RepositoryLocator = new RepositoryLocator(GitClient, FileSystem);
         ConfigStore = new JsonConfigStore(FileSystem);
         GitIgnoreManager = new GitIgnoreManager(FileSystem);
@@ -277,6 +278,11 @@ public sealed class HarnessFactory
     public IRepositoryLocator RepositoryLocator { get; }
 
     public IConfigStore ConfigStore { get; }
+
+    /// <summary>The reader of a run's records, over this factory's files and process.</summary>
+    /// <param name="fileSystem">The files it reads; the factory's own where none is given.</param>
+    public Core.Runs.RunStates RunStates(IFileSystem? fileSystem = null)
+        => new(fileSystem ?? FileSystem, new LogOwnership(fileSystem ?? FileSystem, Output, Identity), Identity, TimeProvider.System);
 
     /// <summary>How a process is told from the next holder of its id; the real one, so tests measure this process.</summary>
     public IProcessIdentity Identity { get; } = new ProcessIdentity(new HostPlatform());
@@ -535,6 +541,49 @@ public sealed class HarnessFactory
             $"git {string.Join(' ', arguments)} failed ({result.ExitCode}): {result.FailureMessage}");
 
         return result;
+    }
+
+    /// <summary>
+    /// Adds the repository <paramref name="from"/> to <paramref name="superproject"/> as the submodule <paramref name="name"/>,
+    /// checked out and staged, as <c>git submodule add</c> leaves one: its git directory below the superproject's, its
+    /// <c>.gitmodules</c> entry, its url in the superproject's configuration.
+    /// </summary>
+    /// <remarks>
+    /// Made without that command, which is a shell script, and without the fetch of a clone, which git starts through a shell:
+    /// inside Windows' process container Git for Windows' shell does not start, and git's own program does. So the commits come
+    /// by a bundle, which git reads itself.
+    /// </remarks>
+    /// <param name="superproject">The superproject's checkout.</param>
+    /// <param name="from">The repository it is made of, whole, which its url names.</param>
+    /// <param name="name">Its name and its path in the superproject.</param>
+    /// <param name="cancellationToken">Cancels git.</param>
+    public async Task AddSubmoduleAsync(string superproject, string from, string name, CancellationToken cancellationToken)
+    {
+        var url = from.Replace('\\', '/');
+        var checkout = Path.Combine(superproject, name);
+        var gitDirectory = (await RunGitAsync(superproject, ["rev-parse", "--path-format=absolute", "--git-path", $"modules/{name}"], cancellationToken)).StandardOutput.Trim();
+        var bundle = gitDirectory + ".bundle";
+        Directory.CreateDirectory(Path.GetDirectoryName(bundle)!);
+
+        await RunGitAsync(from, ["bundle", "create", "--quiet", bundle, "--all", "HEAD"], cancellationToken);
+        await RunGitAsync(superproject, ["clone", "--quiet", "--separate-git-dir", gitDirectory, bundle, checkout], cancellationToken);
+        File.Delete(bundle);
+
+        await RunGitAsync(checkout, ["remote", "set-url", "origin", url], cancellationToken);
+        await RunGitAsync(checkout, ["config", "core.worktree", Path.GetRelativePath(gitDirectory, checkout).Replace('\\', '/')], cancellationToken);
+
+        // Hidden on Windows, where a hidden file is not written over; hidden again, as git leaves it.
+        var link = Path.Combine(checkout, ".git");
+        var attributes = File.GetAttributes(link);
+        File.Delete(link);
+        File.WriteAllText(link, $"gitdir: {Path.GetRelativePath(checkout, gitDirectory).Replace('\\', '/')}\n");
+        File.SetAttributes(link, attributes);
+
+        await RunGitAsync(superproject, ["config", "--file", ".gitmodules", $"submodule.{name}.path", name], cancellationToken);
+        await RunGitAsync(superproject, ["config", "--file", ".gitmodules", $"submodule.{name}.url", url], cancellationToken);
+        await RunGitAsync(superproject, ["config", $"submodule.{name}.url", url], cancellationToken);
+        await RunGitAsync(superproject, ["config", $"submodule.{name}.active", "true"], cancellationToken);
+        await RunGitAsync(superproject, ["-c", "advice.addEmbeddedRepo=false", "add", ".gitmodules", name], cancellationToken);
     }
 
     /// <summary>

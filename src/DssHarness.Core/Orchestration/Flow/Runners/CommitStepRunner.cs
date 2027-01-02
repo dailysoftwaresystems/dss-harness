@@ -45,6 +45,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="publisher">Stages, commits and unstages.</param>
 /// <param name="fileSystem">Reads what the main tree holds at each path, and writes the message the commit is given.</param>
 /// <param name="isolation">Decides the isolation the commit's hooks run inside.</param>
+/// <param name="sshHosts">Says where ssh takes a submodule's push: nothing is committed in one that goes where no person was shown.</param>
 public sealed class CommitStepRunner(
     IHarnessContextLoader contextLoader,
     IHostPlatform platform,
@@ -53,7 +54,8 @@ public sealed class CommitStepRunner(
     IGitClient git,
     IGitPublisher publisher,
     IFileSystem fileSystem,
-    IAgentIsolation isolation) : IFlowStepTypeRunner
+    IAgentIsolation isolation,
+    SshHostNames sshHosts) : IFlowStepTypeRunner
 {
     private readonly MainTreeCommits _commits = new(git, publisher);
 
@@ -215,8 +217,8 @@ public sealed class CommitStepRunner(
         var (main, directory) = (own.Main, own.Directory);
         IReadOnlyList<Recorded> within = [.. made.Where(commit => places.RepositoryOf(commit.Submodule) == own.Submodule)];
 
-        // The index is the person's until the commit stages: anything in it would be swept into the commit.
-        var status = await git.ReadStatusAsync(directory, cancellationToken).ConfigureAwait(false);
+        // The index is the person's until the commit stages: anything in it would be swept into the commit. HEAD is read with it, for what is staged is staged against it.
+        var (status, head) = await git.ReadStatusAtHeadAsync(directory, cancellationToken).ConfigureAwait(false);
 
         if (status.Where(entry => entry.IsStaged).ToList() is { Count: > 0 } held)
         {
@@ -235,7 +237,6 @@ public sealed class CommitStepRunner(
 
         var file = store.ReadFolds(layout);
         IReadOnlyList<FoldOwedPath> weighed = [.. FoldLedger.Owed(file, upstream).Paths.Where(path => places.RepositoryOf(path.Path) == own.Submodule)];
-        var head = await git.ResolveCommitAsync(directory, "HEAD", cancellationToken).ConfigureAwait(false);
 
         if (own.Submodule is not null && weighed.Count == 0 && within.Count == 0)
         {
@@ -349,7 +350,7 @@ public sealed class CommitStepRunner(
         }
 
         // No commit is made in a repository nobody approved, whatever brought the work this far.
-        if (own.Submodule is { } unasked && await SubmoduleBranches.NotApprovedAsync(run, git, main, unasked, platform, sshHosts: null, cancellationToken).ConfigureAwait(false) is { } unapproved)
+        if (own.Submodule is { } unasked && await SubmoduleBranches.NotApprovedAsync(run, git, main, unasked, platform, sshHosts, cancellationToken).ConfigureAwait(false) is { } unapproved)
         {
             return Ended(HarnessExit.Refused, $"{unapproved}. Nothing was staged{own.Said}.");
         }
@@ -494,7 +495,7 @@ public sealed class CommitStepRunner(
 
         if (!listed.Succeeded)
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"git could not list the branches of submodule '{own.Submodule}': {listed.FailureSentence}");
+            throw GitFailure.OfTheCommand($"git could not list the branches of submodule '{own.Submodule}': {listed.FailureSentence}", listed);
         }
 
         var branches = listed.OutputLines;

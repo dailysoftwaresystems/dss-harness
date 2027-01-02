@@ -9,6 +9,12 @@ namespace DssHarness.Tests;
 /// </summary>
 internal static class WorkflowFiles
 {
+    /// <summary>The job of <c>test.yml</c> that holds the steps every runner's shards run; the other runners' test jobs take them by their anchor.</summary>
+    public const string Shards = "test-linux-x64";
+
+    /// <summary>The job of <c>test.yml</c> that holds the steps every runner's build runs; the other runners' build jobs take them by their anchor.</summary>
+    public const string Build = "build-linux-x64";
+
     /// <summary>
     /// The one step of <paramref name="workflow"/> - of its job <paramref name="job"/>, where one is named - whose run line,
     /// or the script its run block holds, names <paramref name="runs"/>: its lines from its name to the line that names

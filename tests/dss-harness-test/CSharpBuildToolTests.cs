@@ -5,6 +5,7 @@ using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.Codebase.MSBuild;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Repository;
 
 namespace DssHarness.Tests;
 
@@ -147,6 +148,45 @@ public sealed partial class CSharpBuildToolTests : IDisposable
         Assert.Contains("MSBuildStartupDirectory", Assert.Single(bound.Anew, said => said.Contains("starts of the build tool's own", StringComparison.Ordinal)), StringComparison.Ordinal);
         Assert.Single(_machine.Requests, request => OfMSBuild(request));
         Assert.DoesNotContain(_machine.Requests, request => request.Arguments is ["msbuild", var project, ..] && project == _temp.Combine("Lib", "Lib.csproj"));
+    }
+
+    /// <summary>
+    /// A new worktree of a repository, as an agent is given it, holds the binding of the main checkout at its first sync, by the machine's own SDK and the resolver the tool registers: the build tool restores
+    /// nothing in it, and the sync's line says so. Its first edit has it asked itself. Red where anything the main checkout holds and a new worktree does not - what a restore writes, first of all - has the
+    /// new tree asked again, which no row of a double's tree shows.
+    /// </summary>
+    [Fact]
+    public async Task ANewWorktree_IsLentTheMainCheckoutsBinding_ByTheMachinesSdk_NothingRestoredInIt()
+    {
+        var harness = new HarnessFactory();
+        await harness.MakeGitRepositoryAsync(_temp.Path, Token);
+        Write(null, Framework, near: false);
+        File.WriteAllText(_temp.Combine(".gitignore"), "bin/\nobj/\n.worktrees/\n.orchestrators/\n");
+        await harness.CommitAllAsync(_temp.Path, "two projects", Token);
+        var layout = new HarnessLayout(_temp.Path, _temp.Path);
+        var run = CodebaseGraphTree.RecordLess(layout, "r1");
+        var agents = _temp.Combine(".worktrees", "r1", "a1");
+        var request = new CodebaseGraphSync(layout, run, CodebaseGraphShape.Default, _temp.Combine(".worktrees"), Rebuild: false, "row");
+
+        await harness.CodebaseGraph.SyncAsync(request, Token);
+        var added = await harness.GitClient.RunAsync(_temp.Path, ["worktree", "add", "-q", "--detach", agents], cancellationToken: Token);
+        Assert.True(added.Succeeded, added.StandardError);
+        var view = request with { Worktree = new CodebaseGraphWorktree("a1", agents) };
+        await harness.CodebaseGraph.SyncAsync(view, Token);
+
+        var line = harness.OrchestrationStore.ReadGraphSyncs(run)[^1];
+        Assert.Equal("a1", line.View);
+        Assert.Equal(string.Empty, string.Join("; ", line.NotLent ?? []));
+        Assert.Equal([CSharpExtractor.Name], line.Lent ?? []);
+        Assert.False(Directory.Exists(Path.Combine(agents, "App", "obj")));
+
+        File.AppendAllText(Path.Combine(agents, "App", "App.cs"), "public class More { }\n");
+        await harness.CodebaseGraph.SyncAsync(view, Token);
+
+        var edited = harness.OrchestrationStore.ReadGraphSyncs(run)[^1];
+        Assert.Null(edited.Lent);
+        Assert.Null(edited.NotLent);
+        Assert.True(File.Exists(Path.Combine(agents, "App", "obj", "project.assets.json")));
     }
 
     /// <summary>

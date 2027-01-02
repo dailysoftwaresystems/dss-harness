@@ -83,7 +83,7 @@ public sealed class NinjaDeadOutputCheck(IProcessRunner processRunner, IFileSyst
                     _processRunner,
 
                     // -n: named, never removed. The harness removes nothing of a build directory it keeps.
-                    NinjaDependencyCheck.Request(buildDirectory, ["-C", buildDirectory, "-n", "-t", "cleandead"], programDirectories, program, environment),
+                    NinjaDependencyCheck.Request(buildDirectory, ["-C", buildDirectory, .. NinjaManifest.Given(_fileSystem, buildDirectory), "-n", "-t", "cleandead"], programDirectories, program, environment),
                     $"'ninja -t cleandead' to name the dead outputs of '{buildDirectory}'",
                     "'ninja -t cleandead'",
                     say,

@@ -55,7 +55,7 @@ public sealed class ShowLegs(
             _platform.PathComparison);
 
         return await _legs
-            .CheckAsync(directory, legNames, LegWorkload.BuildAndTest, here: null, cancellationToken: cancellationToken)
+            .CheckAsync(directory, legNames, LegWorkload.BuildAndTest, here: null, placing: new LegPlacing(Testing.TestService.CommandName), cancellationToken: cancellationToken)
             .ConfigureAwait(false);
     }
 }

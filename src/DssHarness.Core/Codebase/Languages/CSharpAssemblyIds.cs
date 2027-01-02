@@ -55,11 +55,10 @@ public static class CSharpAssemblyIds
 
         try
         {
-            using var reader = new PEReader(image, PEStreamOptions.LeaveOpen);
-
-            if (reader.HasMetadata)
+            if (MetadataOf(image) is { } held)
             {
-                var metadata = reader.GetMetadataReader();
+                using var provider = held;
+                var metadata = provider.GetMetadataReader();
                 var mvid = metadata.GetGuid(metadata.GetModuleDefinition().Mvid);
 
                 if (mvid != Guid.Empty)
@@ -75,6 +74,36 @@ public static class CSharpAssemblyIds
 
         image.Position = start;
         return Content(image);
+    }
+
+    /// <summary>
+    /// The metadata of the image <paramref name="image"/> holds from where it stands, read as bytes; null of one that has none. Never by a reader of the image, which maps a large file: Linux and macOS end a process that reads a map of a file cut short
+    /// meanwhile, as a build that writes the assembly again leaves it.
+    /// </summary>
+    /// <param name="image">A readable stream that seeks, left open.</param>
+    /// <exception cref="BadImageFormatException">It is no image, or ends before its metadata does.</exception>
+    /// <exception cref="IOException">The stream cannot be read.</exception>
+    internal static MetadataReaderProvider? MetadataOf(Stream image)
+    {
+        ArgumentNullException.ThrowIfNull(image);
+
+        var start = image.Position;
+        var headers = new PEHeaders(image, 0, isLoadedImage: false);
+
+        if (headers.MetadataSize <= 0)
+        {
+            return null;
+        }
+
+        if (image.Length - start - headers.MetadataStartOffset < headers.MetadataSize)
+        {
+            throw new BadImageFormatException("the image ends before its metadata does");
+        }
+
+        var held = new byte[headers.MetadataSize];
+        image.Position = start + headers.MetadataStartOffset;
+        image.ReadExactly(held);
+        return MetadataReaderProvider.FromMetadataImage(System.Runtime.InteropServices.ImmutableCollectionsMarshal.AsImmutableArray(held));
     }
 
     /// <summary>

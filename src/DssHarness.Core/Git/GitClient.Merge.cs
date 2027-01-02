@@ -1051,7 +1051,7 @@ public sealed partial class GitClient
                 if (!result.Succeeded)
                 {
                     throw GitFailure.Of(
-                        $"git check-attr failed, so {unread ?? $"what git's attributes declare for {ReportText.Counted(batch.Count, "path")} could not be read"}: {result.FailureSentence}");
+                        $"git check-attr failed, so {unread ?? $"what git's attributes declare for {ReportText.Counted(batch.Count, "path")} could not be read"}: {result.FailureSentence}", met: result);
                 }
 
                 // NUL-separated triples of path, attribute and value. A path carrying a space or a quote
@@ -1285,7 +1285,7 @@ public sealed partial class GitClient
         // 1 is git's answer that the two differ, as 0 is that they do not: neither is a failure.
         if (result.TimedOut || result.ExitCode is not (0 or 1))
         {
-            throw GitFailure.Of($"Could not count the hunks of a merge: {result.FailureSentence}");
+            throw GitFailure.Of($"Could not count the hunks of a merge: {result.FailureSentence}", met: result);
         }
 
         if (!_fileSystem.IsFileOrUnlooked(hunks))

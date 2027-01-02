@@ -18,6 +18,32 @@ public interface ISyncTransportFactory
     ISyncTransport For(HostReport host);
 }
 
+/// <summary>
+/// The transports of one command, each made once by <paramref name="transports"/> and shared by everything the command asks of
+/// that host, so all of it goes over one connection; every one ends as this is disposed.
+/// </summary>
+/// <param name="transports">Makes each.</param>
+internal sealed class CommandTransports(ISyncTransportFactory transports) : ISyncTransportFactory, IAsyncDisposable
+{
+    private readonly Dictionary<HostId, ISyncTransport> _made = [];
+
+    /// <inheritdoc/>
+    public ISyncTransport For(HostReport host)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+
+        if (!_made.TryGetValue(host.Host, out var made))
+        {
+            _made.Add(host.Host, made = transports.For(host));
+        }
+
+        return made;
+    }
+
+    /// <inheritdoc/>
+    public async ValueTask DisposeAsync() => await Task.WhenAll(_made.Values.Select(made => made.DisposeAsync().AsTask())).ConfigureAwait(false);
+}
+
 /// <inheritdoc cref="ISyncTransportFactory"/>
 public sealed class SyncTransportFactory(
     IFileSystem fileSystem,

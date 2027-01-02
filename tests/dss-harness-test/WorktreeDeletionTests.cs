@@ -1063,9 +1063,9 @@ public sealed class WorktreeDeletionTests
         await harness.InitializeGitRepositoryAsync(library.Path, cancellationToken);
 
         // git refuses a submodule from a local path unless file transport is allowed for the command.
-        await harness.RunGitAsync(
+        await harness.AddSubmoduleAsync(
             temp.Path,
-            ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library.Path.Replace('\\', '/'), "lib"],
+            library.Path, "lib",
             cancellationToken);
         await harness.CommitAllAsync(temp.Path, "add lib", cancellationToken);
 
@@ -1397,9 +1397,9 @@ public sealed class WorktreeDeletionTests
 
     /// <summary>Adds <paramref name="library"/> to <paramref name="superproject"/> as the submodule <paramref name="name"/>.</summary>
     private static Task AddSubmoduleAsync(HarnessFactory harness, string superproject, TempDirectory library, string name)
-        => harness.RunGitAsync(
+        => harness.AddSubmoduleAsync(
             superproject,
-            ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", library.Path.Replace('\\', '/'), name],
+            library.Path, name,
             TestContext.Current.CancellationToken);
 
     /// <summary>Commits a new file inside a checked-out submodule, where no remote-tracking ref has it.</summary>

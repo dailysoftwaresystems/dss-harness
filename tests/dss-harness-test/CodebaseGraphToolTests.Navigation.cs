@@ -140,7 +140,7 @@ public sealed partial class CodebaseGraphToolTests
     {
         /// <summary>
         /// <c>outline</c> of a directory gives every file under it, its subdirectories' too, a section for each directory by
-        /// path: each file its own node's line, the language that read it and <c>test</c> where it is test code, then its top
+        /// path: each file its path and its lines, the language that read it and <c>test</c> where it is test code, then its top
         /// declarations - a test file's each naming what it tests by the graph's <c>tests</c> edges - in one answer, what a
         /// listing and a read of every file would take.
         /// </summary>
@@ -157,13 +157,13 @@ public sealed partial class CodebaseGraphToolTests
                 """
                 outline of tests/ (3 file(s)):
                 tests/ (2 file(s)):
-                aa81d6 file tests/ChainTests.cs | tests/ChainTests.cs:1-10 | csharp | test
-                  a2601f type public sealed class ChainTests | tests/ChainTests.cs:3-10 #f890c714 | tests Top (1cba4a)
-                aef0d1 file tests/GeometryTests.cs | tests/GeometryTests.cs:1-10 | csharp | test
-                  896438 type public sealed class GeometryTests | tests/GeometryTests.cs:3-10 #49da99d3 | tests Total (c9e2b2)
+                tests/ChainTests.cs:1-10 | csharp | test
+                  ChainTests 3-10 | tests Chain.Top
+                tests/GeometryTests.cs:1-10 | csharp | test
+                  GeometryTests 3-10 | tests Geometry.Total
                 tests/Support/ (1 file(s)):
-                2f02e7 file tests/Support/Builders.cs | tests/Support/Builders.cs:1-9 | csharp
-                  9a124e type public static class Builders | tests/Support/Builders.cs:3-9 #d50c6992
+                tests/Support/Builders.cs:1-9 | csharp
+                  Builders 3-9
                 """.ReplaceLineEndings("\n"),
                 answer.Text);
 
@@ -190,7 +190,7 @@ public sealed partial class CodebaseGraphToolTests
         /// <summary>
         /// The repository's <c>outline</c> outlines the root's own files as a directory's are, after its projects, directories and
         /// namespaces: the Demo tree's project at its root (<see cref="DemoProject"/>) first, and among the root's files, with
-        /// each property its PropertyGroup declares beneath it, its value the key's summary.
+        /// each property its PropertyGroup declares beneath it.
         /// </summary>
         [Fact]
         public async Task Outline_OfTheRepository_OutlinesTheRootsOwnFiles()
@@ -212,11 +212,11 @@ public sealed partial class CodebaseGraphToolTests
                     "namespace Demo.Generated (1 declaration(s))",
                     "namespace Demo.Tests (1 declaration(s))",
                     "./ (2 file(s)):",
-                    "972a59 file Demo.csproj | Demo.csproj:1-10 | msbuild",
-                    "  81598e member TargetFramework | Demo.csproj:3-3 #e447717b | net10.0",
-                    "  8cd585 member Nullable | Demo.csproj:4-4 #0d436529 | enable",
-                    "  25bfa4 member ImplicitUsings | Demo.csproj:5-5 #cddd3b56 | enable",
-                    "42c59a file README.md | README.md:1-1 | markdown",
+                    "Demo.csproj:1-10 | msbuild",
+                    "  TargetFramework 3",
+                    "  Nullable 4",
+                    "  ImplicitUsings 5",
+                    "README.md:1 | markdown",
                 ],
                 lines[1..]);
         }
@@ -343,24 +343,42 @@ public sealed partial class CodebaseGraphToolTests
             var tool = Tool(tree, await QueriesAsync(tree));
 
             var up = (await AskAsync(tool, """{"op":"related","symbol":"Demo.Levels.L5.Go","relation":"overrides","depth":4}""")).Text;
-            var further = (await AskAsync(tool, """{"op":"related","symbol":"Demo.Levels.L5.Go","relation":"overrides","depth":5}""")).Text.Split('\n');
+            var further = (await AskAsync(tool, """{"op":"related","symbol":"Demo.Levels.L5.Go","relation":"overrides","depth":5}""")).Text;
             var down = (await AskAsync(tool, """{"op":"related","symbol":"Demo.Levels.L0.Go","relation":"overriddenBy","depth":4}""")).Text;
 
             Assert.Equal(
                 """
-                1: a0d8d6 member public override int Go() | src/Levels.cs:25-25 #abddf906
-                2: 83a0d4 member public override int Go() | src/Levels.cs:20-20 #cec9fb28
-                3: df4c25 member public override int Go() | src/Levels.cs:15-15 #333f5045
-                4: cd891f member public override int Go() | src/Levels.cs:10-10 #bfa49a5a
+                overrides of 'Demo.Levels.L5.Go': 4 node(s)
+                1 away:
+                src/Levels.cs
+                  L4.Go 25
+                2 away:
+                src/Levels.cs
+                  L3.Go 20
+                3 away:
+                src/Levels.cs
+                  L2.Go 15
+                4 away:
+                src/Levels.cs
+                  L1.Go 10
                 """.ReplaceLineEndings("\n"),
                 up);
-            Assert.Equal([.. up.Split('\n'), "5: 08eee5 member public virtual int Go() | src/Levels.cs:5-5 #a46d557d"], further);
+            Assert.Equal(up.Replace("4 node(s)", "5 node(s)", StringComparison.Ordinal) + "\n5 away:\nsrc/Levels.cs\n  L0.Go 5", further);
             Assert.Equal(
                 """
-                1: cd891f member public override int Go() | src/Levels.cs:10-10 #bfa49a5a
-                2: df4c25 member public override int Go() | src/Levels.cs:15-15 #333f5045
-                3: 83a0d4 member public override int Go() | src/Levels.cs:20-20 #cec9fb28
-                4: a0d8d6 member public override int Go() | src/Levels.cs:25-25 #abddf906
+                overriddenBy of 'Demo.Levels.L0.Go': 4 node(s)
+                1 away:
+                src/Levels.cs
+                  L1.Go 10
+                2 away:
+                src/Levels.cs
+                  L2.Go 15
+                3 away:
+                src/Levels.cs
+                  L3.Go 20
+                4 away:
+                src/Levels.cs
+                  L4.Go 25
                 """.ReplaceLineEndings("\n"),
                 down);
         }
@@ -376,19 +394,19 @@ public sealed partial class CodebaseGraphToolTests
             using var tree = await TreeAsync([.. Navigation, .. XamlView]);
             var tool = Tool(tree, await QueriesAsync(tree));
 
-            var bases = (await AskAsync(tool, """{"op":"related","symbol":"Demo.Levels.L5","relation":"bases","depth":4}""")).Text.Split('\n');
+            var bases = (await AskAsync(tool, """{"op":"related","symbol":"Demo.Levels.L5","relation":"bases","depth":4}""")).Text;
             var dispatchers = (await AskAsync(tool, """{"op":"related","symbol":"Demo.Circle.Area","relation":"dispatchers"}""")).Text;
             var uses = (await AskAsync(tool, """{"op":"related","symbol":"Bump","relation":"uses"}""")).Text;
             var users = (await AskAsync(tool, """{"op":"related","symbol":"_count","relation":"users"}""")).Text;
-            var tested = (await AskAsync(tool, """{"op":"related","symbol":"TopAddsTwo","relation":"tested"}""")).Text.Split('\n');
+            var tested = (await AskAsync(tool, """{"op":"related","symbol":"TopAddsTwo","relation":"tested"}""")).Text;
             var parts = (await AskAsync(tool, """{"op":"related","symbol":"csharp:/Demo/Shop.Cart","relation":"parts"}""")).Text;
 
-            Assert.Equal(["1: 6cad2d type public class L4 : L3", "2: 4deac3 type public class L3 : L2", "3: 3683c1 type public class L2 : L1", "4: c18d20 type public class L1 : L0"], bases.Select(line => line[..line.IndexOf(" | ", StringComparison.Ordinal)]));
-            Assert.Equal("1: bfc162 member double Area() | src/Shapes.cs:6-6 #704ac59f | 1 caller(s), 0 callee(s)", dispatchers);
-            Assert.Equal("1: b2232b member private int _count | src/Counter.cs:5-5 #d7aa9f15", uses);
-            Assert.StartsWith("users of 'Demo.Counting.Counter._count': 1 reference(s) in 1 file(s): src/ 1\nsrc/Counter.cs\n  0f3297 Counter.Bump\n    9 ", users, StringComparison.Ordinal);
-            Assert.Equal("1: 1cba4a member public static int Top() | src/Chain.cs:15-18 #54195ec1 | 1 caller(s), 1 callee(s)", tested[0]);
-            Assert.Equal("1: 517bd8 type Shop.Cart | Views/Cart.xaml:1-5 #5463169e", parts);
+            Assert.Matches("^bases of 'Demo\\.Levels\\.L5': 4 node\\(s\\)\n1 away:\nsrc/Levels\\.cs\n  L4 [0-9-]+\n2 away:\nsrc/Levels\\.cs\n  L3 [0-9-]+\n3 away:\nsrc/Levels\\.cs\n  L2 [0-9-]+\n4 away:\nsrc/Levels\\.cs\n  L1 [0-9-]+$", bases);
+            Assert.Equal("dispatchers of 'Demo.Circle.Area': 1 node(s)\nsrc/Shapes.cs\n  IShape.Area 6", dispatchers);
+            Assert.Equal("uses of 'Demo.Counting.Counter.Bump': 1 node(s)\nsrc/Counter.cs\n  Counter._count 5", uses);
+            Assert.Equal("users of 'Demo.Counting.Counter._count': 1 reference(s) in 1 file(s): src/ 1\nsrc/Counter.cs\n  Counter.Bump 9", users);
+            Assert.Equal("tested of 'Demo.Chain.Tests.ChainTests.TopAddsTwo': 1 node(s)\nsrc/Chain.cs\n  Chain.Top 15-18", tested);
+            Assert.Equal("parts of 'Shop.Cart': 1 node(s)\nViews/Cart.xaml\n  Cart 1-5", parts);
         }
 
         /// <summary>
@@ -436,7 +454,7 @@ public sealed partial class CodebaseGraphToolTests
             var architecture = Prose.Document("docs", "architecture.md");
             var readme = Prose.Document("README.md");
 
-            Assert.Contains(Prose.Words("whose `op` is `find`, `node`, `related`, `outline`, `around`, `impact`, `body`, `sites`, `pack`, `changes`, `map`, `edit` or `wholeFile`"), architecture, StringComparison.Ordinal);
+            Assert.Contains(Prose.Words("whose `op` is `uses`, `find`, `node`, `related`, `outline`, `around`, `impact`, `body`, `sites`, `pack`, `changes`, `map`, `edit` or `wholeFile`"), architecture, StringComparison.Ordinal);
             Assert.Contains(Prose.Words($"`related` walks one relation (`{nameof(GraphRelations)}.{nameof(GraphRelations.Described)}`, the one list of each relation and what it reaches, which the schema's `relation` and the help say: {string.Join(", ", GraphRelations.All.Take(9).Select(relation => $"`{relation}`"))}, and {string.Join(", ", GraphRelations.All.Skip(9).SkipLast(1).Select(relation => $"`{relation}`"))} and `{GraphRelations.All[^1]}`"), architecture, StringComparison.Ordinal);
             Assert.Contains(Prose.Words($"`outline` of a directory (`{nameof(CodebaseGraphQueries)}.{nameof(CodebaseGraphQueries.FilesUnder)}`, the directory as `{nameof(CodebaseGraphQueries)}.{nameof(CodebaseGraphQueries.DirectoryNamed)}` reads it"), architecture, StringComparison.Ordinal);
             Assert.Contains(Prose.Words($"then each of its top declarations (`{nameof(CodebaseGraphQueries)}.{nameof(CodebaseGraphQueries.TopDeclarations)}`: every type and member no type or member of the file holds"), architecture, StringComparison.Ordinal);

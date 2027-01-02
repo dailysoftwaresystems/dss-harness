@@ -22,7 +22,7 @@ give settles them too - each with its id, title, description, where and proof; e
   as accepting the failure. Nobody is asked now: the step runs again, and you are asked again if it fails. Say exactly
   what is needed, and the choices.
 
-Never weaken what found the failure to make it pass.
+Never weaken what found the failure to make it pass: leave no leg out, switch no setting off, skip no test.
 
 ## What to return
 
@@ -32,6 +32,10 @@ where the course is fix, empty otherwise; the choices where the course is person
 ## A definition of done
 
 {text.done}
+
+## A test that cannot run
+
+{text.testsKept}
 
 ## Issues that were there before
 

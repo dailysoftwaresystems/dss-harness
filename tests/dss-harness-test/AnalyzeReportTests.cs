@@ -14,7 +14,7 @@ namespace DssHarness.Tests;
 /// <summary>
 /// The analysis of a run's report: one agent reads the deterministic report and brings its pain points, its answer
 /// held to the schema the tool ships and to the report's own numbers - a citation the report does not hold asked
-/// again for, twice at most, then refused - the analysis kept beside the report it read with the report's hash, its
+/// again for while a retry of its model is left, then refused - the analysis kept beside the report it read with the report's hash, its
 /// spend the person's and never the run's, and the verb refused where tierConfig names no reporting tier.
 /// </summary>
 public sealed class AnalyzeReportTests
@@ -1107,7 +1107,7 @@ public sealed class AnalyzeReportTests
                     Cited("steps", "b", "tokens", "100500"),
                     Cited("steps", "a", "usd", "0.0100"),
                     Cited("errors", "c@1", "exit", "20"),
-                    Cited("signals", "slowestStep#2", "said", "a took 10.0 s of run time"),
+                    Cited("signals", "slowestStep#2", "said", "a took 10.0 s from its start to its end, its waits in it: its run time was not measured"),
                     Cited("totals", string.Empty, "tokens.input", "180000"),
                     Cited("theRun", string.Empty, "budget.usd", "0.03"),
                     Cited("totals", "model-y", "usd", "0.02"),

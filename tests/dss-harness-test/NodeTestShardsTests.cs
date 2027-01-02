@@ -141,6 +141,9 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
     [InlineData("node|--no-experimental-strip-types|--test", null, false)]
     [InlineData("node|--experimental-strip-types|--no-experimental-strip-types|--test", null, false)]
     [InlineData("node|--no-experimental-strip-types|--experimental-transform-types|--test", null, true)]
+    [InlineData("node|--no-strip-types|--test", null, false)]
+    [InlineData("node|--no-experimental-strip-types|--strip-types|--test", null, true)]
+    [InlineData("node|--test", "--no-strip-types", false)]
     [InlineData("node|--test", "--max-old-space-size=4096 --no-experimental-strip-types", false)]
     [InlineData("node|--test", "\"--no-experimental-strip-types\"", false)]
     [InlineData("node|--experimental-strip-types|--test", "--no-experimental-strip-types", true)]
@@ -310,6 +313,10 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
     [InlineData("node|--test|--test-skip-pattern=slow", "its args give '--test-skip-pattern', with which it passes over tests inside their files again in each shard")]
     [InlineData("node|--test|--test-shard=1/2", "its args give '--test-shard', which splits its tests again in each shard")]
     [InlineData("node|--test|--watch", "its args give '--watch', with which it does not end")]
+    [InlineData("node|--test|--test-isolation=none", "its args give '--test-isolation', with which it runs every file in one process, and the report names no file")]
+    [InlineData("node|--test|--test-isolation=process", null)]
+    [InlineData("node|--test|--test-isolation|process", null)]
+    [InlineData("node|--test|--experimental-test-isolation=none|--test-isolation=process", null)]
     [InlineData("node|--test|--experimental-test-isolation=none", "its args give '--experimental-test-isolation', with which it runs every file in one process, and the report names no file")]
     [InlineData("node|--test|--test-reporter=tap", "its args give '--test-reporter', with which it names a reporter of its own, and each shard is given the one that writes its report")]
     [InlineData("node|--test|--test-reporter-destination=out.tap", "its args give '--test-reporter-destination', with which it names where its reporter writes, and each shard is given its own")]
@@ -354,6 +361,25 @@ public sealed class NodeTestShardsTests : IDisposable, IListsItsFixture<NodeTest
     private static IEnumerable<string> Named(IEnumerable<TestUnit> units) => units.Select(unit => unit.Name);
 
     private static string Line(TestCommand command) => string.Join(' ', [command.Program, .. command.Arguments]);
+
+    /// <summary>
+    /// No two shards run at once where the command has its runner run its files one at a time, which is its author's word for tests
+    /// that never run beside each other. One that says nothing of it, or how many at once, has them run beside each other.
+    /// </summary>
+    /// <param name="command">The leg's command.</param>
+    /// <param name="told">What of it says so; <see langword="null"/> where nothing does.</param>
+    [Theory]
+    [InlineData("node|--test", null)]
+    [InlineData("node|--test|--test-concurrency=1", "--test-concurrency=1")]
+    [InlineData("node|--test|--test-concurrency=2", null)]
+    public async Task ACommandToldToRunItsFilesOneAtATime_HasItsShardsRunSo(string command, string? told)
+    {
+        _temp.WriteFile("a.test.js", string.Empty);
+
+        var listing = await new NodeTestShards().ListAsync(Tests(command), TestContext.Current.CancellationToken);
+
+        Assert.Equal(told is null ? null : $"its command gives '{told}', which has its tests run one at a time", listing.OneAtATime);
+    }
 
     /// <summary>The leg's tests of <paramref name="command"/>, its words apart at <c>|</c>; a Node that says it is 24.1.0, where it is asked, unless <paramref name="answers"/> say otherwise.</summary>
     private SplitTests Tests(string command, Answers? answers = null)

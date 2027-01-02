@@ -37,12 +37,10 @@ public sealed record LegTreeStand(string Head, IReadOnlyDictionary<string, strin
 
         try
         {
-            if (await git.ResolveCommitAsync(tree, "HEAD", cancellationToken).ConfigureAwait(false) is not { } head)
+            if (await git.ListWorkingFilesAtHeadAsync(tree, cancellationToken).ConfigureAwait(false) is not (var working, { } head))
             {
                 return null;
             }
-
-            var working = await git.ListWorkingFilesAsync(tree, cancellationToken).ConfigureAwait(false);
 
             // One the index marks as git's not to look at is in no status, and is what the legs ran on all the same.
             var marked = await git.ListMarkedNamesChangedAsync(tree, cancellationToken).ConfigureAwait(false);

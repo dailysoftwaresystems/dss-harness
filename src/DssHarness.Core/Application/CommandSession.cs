@@ -131,7 +131,11 @@ public sealed class CommandSession : IAsyncDisposable
         using var telling = Waits.TellingTo(told => _output.Info(_options.Command, told.Line()));
 
         // A record of holds a power cut left as zeros is read as holding nothing as deep below, and is no less to be told.
-        using var cuts = Execution.PowerCuts.TellingTo(line => _output.Warn(_options.Command, line));
+        // On Windows, and in a WSL distribution of it, Windows is asked then when it started, and no sooner: what asks it is
+        // built only then too, for a machine this build cannot run on has none to build, and is to be told so by the line the operation fails with.
+        using var cuts = Execution.PowerCuts.TellingTo(
+            line => _output.Warn(_options.Command, line),
+            stop => _services.GetService<Hosts.IWindowsHost>()?.StartAsync(stop) ?? Task.FromResult(Execution.PowerCuts.NobodyAsks));
 
         // A wait for a program that holds a file the operation reads or writes, made with no stop of its own - a record of a
         // run's, a ledger's line - ends at the operation's own stop, wherever below it the wait is: no command waits past it,

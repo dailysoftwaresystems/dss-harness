@@ -33,7 +33,7 @@ public interface IRecordSections
 /// <inheritdoc cref="IRecordSections"/>
 /// <remarks>
 /// Each section is the machine-wide lock of its file (<see cref="MachineWideFile"/>): another process's is waited for for as
-/// long as it holds it - a holder that ended holding it is let go by the system - told every five minutes naming the file,
+/// long as it holds it - a holder that ended holding it is let go by the system - told after five seconds and then every five minutes naming the file,
 /// and ended by the token; never refused for how long another took.
 /// </remarks>
 /// <param name="fileSystem">Tells where a section's file is, however its path is spelt (<see cref="RecordMutex.NamesOf"/>).</param>

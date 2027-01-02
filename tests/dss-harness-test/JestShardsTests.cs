@@ -48,7 +48,7 @@ public sealed class JestShardsTests : IDisposable
             [("src/a.test.js", "src/a.test.js", paths[0]), ("b (x).test.js", "b (x).test.js", paths[1])],
             listing.Units.Select(unit => (unit.Name, unit.Source, unit.Given)));
         Assert.All(listing.Units, unit => Assert.Empty(unit.Tests));
-        Assert.Equal(["npx jest --ci -t adds --listTests --json src"], answers.Asked.Select(Line));
+        Assert.Equal(["npx jest --ci -t adds --listTests --json src", "npx jest --ci -t adds --showConfig src"], answers.Asked.Select(Line));
     }
 
     /// <summary>No file listed is no unit, and what is no one list of paths is refused with what jest said: it is never read as none.</summary>
@@ -135,6 +135,66 @@ public sealed class JestShardsTests : IDisposable
     private static TestUnit Unit(string path) => new(path, []) { Source = path, Given = path };
 
     private static string Line(DssHarness.Core.Testing.TestCommand command) => string.Join(' ', [command.Program, .. command.Arguments]);
+
+    /// <summary>
+    /// No two shards run at once where the command has its runner run its files one at a time, which is its author's word for tests
+    /// that never run beside each other. One that says nothing of it, or how many at once, has them run beside each other.
+    /// </summary>
+    /// <param name="command">The leg's command.</param>
+    /// <param name="told">What of it says so; <see langword="null"/> where nothing does.</param>
+    [Theory]
+    [InlineData("jest", null)]
+    [InlineData("jest|--runInBand", "--runInBand")]
+    [InlineData("jest|-i", "-i")]
+    [InlineData("jest|--run-in-band", "--run-in-band")]
+    [InlineData("jest|--runInBand=false", null)]
+    [InlineData("jest|--maxWorkers=1", "--maxWorkers=1")]
+    [InlineData("jest|-w|1", "-w 1")]
+    [InlineData("jest|--maxWorkers|4", null)]
+    [InlineData("jest|--maxWorkers=50%", null)]
+    public async Task ACommandToldToRunItsFilesOneAtATime_HasItsShardsRunSo(string command, string? told)
+    {
+        var listing = await new JestShards().ListAsync(Tests(command, Configured(4, "/app/node_modules/jest-runner/build/index.js")), TestContext.Current.CancellationToken);
+
+        Assert.Equal(told is null ? null : $"its command gives '{told}', which has its tests run one at a time", listing.OneAtATime);
+    }
+
+    /// <summary>
+    /// No two shards run at once where jest's configuration gives it one worker, as jest says it once it has resolved it - on a
+    /// machine of many processors, which its Node.js is told beside the options it is given already -; nor where a project's
+    /// files are run by a runner that is not jest's, or jest says no configuration.
+    /// </summary>
+    /// <param name="workers">How many workers it says; none where it says no configuration.</param>
+    /// <param name="runner">What runs a project's files.</param>
+    /// <param name="told">Why no two shards run at once.</param>
+    [Theory]
+    [InlineData(999, "/app/node_modules/jest-runner/build/index.js", null)]
+    [InlineData(999, "C:\\app\\node_modules\\jest-runner\\build\\index.js", null)]
+    [InlineData(1, "/app/node_modules/jest-runner/build/index.js", "its configuration gives jest one worker, which runs its files one at a time")]
+    [InlineData(999, "/app/node_modules/jest-serial-runner/index.js", "its configuration has jest run files by '/app/node_modules/jest-serial-runner/index.js', which may run them one at a time and says so in its code alone")]
+    [InlineData(null, "", "how many workers jest's configuration gives it could not be asked")]
+    public async Task AConfigurationOfOneWorker_HasItsShardsRunOneAtATime(int? workers, string runner, string? told)
+    {
+        var answers = Configured(workers, runner);
+        var tests = Tests("jest", answers) with { Variable = name => name == "NODE_OPTIONS" ? "--no-warnings" : null };
+        var listing = await _strategy.ListAsync(tests, TestContext.Current.CancellationToken);
+        var options = answers.Asked[^1].Environment["NODE_OPTIONS"]!;
+
+        Assert.Equal(told, listing.OneAtATime);
+        Assert.StartsWith("--no-warnings --require \"", options, StringComparison.Ordinal);
+        Assert.Equal(
+            ShardReporters.TextOf(ShardReporters.NodeProcessors),
+            File.ReadAllText(options["--no-warnings --require \"".Length..^1].Replace(@"\\", @"\", StringComparison.Ordinal)));
+    }
+
+    /// <summary>Lists one file, and says a configuration of <paramref name="workers"/> as jest does, between what a package manager prints.</summary>
+    private static Answers Configured(int? workers, string runner)
+        => new((command, _) => new ShardAnswer(
+            0,
+            !command.Arguments.Contains("--showConfig") ? "[\"/a.test.js\"]\n"
+                : workers is null ? "nothing\n"
+                : $"> jest\n{{\n  \"configs\": [ {{ \"runner\": {JsonSerializer.Serialize(runner)} }} ],\n  \"globalConfig\": {{ \"maxWorkers\": {workers} }}\n}}\nDone\n",
+            string.Empty));
 
     private SplitTests Tests(string command, Answers? answers = null)
     {

@@ -181,6 +181,51 @@ public sealed class ProcessKernel : IProcessKernel
         return process.PrivateMemorySize64;
     }
 
+    /// <summary>
+    /// The processors' time the process used, its own code's and the kernel's for it - on Linux with that of its children
+    /// that ended -; <see langword="null"/> where it ended or will not say.
+    /// </summary>
+    /// <param name="id">The process.</param>
+    internal TimeSpan? Worked(int id)
+    {
+        if (_platform.Current == PlatformId.MacOs)
+        {
+            var usage = new byte[ResourceUsageSize];
+
+            // Counted in the clock's own unit, which is a nanosecond on no Apple processor.
+            return ProcPidResourceUsage(id, 0, usage) == 0 && MachTimebase(out var unit) == 0 && unit.Denominator > 0
+                ? TimeSpan.FromMicroseconds((BitConverter.ToInt64(usage, WorkedOffset) + (double)BitConverter.ToInt64(usage, WorkedOffset + sizeof(long))) * unit.Numerator / unit.Denominator / 1000)
+                : null;
+        }
+
+        try
+        {
+            var fields = ProcStat.FieldsAfterName(File.ReadAllText(Path.Combine(Of(id), "stat")));
+            var ticks = Enumerable.Range(ProcStat.WorkedField, 4).Sum(field => ProcStat.Number(fields, field));
+
+            return fields is null ? null : TimeSpan.FromSeconds((ticks ?? 0) / ProcStat.TicksPerSecond);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>Where <c>ri_user_time</c> stands in <c>rusage_info_v0</c>, <c>ri_system_time</c> after it: the first of the counts.</summary>
+    private const int WorkedOffset = 16;
+
+    /// <summary><c>mach_timebase_info_data_t</c>: what the clock's own unit is of a nanosecond.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct MachUnit
+    {
+        public uint Numerator;
+        public uint Denominator;
+    }
+
+    [DllImport("libc", EntryPoint = "mach_timebase_info")]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int MachTimebase(out MachUnit unit);
+
     /// <summary>The bytes of libproc's <c>rusage_info_v0</c>: a uuid of 16, then ten counts of 8.</summary>
     private const int ResourceUsageSize = 16 + (10 * sizeof(long));
 

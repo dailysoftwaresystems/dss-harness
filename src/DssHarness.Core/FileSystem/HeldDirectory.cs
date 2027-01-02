@@ -242,6 +242,14 @@ public sealed class HeldDirectory : IDisposable
     internal static string KeyOf(string place) => FileContentHash.InCapitals(FileContentHash.OfText(Folded(place)));
 
     /// <summary>
+    /// A name of the same place by half its digest (<see cref="FileContentHash.HalfOf"/>), for a directory in a mirror's place: git on Windows follows
+    /// no store of borrowed objects whose path is as long as the system's limit, and no git directory it is given that is nearly so, whatever its settings say of long ones, and two of
+    /// these stand in the path of one below the user's folder.
+    /// </summary>
+    /// <param name="place">The place, whole.</param>
+    internal static string ShortKeyOf(string place) => FileContentHash.HalfOf(FileContentHash.OfText(Folded(place)));
+
+    /// <summary>
     /// The directory <paramref name="name"/> in this one, held: opened as itself, a link refused, made where it is not there
     /// and <paramref name="make"/>.
     /// </summary>
@@ -390,6 +398,12 @@ public sealed class HeldDirectory : IDisposable
     /// <exception cref="IOException">It could not be looked up.</exception>
     internal HeldStanding? StandingOf(HeldName entry)
         => entry.Bytes is { } bytes ? _native.StandingAt(_handle, bytes, Child(entry)) : StandingOf(entry.Name);
+
+    /// <summary>How the file <paramref name="opened"/> stands, read by its own handle, as <see cref="StandingOf(string)"/> reads it by its name.</summary>
+    /// <param name="opened">The entry <paramref name="name"/> of this directory, opened here.</param>
+    /// <param name="name">Its name, which a failure names.</param>
+    /// <exception cref="IOException">It could not be read.</exception>
+    internal HeldStanding StandingOf(FileStream opened, string name) => _native.StandingOf(opened.SafeFileHandle, Child(name));
 
     /// <summary>
     /// The whole path the system names the entry <paramref name="name"/> of this directory by, opened as itself and nothing
@@ -612,7 +626,7 @@ public sealed class HeldDirectory : IDisposable
             }
             else
             {
-                _native.KeepMode(_handle, name, stream.SafeFileHandle);
+                _native.KeepMode(_handle, name, temporary, stream.SafeFileHandle);
             }
 
             if (executable is { } runs && !OperatingSystem.IsWindows())
@@ -770,7 +784,8 @@ public sealed class HeldDirectory : IDisposable
                 Waits.Told,
                 TimeProvider.System,
                 until,
-                GivenNone.Stands);
+                GivenNone.Stands,
+                [path]);
 
         // Whether the file is what the write was decided on, once a try was refused: false while another program keeps it from
         // being read, so nothing is put over what cannot be told.
@@ -989,14 +1004,15 @@ public sealed class HeldDirectory : IDisposable
     /// <param name="cancellationToken">Stops the removal between entries.</param>
     /// <exception cref="IOException">An entry could not be removed; what was removed before stays removed.</exception>
     /// <exception cref="OperationCanceledException">It was stopped; what was removed before stays removed.</exception>
-    public void DeleteDirectory(HeldName entry, CancellationToken cancellationToken)
+    /// <param name="freed">Told how many bytes each file that goes frees; null where nobody counts.</param>
+    public void DeleteDirectory(HeldName entry, CancellationToken cancellationToken, HeldFreed? freed = null)
     {
         switch (entry.Kind)
         {
             case PathKind.None:
                 return;
             case PathKind.Link or PathKind.File:
-                RemoveEntry(entry, cancellationToken);
+                RemoveEntry(entry, cancellationToken, freed);
                 return;
         }
 
@@ -1021,7 +1037,7 @@ public sealed class HeldDirectory : IDisposable
 
             try
             {
-                Emptied(below, cancellationToken);
+                Emptied(below, cancellationToken, freed);
             }
             catch (HeldAboveGoneException)
             {
@@ -1042,7 +1058,7 @@ public sealed class HeldDirectory : IDisposable
     /// held again as itself. A link or a file put in place of a directory since it was listed is removed as itself, and an
     /// entry named by bytes that are no UTF-8 (<see cref="HeldName.Bytes"/>), at any depth, is removed by them. A directory
     /// the walk comes back to, found gone, ends the emptying there (<see cref="HeldAboveGoneException"/>), and whoever asked
-    /// for it walks what is left again (<see cref="DeleteDirectory(HeldName, CancellationToken)"/>).
+    /// for it walks what is left again (<see cref="DeleteDirectory(HeldName, CancellationToken, HeldFreed?)"/>).
     /// </summary>
     /// <param name="top">The directory to empty, which this takes over: let go once it is empty, or where the removal ends early.</param>
     /// <param name="cancellationToken">Stops the removal between entries.</param>
@@ -1052,14 +1068,15 @@ public sealed class HeldDirectory : IDisposable
     /// </exception>
     /// <exception cref="HeldAboveGoneException">A directory it was to come back to is gone; what was removed before stays removed.</exception>
     /// <exception cref="OperationCanceledException">It was stopped; what was removed before stays removed.</exception>
-    private static void Emptied(HeldDirectory top, CancellationToken cancellationToken)
+    /// <param name="freed">Told how many bytes each file that goes frees; null where nobody counts.</param>
+    private static void Emptied(HeldDirectory top, CancellationToken cancellationToken, HeldFreed? freed)
     {
         foreach (var step in Walk(top, static (entry, _) => entry.Kind == PathKind.Directory, cancellationToken))
         {
             switch (step.Kind)
             {
                 case HeldWalkKind.Met:
-                    step.Directory.RemoveEntry(step.Entry, cancellationToken);
+                    step.Directory.RemoveEntry(step.Entry, cancellationToken, freed);
                     break;
 
                 // Put in its place since it was listed: removed as itself.
@@ -1471,7 +1488,7 @@ public sealed class HeldDirectory : IDisposable
     /// The directory <paramref name="entry"/> of this one, held as itself (<see cref="Below(HeldName, bool, string?)"/>) for a
     /// removal to empty, all of it or all but what it keeps: refused where a volume is mounted on it (<see cref="RefuseAMount"/>),
     /// so nothing on that volume is removed. The way a removal goes into the first level below the directory it holds: this
-    /// directory's own (<see cref="DeleteDirectory(HeldName, CancellationToken)"/>), a removal that keeps entries below it and
+    /// directory's own (<see cref="DeleteDirectory(HeldName, CancellationToken, HeldFreed?)"/>), a removal that keeps entries below it and
     /// empties the directories on their way (a host's copy's, all but its marker), and a removal given a place by name
     /// (<see cref="BelowToEmpty(string)"/>). Every deeper level is gone into by the removal's own walk, which refuses a
     /// mount there alike, from the directory it holds.
@@ -1648,6 +1665,52 @@ public sealed class HeldDirectory : IDisposable
         ArgumentNullException.ThrowIfNull(into);
 
         _native.Link(_handle, Checked(name), into._handle, into.Checked(newName), Child(name));
+    }
+
+    /// <summary>
+    /// Takes from the entry <paramref name="name"/> of this directory what its own access list lets the programs of containers write, a link itself and
+    /// never what it leads to: so what is made in it afterwards is born with none of it either. Only Windows lets a container in by
+    /// such a list, which work may give what it makes; elsewhere nothing is asked. Nothing where nothing is there.
+    /// </summary>
+    /// <param name="name">One name in this directory.</param>
+    /// <param name="below">Whether everything below it is closed so too, the directory before what is in it.</param>
+    /// <param name="cancellationToken">Stops the walk between entries.</param>
+    /// <exception cref="IOException">The list of an entry could not be read or written, or a directory below could not be listed.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not.</exception>
+    internal void CloseToContainers(string name, bool below, CancellationToken cancellationToken)
+    {
+        if (!_native.ListsLetContainersIn)
+        {
+            return;
+        }
+
+        Close(this, name);
+
+        if (!below || KindOf(name) != PathKind.Directory)
+        {
+            return;
+        }
+
+        foreach (var step in Walk(Below(name, make: false), static (entry, _) => entry.Kind == PathKind.Directory, cancellationToken))
+        {
+            switch (step.Kind)
+            {
+                case HeldWalkKind.Met or HeldWalkKind.Entering:
+                    Close(step.Directory, step.Entry.Name);
+                    break;
+
+                // Gone, or put in its place, since it was listed.
+                case HeldWalkKind.Fell when step.Why is LinkOnTheWayException or DirectoryNotFoundException:
+                    Close(step.Directory, step.Entry.Name);
+                    break;
+
+                case HeldWalkKind.Fell or HeldWalkKind.Unread:
+                    ExceptionDispatchInfo.Throw(step.Why!);
+                    break;
+            }
+        }
+
+        static void Close(HeldDirectory held, string name) => held._native.CloseToContainers(held._handle, held.Checked(name), held.Walked(name));
     }
 
     /// <summary>Makes in this directory the link <paramref name="name"/> that says it leads to <paramref name="target"/>, as it is spelt.</summary>
@@ -1932,15 +1995,15 @@ public sealed class HeldDirectory : IDisposable
     };
 
     /// <summary>Removes an entry that is no directory as itself, or a directory put in its place since, whole.</summary>
-    private void RemoveEntry(HeldName entry, CancellationToken cancellationToken)
+    private void RemoveEntry(HeldName entry, CancellationToken cancellationToken, HeldFreed? freed = null)
     {
         try
         {
-            RemoveIfThere(entry, directory: false, Child(entry));
+            RemoveIfThere(entry, directory: false, Child(entry), freed);
         }
         catch (HeldIsADirectoryException)
         {
-            DeleteDirectory(entry, cancellationToken);
+            DeleteDirectory(entry, cancellationToken, freed);
         }
     }
 
@@ -1970,10 +2033,16 @@ public sealed class HeldDirectory : IDisposable
     /// tree reached first - two agents removing one at once - is gone as this one was to make it, an empty directory the
     /// other finished removing among them. The one owner of that rule for every entry a removal of a tree reaches.
     /// </summary>
-    private void RemoveIfThere(HeldName entry, bool directory, string path)
+    private void RemoveIfThere(HeldName entry, bool directory, string path, HeldFreed? freed = null)
     {
         try
         {
+            if (freed is not null && !directory && entry is { Kind: PathKind.File, Told: true })
+            {
+                freed.Bytes += _native.RemoveCounted(_handle, Checked(entry.Name), WalkedPath.Whole(path));
+                return;
+            }
+
             Remove(entry, directory, path);
         }
         catch (FileNotFoundException)
@@ -2509,6 +2578,13 @@ public sealed record HeldStanding(long Length, DateTime Written, DateTime Create
         => standing is null ? PathKind.None : standing.Link ? PathKind.Link : standing.Directory ? PathKind.Directory : PathKind.File;
 }
 
+/// <summary>What a removal freed, added up by it as each file goes, so nothing is walked a second time to be counted.</summary>
+public sealed class HeldFreed
+{
+    /// <summary>The lengths of the files whose last name went: one another name holds still frees nothing.</summary>
+    public long Bytes { get; internal set; }
+}
+
 /// <summary>One step of a walk of a held tree (<see cref="HeldDirectory.Walk"/>).</summary>
 /// <param name="Kind">What the step is.</param>
 /// <param name="Directory">The directory the entry is in, held until the next step is asked for.</param>
@@ -2635,7 +2711,11 @@ public sealed class HeldNotADirectoryException(string path) : IOException($"'{pa
 
 /// <summary>A directory a removal found holding something.</summary>
 /// <param name="path">The directory.</param>
-public sealed class HeldNotEmptyException(string path) : IOException($"'{path}' is not empty");
+public sealed class HeldNotEmptyException(string path) : IOException($"'{path}' is not empty")
+{
+    /// <summary>The directory.</summary>
+    public string Directory { get; } = path;
+}
 
 /// <summary>
 /// What a rename by a held directory's name took in its place, other than a link (<see cref="LinkOnTheWayException"/>): a
@@ -2750,8 +2830,11 @@ internal interface IHeldNative
     /// </summary>
     SafeFileHandle CreateFile(SafeFileHandle parent, string name, string path, bool ownersAlone);
 
-    /// <summary>Gives <paramref name="written"/> the mode of the regular file <paramref name="name"/> of <paramref name="parent"/>, where one is there.</summary>
-    void KeepMode(SafeFileHandle parent, string name, SafeFileHandle written);
+    /// <summary>
+    /// Gives <paramref name="written"/>, the file <paramref name="temporary"/> of <paramref name="parent"/>, the mode of the regular file <paramref name="name"/> there, where one is; on Windows, the access list that file has of its own, where it has one beside
+    /// what its directory gives.
+    /// </summary>
+    void KeepMode(SafeFileHandle parent, string name, string temporary, SafeFileHandle written);
 
     /// <summary>Renames the file written, <paramref name="temporary"/>, over <paramref name="name"/> in <paramref name="parent"/>.</summary>
     void Replace(SafeFileHandle parent, string temporary, SafeFileHandle written, string name, string path);
@@ -2764,6 +2847,14 @@ internal interface IHeldNative
     /// <param name="path">What it is, for a refusal.</param>
     /// <exception cref="IOException">The system could not make it durable.</exception>
     void Synced(SafeFileHandle handle, string path);
+
+    /// <summary>
+    /// Makes the entries of the directory at <paramref name="directory"/> durable, what was renamed into it, made in it or removed from it, and below it, before this returns: for a change that must be on one volume before
+    /// the next is made on another, whose order no volume's own log keeps.
+    /// </summary>
+    /// <param name="directory">The directory, whole.</param>
+    /// <exception cref="IOException">The system could not make them durable, or the directory is not there.</exception>
+    void EntriesSynced(string directory);
 
     /// <summary>
     /// Opens the regular file <paramref name="name"/> of <paramref name="parent"/> as itself to read and write, made where
@@ -2836,6 +2927,17 @@ internal interface IHeldNative
     /// them, never by the name it reads as (<see cref="OpenDirectory(SafeFileHandle, byte[], string)"/>).
     /// </summary>
     void Remove(SafeFileHandle parent, byte[] name, bool directory, string path);
+
+    /// <summary>
+    /// Removes the file or the link <paramref name="name"/> of <paramref name="parent"/> as <see cref="Remove(SafeFileHandle, string, bool, WalkedPath)"/> does, and
+    /// says how many bytes that frees, told by the entry as it goes: a file's length where this was its last name, and nothing where
+    /// another name holds it still, where it is no regular file, or where the system does not say.
+    /// </summary>
+    long RemoveCounted(SafeFileHandle parent, string name, WalkedPath path)
+    {
+        Remove(parent, name, directory: false, path);
+        return 0;
+    }
 
     /// <summary>Whether a volume is mounted on <paramref name="child"/>, a directory held in <paramref name="parent"/> (<see cref="HeldDirectory.IsMountedOn"/>).</summary>
     bool IsMountedOn(SafeFileHandle parent, SafeFileHandle child, string path);
@@ -2978,6 +3080,14 @@ internal interface IHeldNative
     /// no UTF-8 <paramref name="toName"/> in <paramref name="toParent"/>, replacing what is there.
     /// </summary>
     void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, byte[] toName, string from, string to);
+
+    /// <summary>Whether the system lets a container's programs write an entry by that entry's own access list, as Windows alone does: an isolation elsewhere goes by paths and mounts.</summary>
+    bool ListsLetContainersIn { get; }
+
+    /// <summary>Takes from the entry <paramref name="name"/> of <paramref name="parent"/>, itself, what its access list lets a container's programs write (<see cref="ListsLetContainersIn"/>); nothing where nothing is there.</summary>
+    /// <exception cref="IOException">Its list could not be read or written.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not.</exception>
+    void CloseToContainers(SafeFileHandle parent, string name, WalkedPath path);
 
     /// <summary>
     /// Whether the open of a file can wait, as the system keeps files that are no regular files, no directories and no

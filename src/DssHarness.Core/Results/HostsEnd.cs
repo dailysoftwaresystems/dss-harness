@@ -27,6 +27,9 @@ public sealed record HostsEnd(string Host, string Command, int ExitCode, string?
     /// </summary>
     public IReadOnlyList<(string Leg, IReadOnlyList<string> Said)> Retried { get; init; } = [];
 
+    /// <summary>Who can mend it, as the host said it (<see cref="Execution.LedgerDocument.Mend"/>); null where its code tells.</summary>
+    public EndMend? Mend { get; init; }
+
     /// <summary>What one end of a host's has in common with another that is the same: all of it but the legs it was met for, and how often each was started.</summary>
     internal (string Host, string Command, int ExitCode, string? Words, bool Stopped) Cause => (Host, Command, ExitCode, Words, Stopped);
 

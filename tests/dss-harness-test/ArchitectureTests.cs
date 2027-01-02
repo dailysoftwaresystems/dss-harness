@@ -92,7 +92,7 @@ public sealed partial class ArchitectureTests
     [Fact]
     public void TheCommandLine_ReferencesNoContainer()
     {
-        using var stream = File.OpenRead(CliRunner.CliAssemblyPath);
+        using var stream = File.OpenRead(CliRunner.BuiltAssemblyPath);
         using var pe = new PEReader(stream);
         var md = pe.GetMetadataReader();
 
@@ -156,6 +156,25 @@ public sealed partial class ArchitectureTests
     {
         Assert.Equal([typeof(DssHarness.Core.Codebase.Languages.CSharpUsingNames)], CoreImplementations<DssHarness.Core.Codebase.IUsingNameReader>.Types);
         Assert.Contains(CoreTypes, type => type is { IsNestedPrivate: true } && typeof(DssHarness.Core.Codebase.IUsingNameReader).IsAssignableFrom(type));
+    }
+
+    /// <summary>
+    /// Every contract of the core's a part answers, and a scan looks for (<c>CoreImplementations</c>, whichever source names it),
+    /// is one the parts are asked for (<see cref="CoreParts.For"/>): one answered in a part and looked for in the core alone would
+    /// be left out with no word. One no scan looks for - what a record kept as a journal is, which whoever keeps it hands on
+    /// itself - is left out of nothing.
+    /// </summary>
+    [Fact]
+    public void NoPartOfTheCore_AnswersAContractItIsNotAskedFor()
+    {
+        var scanned = ContractsAScanLooksFor();
+        var answered = CoreParts.All.Skip(1).SelectMany(part => part.GetTypes()).SelectMany(type => type.GetInterfaces())
+            .Where(contract => contract.Assembly == typeof(CoreParts).Assembly && scanned.Contains(contract.Name.Split('`')[0])).Distinct().ToList();
+
+        Assert.Contains(nameof(DssHarness.Core.Results.IBuiltInParser), scanned);
+        Assert.Contains(typeof(DssHarness.Core.Codebase.ICodeGraphExtractor), answered);
+        Assert.Empty(answered.Where(contract => CoreParts.For(contract).Count != CoreParts.All.Count).Select(contract => contract.FullName));
+        Assert.Equal([typeof(CoreParts).Assembly], CoreParts.For(typeof(DssHarness.Core.Results.IBuiltInParser)));
     }
 
     /// <summary>
@@ -775,6 +794,7 @@ public sealed partial class ArchitectureTests
     private static readonly Dictionary<string, string> NamedFactsAndPlannedRules = new(StringComparer.Ordinal)
     {
         [@"DssHarness.Core\Orchestration\Flow\FlowIssueGroup.cs|Most"] = "a partition: how many small issues one visit of a triage checks, five by the user's word; the next go with another visit, and none is left out",
+        [@"DssHarness.Core\Orchestration\Flow\OlderIssueSize.cs|MostDays"] = "the user's word of what a small mend is, two hours of a person's work: a larger one is asked about, and none is left out",
         // External facts, E1-E11, each kept and named as the fact it is.
         [@"DssHarness.Core\Waiting\Waits.cs|LeastPause"] = "E8: .NET's timers are asked for a millisecond at least",
         [@"DssHarness.Core\Agents\ClaudeApi\ClaudeApiRequest.cs|MostLeastItems"] = "E10: Claude's structured outputs take minItems 0 or 1 and no maxItems",
@@ -792,6 +812,8 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Agents\Runtime\TarReading.cs|MostOfAName"] = "E9: the longest path any system opens is 32,767 characters, each of three bytes at the most",
         [@"DssHarness.Core\Platform\MacSandboxHost.cs|MostPathBytes"] = "E9: macOS PATH_MAX is 1024",
         [@"DssHarness.Core\Processes\Containment.cs|JobObjectExtendedLimit"] = "E9: the Windows information class a job's limits are set through, the interop's own value",
+        [@"DssHarness.Core\Orchestration\Flow\Runners\PublishStepRunners.cs|BodyLimit"] = "GitHub takes a pull request's text of at most 65,536 characters: what is longer says that its rest stands in the run's records",
+        [@"DssHarness.Core\Orchestration\Flow\Runners\PublishStepRunners.cs|TitleLimit"] = "GitHub takes a pull request's title of at most 256 characters: a longer one stands whole in the text",
         [@"DssHarness.Core\Web\Index\SitemapDocument.cs|MostEntries"] = "E11: a sitemap holds at most 50,000 URLs (sitemaps.org)",
         [@"DssHarness.Core\Web\Index\SitemapDocument.cs|MostBytes"] = "E11: a sitemap holds at most 50 MiB (sitemaps.org)",
 
@@ -978,12 +1000,14 @@ public sealed partial class ArchitectureTests
         // document kind is the session's, and neither is the command's to write.
         ["DssHarness.Core.Legs.LegsReports"] = "renders the report the legs command's use case answers",
         ["DssHarness.Core.Tools.ToolProvisionReports"] = "renders the report the install-missing-tools command's use case answers",
+        ["DssHarness.Core.Packages.PrebuildReports"] = "renders the report the prebuild command's use case answers",
         ["DssHarness.Core.Agents.AgentProviderReports"] = "renders the report the list-agent-providers command's use case answers",
         ["DssHarness.Core.Anchors.AnchorReports"] = "renders the report the anchor commands' use case answers",
         ["DssHarness.Core.Anchors.AnchorCitationReports"] = "renders the report the check-anchor-citations command's use case answers",
         ["DssHarness.Core.Ci.CiLegsReports"] = "renders the report the check-ci-legs command's use case answers",
         ["DssHarness.Core.Ci.CiFailuresReports"] = "renders the report the read-ci-failures command's use case answers",
         ["DssHarness.Core.Orchestration.Flow.WorkflowExportReports"] = "renders the report the export-workflow command's use case answers",
+        ["DssHarness.Core.Orchestration.Flow.ReadinessReports"] = "renders the report the check command's use case answers",
         ["DssHarness.Core.Orchestration.Flow.WorkflowValidationReports"] = "renders the report the validate-workflow command's use case answers",
         ["DssHarness.Core.Orchestration.Flow.WorkflowCacheReports"] = "renders the report the workflow-cache command's use case answers",
         ["DssHarness.Core.Codebase.CodebaseGraphQueryReports"] = "renders the report the query-codebase-graph command's use case answers",
@@ -1231,7 +1255,7 @@ public sealed partial class ArchitectureTests
     /// </summary>
     private static HashSet<string> CoreTypesTheCommandLineReferences()
     {
-        using var stream = File.OpenRead(CliRunner.CliAssemblyPath);
+        using var stream = File.OpenRead(CliRunner.BuiltAssemblyPath);
         using var pe = new PEReader(stream);
         var md = pe.GetMetadataReader();
         var referenced = new HashSet<string>(StringComparer.Ordinal);

@@ -56,6 +56,9 @@ inputs:
   - name: planSummary
     kind: value
     description: What the item is part of, which its builder reads, and redo and undo with it - in a round the plan's summary of what it set out to do, and for a way to split tests its own; absent where the recovery uses the pipeline, whose remedy reads the diagnosis instead, for a failure the recovery puts right may come before anything is planned.
+  - name: smallGaps
+    kind: value
+    description: Each small gap the audit of the items found, by the item it is of, which the item's builder closes and its review checks - one that changes neither what is built, nor where, nor how it is proven; absent where no audit read the item.
   - name: testsKey
     required: true
     description: What the item's entry in the run's record of affected tests is called - the item's name where a round builds it, one of its own everywhere else. Under affectedFrom named it is the key the item's units are kept under, so a redo's and an undo's units join its entry - an undo is still the item's change - and no item's units ever join another's; otherwise the entry is kept under the item itself, merged and never smaller, and this names it for a reader.
@@ -69,6 +72,16 @@ inputs:
   - name: failed
     kind: value
     description: The step whose failure the recovery puts right - the recovery's source, handed in as every fact of the caller is - which the remedy prompt names; absent in every other use.
+  - name: oneReview
+    kind: value
+    description: '''true'' where one reviewer reads the item, for correctness, as for small mends of older problems; absent everywhere else, where each aspect the change reaches has its own.'
+  - name: foundSince
+    kind: value
+    description: What another agent found of the work since its builder judged it small - places it did not name, what its mend could take away -, which the builder of a small request reads; absent in every other use.
+  - name: largerIsPlanned
+    kind: value
+    default: 'false'
+    description: '''true'' where the work was judged small and has no plan: what its builder cannot do then ends the item with nothing folded and asks nobody, for a plan is made of it.'
 # What the pipeline gives the step that uses it, read when the use ends. An item a person answered
 # skip has no fold and no review: what its fold gives reads nothing for it, and the use ends done
 # without it, as an output that reads nothing is no failure of the use; what its review loop left
@@ -77,6 +90,9 @@ outputs:
   - name: written
     description: The paths the item's fold wrote; none where the item was skipped.
     from: fold.written
+  - name: left
+    description: What its builder said it could not do, where the item ended with nothing folded; empty otherwise.
+    from: implement.latest.blocked
   - name: rows
     description: The anchor rows the item's fold carried; none where the item was skipped.
     from: fold.rows
@@ -101,6 +117,7 @@ steps:
     backoffSeconds: 30
     onFailure: pause
     filesIssues: true
+    fromTriage: true
     onPreExisting: triage-pre-existing-issue
     prompt: '{input.implementPrompt}'
     outputs: schemas/implement.schema.json
@@ -140,6 +157,9 @@ steps:
     type: pause
     dependsOn: [implement]
     when: '!empty(implement.latest.blocked)'
+    preAnswer:
+      - when: 'input.largerIsPlanned'
+        answer: skip
     onFailure: '{input.failTo}'
     question: |-
       The work on '{input.item.title}' cannot go on as planned: its builder says it cannot do part of it.
@@ -171,6 +191,11 @@ steps:
     dependsOn: [item-blocked]
     when: "input.orient.hasLegs && (item-blocked.answer ?? 'continue') != 'skip'"
     onFailure: '{input.failTo}'
+    onPreExisting: triage-pre-existing-issue
+  # A leg that did not build without the item's changes either is no work of this builder's: the engine reports it as this step
+  # ends, with no agent asked where nothing else is red, and the item waits here till the run has fixed it, once for every item
+  # that meets it; then verify runs again. A test the item names that was red before it is its builder's to mend, and is an
+  # older failure once that one reports it as not its own; another item that names it waits for this one's work.
   - name: mend
     type: reason
     resume: implement
@@ -187,6 +212,21 @@ steps:
     graphFrom: changes
     prompt: prompts/mend.md
     outputs: schemas/implement.schema.json
+  # What another item's folded work mended, also while this one's builder was at work, its tree
+  # takes in before its tests run again.
+  - name: mend-taken-in
+    type: refresh
+    of: item-agent
+    all: true
+    on:
+      step: mend
+      outcome: success
+    when: "!empty(source.mendedBy)"
+    maxVisits: 20
+    answers:
+      foldTwoChanges: merge
+      foldConflicts: fail
+    onFailure: continue
   # The closure's rules hold the builder's answer within its own step - implement, and each
   # step that goes on with its work - and tell it there each problem they find of its record;
   # this check, after the tests, is the record and the gate, and judges again what only its
@@ -196,6 +236,7 @@ steps:
     in: item-agent
     classes: 'input.item.classes'
     record: 'implement.latest.closure'
+    testsChanged: 'implement.latest.testsChanged ?? null'
     base: '{input.orient.startCommit}'
     dependsOn: [verify, mend]
     when: "(item-blocked.answer ?? 'continue') != 'skip'"
@@ -371,6 +412,7 @@ steps:
         dependsOn: [rearm-work]
         when: 'input.orient.hasLegs'
         onFailure: '{input.failTo}'
+        onPreExisting: triage-pre-existing-issue
       - name: rearm-mend
         type: reason
         resume: implement
@@ -387,11 +429,27 @@ steps:
         graphFrom: changes
         prompt: prompts/mend.md
         outputs: schemas/implement.schema.json
+      # What another item's folded work mended, also while this one's builder was at work, its tree
+      # takes in before its tests run again.
+      - name: rearm-mend-taken-in
+        type: refresh
+        of: item-agent
+        all: true
+        on:
+          step: rearm-mend
+          outcome: success
+        when: "!empty(source.mendedBy)"
+        maxVisits: 20
+        answers:
+          foldTwoChanges: merge
+          foldConflicts: fail
+        onFailure: continue
       - name: rearm-closure
         type: class-closure
         in: item-agent
         classes: 'input.item.classes'
         record: 'implement.latest.closure'
+        testsChanged: 'implement.latest.testsChanged ?? null'
         base: '{input.orient.startCommit}'
         dependsOn: [rearm-work, rearm-verify, rearm-mend]
         onFailure: '{input.failTo}'
@@ -557,7 +615,7 @@ steps:
       # and none holds the main tree, so another item is folded and committed beside a review.
       - name: review-scope
         dependsOn: [review-delta]
-        when: 'review-delta.first'
+        when: "review-delta.first && !(input.oneReview ?? false)"
         type: reason
         agent: review-scope
         commit: '{review-delta.commit}'
@@ -590,7 +648,7 @@ steps:
             tier: high
             effort: high
             independent: true
-            when: "!empty(input.item.classes) && any(review-delta.aspects, it == 'closure')"
+            when: "!empty(input.item.classes) && any(review-delta.aspects, it == 'closure') && !(input.oneReview ?? false)"
             retries: 3
             backoffSeconds: 30
             onFailure: pause
@@ -621,7 +679,7 @@ steps:
             tier: high
             effort: high
             independent: true
-            when: "any(review-delta.aspects, it == 'tests') && (review-scope.tests ?? true)"
+            when: "any(review-delta.aspects, it == 'tests') && (review-scope.tests ?? true) && !(input.oneReview ?? false)"
             retries: 3
             backoffSeconds: 30
             onFailure: pause
@@ -636,7 +694,7 @@ steps:
             tier: balanced
             effort: high
             independent: true
-            when: "any(review-delta.aspects, it == 'comments') && (review-scope.comments ?? true)"
+            when: "any(review-delta.aspects, it == 'comments') && (review-scope.comments ?? true) && !(input.oneReview ?? false)"
             retries: 3
             backoffSeconds: 30
             onFailure: pause
@@ -651,7 +709,7 @@ steps:
             tier: balanced
             effort: high
             independent: true
-            when: "any(review-delta.aspects, it == 'types') && (review-scope.types ?? true)"
+            when: "any(review-delta.aspects, it == 'types') && (review-scope.types ?? true) && !(input.oneReview ?? false)"
             retries: 3
             backoffSeconds: 30
             onFailure: pause
@@ -666,7 +724,7 @@ steps:
             tier: balanced
             effort: high
             independent: true
-            when: "any(review-delta.aspects, it == 'simplicity') && (review-scope.simplicity ?? true)"
+            when: "any(review-delta.aspects, it == 'simplicity') && (review-scope.simplicity ?? true) && !(input.oneReview ?? false)"
             retries: 3
             backoffSeconds: 30
             onFailure: pause
@@ -681,7 +739,7 @@ steps:
             tier: high
             effort: high
             independent: true
-            when: "any(review-delta.aspects, it == 'errors') && (review-scope.errors ?? true)"
+            when: "any(review-delta.aspects, it == 'errors') && (review-scope.errors ?? true) && !(input.oneReview ?? false)"
             retries: 3
             backoffSeconds: 30
             onFailure: pause
@@ -722,6 +780,7 @@ steps:
             dependsOn: [rework]
             when: 'input.orient.hasLegs'
             onFailure: '{input.failTo}'
+            onPreExisting: triage-pre-existing-issue
           - name: remend
             type: reason
             resume: implement
@@ -738,11 +797,27 @@ steps:
             graphFrom: changes
             prompt: prompts/mend.md
             outputs: schemas/implement.schema.json
+          # What another item's folded work mended, also while this one's builder was at work, its tree
+          # takes in before its tests run again.
+          - name: remend-taken-in
+            type: refresh
+            of: item-agent
+            all: true
+            on:
+              step: remend
+              outcome: success
+            when: "!empty(source.mendedBy)"
+            maxVisits: 20
+            answers:
+              foldTwoChanges: merge
+              foldConflicts: fail
+            onFailure: continue
           - name: reclass-closure
             type: class-closure
             in: item-agent
             classes: 'input.item.classes'
             record: 'implement.latest.closure'
+            testsChanged: 'implement.latest.testsChanged ?? null'
             base: '{input.orient.startCommit}'
             dependsOn: [rework, reverify, remend]
             onFailure: '{input.failTo}'

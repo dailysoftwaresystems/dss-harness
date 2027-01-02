@@ -308,7 +308,7 @@ internal sealed class AskingHost(HostCommand command)
     {
         Assert.NotNull(command.StandardInputLines);
 
-        var line = await command.StandardInputLines.NextAsync(cancellationToken);
+        var line = (await command.StandardInputLines.NextAsync(cancellationToken))?.Text;
 
         Assert.NotNull(line);
         Assert.True(HostAgentProtocol.TryReadAnswerLine(line, Request.Nonce!, out var ask, out var text), line);
@@ -325,9 +325,9 @@ internal sealed class AskingHost(HostCommand command)
     /// <summary>Says that none of them runs any more.</summary>
     public void Ended(string ask = "ask") => Say(new ShardsNote(ask).Write());
 
-    /// <summary>Writes a note of the shards' kind that says <paramref name="text"/>.</summary>
-    public void Say(string text)
-        => command.OnErrorLine!(HostAgentProtocol.NoteLine(Request.Nonce!, ShardsNote.Kind, last: true, Convert.ToBase64String(Encoding.UTF8.GetBytes(text))));
+    /// <summary>Writes a note of <paramref name="kind"/>, the shards' where none is given, that says <paramref name="text"/>.</summary>
+    public void Say(string text, string kind = ShardsNote.Kind)
+        => command.OnErrorLine!(HostAgentProtocol.NoteLine(Request.Nonce!, kind, last: true, Convert.ToBase64String(Encoding.UTF8.GetBytes(text))));
 }
 
 /// <summary>Reports a fixed measurement for each host, and records which hosts were measured, and for which emulators.</summary>
@@ -499,21 +499,88 @@ internal sealed class OneHostsAgentMeetsADefect(HostId met, ISyncTransportFactor
 }
 
 /// <summary>
-/// Reaches a host as <paramref name="inner"/> does, saying each sync operation it asks - the operation, then the first two
-/// values after the copy's root - in order.
+/// Reaches a host as <paramref name="inner"/> does, saying each sync operation it is asked - the operation, then the first two
+/// values after the copy's root - in order, the first of a connection and each further one alike, and how many connections
+/// carried them.
 /// </summary>
 internal sealed class AskedOperations(IHostCommandRunner inner) : IHostCommandRunner
 {
+    private int _connections;
+
     public List<string> Operations { get; } = [];
 
-    public Task<ProcessResult> RunAsync(HostConnection connection, HostCommand command, CancellationToken cancellationToken = default)
+    /// <summary>How many times the host's agent was started: each a login and a start of the tool on a real host.</summary>
+    public int Connections => Volatile.Read(ref _connections);
+
+    /// <summary>Told each operation before it is written to the host's agent, by which it is, counting from one.</summary>
+    public Action<int>? OnAsked { get; init; }
+
+    public async Task<ProcessResult> RunAsync(HostConnection connection, HostCommand command, CancellationToken cancellationToken = default)
     {
-        var arguments = HostResults.Sent(command).Arguments;
+        Interlocked.Increment(ref _connections);
+        Said(command.StandardInput.Read());
+
+        if (command.StandardInputLines is not { } asked)
+        {
+            return await inner.RunAsync(connection, command, cancellationToken);
+        }
+
+        using var ended = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var handed = new ChildLines();
+        var handing = HandAsync(asked, handed, ended.Token);
+
+        try
+        {
+            return await inner.RunAsync(connection, command with { StandardInputLines = handed }, cancellationToken);
+        }
+        finally
+        {
+            await ended.CancelAsync();
+            await handing;
+        }
+    }
+
+    private async Task HandAsync(ChildLines asked, ChildLines handed, CancellationToken ended)
+    {
+        try
+        {
+            while (await asked.NextAsync(ended) is { } line)
+            {
+                if (line.Input is { } request)
+                {
+                    Said(request.Read());
+
+                    // A stop that came as it was said ended the connection: written all the same, a host quick enough would answer it.
+                    ended.ThrowIfCancellationRequested();
+                    handed.Write(request);
+                }
+                else
+                {
+                    handed.Write(line.Text!);
+                }
+            }
+
+            handed.End();
+        }
+        catch (OperationCanceledException)
+        {
+            // The connection ended.
+        }
+    }
+
+    private void Said(string request)
+    {
+        var arguments = JsonSerializer.Deserialize<HostAgentRequest>(request, HostAgentProtocol.JsonOptions)!.Arguments;
+
+        // A request to settle an earlier one runs no operation.
+        if (arguments.Count == 0)
+        {
+            return;
+        }
 
         // sync-serve, the operation, the mark that operands follow, the copy's root, then the operands.
         Operations.Add(string.Join(' ', [arguments[1].Text, .. arguments.Skip(4).Take(2).Select(argument => argument.Text)]));
-
-        return inner.RunAsync(connection, command, cancellationToken);
+        OnAsked?.Invoke(Operations.Count);
     }
 
     public Task<ProcessResult> ProbeShellAsync(HostConnection connection, CancellationToken cancellationToken = default)
@@ -540,6 +607,9 @@ internal sealed class NoHostCopies : IHostCopyRemover
     public IReadOnlyList<string> HostsHoldingGone(HarnessContext context) => [];
 
     public Task<HostCopyRemoval> RemoveGoneAsync(HarnessContext context, string host, bool measureOnly, CancellationToken cancellationToken = default)
+        => Task.FromResult(HostCopyRemoval.None);
+
+    public Task<HostCopyRemoval> RemoveGoneCopyAsync(HarnessContext context, HostCopyEntry copy, CancellationToken cancellationToken = default)
         => Task.FromResult(HostCopyRemoval.None);
 
     public Task<HostCopyRemoval> RemoveUnderAsync(HarnessContext context, string directory, RemovalRecords records, CancellationToken cancellationToken = default)
@@ -891,6 +961,12 @@ internal static class HostResults
 
         command.OnErrorLine?.Invoke(completion);
 
+        // On a connection that goes on, the agent says the end on both streams.
+        if (request.Further)
+        {
+            command.OnOutputLine?.Invoke(completion);
+        }
+
         // A held run's relay says so once it has relayed all the run wrote, on both streams: its machine acknowledges the
         // end only then. It exits once the end is acknowledged, with no code of the run's.
         if (IsHeld(request))
@@ -978,7 +1054,7 @@ internal static class HostResults
     /// The next line written to <paramref name="lines"/>, where one was written already; otherwise <see langword="null"/>,
     /// waited for never.
     /// </summary>
-    public static string? Written(ChildLines lines) => LookedAt(lines) is { IsCompletedSuccessfully: true } next ? next.Result : null;
+    public static string? Written(ChildLines lines) => LookedAt(lines) is { IsCompletedSuccessfully: true } next ? next.Result?.Text : null;
 
     /// <summary>
     /// Whether the harness ended <paramref name="command"/>'s input held open, every line it wrote before taken: its next is
@@ -990,7 +1066,7 @@ internal static class HostResults
     public static bool InputEnded(ChildLines lines) => LookedAt(lines) is { IsCompletedSuccessfully: true, Result: null };
 
     /// <summary>The next line written to <paramref name="lines"/>, looked for once and never waited for.</summary>
-    private static Task<string?> LookedAt(ChildLines lines)
+    private static Task<ChildLine?> LookedAt(ChildLines lines)
     {
         using var looking = new CancellationTokenSource();
         var next = lines.NextAsync(looking.Token);

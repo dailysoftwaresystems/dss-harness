@@ -127,6 +127,7 @@ public sealed partial class SyncService
                         transport,
                         $"{destinationRoot}/{submodule.Path}",
                         pack,
+                        () => transport.BeginHistoryAsync(destinationRoot, submodule.Path, pack.Name, pack.Bytes, (int)SyncServe.LargestBatch, cancellationToken),
                         async (offset, bytes) =>
                         {
                             // Sent before this piece joins it, so a request never holds more than the budget.

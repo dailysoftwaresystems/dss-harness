@@ -169,6 +169,17 @@ public sealed class RepositoryTrees(IGitClient gitClient, LocalSyncTransport loc
             }
         }
 
+        return await OfThisMachineAsync(context, _gitClient, _fileSystem, _platform, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary><see cref="HereAsync"/> on the machine that holds the repository itself.</summary>
+    /// <param name="context">The repository and its configuration.</param>
+    /// <param name="gitClient">Reads git's record of the worktrees.</param>
+    /// <param name="fileSystem">Looks for each tree's copies.</param>
+    /// <param name="platform">How this machine compares paths.</param>
+    /// <param name="cancellationToken">Stops the listing.</param>
+    internal static async Task<RepositoryTreesFound> OfThisMachineAsync(HarnessContext context, IGitClient gitClient, IFileSystem fileSystem, IHostPlatform platform, CancellationToken cancellationToken)
+    {
         var mainCheckout = new RepositoryTree(context.Layout.MainCheckoutRoot, RepositoryTree.MainCheckout);
         var worktreesDirectory = context.Layout.WorktreesDirectoryUnder(context.Config.Worktrees.Root);
         GitWorktreeList listed;
@@ -176,15 +187,15 @@ public sealed class RepositoryTrees(IGitClient gitClient, LocalSyncTransport loc
 
         try
         {
-            listed = await _gitClient.ListWorktreesAsync(context.Layout.MainCheckoutRoot, cancellationToken).ConfigureAwait(false);
-            agents = await new AgentRepositories(_gitClient, _fileSystem).ListUnderAsync(context.Layout.MainCheckoutRoot, worktreesDirectory, cancellationToken).ConfigureAwait(false);
+            listed = await gitClient.ListWorktreesAsync(context.Layout.MainCheckoutRoot, cancellationToken).ConfigureAwait(false);
+            agents = await new AgentRepositories(gitClient, fileSystem).ListUnderAsync(context.Layout.MainCheckoutRoot, worktreesDirectory, cancellationToken).ConfigureAwait(false);
         }
         catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return new RepositoryTreesFound([mainCheckout], ex.Message.TrimEnd('.'));
         }
 
-        var comparison = _platform.PathComparison;
+        var comparison = platform.PathComparison;
 
         // A worktree under the root is spelt as its address puts it there, as a leg naming it spells its tree, not as git
         // spells it with its links resolved: one tree, said one way. Any other is its place as git records it, made whole.
@@ -202,21 +213,21 @@ public sealed class RepositoryTrees(IGitClient gitClient, LocalSyncTransport loc
         // nobody's, and a first build in a copy is measured by what other trees' builds of the variant came to - and a
         // first build in a tree by what a copy's did. None where the tree keeps none. A worktree git lists that no reader
         // can tell is said, by name and remedy, never trimmed into another place - and never hides the rest.
-        return new RepositoryTreesFound([.. trees.SelectMany(tree => LegCopiesOf(tree).Prepend(tree))], listed.Said?.TrimEnd('.'));
+        return new RepositoryTreesFound([.. trees.SelectMany(tree => LegCopiesOf(fileSystem, tree).Prepend(tree))], listed.Said?.TrimEnd('.'));
     }
 
     /// <summary>
     /// The copies of the tree at <paramref name="tree"/> its legs work in, as a listing says each: after the tree, in the
     /// order of their names. Nothing is walked: one look at the tree's slot for them.
     /// </summary>
-    private IReadOnlyList<RepositoryTree> LegCopiesOf(RepositoryTree tree)
+    private static IReadOnlyList<RepositoryTree> LegCopiesOf(IFileSystem fileSystem, RepositoryTree tree)
     {
         try
         {
             return
             [
-                .. _localTransport
-                    .CopiesInSlot(tree.Root, HarnessLayout.LegsDirectoryName, LegCopies.IsKey)
+                .. LocalSyncTransport
+                    .CopiesInSlot(fileSystem, tree.Root, HarnessLayout.LegsDirectoryName, LegCopies.IsKey)
                     .Select(copy => new RepositoryTree(copy.Path, $"{tree.Name}'s leg copy") { LegCopy = true }),
             ];
         }

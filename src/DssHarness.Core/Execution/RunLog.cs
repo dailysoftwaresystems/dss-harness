@@ -386,7 +386,7 @@ public sealed class RunLog(IFileSystem fileSystem, IHarnessOutput output, TimePr
     /// <summary>The run ended: the record's last line, after which nothing told is kept.</summary>
     /// <param name="exitCode">The code it ended in.</param>
     /// <param name="summary">The line it ended on.</param>
-    /// <param name="verdict">The verdict its legs gave it; <see langword="null"/> where something other than its legs ended it.</param>
+    /// <param name="verdict">The verdict its legs gave it; <see langword="null"/> where something other than its legs ended it, or a stop left one with no line.</param>
     /// <param name="unfinished">The legs a stop left with no line.</param>
     public void End(int exitCode, string summary, LegVerdict? verdict = null, IReadOnlyList<string>? unfinished = null)
     {
@@ -534,6 +534,7 @@ public sealed class RunLog(IFileSystem fileSystem, IHarnessOutput output, TimePr
                 {
                     PhaseStop.Silence => RunLogStop.Silence,
                     PhaseStop.WallClock => RunLogStop.WallClock,
+                    PhaseStop.Asked => RunLogStop.Cut,
                     _ => null,
                 },
                 Took = LedgerReport.Seconds(took),

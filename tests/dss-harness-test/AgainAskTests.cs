@@ -398,7 +398,7 @@ public sealed class AgainAskTests
 
         foreach (var test in tests.Split('|').Select(test => test.Split(' ')))
         {
-            var part = new NamesCame(new JestShards(), unitOf: null, filtered: false);
+            var part = new NamesCame(new JestShards(), unitOf: null, filtered: false, parts: new HashSet<string>());
             part.Tell(new ReportedTest("rounds", null, null, Ran: test[1] != "-") { Source = test[0], Red = test[1] == "!" });
             parts.Add(part);
         }

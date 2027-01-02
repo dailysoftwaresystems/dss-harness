@@ -55,6 +55,9 @@ public sealed record HostCopyRemoval(
     /// </summary>
     public IReadOnlyList<HostHeldCopy> Held { get; init; } = [];
 
+    /// <summary>Each copy that went whole, with what its removal freed, as its host added it up while it went; <see langword="null"/> where that was not counted.</summary>
+    public IReadOnlyList<(HostCopyEntry Copy, long? Bytes)> Removed { get; init; } = [];
+
     /// <summary>Nothing recorded, so nothing asked.</summary>
     public static HostCopyRemoval None { get; } = new([], [], Interrupted: false, []);
 
@@ -254,6 +257,16 @@ public interface IHostCopyRemover
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Asks its host to remove the one copy <paramref name="copy"/> records, of a tree gone from this machine, as
+    /// <see cref="RemoveGoneAsync"/> removes each: one whose tree is there again is left, its line saying so.
+    /// </summary>
+    /// <param name="context">The repository, from the command that removes it.</param>
+    /// <param name="copy">The copy, as this machine's record holds it.</param>
+    /// <param name="cancellationToken">Stops the asking, which leaves the copy recorded.</param>
+    /// <exception cref="HarnessException">The record of which hosts hold a copy cannot be read: refused.</exception>
+    Task<HostCopyRemoval> RemoveGoneCopyAsync(HarnessContext context, HostCopyEntry copy, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Asks each host this machine records holding a copy of a tree at <paramref name="directory"/>, or inside it, to remove
     /// it, once the tree is gone from this machine - each as <see cref="RemoveGoneAsync"/> removes one: what is left on hosts
     /// of the trees a run made in its own directory. One whose tree is still there is left, its line saying so; where none is
@@ -439,6 +452,14 @@ public sealed class HostCopyRemover(
         return DealWithEachAsync(context, gone, tree: null, treeConfig: null, measureOnly, cancellationToken);
     }
 
+    public Task<HostCopyRemoval> RemoveGoneCopyAsync(HarnessContext context, HostCopyEntry copy, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(copy);
+
+        return DealWithEachAsync(context, [copy], tree: null, treeConfig: null, measureOnly: false, cancellationToken);
+    }
+
     public Task<HostCopyRemoval> RemoveUnderAsync(HarnessContext context, string directory, RemovalRecords records, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(context);
@@ -589,6 +610,7 @@ public sealed class HostCopyRemover(
                 ClaimLeft = tookMet,
                 NotAsked = interrupted ? slots.Count(slot => slot.Said is null) : 0,
                 Held = [.. slots.SelectMany(slot => slot.Held)],
+                Removed = [.. slots.Select(slot => slot.Went).OfType<(HostCopyEntry, long?)>()],
             };
         }
 
@@ -862,6 +884,7 @@ public sealed class HostCopyRemover(
             }
 
             CopyRemoval removal;
+            long? freed;
             CopyMarkerRead read;
             var workers = WorkersRemoval.None;
 
@@ -881,7 +904,7 @@ public sealed class HostCopyRemover(
                     return;
                 }
 
-                var transport = _transports.For(report);
+                await using var transport = _transports.For(report);
 
                 // Asked about before any goes, as in the worktree itself: a copy kept for a worker - one a sweep
                 // still running holds, or one that cannot be told - has lost nothing, a worker no sweep holds included.
@@ -922,7 +945,7 @@ public sealed class HostCopyRemover(
                 }
 
                 going = true;
-                removal = await transport.RemoveCopyAsync(entry.Path, cancellationToken).ConfigureAwait(false);
+                (removal, freed) = await transport.RemoveCopyAsync(entry.Path, cancellationToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException ex) when (taking && cancellationToken.IsCancellationRequested)
             {
@@ -963,6 +986,7 @@ public sealed class HostCopyRemover(
 
             slot.Said = $"{host}: {Said(removal, entry)}{aside}{Workers(removal, workers)}";
             slot.Forgets = Forgetting.Removed;
+            slot.Went = removal == CopyRemoval.Removed ? (entry, freed) : null;
         }
 
         // What measuring one copy finds: whether a sweep there keeps it, what it holds, and what removing it would do.
@@ -979,7 +1003,7 @@ public sealed class HostCopyRemover(
                     return Stays(host, entry, report.Reason, CopyLeft.Unreached);
                 }
 
-                var transport = _transports.For(report);
+                await using var transport = _transports.For(report);
 
                 if (KeptBy(host, entry, await transport.RemoveWorkersAsync(entry.Path, measureOnly: true, cancellationToken).ConfigureAwait(false)) is { } kept)
                 {
@@ -1162,6 +1186,9 @@ public sealed class HostCopyRemover(
 
         /// <summary>What of it its host answered a sweep or a run there holds, where it stays.</summary>
         public IReadOnlyList<HostHeldCopy> Held { get; set; } = [];
+
+        /// <summary>The copy and what its removal freed, where it went.</summary>
+        public (HostCopyEntry Copy, long? Bytes)? Went { get; set; }
 
         /// <summary>What becomes of its record.</summary>
         public Forgetting Forgets { get; set; }

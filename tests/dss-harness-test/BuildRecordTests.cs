@@ -42,6 +42,7 @@ public sealed class BuildRecordTests
         var record = new BuildRecord(null, "x86_64-gcc-debug", null, new Dictionary<string, string>(), new Dictionary<string, DateTime>())
         {
             Bytes = 8L << 30,
+            Deepest = 95,
             Resolved = FileContentHash.OfText("asked"),
             Project = "the shop 1",
         };
@@ -50,6 +51,8 @@ public sealed class BuildRecordTests
         Assert.Null(BuildRecord.Parse("clean\nx86_64-gcc-debug\nresolved many\n").Resolved);
 
         Assert.Equal(8L << 30, BuildRecord.Parse(record.Write()).Bytes);
+        Assert.Equal(95, BuildRecord.Parse(record.Write()).Deepest);
+        Assert.Null(BuildRecord.Parse("clean\nx86_64-gcc-debug\nsize 5\n").Deepest);
         Assert.Equal("the shop 1", BuildRecord.Parse(record.Write()).Project);
         Assert.Null(BuildRecord.Parse("clean\nx86_64-gcc-debug\n").Project);
         Assert.Null(BuildRecord.Parse("clean\nx86_64-gcc-debug\nin abc123 src/app.cpp\n").Bytes);

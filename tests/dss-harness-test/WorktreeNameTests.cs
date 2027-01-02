@@ -252,26 +252,26 @@ public sealed class PathBudgetTests
     [Fact]
     public void TheReserveThatFits_IsNamed_OnlyWhereOneDoes()
     {
-        var settings = new WorktreeSettings { PathBudgetReserve = Reserve };
+        var counted = new CountedReserve(Reserve, ReserveSource.Declared, "x86_64-gcc-debug", string.Empty);
         var directory = DirectoryOf(parentLength: 69, nameLength: 12);
         PathBudgetResult Of(string at, int reserve, int beside = 0) => Budget(Limit).Check(at, Math.Max(beside, reserve), Margin);
 
         // 82 + separator + 163 + 20 = 266, seven past the 259 a path may be.
-        Assert.Equal(156, PathReserve.Fits(settings, Of(directory, Reserve), reserve => Of(directory, reserve)));
+        Assert.Equal(156, PathReserves.Fits(Of(directory, Reserve), counted, reserve => Of(directory, reserve)));
         Assert.Equal(
             " 163 of those characters are worktrees.pathBudgetReserve, the longest path a build makes below its build directory: where no "
             + "build of yours makes one longer than 156, set it to 156 in config.json, and this fits.",
-            PathReserve.Mend(settings, Of(directory, Reserve), reserve => Of(directory, reserve)));
+            PathReserves.Mend(Of(directory, Reserve), counted, reserve => Of(directory, reserve)));
 
         // A tracked file one character deeper than the reserve that would fit keeps the path too long whatever the reserve.
-        Assert.Null(PathReserve.Fits(settings, Of(directory, Reserve, beside: 157), reserve => Of(directory, reserve, beside: 157)));
-        Assert.Equal(string.Empty, PathReserve.Mend(settings, Of(directory, Reserve, beside: 157), reserve => Of(directory, reserve, beside: 157)));
+        Assert.Null(PathReserves.Fits(Of(directory, Reserve, beside: 157), counted, reserve => Of(directory, reserve, beside: 157)));
+        Assert.Equal(string.Empty, PathReserves.Mend(Of(directory, Reserve, beside: 157), counted, reserve => Of(directory, reserve, beside: 157)));
 
         var deep = DirectoryOf(parentLength: 240, nameLength: 5);
-        Assert.Null(PathReserve.Fits(settings, Of(deep, Reserve), reserve => Of(deep, reserve)));
+        Assert.Null(PathReserves.Fits(Of(deep, Reserve), counted, reserve => Of(deep, reserve)));
 
         var near = DirectoryOf(parentLength: 20, nameLength: 5);
-        Assert.Null(PathReserve.Fits(settings, Of(near, Reserve), reserve => Of(near, reserve)));
+        Assert.Null(PathReserves.Fits(Of(near, Reserve), counted, reserve => Of(near, reserve)));
     }
 
     [Fact]

@@ -34,8 +34,10 @@ namespace DssHarness.Core.Agents;
 /// every text masked - save an output that reads and that a step which reads it finds wrong
 /// (<see cref="AgentOutput.Corrections"/>): that is handed back to be put right, said by an
 /// <see cref="OutputCorrection"/> and counted with no repair, until the agent answers with an output those steps find
-/// nothing wrong with, or with one it gave already in this run - its word that it cannot put right what is left - and
-/// the run then completes with that output as given, the step that reads it to record what is still wrong. Each output
+/// nothing wrong with, or with one it gave already in this run - its word that it cannot put right what is left -, or with one that has no
+/// fewer problems than the best before it where the step has no try left (<see cref="AgentTries"/>), and
+/// the run then completes with that output as given, the step that reads it to record what is still wrong - or, where it still cites a call
+/// that was never made in a member no step judges (<see cref="AgentOutput.JudgedAfter"/>), ends <see cref="AgentRunStatus.InvalidOutput"/>. Each output
 /// handed back is kept, so an agent that goes back to any of them, however it goes round, ends the run there.
 /// </para>
 /// <para>
@@ -83,6 +85,9 @@ public sealed class StructuredOutputGate
     /// <summary>Each output handed back to be put right in this run, as it was given: one given again is the agent's word that it cannot put right what is left.</summary>
     private readonly List<JsonNode> _handedBack = [];
 
+    /// <summary>The fewest problems an output handed back was found to have; null before the first.</summary>
+    private int? _fewest;
+
     /// <summary>The gate of one run's answers.</summary>
     /// <param name="output">The output the run is to produce.</param>
     /// <param name="mask">The run's mask.</param>
@@ -125,13 +130,21 @@ public sealed class StructuredOutputGate
     /// </summary>
     /// <param name="problems">What the step that reads the output finds wrong with it, each as that step words it.</param>
     /// <param name="kept">The members the answer left out, which kept their last values.</param>
-    public static string Correction(IReadOnlyList<string> problems, IReadOnlyList<string>? kept = null)
+    /// <param name="cited">Those of <paramref name="problems"/> no step after the answer reads: a citation of no call, which ends the run where it stays.</param>
+    /// <param name="judged">Whether a step after the answer reads any of the others.</param>
+    public static string Correction(IReadOnlyList<string> problems, IReadOnlyList<string>? kept = null, IReadOnlyList<string>? cited = null, bool judged = true)
     {
         ArgumentNullException.ThrowIfNull(problems);
 
         return "Your answer reads against its schema, and the check that reads it next finds this wrong with it:\n"
             + string.Concat(problems.Select(problem => $"- {problem}\n"))
-            + $"Answer again, with each put right. {OnlyWhatChanges}{KeptSaid(kept)} Where one cannot be put right in your answer, answer with an empty output, {{}}, and say why in your notes: the check then records what is still wrong.";
+            + $"Answer again, with each put right. {OnlyWhatChanges}{KeptSaid(kept)}"
+            + (cited is { Count: > 0 }
+                ? $" Give {string.Join(", ", cited.Select(PlaceOf))} the number of a call of your work that its schema takes, or give the member that holds it again without it: where one stands as it does now, your answer ends as one that does not read, an empty output too."
+                : string.Empty)
+            + (judged
+                ? $" Where {(cited is { Count: > 0 } ? "any other" : "one")} cannot be put right in your answer, answer with an empty output, {{}}, and say why in your notes: the check then records what is still wrong."
+                : string.Empty);
     }
 
     /// <summary>Why <paramref name="answer"/> does not read; empty where it does.</summary>
@@ -196,22 +209,31 @@ public sealed class StructuredOutputGate
             {
                 var given = DssHarness.Core.Json.JsonWalk.Copy(output)!;
                 List<string> wrong = [];
+                List<string> none = [];
+                var judged = false;
 
                 // What the answer cites is filled in from the harness's own record before anything reads the output.
                 if (_output.Calls is { } calls)
                 {
                     wrong.AddRange(AgentCitations.Fill(_step, output, calls, DssHarness.Core.Json.JsonPlace.Root.Member(AgentEnvelope.Output)));
+                    none = CitedNoCall(output, wrong);
+                    judged = wrong.Count(static problem => problem.StartsWith("$.", StringComparison.Ordinal)) > none.Count;
                     ended = ended with { StructuredOutput = output.ToText() };
                 }
 
+                // What a step that reads the output judges is that step's to refuse; what it cites wrong anywhere else nobody would.
+                AgentRunResult AsGiven() => none.Count > 0 ? AgentEndings.CitedNoCall(none, _mask) with { FinalText = Given(answer) } : ended;
+
                 if (_handedBack.Any(earlier => DssHarness.Core.Json.JsonWalk.Same(earlier, given)))
                 {
-                    return ended;
+                    return AsGiven();
                 }
 
                 if (_output.Corrections is { } corrections)
                 {
-                    wrong.AddRange(await corrections(new(output)).ConfigureAwait(false));
+                    var refused = await corrections(new(output)).ConfigureAwait(false);
+                    wrong.AddRange(refused);
+                    judged |= refused.Count > 0;
                 }
 
                 if (wrong.Count == 0)
@@ -219,13 +241,22 @@ public sealed class StructuredOutputGate
                     return ended;
                 }
 
+                // An agent that puts right one after another is asked for as long as it does; one that comes no further, though it is found
+                // wrong for something else each time, is asked while the model has a try left, and ends then as one that says it cannot.
+                if (!(wrong.Count < _fewest) && !_output.Tries.Take())
+                {
+                    return AsGiven();
+                }
+
+                _fewest = Math.Min(_fewest ?? int.MaxValue, wrong.Count);
+
                 // An output a step that reads it finds wrong - read as the step's record will hold it, and the step that
                 // reads it will - is the agent's to put right, in its own conversation and counted with no repair; one it
                 // gave already ends the run as given, for that is its word that it cannot.
                 _handedBack.Add(given);
                 _output.Given.Output = given as JsonObject;
                 await events.EmitAsync(new OutputCorrection(_handedBack.Count, [.. wrong.Select(_mask.Redact)]) { Output = Said() }).ConfigureAwait(false);
-                await sendBack(Correction(wrong, kept)).ConfigureAwait(false);
+                await sendBack(Correction(wrong, kept, none, judged)).ConfigureAwait(false);
 
                 return null;
             }
@@ -233,7 +264,7 @@ public sealed class StructuredOutputGate
             return ended;
         }
 
-        if (_repairs >= _output.MaxRepairs)
+        if (!_output.Tries.Take())
         {
             // The answer its end refuses is kept in the end itself, as each one sent back is in the repair's event.
             return AgentEndings.InvalidOutput(_repairs, problems, _mask) with { FinalText = Given(answer) };
@@ -295,6 +326,19 @@ public sealed class StructuredOutputGate
 
         return found;
     }
+
+    /// <summary>Those of <paramref name="wrong"/>, what the citations of <paramref name="output"/> get wrong, that stand in a member no step after it judges (<see cref="AgentOutput.JudgedAfter"/>).</summary>
+    private List<string> CitedNoCall(JsonNode output, List<string> wrong)
+        =>
+        [
+            .. (output as JsonObject ?? [])
+                .Select(member => (member.Key, Wrong: wrong.Where(problem => IsOf(problem, member.Key)).ToList()))
+                .Where(member => member.Wrong.Count > 0 && _output.JudgedAfter?.Invoke(output, member.Key) != true)
+                .SelectMany(member => member.Wrong),
+        ];
+
+    /// <summary>The place <paramref name="problem"/> says first: what stands before its colon.</summary>
+    private static string PlaceOf(string problem) => problem.IndexOf(": ", StringComparison.Ordinal) is > 0 and var at ? problem[..at] : problem;
 
     /// <summary>Whether <paramref name="problem"/> is of the output's member <paramref name="name"/>, or of something in it: each says its place first.</summary>
     private static bool IsOf(string problem, string name)

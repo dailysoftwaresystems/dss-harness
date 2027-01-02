@@ -43,7 +43,8 @@ program, [`.github/scripts/version.cs`](../../../../.github/scripts/version.cs) 
 ## 3. The test matrix
 
 `test.yml` runs on Linux, Windows and macOS, each on x86_64 and arm64, all on native runners: .NET under full
-emulation is unsupported, so no leg is emulated. The `build` job restores and builds the solution in Release once on each
+emulation is unsupported, so no leg is emulated. Each runner has a `build` job and a `test` job of its own, whose shards wait for that
+build and the deal alone; the first pair holds the steps, which the others take by a YAML anchor. A `build` job restores and builds the solution in Release once on its
 runner (warnings are errors and the NuGet audit is on, from
 [`Directory.Build.props`](../../../../Directory.Build.props)) and hands on the suite, the CLI and the solution as it is
 restored (what the restore wrote, and its packages) in tars, which keep the programs' modes; the deal and every shard take them by
@@ -57,12 +58,13 @@ restores nothing - a test that builds a project of other packages restores them 
 `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS=1` so a test that needs a real build fails where a tool is missing instead of
 skipping green. `ubuntu-latest` also installs every test runner whose tests the harness splits (its Test runners step:
 each at one version, held to its publisher's checksum where it is not Ubuntu's own package) and sets
-`DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS=1`, so a test that runs one fails there where it is missing. The same step installs mypy and pytest
-([`.github/test-runners/python.txt`](../../../../.github/test-runners/python.txt)), named in `DSSHARNESS_TESTS_PYTHON`, and the headers of doctest and Boost, in the directory
-`DSSHARNESS_TESTS_DOCTEST` and `DSSHARNESS_TESTS_BOOST` name. The step after it fills Composer's cache with Pest's packages, by the commits the test's
+`DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS=1`, so a test that runs one fails there where it is missing. The same step lays out the headers of doctest and Boost, in the directory
+`DSSHARNESS_TESTS_DOCTEST` and `DSSHARNESS_TESTS_BOOST` name. The Python's checkers step before it gives that runner and `windows-latest` mypy and pytest
+([`.github/test-runners/python.txt`](../../../../.github/test-runners/python.txt): one version for both, a compiled package's checksum for each),
+named in `DSSHARNESS_TESTS_PYTHON`: a test fails where the interpreter named lacks its module. The step after Test runners fills Composer's cache with Pest's packages, by the commits the test's
 own `composer.lock` names, for the test installs them with no network. The
-Packages of npm step ([`.github/test-runners/npm.txt`](../../../../.github/test-runners/npm.txt)) gives it pyright
-(`DSSHARNESS_TESTS_PYRIGHT`), Vue with its tools (`DSSHARNESS_VUE`) and what mounts a component (`DSSHARNESS_VUE_TEST_UTILS`), and it and `windows-latest` TypeScript 6 and 7
+Packages of npm step ([`.github/test-runners/npm.txt`](../../../../.github/test-runners/npm.txt)) gives it
+Vue with its tools (`DSSHARNESS_VUE`) and what mounts a component (`DSSHARNESS_VUE_TEST_UTILS`), and it and `windows-latest` pyright (`DSSHARNESS_TESTS_PYRIGHT`) and TypeScript 6 and 7
 (`DSSHARNESS_TYPESCRIPT_6`, `DSSHARNESS_TYPESCRIPT_7`: set where no compiler is, they fail its tests). `windows-latest` and
 `ubuntu-latest` are given a real libclang, named in `DSSHARNESS_TESTS_LIBCLANG`: the libclang step's, LLVM's own release held to its checksum, and Ubuntu's own packages by the step after it. Elsewhere the rows that need one
 take the image's own, and are skipped where it is too old, with what the tool says of it. The end-to-end row of C's programs reads the image's own on every runner, and fails

@@ -166,6 +166,9 @@ public sealed record AffectedAsk(string Item, string Name, IReadOnlyList<Affecte
         return SelectsNothing && (Answer.Changes.Count == 0 || (serving is [{ StartsPrograms: false } one] && !Answer.Lacking.Any(lack => AffectedTests.MayRun(one, lack))));
     }
 
+    /// <summary>The legs built also where nothing is selected on them: a failure of their build is what the item is there to mend, and only that build says whether it is gone.</summary>
+    public IReadOnlyList<string> Builds { get; init; } = [];
+
     /// <summary>What a step whose ask selects nothing read none of (<see cref="SelectsNothingOf"/>), as the clause its skip begins with.</summary>
     public const string SelectsNone = "the changes reach no test, and no unit is named for them";
 
@@ -236,6 +239,7 @@ public sealed record AffectedAsk(string Item, string Name, IReadOnlyList<Affecte
             : Named.Select(one => one.Problem()).FirstOrDefault(problem => problem is not null) is { } named ? named
             : Named.GroupBy(one => one.Unit, StringComparer.Ordinal).FirstOrDefault(twice => twice.Count() > 1) is { } same ? $"it names the unit '{same.Key}' twice"
             : Filters is null || Filters.Any(string.IsNullOrWhiteSpace) ? "it gives a filter as written that is empty, or spaces alone, or not its list of them"
+            : Builds is null || Builds.Any(string.IsNullOrWhiteSpace) ? "it names a leg to build that is empty, or spaces alone, or not its list of them"
             : Before is null ? "it says not what its files were before the changes"
             : Before.Select(file => file is null ? "it holds a file it says nothing of" : file.Problem()).FirstOrDefault(problem => problem is not null) is { } before ? before
             : Before.GroupBy(file => file.Path, StringComparer.Ordinal).FirstOrDefault(twice => twice.Count() > 1) is { } again ? $"it says twice what '{again.Key}' was before the change"

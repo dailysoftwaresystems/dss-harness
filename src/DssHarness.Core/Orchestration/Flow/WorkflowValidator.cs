@@ -43,12 +43,12 @@ public static class WorkflowValidator
         "turnLimit", "truncated", "stepBudget", "contextLimit", "runBudget",
         "noChecks", "checksUnsettled", "checksPending",
         "failure", "pause", "ask", FlowQuestions.BuildOutputs, FlowQuestions.CompilerId, FlowQuestions.OlderIssue, FlowQuestions.Disagreement,
-        FlowQuestions.Submodule, FlowQuestions.SubmoduleKept,
+        FlowQuestions.Submodule, FlowQuestions.SubmoduleKept, FlowQuestions.PathTooLong, FlowQuestions.LaunchElsewhere,
     ];
 
     /// <summary>
     /// The answers each kind offers, which a configuration may give it beforehand; a kind absent here takes no
-    /// configured answer at all - a person's (<c>foldLostRows</c>, <c>foldOverCells</c>, <c>buildOutputs</c>, <c>compilerId</c>, <c>disagreement</c>, <c>submodule</c>, <c>submoduleKept</c>), or one its own key
+    /// configured answer at all - a person's (<c>foldLostRows</c>, <c>foldOverCells</c>, <c>buildOutputs</c>, <c>compilerId</c>, <c>disagreement</c>, <c>submodule</c>, <c>submoduleKept</c>, <c>pathTooLong</c>, <c>launchElsewhere</c>), or one its own key
     /// answers (<c>failure</c> by <c>onFailure</c>, <c>ask</c> by <c>ask</c>) - and <c>pause</c> offers the step's
     /// own options.
     /// </summary>
@@ -303,6 +303,39 @@ public static class WorkflowValidator
     /// <param name="Missing">Every name of its <c>apiKeyNames</c> the slot does not hold, or holds where no run may use it, in its order.</param>
     /// <param name="ReadBy">Each step that would read one, as a sentence names it - a later model of its tier said so - each once.</param>
     public sealed record KeyNeed(DssHarness.Core.Configuration.AgentProviderConfig Provider, IReadOnlyList<string> Missing, IReadOnlyList<string> ReadBy);
+
+    /// <summary>One agent of a definition - a step's, an advisor or the reporter - with the client its first model is reached by and how its models' keys stand.</summary>
+    /// <param name="Where">The agent, as a sentence names it.</param>
+    /// <param name="Step">Its step's path among the flow; null for an advisor and the reporter.</param>
+    /// <param name="Client">The client its first model is reached by.</param>
+    /// <param name="Lacks">
+    /// The keys of its first model where the slot gives none of them, so that its agent never starts
+    /// (<see cref="DssHarness.Core.Agents.AgentNotStartedBecause.KeyMissing"/>); none where it gives one, or where the client signs in without.
+    /// </param>
+    /// <param name="Later">Each later model of its tier that the slot gives no key for, which could never take over, with its keys.</param>
+    /// <param name="Search">The web search's sources its step names; null where it names none, and searches the configuration's own.</param>
+    internal sealed record AgentNeed(string Where, string? Step, string Client, IReadOnlyList<string> Lacks, IReadOnlyList<(string Model, IReadOnlyList<string> Keys)> Later, IReadOnlyList<string>? Search = null);
+
+    /// <summary>
+    /// What each agent a run of the definition can start needs before it begins, read by the rule its first launch is decided
+    /// by: its first model is served where the slot gives any key of it, whatever else the slot lacks.
+    /// </summary>
+    /// <param name="definition">A workflow's parsed definition, which holds.</param>
+    /// <param name="providers">The configuration's providers and tiers, resolved.</param>
+    /// <param name="slot">What the slot declares.</param>
+    /// <param name="files">Reads a file the definition names, an agent's definition among them, by its name and the workflow that names it.</param>
+    internal static IReadOnlyList<AgentNeed> AgentNeeds(
+        WorkflowDefinition definition,
+        DssHarness.Core.Agents.AgentProviders providers,
+        DssHarness.Core.Secrets.AgentSlotPresent slot,
+        Func<string, string?, string?>? files)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+        ArgumentNullException.ThrowIfNull(providers);
+        ArgumentNullException.ThrowIfNull(slot);
+
+        return new Check(definition, hasCommitTemplate: false, files, providers).Needs(slot);
+    }
 
     /// <summary>
     /// The keys a definition's steps would read that the slot does not hold, one need for each provider - for a
@@ -1019,6 +1052,11 @@ public static class WorkflowValidator
                         // hand needs no audit, and a hotspot of one touch is every home.
                         Expression(entry, entry.Step.Classes ?? string.Empty, "classes");
                         Expression(entry, entry.Step.Record ?? string.Empty, "record");
+
+                        if (entry.Step.TestsChanged is { } testsChanged)
+                        {
+                            Expression(entry, testsChanged, "testsChanged");
+                        }
 
                         if (entry.Step.Arms?.Expression is { } listed)
                         {
@@ -1926,6 +1964,11 @@ public static class WorkflowValidator
                 _problems.Add($"{where} says namesTests: {audit}, and its schema '{answered}' does not require '{FlowTestNames.TestsMember}' as a list; the tests it names are read there");
             }
 
+            if (step.FromTriage is true && (step.Resume is not null || step.Access != "write"))
+            {
+                _problems.Add($"{where} says fromTriage and {(step.Resume is not null ? "resumes a step" : "only reads")}; the step that mends what a triage judged small begins its own work with that triage's conversation, and writes: say access: write, and no resume");
+            }
+
             // The issues a step files are its conversation's to file: a step that goes on with it is given what it is given, and
             // what one files is folded with the work of the agent it writes as.
             if (step.FilesIssues is not null && resumesAnother)
@@ -2286,6 +2329,12 @@ public static class WorkflowValidator
         private void TestRules(Entry entry, Said where)
         {
             var step = entry.Step;
+
+            if (step.OnPreExisting is not null)
+            {
+                TriageNamed(step.OnPreExisting, where);
+            }
+
             var from = step.FilterFrom is { } written && WorkflowExpressions.TemplateReads(written).Count == 0 ? written : null;
 
             if (from is not null && !WorkflowStep.FilterFromWords.Contains(from, StringComparer.Ordinal))
@@ -2355,7 +2404,7 @@ public static class WorkflowValidator
             // Refused whatever it says: a key that loads is a key that is read.
             if (step.IsolatedShards is not null)
             {
-                _problems.Add(step.Shards is null
+                _problems.Add(step.Shards is null && !step.ShardsAuto
                     ? $"{where} says {ShardSplit.IsolatedKey} and gives no {ShardSplit.ShardsKey}: it says how a step's shards share their leg's set-ups"
                     : $"{where}: {ShardSplit.IsolatedKey} {ShardSplit.IsolatedUnsupported}");
             }
@@ -3846,23 +3895,29 @@ public static class WorkflowValidator
                 return;
             }
 
-            if (step.OnPreExisting is { } named)
+            if (step.OnPreExisting is not null)
             {
-                // A step of the flow's top level, found as every name a sibling only is.
-                var triage = _tree.SiblingOf(named, scope: null);
-
-                if (triage is null)
-                {
-                    _problems.Add($"{where} says onPreExisting: '{named}', which is no step of the flow's top level; the step that triages a reported issue is one the whole flow names");
-                }
-                else if (triage.Step.Raised != WorkflowStep.RaisedByPreExisting)
-                {
-                    _problems.Add($"{where} says onPreExisting: '{named}', which says no raised: {WorkflowStep.RaisedByPreExisting}; the step that triages a reported issue is raised by it, never scheduled");
-                }
+                TriageNamed(step.OnPreExisting, where);
             }
             else if (Triages().FirstOrDefault() is { } triage)
             {
                 _problems.Add($"{where} says no onPreExisting while '{triage.Step.Name}' triages pre-existing issues; every reasoning step names the step its issues go to, so none it meets is lost");
+            }
+        }
+
+        /// <summary>V51's rule of the step an <c>onPreExisting</c> names, a reason step's and a test step's alike.</summary>
+        private void TriageNamed(string named, Said where)
+        {
+            // A step of the flow's top level, found as every name a sibling only is.
+            var triage = _tree.SiblingOf(named, scope: null);
+
+            if (triage is null)
+            {
+                _problems.Add($"{where} says onPreExisting: '{named}', which is no step of the flow's top level; the step that triages a reported issue is one the whole flow names");
+            }
+            else if (triage.Step.Raised != WorkflowStep.RaisedByPreExisting)
+            {
+                _problems.Add($"{where} says onPreExisting: '{named}', which says no raised: {WorkflowStep.RaisedByPreExisting}; the step that triages a reported issue is raised by it, never scheduled");
             }
         }
 
@@ -5269,6 +5324,57 @@ public static class WorkflowValidator
                 [.. entry.First.Select(where => $"{where}"), .. entry.Later.Select(where => $"{where} (a later model of its tier)")]))];
         }
 
+        /// <summary>What each agent that can start needs (<see cref="AgentNeeds"/>), in the order declared.</summary>
+        internal IReadOnlyList<AgentNeed> Needs(DssHarness.Core.Secrets.AgentSlotPresent slot)
+        {
+            if (_providers is not { } providers)
+            {
+                return [];
+            }
+
+            var needs = new List<AgentNeed>();
+
+            void Need(string where, string? step, string? tier, string? model, string? client, AgentDefinition? definition, IReadOnlyList<string>? search = null)
+            {
+                var picked = DssHarness.Core.Agents.AgentResolution.Picked(tier, model, definition);
+                var named = client ?? definition?.Client;
+                var models = providers.ModelsFor(picked.Tier, picked.Model)
+                    .GroupBy(entry => entry.Model.Code, StringComparer.Ordinal)
+                    .Select(entries => (Model: entries.Key, Client: named ?? entries.First().Provider.Client, Lacks: Lacking(entries.Select(entry => entry.Provider), named)))
+                    .ToList();
+
+                if (models is [var first, .. var later])
+                {
+                    needs.Add(new AgentNeed(where, step, first.Client, first.Lacks, [.. later.Where(entry => entry.Lacks.Count > 0).Select(entry => (entry.Model, entry.Lacks))], search));
+                }
+            }
+
+            // Every key that could serve the model, where the slot gives none of them; one that signs in without a key serves it.
+            IReadOnlyList<string> Lacking(IEnumerable<Configuration.AgentProviderConfig> serving, string? client)
+            {
+                var keys = serving.Select(provider => providers.KeysRead(provider, client)).ToList();
+                return keys.Any(read => read.Count == 0 || read.Any(slot.Gives)) ? [] : [.. keys.SelectMany(read => read).Distinct(StringComparer.Ordinal)];
+            }
+
+            foreach (var entry in ReasonStepsThatStart())
+            {
+                var (root, definition) = WorksAs(entry);
+                Need($"{Words(entry)}", entry.Path, root.Tier, root.Model, root.Client, definition, root.Search);
+            }
+
+            foreach (var (advisor, where, workflow, _) in Advisors())
+            {
+                Need($"{where}", null, advisor.Tier, advisor.Model, advisor.Client, DefinitionOf(advisor.Agent, workflow));
+            }
+
+            if (_definition.Reporter is { } reporter)
+            {
+                Need("the reporter", null, reporter.Tier, reporter.Model, reporter.Client, DefinitionOf(reporter.Agent));
+            }
+
+            return needs;
+        }
+
         /// <summary>Every model an agent may run on, each once, in the order first met.</summary>
         internal IReadOnlyList<(Configuration.AgentProviderConfig Provider, Configuration.AgentModelConfig Model)> Models()
         {
@@ -5608,7 +5714,7 @@ public static class WorkflowValidator
 
         /// <summary>
         /// V44: the step that plans an update is raised as a handler is, by an update alone, in the newest instance of its
-        /// scope - so one step, in no <c>forEach</c> and no <c>always</c> group; never raised by an ending, passed by,
+        /// scope - so one step, in no <c>forEach</c>, no <c>always</c> group and no handler's; never raised by an ending, passed by,
         /// waiting or counted against a bound; going on with the work of a step of its own scope; and never sending the
         /// run back to itself.
         /// </summary>
@@ -5624,6 +5730,11 @@ public static class WorkflowValidator
             if (AlwaysAround(planner) is { } always)
             {
                 _problems.Add($"{named}, which is inside the always group '{always.Path}': the step that plans an update is raised while the run works, and an always group runs once, at the session's end");
+            }
+
+            if (Found.NearestHandler(planner.Parent) is { } handler)
+            {
+                _problems.Add($"{named}, which is inside '{handler.Path}', a handler's group (on): that group is there only once what it answers has ended so, and is left as the run is sent back over that, while an update may come at any time; name a step outside such a group");
             }
 
             var step = planner.Step;

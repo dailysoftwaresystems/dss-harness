@@ -215,7 +215,13 @@ public sealed partial class HelpTests
                 + "executions, a pull out of a host reaching this machine's files and a host serving its copy alike, each read as a "
                 + "place the user keeps credentials in is, below "
                 + "(CLAUDE_CONFIG_DIR=C:\\x\\claude.. refusing every one of them, naming it, C:\\x\\claude. C:\\x\\claude), and one "
-                + "that is no whole path refused too - with ~/.claude.json "
+                + "that is no whole path refused too - with them this tool's own sign-ins outside that checkout: the credential slots that hold anything "
+                + "in the person's other checkouts - each folder with a .harness-config, whether or not a command of this tool ever ran in it, "
+                + "looked for at each start in every folder above the main checkout, in the home and on Windows in each drive's root, down to two folders below each, and wherever the "
+                + "machine's record of repositories names one, the system's folder for temporary files not looked through; the Claude Code directories the person's checkouts sign in from are hidden too, each recorded for the account by the launches for its own checkout; a checkout kept elsewhere is yours to name in "
+                + "agentPolicy.hiddenPlaces, though macOS's sandbox keeps every such slot outside the places the work writes from being read by how its path ends, and an agent's file tools do so on every "
+                + "system - and the folder hosts of this tool's directory for its user, both where DSSHARNESS_USER_STATE "
+                + "puts it and where it is without - with ~/.claude.json "
                 + "beside each, each tree's place for its "
                 + $"mirror, {DssHarness.Core.Git.GitMirrors.PlaceName} in its git directory, made first where it is not there - which "
                 + "holds the mirror of the tree, of its git directories and of every repository of its own below it - and the "
@@ -227,7 +233,7 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "and what Windows' Credential Manager keeps. Written by nobody, inside what is written, are "
+            "what Windows' Credential Manager keeps. Written by nobody, inside what is written, are "
                 + "git's code-running files and its pointers to its own "
                 + "directories and to other content: the hooks git runs and the common directory's hooks/ beside them, which git runs "
                 + "again once core.hooksPath is gone; the common directory's config, config.worktree and info/; its refs/replace/ and "
@@ -336,7 +342,7 @@ public sealed partial class HelpTests
                 + "one of this user's own read so. A drive mounted while the work runs is met by the next command as well. One that leads by then to "
                 + "what holds the work's tree has no rule, for that would hide the tree: it is said, and under required no further command starts. "
                 + "An agent's file tools refuse each where it leads as the call begins. The names a drive's mount is made anew with stay those of the "
-                + "work's start, and open nothing: what came since is not there inside. Not covered either: the credential slots of other checkouts; and what Windows' Credential Manager keeps.",
+                + "work's start, and open nothing: what came since is not there inside. Hidden with them are that user's sign-ins of this tool and the credential slots of their own checkouts that hold anything, looked for two folders down from the profile and each drive mounted whole, and wherever this tool's record there names one; one kept elsewhere is yours to name. Not covered either: what Windows' Credential Manager keeps.",
             prose,
             StringComparison.Ordinal);
         Assert.All(DssHarness.Core.Agents.Isolation.UserCredentials.Declared, place => Assert.Contains(place.Spelled, prose, StringComparison.Ordinal));
@@ -403,7 +409,7 @@ public sealed partial class HelpTests
                 + "seals and whose work tree the work writes - a person's linked worktree, a submodule's in "
                 + "it - a command that writes the tree or what its command line names, or reads a file of the tree its command line "
                 + "names, runs over its mirror the same way, the person's configuration kept whole, one of a verb the tool has not "
-                + "classed refused, and a question reads the tree itself with the sealed git directories as they stand; at a .git "
+                + "classed refused, and a question reads the tree itself with the sealed git directories as they stand; a question in a tree where a .git names a place on another machine runs over the mirror's work tree, which leaves that .git out, so git looks at nothing there; at a .git "
                 + "the tool neither made nor pinned it is refused; and an init "
                 + "runs in the mirror, made anew for it, and is carried into the tree, refused where a repository stands where it "
                 + "would make one. On Linux and macOS no git of the tool's opens a name of "
@@ -616,8 +622,9 @@ public sealed partial class HelpTests
                 + "held inside. "
                 + "Where work of the agents' ran without the isolation under preferred, a leg after it runs so too while that command "
                 + "runs, if the main checkout has linked worktrees, whose records it may have written; required refuses it. "
-                + "MXC 1.3.0 ends "
-                + "every program of Git Bash's with 0xC0000142, for Windows loads each program in the container at a new address, where their library does not start, so what needs one is refused"
+                + "No program of Git Bash's runs there: Windows loads each program in the container at a new address, "
+                + "where the library they start by does not start, so the container is given no read of it, nor of "
+                + "MSYS2's or Cygwin's, and each ends 0xC0000135: what needs one is refused"
                 + " alone, naming what starts it, and a build that starts one by itself fails saying so; from WSL 2, bubblewrap isolates. No program in the container opens a named"
                 + " pipe that is kept to its user, so a leg that builds with MSVC and keeps a program database, or runs "
                 + "'dotnet test' on Microsoft.Testing.Platform, is refused before it starts, with what would let it run; nor"
@@ -903,7 +910,7 @@ public sealed partial class HelpTests
             $"{nameof(DssHarness.Core.FileSystem.IFileSystem)}.{nameof(DssHarness.Core.FileSystem.IFileSystem.Hold)}",
             nameof(DssHarness.Core.FileSystem.LinkOnTheWayException),
             nameof(DssHarness.Core.Agents.Isolation.IsolationHidden),
-            $"{nameof(DssHarness.Core.Agents.Isolation.IAgentIsolation)}.{nameof(DssHarness.Core.Agents.Isolation.IAgentIsolation.Hidden)}",
+            $"{nameof(DssHarness.Core.Agents.Isolation.IAgentIsolation)}.{nameof(DssHarness.Core.Agents.Isolation.IAgentIsolation.HiddenAsync)}",
             $"{nameof(DssHarness.Core.Sync.SyncServe)}.{nameof(DssHarness.Core.Sync.SyncServe.Pull)}",
             $"{nameof(DssHarness.Core.Sync.ISyncTransport)}.{nameof(DssHarness.Core.Sync.ISyncTransport.PullFileAsync)}",
             $"{nameof(DssHarness.Core.Orchestration.OrchestratorLayout)}.{nameof(DssHarness.Core.Orchestration.OrchestratorLayout.HandedDirectory)}",

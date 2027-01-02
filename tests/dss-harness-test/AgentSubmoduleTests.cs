@@ -318,13 +318,14 @@ public sealed class AgentSubmoduleTests
         var head = await HeadAsync(kit, kit.Main);
 
         var agents = await WorktreeRoom.ForFilesAsync(kit.Harness.GitClient, kit.Harness.FileSystem, kit.Main, head, Token);
+        Assert.Equal(("modules/lib", (string?)null), (agents.Submodule, (await WorktreeRoom.ForFilesAsync(kit.Harness.GitClient, kit.Harness.FileSystem, kit.Main, head, Token, agents: false)).Submodule));
         var persons = await WorktreeRoom.ForFilesAsync(kit.Harness.GitClient, kit.Harness.FileSystem, kit.Main, head, Token, agents: false);
-        Assert.Equal("lib/".Length + 90, agents);
-        Assert.True(persons < agents, $"{persons}");
+        Assert.Equal("lib/".Length + 90, agents.Longest);
+        Assert.True(persons.Longest < agents.Longest, $"{persons}");
 
         var nested = WorktreeAddress.Nested("o9", "a9");
         var root = Path.Combine(kit.Main, OrchestrationKit.Settings.Root);
-        var limit = Path.Combine(root, "o9", "a9").Length + 1 + agents;
+        var limit = Path.Combine(root, "o9", "a9").Length + 1 + agents.Longest;
         kit.Harness.WriteConfig(kit.Main, new HarnessConfig { Worktrees = new WorktreeSettings { Root = OrchestrationKit.Settings.Root, PathLimit = limit, PathBudgetMargin = 1, PathBudgetReserve = 0 } });
 
         var agentsTree = await kit.Harness.WorktreeService.CreateAtAsync(kit.Main, nested, Token);
@@ -521,15 +522,15 @@ public sealed class AgentSubmoduleTests
             : method == nameof(DssHarness.Core.Git.IGitPublisher.HeadsAsync) ? Task.FromResult(new DssHarness.Core.Git.GitRemoteHeads(new Dictionary<string, string>(), main))
             : null);
         // ssh is this row's own, for the machine's reads a configuration of the person's: work-forge is an alias of the forge there, elsewhere another host's.
-        var askedOfSsh = new List<string>();
+        var (askedOfSsh, moved) = (new List<string>(), false);
         var ssh = Substitute.For<IProcessRunner>();
         ssh.Locate("ssh").Returns(HostDoubles.Found("ssh"));
         ssh.RunAsync(Arg.Any<ProcessRequest>(), Arg.Any<CancellationToken>()).Returns(call =>
         {
             askedOfSsh.Add(call.Arg<ProcessRequest>().Arguments[^1]);
-            return Task.FromResult(HostResults.Ok($"hostname {(askedOfSsh[^1] == "work-forge" ? "forge.example" : "other.example")}\n"));
+            return Task.FromResult(HostResults.Ok($"hostname {(askedOfSsh[^1].EndsWith("elsewhere", StringComparison.Ordinal) || moved ? "other.example" : "forge.example")}\n"));
         });
-        var checks = new PlanSubmodules(kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.Platform, publisher, new DssHarness.Core.Git.SshHostNames(ssh));
+        var checks = new PlanSubmodules(kit.Harness.GitClient, kit.Harness.FileSystem, kit.Harness.Platform, publisher, new DssHarness.Core.Git.SshHostNames(ssh, kit.Harness.Platform));
 
         async Task<(string Said, IReadOnlyList<string> Kept, IReadOnlyList<string> Problems)> OfAsync(string owned, bool looked = true)
         {
@@ -548,7 +549,7 @@ public sealed class AgentSubmoduleTests
         // Asked, the remote is left as it was; one that cannot be reached, or lets this user write nothing, is said before an agent is paid for.
         gone = true;
         // The step asks a person of it at once; told to do without, it is a problem the plan is made anew for.
-        var check = new PlanCheckRunner(kit.Harness.ContextLoader, kit.Harness.Platform, new PlanValidator(kit.Harness.FileSystem, kit.Harness.PathBudget, kit.Harness.Platform), checks);
+        var check = new PlanCheckRunner(kit.Harness.ContextLoader, kit.Harness.Platform, new PlanValidator(kit.Harness.FileSystem, kit.Harness.PathBudget, kit.Harness.Platform, kit.Harness.GitClient, kit.Harness.Output), checks);
         await kit.GitAsync(lib, "remote", "set-url", "origin", Path.Combine(elsewhere.Path, "gone"));
         var place = new FlowRunPlace(kit.Main, OrchestrationKit.Orchestrator, null, WorkflowFileParser.Parse("workflows/flow/flow.yml", "name: flow\nsteps:\n  - name: check\n    type: validate-plan\n    items: plan.items\n"));
         var run = new FlowStepRun(
@@ -586,10 +587,20 @@ public sealed class AgentSubmoduleTests
         }
 
         Assert.Equal(string.Empty, await KeptAsync("git@forge.example:team/lib.git"));
-        Assert.Empty(askedOfSsh);
+        Assert.Equal(["git@forge.example"], askedOfSsh);
         Assert.Equal(string.Empty, await KeptAsync("git@work-forge:team/lib.git"));
         Assert.Contains("is fetched from forge.example/team/lib and pushed to elsewhere/team/lib", await KeptAsync("git@elsewhere:team/lib.git"), StringComparison.Ordinal);
-        Assert.Equal(["work-forge", "elsewhere"], askedOfSsh);
+        Assert.Equal(["git@forge.example", "work-forge", "git@work-forge", "elsewhere", "git@elsewhere"], askedOfSsh);
+
+        // One name for both, which ssh's configuration sends to another server: the question says where the push goes.
+        moved = true;
+        await kit.GitAsync(lib, "remote", "set-url", "--push", "origin", "git@forge.example:team/lib.git");
+        Assert.StartsWith(
+            "Beside this repository it changes a submodule, which gets a branch and a pull request of its own: 'lib', which is forge.example/team/lib, and your ssh configuration sends its push to other.example. ",
+            (await OfAsync("lib/a.c")).Said,
+            StringComparison.Ordinal);
+        await kit.GitAsync(lib, "config", "--unset-all", "remote.origin.pushurl");
+        moved = false;
         Assert.Equal(
             "submodule 'lib', which a work item owns paths of, has no one repository to go to: its remote 'origin' is fetched from forge.example/team/lib and pushed to forge.example/me/lib: give it one repository for both",
             await KeptAsync("https://forge.example/me/lib.git"));
@@ -614,7 +625,7 @@ public sealed class AgentSubmoduleTests
         Assert.StartsWith("submodule 'lib', which a work item owns paths of, stands in the main checkout at ", Assert.Single((await OfAsync("lib/a.c")).Kept), StringComparison.Ordinal);
 
         await kit.GitAsync(Path.Combine(kit.Main, "other"), "remote", "remove", "origin");
-        Assert.Equal("submodule 'other', which a work item owns paths of, has nowhere its mend can be pushed to: it has no remote", Assert.Single((await OfAsync("other")).Kept));
+        Assert.Equal("submodule 'other', which a work item owns paths of, has nowhere its mend can be pushed to: it has no remote a run uses: one whose address is a path on this machine is left out, for git would run there with that repository's configuration and hooks - give it an https or ssh address", Assert.Single((await OfAsync("other")).Kept));
     }
 
     /// <summary>A path names the innermost submodule it lies in or is, by what stands before its first wildcard; a pattern of any depth names none.</summary>
@@ -653,9 +664,10 @@ public sealed class AgentSubmoduleTests
         await UpdateAsync(kit, kit.Main);
         var head = await HeadAsync(kit, kit.Main);
 
-        var (bytes, longest) = await new DssHarness.Core.Worktrees.AgentSubmodules(kit.Harness.GitClient, kit.Harness.FileSystem).MeasureAsync(kit.Main, head, Token);
+        var (bytes, longest, deepest) = await new DssHarness.Core.Worktrees.AgentSubmodules(kit.Harness.GitClient, kit.Harness.FileSystem).MeasureAsync(kit.Main, head, Token);
         Assert.Equal(await FilesAsync("lib") + await FilesAsync("lib/deep"), bytes);
         Assert.Equal(".git/modules/lib/modules/deep/objects/info/alternates.lock".Length, longest);
+        Assert.Equal("modules/lib/modules/deep", deepest);
 
         var tree = await kit.CreateAgentAsync("builder");
         await kit.GitAsync(Path.Combine(tree, "lib"), "-c", "user.name=T", "-c", "user.email=t@test.invalid", "commit", "--quiet", "--allow-empty", "-m", "made here");
@@ -789,7 +801,7 @@ public sealed class AgentSubmoduleTests
     {
         foreach (var one in submodules)
         {
-            await kit.GitAsync(at, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", one, Path.GetFileName(one));
+            await kit.Harness.AddSubmoduleAsync(at, one, Path.GetFileName(one), Token);
         }
 
         await kit.Harness.CommitAllAsync(at, "its files", Token);

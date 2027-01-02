@@ -183,20 +183,21 @@ public sealed class AffectedKindsTests
     /// <summary>
     /// What a change of a file that calls what makes a test for each of its callers runs: the file's own units; and, where
     /// its top calls it otherwise and it still does, the shared test, whose units are those of each caller's file. Where it
-    /// calls it no more, no other caller's, for that test runs there as it did; and a group taken out, with its call, runs
-    /// none of what is left, as a test taken out does (<see cref="EachStrategy_RunsTheUnitsOfEachKindOfChange"/>), for the
-    /// call at the file's top stands as it stood. A change of what makes the test runs every caller's, whatever became of a
+    /// calls it no more, no other caller's, for that test runs there as it did; and so where a group is taken out with its
+    /// call, though the one at the file's top stands as it stood: what a group's body does as the file loads can keep the whole
+    /// file from loading, which a test of the file tells, where a test taken out leaves nothing to tell
+    /// (<see cref="EachStrategy_RunsTheUnitsOfEachKindOfChange"/>). A change of what makes the test runs every caller's, whatever became of a
     /// call in the same change. Red where what a call made is held to be the file's once the call is gone.
     /// </summary>
     /// <param name="was">How the file calls it.</param>
     /// <param name="now">How it does then.</param>
     /// <param name="made">Whether what makes the test changes too.</param>
-    /// <param name="runs">What is chosen: "none", the file's "own", or "each" caller's, the shared test among them.</param>
+    /// <param name="runs">What is chosen: the file's "own", or "each" caller's, the shared test among them.</param>
     [Theory]
     [InlineData("shared();", "", false, "own")]
     [InlineData("shared();", "", true, "each")]
     [InlineData("shared();", "test.describe('more', () => { shared(); });", false, "each")]
-    [InlineData("shared();\ntest.describe('more', () => { shared(); });", "shared();", false, "none")]
+    [InlineData("shared();\ntest.describe('more', () => { shared(); });", "shared();", false, "own")]
     [InlineData("shared();\ntest.describe('more', () => { shared(); });", "shared();", true, "each")]
     [InlineData("shared();\ntest.describe('more', () => { shared(); });", "test.describe('more', () => { shared(); });", false, "each")]
     [InlineData("shared();", "shared();", true, "each")]
@@ -215,7 +216,7 @@ public sealed class AffectedKindsTests
 
         // The shared test is held by each file it runs in, so where it is chosen the other caller's file runs too.
         Assert.Equal(runs == "each", affected.Tests.Any(test => test.Path == Helper));
-        Assert.Equal((runs switch { "none" => [], "own" => own, _ => others.Concat(own) }).Order(StringComparer.Ordinal), units);
+        Assert.Equal((runs == "own" ? own : others.Concat(own)).Order(StringComparer.Ordinal), units);
     }
 
     /// <summary>A strategy's project and what its runner listed of it, by the one class that names it.</summary>

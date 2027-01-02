@@ -6,7 +6,7 @@ using DssHarness.Core.Results;
 namespace DssHarness.Core.Build;
 
 /// <summary>
-/// The steps of a build of CMake's that run commands of the project's own, a link and what it runs before and after it (<c>POST_BUILD</c>) among them, by what each takes in: its inputs, the places its command names, and what it said it read as it ran. A place of the
+/// The steps of a build of CMake's that run commands of the project's own, a link and what it runs before and after it (<c>POST_BUILD</c>) among them, by what each takes in: its inputs, the places its command names, and what it said it read as it ran; and each compile of an assembler's source, by what its assembler takes in, which no code says (<see cref="AssembledObjects"/>). A place of the
 /// tree is told by how it is spelt and by where its links lead, as the tree tells its files.
 /// </summary>
 internal sealed class OwnSteps
@@ -77,8 +77,24 @@ internal sealed class OwnSteps
                 Into(_copiedBy, place).Add(edge);
             }
 
-            bool IsTaken(string place) => !links || programs.Contains(place) || (!SpeltPath.Holds(_build, place, _comparison) && _roots.Any(root => SpeltPath.Holds(root, place, _comparison)));
+            bool IsTaken(string place) => !links || programs.Contains(place) || IsOfTheTree(place);
         }
+
+        var assembled = AssembledObjects.In(files, now.Build).Objects.ToDictionary(one => one.Key, one => one.Value.TakenIn.Keys, paths);
+
+        foreach (var edge in _edges.Where(edge => edge is { Rule: not Rule, Source: { } source } && NinjaRebuildGraph.IsAssemblers(source)))
+        {
+            // Its source is a compile's, which is told as every other is.
+            var source = whole(edge.Source!);
+
+            foreach (var place in Work.Each(edge.Inputs).Select(whole).Concat(edge.Outputs.Select(whole).OfType<string>().SelectMany(output => assembled.GetValueOrDefault(output) ?? [])).OfType<string>()
+                .Where(place => !paths.Equals(place, source) && IsOfTheTree(place)).SelectMany(PlacesOf).Distinct(paths))
+            {
+                Into(_takenBy, place).Add(edge);
+            }
+        }
+
+        bool IsOfTheTree(string place) => !SpeltPath.Holds(_build, place, _comparison) && _roots.Any(root => SpeltPath.Holds(root, place, _comparison));
 
         // The words of each command it runs and the directory it runs in, those of a script CMake wrote for commands too long for a line among them.
         IEnumerable<(IReadOnlyList<string> Words, string From)> CommandsOf(NinjaEdge edge, PlatformId system)

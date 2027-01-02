@@ -107,6 +107,7 @@ internal static class EmbeddedCode
         var imports = new List<ExtractImport>(host.Imports);
         var roots = new List<ExtractAddressRoot>(host.AddressRoots);
         var references = new List<ExtractReference>(host.References);
+        var ways = new List<ExtractWay>(host.Ways ?? []);
         var dynamic = new List<ExtractDynamic>(host.Dynamic);
         var literals = new ExtractLiterals();
         var paths = new List<ExtractPath>(host.Paths ?? []);
@@ -128,11 +129,12 @@ internal static class EmbeddedCode
 
             // A field that names a reference by its place among its own extract's follows it here, after those held.
             var before = references.Count;
-            var renamed = extract.Renamed(id => told.GetValueOrDefault(id, id)).Placed(at => at + before);
+            var renamed = extract.Renamed(id => told.GetValueOrDefault(id, id)).Placed(at => at + before).WaysAfter(ways.Count);
 
             nodes.AddRange(renamed.Nodes);
             byValue.AddRange(renamed.Nodes.Select(node => renamed.InstancesByValueAt(node.Id)));
             references.AddRange(renamed.References);
+            ways.AddRange(renamed.Ways ?? []);
 
             foreach (var scope in extract.Scopes)
             {
@@ -154,6 +156,7 @@ internal static class EmbeddedCode
             Imports = imports,
             AddressRoots = roots,
             References = references,
+            Ways = ways.Count > 0 ? ways : null,
             Generated = generated,
             Dynamic = dynamic,
             Literals = literals.Kept(),

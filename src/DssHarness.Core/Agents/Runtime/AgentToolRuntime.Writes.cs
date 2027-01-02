@@ -324,23 +324,57 @@ public sealed partial class AgentToolRuntime
 
     /// <summary>
     /// What follows a write or a writing runner of the run's, on every client alike (<see cref="AfterWrites.FollowAsync"/>): its
-    /// graph synced by it - a side-task's own, kept under its records, a reason step's the run's own, scoped to its view -
-    /// and, for a side-task's edit of the configuration where a run is working over the tree, the chat told where the
-    /// edit reaches. A sync that met a place the walk could not see past is kept, the first such, and raised once the call's
-    /// own answer is kept (<see cref="ServeAsync"/>): the write stands, and is never answered as one that failed.
+    /// graph told of it - a side-task's own, kept under its records, a reason step's the run's own, scoped to its view -, whose sync
+    /// goes on behind the write, and, for a side-task's edit of the configuration where a run is working over the tree, the chat told
+    /// where the edit reaches.
     /// </summary>
     /// <param name="write">What was written.</param>
-    private async Task FollowedAsync(AgentGraphWrite write)
+    private Task FollowedAsync(AgentGraphWrite write) => AfterWrites.FollowAsync(_run, write, _events, _host.Platform.PathComparison);
+
+    /// <summary>
+    /// What the graph's syncs behind the run's writes met since a call last ended: each that failed said as a notice of the run's, as its sync log
+    /// says it, and a place one could not see past kept, the first such, to be raised once the call's own answer is kept
+    /// (<see cref="ServeAsync"/>) - each write stands, and is never answered as one that failed.
+    /// </summary>
+    private async Task ToldBehindAsync()
     {
-        try
+        if (_run.Graph?.Behind is not { } behind)
         {
-            await AfterWrites.FollowAsync(_run, write, _events, _host.Platform.PathComparison).ConfigureAwait(false);
+            return;
         }
-        catch (UntoldPathException untold)
+
+        foreach (var unsynced in behind.TakeSaid())
         {
-            Interlocked.CompareExchange(ref _met, untold, null);
+            await _events.EmitAsync(new Notice(unsynced)).ConfigureAwait(false);
+        }
+
+        if (behind.TakeMet() is { } met)
+        {
+            Interlocked.CompareExchange(ref _met, met, null);
         }
     }
+
+    /// <summary>
+    /// Waits, before a call reads the run's graph, until the graph holds everything the run wrote before it
+    /// (<see cref="GraphBehindWrites.UpToDateAsync"/>), and says how long where it waited.
+    /// </summary>
+    /// <param name="cancellationToken">Stops the wait.</param>
+    private async Task GraphUpToDateAsync(CancellationToken cancellationToken)
+    {
+        if (_run.Graph?.Behind is { } behind && await behind.UpToDateAsync(cancellationToken).ConfigureAwait(false) is { Ticks: > 0 } waited)
+        {
+            await _events.EmitAsync(new Notice($"the graph was asked and first took in what was written before: {waited.TotalSeconds.ToString("0.0", System.Globalization.CultureInfo.InvariantCulture)} s")).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="call"/> works in the tree with programs of its own - a leg tool's, a program's -, or, a side-task's, holds the main
+    /// tree's lock while it writes (<see cref="Locks"/>), which a sync of its graph holds too: a sync under way gives way to it, and none begins until
+    /// it ended (<see cref="GraphBehindWrites.StandAsideAsync"/>).
+    /// </summary>
+    private bool WorksInTheTree(AgentToolCallRequest call)
+        => _tools.ContainsKey(call.Name)
+            && (AgentLegCalls.IsOne(call.Name) || AgentProgramCalls.IsOne(call.Name) || (_run.Ground is { SideTask: true } && Locks(call)));
 
     /// <summary><c>create_directory</c>: a directory made, with every one on its way; one that is there is no error.</summary>
     private Answer CreateDirectory(JsonObject input)
@@ -614,6 +648,9 @@ public sealed partial class AgentToolRuntime
     {
         var from = _paths.WritableRootOf(source);
         var to = _paths.WritableRootOf(destination);
+
+        // An entry moved keeps its access list, which the work's programs may have given it. Before the move, so one that cannot be closed stays where it is.
+        UnfollowedFiles.CloseToContainers(_host.FileSystem, from, source, below: true, CancellationToken.None);
 
         if (string.Equals(from, to, StringComparison.Ordinal))
         {

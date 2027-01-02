@@ -53,16 +53,16 @@ public sealed class WorktreeSettings
     /// builds, because the harness knows it and a number that had to include it went stale the day
     /// build directories were keyed by variant. It is a relative path's length, with no leading
     /// separator, as a build measures one: the check counts every separator between the worktree,
-    /// the build directory and this path itself. The default is measured against CMake and Ninja,
-    /// whose generated dependency files are the longest paths they produce there.
+    /// the build directory and this path itself. Where it is not set, each variant's is what its last builds on this machine
+    /// left, and before the first what its build system says of a build never made (<see cref="Worktrees.PathReserves"/>).
     /// </summary>
     /// <remarks>
-    /// Checked by every build, which measures the longest path it actually produced below its build
+    /// Where it is set, it is checked by every build, which measures the longest path it actually produced below its build
     /// directory and warns with both numbers when this is lower, so the number cannot go stale
     /// unnoticed. A Ninja build leaves out the outputs ninja says no target of it produces any more,
     /// which a new worktree's build never holds, and notes them instead.
     /// </remarks>
-    public int PathBudgetReserve { get; init; } = 163;
+    public int? PathBudgetReserve { get; init; }
 
     /// <summary>Headroom kept beyond the reserve.</summary>
     public int PathBudgetMargin { get; init; } = 20;

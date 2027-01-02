@@ -84,26 +84,26 @@ public sealed partial class FlowCoordinator
         return said;
     }
 
-    /// <summary>What a person could not be asked with of <paramref name="triage"/>'s answer <c>ask</c>; null where the question can be made of it whole.</summary>
-    private string? AskRefusal(FlowInstance triage)
+    /// <summary>What a person could not be asked with of <paramref name="answer"/>, <paramref name="triage"/>'s that asks; null where the question can be made of it whole.</summary>
+    private string? AskRefusal(FlowInstance triage, JsonNode? answer)
     {
-        if (IssueOf(triage).Problem() is { } unread)
+        if (IssueOf(triage, answer).Problem() is { } unread)
         {
             return unread;
         }
 
-        if (!Says(triage.Output?["solution"]))
+        if (!Says(answer?["solution"]))
         {
             return "its solution says nothing";
         }
 
-        var workaround = triage.Output?[FlowQuestions.Workaround];
+        var workaround = answer?[FlowQuestions.Workaround];
 
-        return TextsOf(triage.Output?["size"]?["files"]).Count == 0 ? "its size names no file the solution touches"
-            : DaysOf(triage.Output?["days"]) is null ? "its days are not more than none: they are what the solution costs a person, in working days"
+        return TextsOf(answer?["size"]?["files"]).Count == 0 ? "its size names no file the solution touches"
+            : DaysOf(answer?["days"]) is null ? "its days are not more than none: they are what the solution costs a person, in working days"
             : Says(workaround?["does"]) && !Says(workaround?["leaves"]) ? "its workaround says not what it leaves unsolved"
             : Says(workaround?["does"]) && DaysOf(workaround?["days"]) is null ? "its workaround's days are not more than none: they are what it costs a person, in working days"
-            : !Anchors.AnchorPriority.IsBand(TextOf(triage.Output?["priority"]) ?? string.Empty) ? $"its priority is none of {string.Join(", ", Anchors.AnchorPriority.Bands)}"
+            : !Anchors.AnchorPriority.IsBand(TextOf(answer?["priority"]) ?? string.Empty) ? $"its priority is none of {string.Join(", ", Anchors.AnchorPriority.Bands)}"
             : null;
     }
 
@@ -120,15 +120,59 @@ public sealed partial class FlowCoordinator
                 : null;
 
     /// <summary>
-    /// What the recovery could not begin with of <paramref name="triage"/>'s answer, whose issue is fixed with nobody asked:
+    /// What the recovery could not begin with of <paramref name="given"/>, a triage's answer whose issue is fixed with nobody asked:
     /// the best solution and its days, which the diagnosis starts from and the person is told as the fix begins. Null where it
-    /// can, and for the answer of an older copy of the workflow, whose schema asks for no solution of any issue.
+    /// can, for a repeat or a join that gives none and needs none (<see cref="GoesByTheNamedSolution"/>), and for the answer of an older copy of the workflow, whose
+    /// schema asks for no solution of any issue.
     /// </summary>
-    private static string? FixRefusal(FlowInstance triage)
-        => triage.Output is not JsonObject answer || !answer.ContainsKey("days") ? null
-            : !Says(answer["solution"]) ? "its solution says nothing"
+    private string? FixRefusal(JsonNode? given)
+        => given is not JsonObject answer || !answer.ContainsKey("days") ? null
+            : !Says(answer["solution"]) ? GoesByTheNamedSolution(answer) ? null
+                : NamedIdIn(answer) is { } named ? $"its solution says nothing, and '{named}', which it names, gives none"
+                : "its solution says nothing"
             : DaysOf(answer["days"]) is null ? "its days are not more than none: they are what the solution costs a person, in working days"
             : null;
+
+    /// <summary>
+    /// Whether the issue <paramref name="naming"/> names, which its own repeats or shares the cause of, is fixed with no solution of <paramref name="naming"/>'s own: by the one
+    /// the triage that holds it gives (<see cref="LongTermOf"/>) - its best solution where a workaround is built of it, or a person turned it down, put it off or
+    /// has it planned -; where it is being triaged, by the one that triage gives, or by the diagnosis alone where that lists it without one; and where that proves nothing or breaks, by the triage its own is given then. A
+    /// solution is asked of it only where nothing else would give one: the issue is of an earlier run, whose list keeps none, or was listed without one.
+    /// </summary>
+    /// <param name="naming">A triage's answer, whose issue it names may be named.</param>
+    private bool GoesByTheNamedSolution(JsonNode naming)
+    {
+        var joining = CourseIn(naming) == JoinCourse;
+
+        // A repeat may name a listed issue by the list's own id, which its answer keeps until it is taken.
+        if ((joining ? JoinedBy(naming) : DuplicateIn(naming) is { } id ? StandsUnder(id) : null) is not { } named)
+        {
+            return false;
+        }
+
+        var holds = FixedBy(joining ? named : HolderNow(named) ?? named);
+
+        return Says(OwnSolutionOf(holds))
+            || holds.State != FlowInstanceState.Done
+            || !(CourseOf(holds) is "list" or "next" or IgnoreCourse or FlowQuestions.Plan || IsWorkaround(holds) || RepeatsNothingHeld(holds));
+    }
+
+    /// <summary>
+    /// Has <paramref name="joined"/>, whose answer gave no solution, for the fix it joined was to settle it, say the one of the issue it joined, with its days and its size, before it is given a fix of
+    /// its own: what that visit is told of its source (<c>source.solution</c>). In the one record of it, so every session gives the same.
+    /// </summary>
+    /// <param name="joined">A join owed a fix of its own.</param>
+    /// <param name="due">The triage whose fix was done without it.</param>
+    private void TakesTheSolutionOf(FlowInstance joined, FlowInstance due)
+    {
+        if (Says(joined.Output?["solution"]) || LongTermOf(joined, due) is not ({ } solution, var days) || !Says(solution))
+        {
+            return;
+        }
+
+        joined.Output = With(joined.Output!, ("solution", solution), ("days", days?.Copy()), ("size", due.Output?["size"]?.Copy()));
+        WriteStepRecordOf(joined);
+    }
 
     /// <summary>
     /// Whether what a workaround leaves of an issue is filed by a step of the run once it is built: the repository keeps
@@ -142,16 +186,19 @@ public sealed partial class FlowCoordinator
 
     /// <summary>
     /// Asks a person what becomes of the issue <paramref name="triage"/> answered <c>ask</c> for, in words made of its answer
-    /// alone. The triage waits for the answer as a step whose own work asks does, holding nothing; the answer ends it
+    /// alone, with the solution it gave recommended and what that costs: the triage found the best one with the code before it, so no
+    /// advisor is started to look for it again. The triage waits for the answer as a step whose own work asks does, holding nothing; the answer ends it
     /// (<see cref="AnswerOlderIssue"/>). A workaround is offered only where the triage gave one, said to be one, and a plan
-    /// only where the workflow has a step that makes it (<see cref="HasPlanner"/>).
+    /// only where the workflow has a step that makes it (<see cref="HasPlanner"/>). Of one that stops a step only how it is mended is asked (<see cref="AskedHow"/>).
     /// </summary>
     /// <param name="triage">The triage, its answer read back (<see cref="TriageRefusal"/>).</param>
     private void AskOfTheIssue(FlowInstance triage)
     {
         var size = triage.Output?["size"] as JsonObject;
         var files = TextsOf(size?["files"]);
-        var workaround = Says(triage.Output?[FlowQuestions.Workaround]?["does"]) ? triage.Output![FlowQuestions.Workaround] : null;
+        var how = AskedHow(triage);
+        var workaround = !how && Says(triage.Output?[FlowQuestions.Workaround]?["does"]) ? triage.Output![FlowQuestions.Workaround] : null;
+        var other = Says(triage.Output?["other"]) ? TextOf(triage.Output!["other"]) : null;
         var first = new[]
         {
             TextOf(size?["build"]) is { Length: > 0 } build ? $"to build first: {build}" : null,
@@ -163,11 +210,14 @@ public sealed partial class FlowCoordinator
 
         var problem = string.Join('\n', new[]
         {
-            "An older problem was found beside this work. What should become of it?",
+            how ? "An older problem stops this work and has to be mended. How should it be?" : "An older problem was found beside this work. What should become of it?",
             $"What is wrong: {ReportText.Sentence(TextOf(triage.Output?["title"])!)} {ReportText.Sentence(TextOf(triage.Output?["description"])!)}",
             $"Where: {string.Join(", ", TextsOf(triage.Output?["where"]))}.",
+            SitesOf(triage.Output) is { Count: > 1 } sites ? $"Every place of its kind, {sites.Count.ToString(System.Globalization.CultureInfo.InvariantCulture)} in all, which one answer settles: {SitesSaid(triage.Output)}." : null,
             $"Best long-term solution: {ReportText.Sentence(TextOf(triage.Output?["solution"])!)} Estimate: {FlowDays.Said(DaysOf(triage.Output?["days"])!.Value)}.",
-            $"Size: {ReportText.Counted(files.Count, "file")} ({string.Join(", ", files)}){(first.Count == 0 ? string.Empty : $"; {string.Join("; ", first)}")}.",
+            $"Size: {ReportText.Counted(files.Count, "file")} ({string.Join(", ", files)}){(first.Count == 0 ? string.Empty : $"; {string.Join("; ", first)}")}.{(TextOf(size?[OlderIssueSize.Why]) is { Length: > 0 } why ? $" Why you are asked: {ReportText.Sentence(why)}" : string.Empty)}",
+            IsCritical(triage.Output) ? "It is critical: mending it is recommended." : null,
+            other is null ? null : $"Another long-term solution: {ReportText.Sentence(other)} To have it built, or one of your own, answer fix with it as the text.",
             workaround is null
                 ? null
                 : $"A quick win, which is a workaround and not a solution: {ReportText.Sentence(TextOf(workaround["does"])!)} Estimate: {FlowDays.Said(DaysOf(workaround["days"])!.Value)}. It leaves unsolved: {ReportText.Sentence(TextOf(workaround["leaves"])!)}",
@@ -178,7 +228,8 @@ public sealed partial class FlowCoordinator
             .Where(option => option switch
             {
                 FlowQuestions.Workaround => workaround is not null,
-                FlowQuestions.Plan => HasPlanner,
+                FlowQuestions.Plan => HasPlanner && !how,
+                IgnoreCourse => !how,
                 _ => true,
             })
             .ToList();
@@ -188,6 +239,12 @@ public sealed partial class FlowCoordinator
             FlowQuestions.OlderIssue,
             problem,
             options,
+            recommendation: new FlowRecommendation(
+                "given",
+                "fix",
+                Why: "it is the best long-term solution its triage found at the cause",
+                By: "agent",
+                Days: DaysOf(triage.Output?["days"])),
             means: FlowQuestion.WhatItMeans(waits, more: 0),
             held: [.. options.Select(option => option == FlowQuestions.Workaround
                 ? new FlowQuestionOption(option, FlowAnswerDoes.Of(FlowQuestions.OlderIssue, option), Days: DaysOf(workaround!["days"]), Leaves: TextOf(workaround["leaves"]))
@@ -206,7 +263,7 @@ public sealed partial class FlowCoordinator
     /// <param name="by">Who answered.</param>
     private void AnswerOlderIssue(FlowInstance triage, FlowQuestion asked, string answer, string? text, string by)
     {
-        List<(string, JsonNode?)> members = [(DecidedBy, by == "person" ? "a person" : "the configuration")];
+        List<(string, JsonNode?)> members = [(DecidedBy, DeciderOf(by))];
 
         if (answer == FlowQuestions.Workaround)
         {
@@ -231,6 +288,46 @@ public sealed partial class FlowCoordinator
                 break;
         }
     }
+
+    /// <summary>
+    /// Ends <paramref name="triage"/>, which failed - its agent gave no answer, or one the run refused - by the solution given to that failure's
+    /// question: its issue is fixed by it, as one asked of a person is. No agent is asked of the issue again, for what it is to
+    /// answer was just said, and one that gave the same refused answer once more would have the same question asked again without end.
+    /// What its answer named goes with the answer, for a refused one says nothing of its issue (<see cref="SaidItRepeats"/>): only the issue it said
+    /// its own is, where it may be, stands beside, so its visits of the recovery count with that one's where its fix did not hold.
+    /// </summary>
+    /// <param name="triage">The triage, whose failure was asked.</param>
+    /// <param name="solution">The solution.</param>
+    /// <param name="by">Who answered.</param>
+    private void FixAsThePersonSays(FlowInstance triage, string solution, string by)
+    {
+        UndoTheEnding(triage, anew: false);
+        var said = triage.Output as JsonObject ?? [];
+        var output = With(said, ("blocks", said["blocks"]?.Copy() ?? triage.Issue!.Blocks));
+        _ = output.Remove("joins");
+
+        if (!SaidItRepeats(triage))
+        {
+            _ = output.Remove("duplicates");
+        }
+
+        triage.Output = output;
+        EndTriageWith(triage, "fix", (DecidedBy, DeciderOf(by)), (Best, TextOf(said["solution"])), ("solution", solution), ("approved", true));
+    }
+
+    /// <summary>
+    /// Whether the answer of <paramref name="triage"/>, which the run refused, says all the same which issue of this run its own is: by a course
+    /// that can say so, and of one the run holds that was taken before it. A join says that its issue is another than the one it names, and one not
+    /// proved nothing, so what either has in <c>duplicates</c> is no word of an issue: taken for one, the fix of this issue would settle that other,
+    /// and withdraw what a person is asked of it.
+    /// </summary>
+    private bool SaidItRepeats(FlowInstance triage)
+        => CourseOf(triage) is not (null or JoinCourse or "unproven")
+            && DuplicateOf(triage) is { } id && !FlowEarlierIssue.IsId(id)
+            && IssuesTaken.Naming(triage, id, joining: false) is not (TakenIssues.Named.Nowhere or TakenIssues.Named.TakenAfter);
+
+    /// <summary>Who decided an issue, as its triage's output says it, by who answered its question.</summary>
+    private static string DeciderOf(string by) => by == "person" ? "a person" : "the configuration";
 
     /// <summary>
     /// Ends <paramref name="triage"/>, whose issue was asked of a person, with <paramref name="course"/> in the place of
@@ -329,6 +426,16 @@ public sealed partial class FlowCoordinator
             // A triage that answered fix gives its issue to the recovery, its end recorded.
             FixUnlessItStands(triage);
         }
+
+        if (triage is { State: FlowInstanceState.Done, Issue.Blocks: true } && StandsJoined(triage) && RootOf(triage) is { } root)
+        {
+            // The visit it goes with mends one that stops a step from here, and so does each step made in it since.
+            foreach (var visit in RecoveriesOf(root).Where(visit => !visit.MendsABlocker && FixAtWork(visit) && IsWith(triage, visit)))
+            {
+                visit.MendsABlocker = true;
+                WriteStepRecordOf(visit);
+            }
+        }
     }
 
     /// <summary>
@@ -407,7 +514,7 @@ public sealed partial class FlowCoordinator
 
             // Its own alone, empty where it gave none: what the run's list keeps of it is told by that, whoever's is built.
             (Best, own ?? string.Empty),
-            ("solution", solution),
+            ("solution", solution ?? string.Empty),
             ("days", days?.Copy()));
 
         // Told as it is said, not as its fix is given: the records written between the two are written of an issue that is to be fixed.
@@ -458,7 +565,7 @@ public sealed partial class FlowCoordinator
 
     /// <summary>
     /// Has the record of each triage of an issue that stopped a step, and which a person ignored or had a plan made of - that issue, or the
-    /// one it repeats without being urgent itself -, keep what they decided, for each step looked at since this was last asked of whose
+    /// one it repeats without being urgent itself, or asked how -, keep what they decided, for each step looked at since this was last asked of whose
     /// issues nothing is left to settle and which is not to run again (<see cref="NothingIsLeftOfItsIssues"/>): it goes on for that decision, or
     /// had gone on before the decision came to stand for the issue. Should the issue be fixed for another after all, the step is not run
     /// again. Kept then and never as the fix is made, for a decision may be overruled before the step went on for it: in the very moment it
@@ -482,7 +589,7 @@ public sealed partial class FlowCoordinator
         {
             foreach (var triage in Work.Each(_kept.Stopping(step)).Where(triage => triage.State == FlowInstanceState.Done).ToList())
             {
-                var decided = CourseOf(triage) != "duplicate" || RepeatsNothingHeld(triage) ? triage : Urgent(triage) ? null : RepeatSettledBy(triage);
+                var decided = CourseOf(triage) != "duplicate" || RepeatsNothingHeld(triage) ? triage : Urgent(triage) || AskedHow(triage) ? null : RepeatSettledBy(triage);
 
                 if (decided is { State: FlowInstanceState.Done } && !IsWorkaround(decided) && DecidedCourseOf(decided) is (IgnoreCourse or FlowQuestions.Plan) and { } course)
                 {
@@ -750,9 +857,9 @@ public sealed partial class FlowCoordinator
             ? null
             : $"its answer's duplicates names '{id}', which no earlier run kept as ignored: an issue repeats only one ignored there, and any other is asked about again";
 
-    /// <summary><paramref name="description"/> with the best solution <paramref name="triage"/>'s answer gives after it, where it gives one: what the run's list keeps of an issue a person was asked about.</summary>
-    private static string WithItsSolution(FlowInstance triage, string description)
-        => (TextOf(triage.Output?[Best]) ?? TextOf(triage.Output?["solution"])) is { } solution && solution.Any(char.IsLetterOrDigit)
+    /// <summary><paramref name="description"/> with the best solution <paramref name="answer"/>, a triage's, gives after it, where it gives one: what the run's list keeps of an issue a person was asked about.</summary>
+    private static string WithItsSolution(JsonNode? answer, string description)
+        => (TextOf(answer?[Best]) ?? TextOf(answer?["solution"])) is { } solution && solution.Any(char.IsLetterOrDigit)
             ? $"{ReportText.Sentence(description)} Best solution: {ReportText.Sentence(solution)}"
             : description;
 

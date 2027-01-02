@@ -27,6 +27,9 @@ public sealed record NestedRepository(string WorkTree, string GitDirectory)
     /// </summary>
     public IReadOnlyList<string> Excludes { get; init; } = [];
 
+    /// <summary>Whether its git directory is one its <c>.git</c> file names, and not that <c>.git</c> itself.</summary>
+    internal bool IsNamedByAFile => !string.Equals(GitDirectory, Path.Combine(WorkTree, GitFile.Name), PathCase.Compared);
+
     /// <summary>The setting that says how a repository names its objects, in its own configuration alone.</summary>
     private static readonly Regex NamesObjects = LinearRegex.Compile(@"(?m)^[ \t]*objectformat[ \t]*=[ \t]*""?(?<format>\w+)", RegexOptions.IgnoreCase);
 
@@ -80,12 +83,13 @@ public sealed record NestedRepository(string WorkTree, string GitDirectory)
         var at = Path.Combine(directory, GitFile.Name);
 
         if (fileSystem.KindOf(at) == PathKind.File
-            && (await GitFile.NamedAsync(fileSystem, directory, cancellationToken).ConfigureAwait(false) is not { } named || !fileSystem.StandsAtNameOrUnlooked(named)))
+            && (await GitFile.NamedAsync(fileSystem, directory, cancellationToken).ConfigureAwait(false) is not { } named
+                || new NestedRepository(directory, named).IsUnlooked(fileSystem, git.Pins) || !fileSystem.StandsAtNameOrUnlooked(named)))
         {
             return false;
         }
 
-        return await git.ResolveGitDirectoryAsync(directory, at, cancellationToken).ConfigureAwait(false) is not null;
+        return !new NestedRepository(directory, at).IsUnlooked(fileSystem, git.Pins) && await git.ResolveGitDirectoryAsync(directory, at, cancellationToken).ConfigureAwait(false) is not null;
     }
 
     /// <summary>
@@ -122,24 +126,74 @@ public sealed record NestedRepository(string WorkTree, string GitDirectory)
     }
 
     /// <summary>
+    /// Whether <paramref name="gitDirectory"/> is reached otherwise than by a drive of this machine's, as a share of another is, and otherwise than <paramref name="place"/> is on: told by the
+    /// two names alone. The work can write such a name in a <c>.git</c> file, and Windows signs the user in at a machine a mere
+    /// look names - so nobody looks there on that word.
+    /// </summary>
+    /// <param name="gitDirectory">A git directory, whole.</param>
+    /// <param name="place">A place of the tree's own, whole.</param>
+    internal static bool IsOnAnotherShare(string gitDirectory, string place)
+        => Path.GetPathRoot(gitDirectory) is { } root && OperatingSystem.IsWindows()
+            && root is not [>= 'A' and <= 'Z' or >= 'a' and <= 'z', ':', ..]
+            && !string.Equals(root, Path.GetPathRoot(place), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Whether its git directory is one nobody looks at on the word of its <c>.git</c>: isolated work writes the tree it is in, and that leads to
+    /// another machine (<see cref="GitPointers.LeadsAway"/>).
+    /// </summary>
+    /// <param name="fileSystem">Reads its <c>.git</c>, and looks at nothing at the end of such a way.</param>
+    /// <param name="pins">What the live launches' work writes; null where nothing is pinned.</param>
+    internal bool IsUnlooked(IFileSystem fileSystem, GitDirectoryPins? pins)
+        => OperatingSystem.IsWindows() && pins?.TreeOver(WorkTree) is { } tree && GitPointers.LeadsAway(fileSystem, tree, Path.Combine(WorkTree, GitFile.Name), pins.Writing);
+
+    /// <summary>
     /// Whether this is a linked worktree of the repository whose common git directory is <paramref name="common"/>: another tree
     /// of that one, no repository standing in it - told by its own <c>.git</c> file and the repository's record of it, which
     /// names this very place back, no git asked: a file that names a record that is not there, or another's, is no worktree's
     /// to git either. The one rule of it, for what a build's inputs leave out and what a sync does.
     /// </summary>
     /// <param name="fileSystem">Reads the record, and follows the links on the way to each.</param>
+    /// <param name="pins">What the live launches' work writes; null where nothing is pinned.</param>
     /// <param name="common">A common git directory, whole, or nothing.</param>
     /// <exception cref="IOException">The record could not be read.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
-    public bool IsLinkedWorktreeOf(IFileSystem fileSystem, string common)
+    public bool IsLinkedWorktreeOf(IFileSystem fileSystem, GitDirectoryPins? pins, string common)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
 
         return common.Length > 0 && SharedBy(GitDirectory) is var shared && shared != GitDirectory
+            && !IsUnlooked(fileSystem, pins)
             && PathCase.In(fileSystem, WorkTree) is var names
             && names.Equals(fileSystem.ResolveLinks(shared), fileSystem.ResolveLinks(common))
-            && LinkedWorktrees.At(fileSystem, GitDirectory, OperatingSystem.IsWindows()).Record is { GitFile: var back }
-            && names.Equals(back, Path.Combine(fileSystem.ResolveLinks(WorkTree), GitFile.Name));
+            && IsNamedBack(fileSystem, pins);
+    }
+
+    /// <summary>
+    /// Whether its git directory is a linked worktree's record that names this very place, by whichever way: the links on the way to both are followed, but none
+    /// the work can have made on the way the record names, nor one to another machine's share (<see cref="GitPointers.IsLedByTheWork"/>, <see cref="GitPointers.IsAway"/>).
+    /// </summary>
+    /// <param name="fileSystem">Reads the record.</param>
+    /// <param name="pins">What the live launches' work writes; null where nothing is pinned.</param>
+    /// <exception cref="IOException">The record could not be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
+    internal bool IsNamedBack(IFileSystem fileSystem, GitDirectoryPins? pins)
+    {
+        if (LinkedWorktrees.At(fileSystem, GitDirectory, OperatingSystem.IsWindows()).Record is not { GitFile: var back }
+            || !string.Equals(Path.GetFileName(back), GitFile.Name, PathCase.Compared) || Path.GetDirectoryName(back) is not { } place)
+        {
+            return false;
+        }
+
+        var names = PathCase.In(fileSystem, WorkTree);
+
+        if (names.Equals(place, WorkTree))
+        {
+            return true;
+        }
+
+        return !GitPointers.IsAway(fileSystem, place, WorkTree)
+            && !(pins?.TreeOver(WorkTree) is { } tree && GitPointers.IsLedByTheWork(fileSystem, tree, place, pins.Writing))
+            && names.Equals(fileSystem.ResolveLinks(place), fileSystem.ResolveLinks(WorkTree));
     }
 
     /// <summary>

@@ -165,6 +165,9 @@ internal static class SyncKit
         }
     }
 
+    /// <summary>The hash of a whole file, for a piece of one a test keeps and never puts in place.</summary>
+    public static string AnyContent { get; } = FileContentHash.Of("a whole file"u8);
+
     /// <summary>
     /// The transport to a host on this machine whose agent is this build's own DssHarness, reached as any host is: each
     /// request one line of JSON on its standard input, its command parsed there, its answer read from its output. A file
@@ -186,6 +189,7 @@ internal static class SyncKit
     /// <paramref name="git"/> of the tree, or the harness's own; holding the hosts' copies it writes in
     /// <paramref name="runLock"/>, or the harness's own; and told by <paramref name="windowsHost"/> what the Windows machine a
     /// WSL distribution runs on says of itself, or by one saying this machine's own identifier, as Windows itself reads it.
+    /// Its waits for a lost host pass at once, unless <paramref name="clock"/> says otherwise.
     /// </summary>
     public static SyncService Service(
         HarnessFactory harness,
@@ -199,7 +203,8 @@ internal static class SyncKit
         IAgentIsolation? isolation = null,
         IWindowsPlaces? windows = null,
         RunLock? runLock = null,
-        IWindowsHost? windowsHost = null)
+        IWindowsHost? windowsHost = null,
+        TimeProvider? clock = null)
     {
         var files = fileSystem ?? harness.FileSystem;
         var contexts = loader ?? harness.ContextLoader;
@@ -218,7 +223,8 @@ internal static class SyncKit
             isolation ?? new TestIsolation(),
             windows ?? new WindowsDouble(),
             runLock ?? harness.RunLock,
-            new TreeMachines(harness.Platform, files, windowsHost ?? new WindowsHostSaying(new WindowsHostTold(harness.Platform.MachineId.Id, null, null)), new WslSaying(), WindowsDouble.Disks()));
+            new TreeMachines(harness.Platform, files, windowsHost ?? new WindowsHostSaying(new WindowsHostTold(harness.Platform.MachineId.Id, null, null)), new WslSaying(), WindowsDouble.Disks()),
+            clock ?? new JumpingClock());
     }
 
     /// <summary>
@@ -268,5 +274,8 @@ internal static class SyncKit
 
             return Task.FromResult(_told);
         }
+
+        public Task<WindowsStartTold> StartAsync(CancellationToken cancellationToken)
+            => throw new InvalidOperationException("No row of this double leaves a record of zeros, so Windows is never asked when it started.");
     }
 }

@@ -450,7 +450,7 @@ public sealed partial class FlowCoordinator
         public FlowInstance? HeldPlanner => run._heldPlanner;
 
         /// <summary>The redirects the run owes, in the order they were decided.</summary>
-        public IReadOnlyList<Redirect> Redirects => [.. run._redirects.Select(redirect => new Redirect(redirect.Handler, redirect.Asking is not null, redirect.SentBack, redirect.Set, redirect.Frozen))];
+        public IReadOnlyList<Redirect> Redirects => [.. run._redirects.Select(redirect => new Redirect(redirect.Handler, redirect.Asking is not null, redirect.SentBack, redirect.Set, redirect.Frozen, run.LeavesBesides(redirect)))];
 
         /// <summary>
         /// The askings of the run's advisor under way - neither taken nor let go of, for one let go of holds nothing
@@ -462,6 +462,14 @@ public sealed partial class FlowCoordinator
 
         /// <summary>Whether <paramref name="step"/> takes a seat of the open agents before it starts, of an agent that is paused or for a fix a stopped step waits for, as the engine reads it now.</summary>
         public bool NeedsASeat(FlowInstance step) => run.SeatFor(step, run.IsForAWaitedFixAnew) is not null;
+
+        /// <summary>What <paramref name="step"/>, one that mends a red, waits for another work item to mend, who met what read again of every step the run made; null for none.</summary>
+        /// <param name="step">A step not started.</param>
+        public string? MenderWaitedForAnew(FlowInstance step) => run.MenderWaitedForAnew(step);
+
+        /// <summary>The triage <paramref name="step"/>, a step of the visit that makes small mends, waits for, whose issue is mended with them; null for none.</summary>
+        /// <param name="step">A step not started.</param>
+        public FlowInstance? StillToJoin(FlowInstance step) => run.StillToJoin(step);
 
         /// <summary>What <paramref name="step"/> waits on where it makes a worktree and the disk was read short of room for one; null where it does not, or was not.</summary>
         public string? WaitsForTheDisk(FlowInstance step) => run._diskShort is { } shortOf && run.MakesATree(step) ? shortOf : null;
@@ -592,10 +600,12 @@ public sealed partial class FlowCoordinator
     /// <param name="SentBack">The step it sends back, whose work in the main tree is taken in first; null where it sends none.</param>
     /// <param name="Set">What it resets: each step, with its scope.</param>
     /// <param name="Frozen">What starts nothing until it is made: by the scope's id, the steps - every one where null.</param>
+    /// <param name="Left">What it leaves beside what it resets, raised for the ending of one of those: it waits until none of it runs, too.</param>
     internal readonly record struct Redirect(
         FlowInstance Handler,
         bool Asks,
         FlowInstance? SentBack,
         IReadOnlyList<(Scope Scope, WorkflowStep Declaration)> Set,
-        IReadOnlyDictionary<string, HashSet<string>?> Frozen);
+        IReadOnlyDictionary<string, HashSet<string>?> Frozen,
+        IReadOnlyList<FlowInstance> Left);
 }

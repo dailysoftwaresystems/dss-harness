@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.Json.Serialization.Metadata;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
@@ -29,7 +30,8 @@ public sealed record TextEntry(string Text, int Counts = 1) : IPageEntry
 /// Where a page of a text begins: the byte in the text's file its first character is - in the file's own encoding, after
 /// its mark - the line that character is of, from 1, and how many characters into that line it is: 0 where the page
 /// begins with a line, more where it goes on with a piece of a line the page before ended inside; and, where it begins
-/// inside a block of the text (<see cref="TextBlock"/>), the block's head, which it gives again first.
+/// inside a block of the text (<see cref="TextBlock"/>), the block's head, which it gives again first - after that of the
+/// block it stands inside, where it stands inside one.
 /// </summary>
 /// <param name="Offset">The page's first byte, from the file's start.</param>
 /// <param name="FirstLine">The line the page begins in, from 1.</param>
@@ -38,7 +40,13 @@ public sealed record TextEntry(string Text, int Counts = 1) : IPageEntry
 /// The head of the block the page begins inside, given again first; null where it begins inside none, or where its room
 /// holds the head beside nothing - a head wider than a page among them.
 /// </param>
-public readonly record struct TextPageMark(long Offset, long FirstLine, long FirstColumn, TextPageHead? Head = null);
+/// <param name="Over">The head of the block that block stands inside, given again before it; null as <paramref name="Head"/> is.</param>
+public readonly record struct TextPageMark(long Offset, long FirstLine, long FirstColumn, TextPageHead? Head = null, TextPageHead? Over = null)
+{
+    /// <summary>The heads the page gives again, in the order it gives them: the outer block's, then the block's.</summary>
+    [JsonIgnore]
+    public IEnumerable<TextPageHead> Heads => new[] { Over, Head }.OfType<TextPageHead>();
+}
 
 /// <summary>
 /// The head of the block a page of a text begins inside (<see cref="TextPageMark.Head"/>): where the text's file holds the
@@ -79,8 +87,8 @@ public readonly record struct TextPageHead(long Offset, int Length, long Line);
 /// </param>
 public sealed record TextPagesKept(int Schema, string Key, string Path, string Digest, long Lines, IReadOnlyList<TextPageMark> Marks, string Asked, long? Appended = null)
 {
-    /// <summary>The schema this build reads: 2 since a page that begins inside a block names its head.</summary>
-    public const int CurrentSchema = 2;
+    /// <summary>The schema this build reads: 2 since a page that begins inside a block names its head, 3 since it names that of the block it stands inside.</summary>
+    public const int CurrentSchema = 3;
 
     /// <summary>The contract the kept form is written and read with: one line of a state file's (<see cref="JsonStateFile.LineOptions"/>).</summary>
     public static JsonTypeInfo<TextPagesKept> Contract { get; } = KeptAnswers.Contract<TextPagesKept>(JsonStateFile.LineOptions);
@@ -94,7 +102,7 @@ public sealed record TextPagesKept(int Schema, string Key, string Path, string D
             : string.IsNullOrWhiteSpace(Asked) ? "it names no ask to say"
             : Lines < 1 ? "a text holds a line at the least"
             : Marks is null || Marks.Count == 0 ? "it marks where each page begins"
-            : Marks[0].FirstLine != 1 || Marks[0].FirstColumn != 0 || Marks[0].Offset < 0 || Marks[0].Head is not null ? "its first page begins at the text's first line"
+            : Marks[0].FirstLine != 1 || Marks[0].FirstColumn != 0 || Marks[0].Offset < 0 || Marks[0].Heads.Any() ? "its first page begins at the text's first line"
             : !InOrder(Marks, Lines) ? "its pages begin in the text's order, each in a line of it"
             : !Headed(Marks) ? "the head a page gives again is a whole line of the text before the page"
             : Appended is { } bytes && bytes < Marks[^1].Offset ? "its last page begins past the bytes it was laid on"
@@ -162,10 +170,10 @@ public sealed record TextPagesKept(int Schema, string Key, string Path, string D
     private static bool Headed(IReadOnlyList<TextPageMark> marks)
         => marks.All(mark => HeadHolds(marks[0], mark));
 
-    /// <summary>Whether the head <paramref name="mark"/>'s page gives again, where it gives one, is a line of the text before it, past <paramref name="first"/>'s first byte.</summary>
+    /// <summary>Whether each head <paramref name="mark"/>'s page gives again is a line of the text before it, past <paramref name="first"/>'s first byte.</summary>
     private static bool HeadHolds(TextPageMark first, TextPageMark mark)
-        => mark.Head is not { } head
-            || (head.Offset >= first.Offset && head.Length >= 0 && head.Offset + head.Length < mark.Offset && head.Line >= 1 && head.Line < mark.FirstLine);
+        => mark.Heads.All(head =>
+            head.Offset >= first.Offset && head.Length >= 0 && head.Offset + head.Length < mark.Offset && head.Line >= 1 && head.Line < mark.FirstLine);
 }
 
 /// <summary>
@@ -320,7 +328,7 @@ public sealed class TextPagesFreshness : IKeptFreshness<TextPagesKept>
             && laidOn.Appended >= (last?.Appended ?? 0)
             && laidOn.Appended >= added[^1].Offset
             && laidOn.Lines >= (last?.Lines ?? 1)
-            && (laidOn.From > 0 || (added[0].FirstLine == 1 && added[0].FirstColumn == 0 && added[0].Offset >= 0 && added[0].Head is null))
+            && (laidOn.From > 0 || (added[0].FirstLine == 1 && added[0].FirstColumn == 0 && added[0].Offset >= 0 && !added[0].Heads.Any()))
             && TextPagesKept.GoesOn(marks, laidOn.From, added, laidOn.Lines);
 
     /// <summary>
@@ -674,60 +682,70 @@ public static class TextPages
         // `line` is the line the next entry is of, and `column` how many of its characters the pages so far gave: a line is
         // done once its last piece is given, so every line before `line` is.
 
-        // The head of the block the lines given last are of, where a page gave it whole: the block, where its line is,
-        // and its text - a page's room at the most - for a page that begins inside the block to give again.
-        (TextBlock Block, TextPageHead Head, string Text)? held = null;
+        // The heads of the block the lines given last are of, its own and that of the block it stands inside, where a page
+        // gave each whole: where its line is, and its text - a page's room at the most - for a page that begins inside the
+        // block to give again.
+        var held = new List<(TextPageHead Head, string Text)>(2);
 
         // Whether every line is given: none is left to begin where the text has ended after a line - an empty text is
         // one empty line, given first.
         async Task<bool> DoneAsync() => column == 0 && line > 1 && await text.AtEndAsync(cancellationToken).ConfigureAwait(false);
 
-        // Gives the rest of the line - its next count characters - and its ending: a line given whole that heads a block
-        // is the head a page beginning inside the block gives again, where its line ends where the block's own begin.
+        // Gives the rest of the line - its next count characters - and its ending: a line given whole that heads the block
+        // the line after it is of is the head a page beginning inside that block gives again.
         async Task GivenAsync(int count, bool whole)
         {
             var begins = text.Offset;
-            var heads = whole && blocks?.At(begins) is { } block && block.Head == begins ? block : (TextBlock?)null;
-            var said = heads is null ? null : text.Peek(count);
+            var said = whole && blocks is not null ? text.Peek(count) : null;
 
             text.Consume(count);
             var ends = text.Offset;
             await text.ConsumeLineAsync(0, cancellationToken).ConfigureAwait(false);
 
-            if (heads is not { } headed)
+            if (said is null || blocks!.At(text.Offset) is not { } headed || headed.Head != begins)
             {
                 return;
             }
 
             if (text.Offset != headed.Body)
             {
-                blocks!.Refuse("a block's head is no one line of the text");
+                blocks.Refuse("a block's head is no one line of the text");
                 return;
             }
 
-            held = (headed, new TextPageHead(begins, (int)(ends - begins), line), said!);
+            held.RemoveAll(one => one.Head.Offset != headed.Over);
+            held.Add((new TextPageHead(begins, (int)(ends - begins), line), said));
         }
 
         while (!await DoneAsync().ConfigureAwait(false))
         {
             var left = room;
             var given = 0;
-            TextPageHead? again = null;
 
-            // A page that begins inside a block gives its head again first, said as going on and counting nothing - a
-            // head given whole, where the page's room holds it beside the least of the line it goes on with.
-            if (blocks?.At(text.Offset) is { } inside && inside.Body <= text.Offset && held is { } head && head.Block == inside)
+            // The head at an offset given again first, said as going on and counting nothing - a head given whole, where the
+            // page's room holds it beside the least of the line it goes on with; null where it is not.
+            TextPageHead? Again(long? offset)
             {
-                var cost = Paging.Again(Lead(head.Head.Line, numbered) + head.Text).Length + 1;
-
-                if (Paging.HoldsAgain(cost + (column == 0 ? Lead(line, numbered).Length : 0), left))
+                if (held.FindIndex(one => one.Head.Offset == offset) is var at and >= 0)
                 {
-                    left -= cost;
-                    again = head.Head;
+                    var (head, said) = held[at];
+                    var cost = Paging.Again(Lead(head.Line, numbered) + said).Length + 1;
+
+                    if (Paging.HoldsAgain(cost + (column == 0 ? Lead(line, numbered).Length : 0), left))
+                    {
+                        left -= cost;
+                        return head;
+                    }
                 }
+
+                return null;
             }
 
-            marks.Add(new TextPageMark(text.Offset, line, column, again));
+            // A page that begins inside a block gives again the head of the block it stands inside, and then its own.
+            var inside = blocks?.At(text.Offset) is { } block && block.Body <= text.Offset ? block : (TextBlock?)null;
+            var over = Again(inside?.Over);
+
+            marks.Add(new TextPageMark(text.Offset, line, column, Again(inside?.Head), over));
 
             while (!await DoneAsync().ConfigureAwait(false))
             {
@@ -849,9 +867,10 @@ public static class TextPages
         var chars = await CharsAsync(open, kept.Path, mark.Offset, next?.Offset, $"its page {Paging.Number(given)} decodes no more", cancellationToken).ConfigureAwait(false);
         var entries = new List<TextEntry>();
 
-        // A page that begins inside a block gives its head again first, said as going on and counting nothing: the line is
-        // read from where the mark says the file holds it, which is the file the pages were laid on.
-        if (mark.Head is { } head)
+        // A page that begins inside a block gives its head again first, after that of the block it stands inside, each said as
+        // going on and counting nothing: the line is read from where the mark says the file holds it, which is the file the
+        // pages were laid on.
+        foreach (var head in mark.Heads)
         {
             var again = await CharsAsync(open, kept.Path, head.Offset, head.Offset + head.Length, $"the head its page {Paging.Number(given)} gives again decodes no more", cancellationToken).ConfigureAwait(false);
 

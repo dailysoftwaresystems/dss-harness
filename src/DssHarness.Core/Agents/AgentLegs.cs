@@ -1,8 +1,11 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Agents;
 
@@ -158,6 +161,9 @@ public sealed record AgentRunnerCall(string Id, string Runner, IReadOnlyList<str
 /// <param name="Records">Where the call keeps its records (<see cref="AgentLegCalls.RecordsOf"/>): the ledger of its leg run among them.</param>
 public sealed record AgentListTestsCall(string Id, string Leg, string Records)
 {
+    /// <summary>The name, or part of one, the units and tests answered hold; null for every one.</summary>
+    public string? Name { get; init; }
+
     /// <summary>What the answer names a red leg's log by, given its path (<see cref="Runtime.HandedPlaces.Named"/>): null where it names it by nothing, its last lines beside its digest then.</summary>
     public Func<string, string?> LogNamed { get; init; } = AgentLegCalls.NamesNothing;
 
@@ -203,7 +209,31 @@ public sealed record AgentTestListing(IReadOnlyList<Testing.Affected.LegListedUn
     public JsonObject? Unpassed { get; init; }
 
     /// <inheritdoc/>
+    public Results.EndMend? Mend { get; init; }
+
+    /// <inheritdoc/>
     public bool Done => Units is not null;
+
+    /// <summary>
+    /// This listing with what holds <paramref name="part"/> alone, whatever its case: a unit whose own name does, whole, and of
+    /// any other the tests whose names do. As it is where no part is given, or nothing was listed.
+    /// </summary>
+    /// <param name="part">The name, or part of one; null for every one.</param>
+    public AgentTestListing Holding(string? part)
+    {
+        return part is null || Units is null ? this : this with
+        {
+            Units = [.. Units
+                .Select(unit => Holds(unit.Name) ? unit : unit with { Tests = [.. unit.Tests.Where(Holds)], Off = [.. unit.Off.Where(Holds)] })
+                .Where(unit => unit.Tests.Count > 0 || Holds(unit.Name))],
+            Of = Units.Count,
+        };
+
+        bool Holds(string name) => name.Contains(part, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>How many units the leg's runner lists, where the answer holds those of one name alone (<see cref="Holding"/>); null where it holds them all.</summary>
+    public int? Of { get; init; }
 
     /// <summary>A call that listed nothing, saying why.</summary>
     /// <param name="why">Why nothing was listed.</param>
@@ -219,6 +249,9 @@ public sealed record AgentTestListing(IReadOnlyList<Testing.Affected.LegListedUn
 /// <param name="Refusal">Why nothing was run; null where the legs ran.</param>
 public sealed record AgentLegRun(JsonObject? Output, string? Refusal)
 {
+    /// <summary>Who mends what ended its legs, where no change of the code does (<see cref="IAgentLegRunAnswer.Mend"/>).</summary>
+    public Results.EndMend? Mend { get; init; }
+
     /// <summary>Whether every leg passed.</summary>
     public bool Passed => Output?["passed"] is JsonValue passed && passed.TryGetValue<bool>(out var yes) && yes;
 
@@ -280,6 +313,10 @@ public static class AgentLegCalls
         "Where a leg was held back by its machine before its work was let start, waited says for what - its queue, its memory or room on its "
         + "disk - or by another run in its tree (lock), and for how many seconds: time of the call that no build or test took.";
 
+    /// <summary>What each leg tool reads of files run beside (<see cref="Runtime.AgentTools.LetsReadsBy"/>) is told of them: what the leg writes they may not see.</summary>
+    public const string ReadBesideTold =
+        "A read of files asked after this call in the same message does not wait for it and sees them as they stand meanwhile: ask for what the leg writes once this has answered.";
+
     /// <summary>What <c>measure</c> and <c>build_leg</c> are told of where their legs built (<see cref="BuiltIn"/>).</summary>
     public const string BuiltTold =
         "built names where each leg builds, so nothing has to be looked for: its build directory, and as outputs each file its project declares the build "
@@ -315,16 +352,17 @@ public static class AgentLegCalls
     /// <summary>What <c>list_tests</c> is told it does.</summary>
     public const string ListTestsTold =
         "Lists the tests of a leg this run's configuration declares: builds the leg where this run works, as measure builds it, and asks its test "
-        + "runner for what it lists of that build, running none of its tests. Answers each unit the runner lists, with the names its tests are "
+        + "runner for what it lists of that build, running none of its tests - or, where this run listed the leg on a tree that held the same already, answers from that listing and builds nothing. "
+        + "Give name, a class's or part of any unit's or test's name, for those alone: a whole suite's listing is long. Answers each unit the runner lists, with the names its tests are "
         + "listed by, one name to a line, each exactly as the listing names it and as measure takes it in tests - a unit's own name runs the unit "
-        + "whole, a test's the unit that holds it - and, as off, the names whose tests the runner runs none of: skipped or disabled, or run only "
+        + "whole, a test's that test alone where its runner can be given one, else the unit that holds it - and, as off, the names whose tests the runner runs none of: skipped or disabled, or run only "
         + "where that is asked for, so a measure naming one runs none of the leg's tests and measures nothing. A leg whose runner no "
         + "shard strategy of this harness lists, or whose runner cannot be given a choice of its tests, lists nothing and says why - refused before "
         + "the build where that is known then, nothing run, the answer holding the reason alone; where it is met only after the build, it fails the "
         + "leg, its answer holding red - and so does one "
         + "whose build or listing failed, its answer holding red: the phase that did not pass, the digest of what it printed with the lines it does not hold, "
         + "and its log - its path where you may open it, else the id read_result gives it by, or nothing where your policy keeps you from it, its last lines beside the digest then and where the log does not read. Where this machine cannot hold an agent's work inside the isolation the configuration requires, "
-        + "nothing is run. " + WaitedTold + " The answer names where the run's records are. " + Runtime.AgentTools.PagedAnswer;
+        + "nothing is run. " + ReadBesideTold + " " + WaitedTold + " " + MendTold + " The answer names where the run's records are. " + Runtime.AgentTools.PagedAnswer;
 
     /// <summary>
     /// What <c>list_tests</c> takes, as its input schema says it: <c>leg</c> one of <paramref name="legs"/> where it names
@@ -340,7 +378,11 @@ public static class AgentLegCalls
             ["type"] = "object",
             ["additionalProperties"] = false,
             ["required"] = new JsonArray("leg"),
-            ["properties"] = new JsonObject { ["leg"] = LegChosen(legs, "The leg whose tests to list, one this run's configuration declares.") },
+            ["properties"] = new JsonObject
+            {
+                ["leg"] = LegChosen(legs, "The leg whose tests to list, one this run's configuration declares."),
+                ["name"] = new JsonObject { ["type"] = "string", ["description"] = "A unit's or a test's name, or part of one, in any case: only the units and tests whose names hold it are answered. Absent for every one of the leg." },
+            },
         }.ToText(AgentEnvelope.Written);
     }
 
@@ -396,6 +438,12 @@ public static class AgentLegCalls
 
         var said = new JsonObject { ["leg"] = call.Leg, ["listed"] = listing.Done };
 
+        if (listing.Of is { } of)
+        {
+            said["name"] = call.Name;
+            said["holding"] = $"{(listing.Units!.Count == 0 ? "none" : listing.Units.Count.ToString(CultureInfo.InvariantCulture))} of the leg's {ReportText.Counted(of, "unit")}";
+        }
+
         if (listing.Units is { } units)
         {
             said["units"] = new JsonArray([.. units.Select(unit =>
@@ -425,7 +473,7 @@ public static class AgentLegCalls
         + "written builds, before any test is run. Answers whether every leg built, each leg's verdict, and for each that did not, red: the phase that "
         + "did not pass, the digest of what it printed with the lines it does not hold, its log - its path where you may open it, else the id read_result gives it by, or nothing where your policy keeps you from it, its last lines beside the digest then and where the log does not read, and the units that failed to "
         + "build. With keep_going each leg's build goes on past the first units that fail, so every one is named. A leg that is not declared is "
-        + "refused, and where this machine cannot hold an agent's work inside the isolation the configuration requires, nothing is run. " + BuiltTold + " " + WaitedTold + " The answer "
+        + "refused, and where this machine cannot hold an agent's work inside the isolation the configuration requires, nothing is run. " + ReadBesideTold + " " + BuiltTold + " " + WaitedTold + " " + MendTold + " The answer "
         + "names where the run's records are.";
 
     /// <summary>
@@ -470,7 +518,7 @@ public static class AgentLegCalls
         + "outside the runner's own where it names them, or one none of the runner's steps runs on, an input its action does not declare, a value "
         + "for an input the runner's .env or secrets supply, a value for an input that declares no kind, and a secret given "
         + "as a value are refused, and where this "
-        + "machine cannot hold an agent's work inside the isolation the configuration requires, nothing is run. " + WaitedTold + " The answer names where the run's "
+        + "machine cannot hold an agent's work inside the isolation the configuration requires, nothing is run. " + WaitedTold + " " + MendTold + " The answer names where the run's "
         + "records are.";
 
     /// <summary>
@@ -565,8 +613,68 @@ public static class AgentLegCalls
             said["refused"] = run.Refusal;
         }
 
+        SayMend(said, run.Mend);
         said["records"] = records;
 
         return said;
+    }
+
+    /// <summary>The member of a leg tool's answer that says who mends what ended its legs, where no change of the code does.</summary>
+    public const string MendMember = "mend";
+
+    /// <summary>What every leg tool is told of an answer's <see cref="MendMember"/>.</summary>
+    public const string MendTold =
+        "Where what ended a leg is nothing the code is at fault for, mend says by whom it is put right: person - the harness refused, or the machine or the "
+        + "configuration did not let it run, file naming the one refused where one was - or time - another run or process stood in the way, so "
+        + "ask again later. It shows nothing of the code: report no problem of the code for it, and change none, unless you changed that file yourself.";
+
+    /// <summary>Writes <paramref name="mend"/> into the answer <paramref name="said"/>; nothing where there is none.</summary>
+    /// <param name="said">The answer.</param>
+    /// <param name="mend">The mark.</param>
+    internal static void SayMend(JsonObject said, Results.EndMend? mend)
+    {
+        if (Results.LedgerMend.Of(mend) is not { } written)
+        {
+            return;
+        }
+
+        said[MendMember] = written.By;
+
+        if (written.File is { } file)
+        {
+            said["file"] = file;
+        }
+    }
+
+    /// <summary>
+    /// Whether the leg tool's call <paramref name="call"/> was ended by what no change of the code mends, as its own record says it; false for any other call,
+    /// for one whose record says nothing of it, and where the record does not read: what it showed is then taken for what it may be, a finding of the code.
+    /// </summary>
+    /// <param name="fileSystem">Reads the record.</param>
+    /// <param name="steps">The directory that holds each step of the agent's.</param>
+    /// <param name="call">The call.</param>
+    public static bool ShowsNothingOfTheCode(FileSystem.IFileSystem fileSystem, string steps, AgentCitedCall call)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentNullException.ThrowIfNull(call);
+
+        if (!IsOne(call.Tool))
+        {
+            return false;
+        }
+
+        var file = Path.Combine(RecordsOf(Path.Combine(steps, call.Step), call.Tool, call.Id), call.Tool == AgentMeasureSupport.ToolName ? AgentMeasureSupport.RecordFileName : CallFileName);
+
+        try
+        {
+            return fileSystem.IsFileOrUnlooked(file)
+                && Json.JsonDepth.ParseNode(FileSystem.WholeFiles.ReadAllText(fileSystem, file)) is JsonObject said
+                && said[MendMember] is JsonValue mend && mend.TryGetValue<string>(out var word)
+                && Results.EndMends.Read(word) != Results.EndMendedBy.Code;
+        }
+        catch (Exception unread) when (unread is System.Text.Json.JsonException || Results.KnownCauses.Answerable(unread) || Results.KnownCauses.FileFailure(unread))
+        {
+            return false;
+        }
     }
 }

@@ -115,8 +115,7 @@ public sealed class JsonStateFileTests
     /// A lock file a power cut left as zeros, with the file beside it that tells its holders' systems, holds nothing where this
     /// machine started after it was written: whoever it named ended with the machine, so the next run takes the lock and
     /// writes it anew, told once a command. One written since this machine started is refused as before - nothing ended its
-    /// holder - and so is one on a system whose own start does not tell it: a WSL distribution, a file system that is no disk
-    /// of this machine's. A record of other than zeros is refused however old. Red where zeros are refused whenever they were
+    /// holder - and so is one on a file system that is no disk of this machine's (<see cref="PowerCutsTests"/>). A record of other than zeros is refused however old. Red where zeros are refused whenever they were
     /// written, as they stopped every sync until a person removed them, and where they are taken without asking when.
     /// </summary>
     [Fact]
@@ -129,7 +128,7 @@ public sealed class JsonStateFileTests
         var runLock = new RunLock(factory.FileSystem, factory.Output, factory.Identity, factory.HostCopyRecord);
         var request = new LockRequest { Host = "local", Tree = "/repo", Scope = LockScope.TreeExclusive, RunId = RunId.New(), Command = "sync" };
         var told = new List<string>();
-        using var telling = PowerCuts.TellingTo(told.Add);
+        using var telling = PowerCuts.TellingTo(told.Add, PowerCutsTests.WindowsStarted);
         var before = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
         Directory.CreateDirectory(Path.GetDirectoryName(RecordedSystems.FileOf(layout.LockFile))!);
         Directory.CreateDirectory(Path.GetDirectoryName(layout.LockFile)!);
@@ -145,14 +144,6 @@ public sealed class JsonStateFileTests
         Assert.Contains("it is empty: a power cut", Assert.Throws<HarnessException>(() => runLock.Read(layout)).Message, StringComparison.Ordinal);
 
         Left(new byte[1559], before);
-
-        if (PowerCuts.Started(factory.FileSystem, layout.LockFile) is null)
-        {
-            Assert.True(OperatingSystem.IsLinux() && Core.Hosts.WslKernel.Says(PlatformId.Linux, factory.FileSystem));
-            Assert.Contains("holds nothing but zeros", Assert.Throws<HarnessException>(() => runLock.Read(layout)).Message, StringComparison.Ordinal);
-            return;
-        }
-
         Assert.Empty(runLock.Read(layout));
         await using var held = HeldLock.Of(await runLock.TryAcquireAsync(layout, request, TestContext.Current.CancellationToken));
 
@@ -161,7 +152,7 @@ public sealed class JsonStateFileTests
 
         // The file beside it alone left so: the lock it stands beside reads, its holder told by its machine's name.
         File.WriteAllBytes(RecordedSystems.FileOf(layout.LockFile), new byte[639]);
-        Assert.Throws<HarnessException>(() => runLock.Read(layout));
+        Assert.Contains(PowerCuts.Since, Assert.Throws<HarnessException>(() => runLock.Read(layout)).Message, StringComparison.Ordinal);
         File.SetLastWriteTimeUtc(RecordedSystems.FileOf(layout.LockFile), before);
         Assert.Null(Assert.Single(runLock.Read(layout)).Holder.System);
 

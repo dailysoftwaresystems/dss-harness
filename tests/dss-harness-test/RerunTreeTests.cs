@@ -109,7 +109,7 @@ public sealed class RerunTreeTests : AsTheEngineRuns
         await kit.Harness.InitializeGitRepositoryAsync(elsewhere.Path, Token);
         elsewhere.WriteFile("lib.txt", "lib\n");
         await kit.Harness.CommitAllAsync(elsewhere.Path, "the library", Token);
-        await kit.Harness.RunGitAsync(kit.Main, ["-c", "protocol.file.allow=always", "submodule", "--quiet", "add", elsewhere.Path, "lib"], Token);
+        await kit.Harness.AddSubmoduleAsync(kit.Main, elsewhere.Path, "lib", Token);
         kit.Write("a.txt", Its);
         var commit = await kit.CommitAsync("the item");
         var without = Kit.Without(kit.Sides("a.txt", Lines, Its));

@@ -6,6 +6,7 @@ using DssHarness.Core.Orchestration;
 using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Sync;
 using DssHarness.Core.Worktrees;
 using Microsoft.CodeAnalysis.CSharp;
 
@@ -455,6 +456,9 @@ public sealed class ClaimLeftAnswerTests
         public IReadOnlyList<string> HostsHoldingGone(HarnessContext context) => [];
 
         public Task<HostCopyRemoval> RemoveGoneAsync(HarnessContext context, string host, bool measureOnly, CancellationToken cancellationToken = default)
+            => Task.FromResult(HostCopyRemoval.None);
+
+        public Task<HostCopyRemoval> RemoveGoneCopyAsync(HarnessContext context, HostCopyEntry copy, CancellationToken cancellationToken = default)
             => Task.FromResult(HostCopyRemoval.None);
 
         public Task<HostCopyRemoval> RemoveUnderAsync(HarnessContext context, string directory, RemovalRecords records, CancellationToken cancellationToken = default)

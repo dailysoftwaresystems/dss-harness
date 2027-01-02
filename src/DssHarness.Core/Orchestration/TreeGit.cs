@@ -262,8 +262,19 @@ internal sealed class TreeGit(IGitClient git, IReadOnlyList<string> mended)
 
     /// <inheritdoc cref="IGitClient.ReadStatusAsync(string, IReadOnlyList{string}, CancellationToken)"/>
     public async Task<IReadOnlyList<GitStatusEntry>> ReadStatusAsync(string directory, IReadOnlyList<string> leftOut, CancellationToken cancellationToken)
+        => [.. await git.ReadStatusAsync(directory, leftOut, cancellationToken).ConfigureAwait(false), .. await StatusInMendedAsync(directory, cancellationToken).ConfigureAwait(false)];
+
+    /// <inheritdoc cref="IGitClient.ReadStatusAtHeadAsync(string, IReadOnlyList{string}, CancellationToken)"/>
+    public async Task<GitStatusAtHead> ReadStatusAtHeadAsync(string directory, IReadOnlyList<string> leftOut, CancellationToken cancellationToken)
     {
-        List<GitStatusEntry> entries = [.. await git.ReadStatusAsync(directory, leftOut, cancellationToken).ConfigureAwait(false)];
+        var (entries, head) = await git.ReadStatusAtHeadAsync(directory, leftOut, cancellationToken).ConfigureAwait(false);
+
+        return new GitStatusAtHead([.. entries, .. await StatusInMendedAsync(directory, cancellationToken).ConfigureAwait(false)], head);
+    }
+
+    private async Task<IReadOnlyList<GitStatusEntry>> StatusInMendedAsync(string directory, CancellationToken cancellationToken)
+    {
+        var entries = new List<GitStatusEntry>();
 
         foreach (var submodule in Mended)
         {

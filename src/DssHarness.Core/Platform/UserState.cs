@@ -16,9 +16,27 @@ namespace DssHarness.Core.Platform;
 /// being sent to the directory every user shares. <see cref="Variable"/> moves all of it at once to a directory the user
 /// names, and reads as nothing but this tool's: the home, the user data and the user cache are every program's, and
 /// moving one of them to move this tool's state would move what every other program keeps there with it.
+/// <para>
+/// A record's reader refuses a member it does not know, so a build handed to a machine beside the release there
+/// (<see cref="Hosts.OwnBuildHandOver"/>) would, by one record written newer, stop every heavy leg of that release. So it keeps its records in a
+/// place of its own (<see cref="Own"/>), and shares what every build is made to read: the settings a person wrote, the holds on hosts' copies
+/// and the journal of held runs, by which two builds stay out of one copy.
+/// </para>
 /// </remarks>
 public static class UserState
 {
+    /// <summary>
+    /// Where this process's build keeps its records, where it was handed to this machine (<see cref="Hosts.OwnBuildPlace.RecordsOf"/>), whatever <see cref="Variable"/>
+    /// names; <see langword="null"/> for any other, whose records are in <see cref="Directory"/>.
+    /// </summary>
+    public static string? Own { get; } = Hosts.OwnBuildPlace.RecordsOf(System.Reflection.Assembly.GetEntryAssembly()?.Location);
+
+    /// <summary>
+    /// What stands for the account's isolation directory for this process's build, where it is one on trial (<see cref="Hosts.OwnBuildPlace.TrialAccountOf"/>);
+    /// <see langword="null"/> for any other, whose is the account's (<see cref="AccountIsolationDirectory"/>).
+    /// </summary>
+    internal static string? Trial { get; } = Hosts.OwnBuildPlace.TrialAccountOf(System.Reflection.Assembly.GetEntryAssembly()?.Location);
+
     /// <summary>
     /// The program, its arguments and what it is given on its standard input that print this user's file
     /// <paramref name="name"/> on another machine, from the directory <see cref="Directory"/> names there: what a command that
@@ -37,7 +55,7 @@ public static class UserState
             var script = $"$d = $env:{Variable}; if (-not $d) {{ $a = $env:LOCALAPPDATA; if (-not $a) {{ $a = [Environment]::GetFolderPath('LocalApplicationData') }}; $d = Join-Path $a '{ToolPackage.Command}' }}; "
                 + $"$f = Join-Path $d '{name}'; if (Test-Path -LiteralPath $f) {{ [IO.File]::ReadAllText($f) }}";
 
-            return ("powershell", ["-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(script))], string.Empty);
+            return (WindowsHostProcesses.Program, WindowsHostProcesses.Encoded(script), string.Empty);
         }
 
         return ("sh", ["-s"],
@@ -55,6 +73,12 @@ public static class UserState
     /// the default, which is the very place its setter meant to leave.
     /// </summary>
     public const string Variable = "DSSHARNESS_USER_STATE";
+
+    /// <summary>
+    /// The folder below this tool's directory for its user that sign-ins of other machines are kept in, one to a machine: hidden from all isolated
+    /// work, and from every agent's file tools (<see cref="Agents.Isolation.KeptSignIns"/>).
+    /// </summary>
+    public const string SignInsDirectoryName = "hosts";
 
     /// <summary>The name of the isolation's own directory, under the directory <see cref="Variable"/> names or the user's cache directory.</summary>
     public const string IsolationDirectoryName = "dssharness-isolation";
@@ -124,10 +148,15 @@ public static class UserState
     /// its own of. Every process of the account finds the same one, whatever environment it was started with, so what they
     /// must share is kept in it: the lock of every mirror's place and the record of what each launch's work writes
     /// (<see cref="Git.GitWorkRecords"/>), which nothing inside writes. On Linux and macOS it is <see cref="IsolationDirectory"/> where no variable moves that one.
-    /// <see langword="null"/> where the system keeps no home for the account.
+    /// <see langword="null"/> where the system keeps no home for the account. A build on trial, which shares no tree with the installed one, has one of
+    /// its own in its folder instead (<see cref="Trial"/>): neither reads what the other's launches pin, and neither's records stop the other.
     /// </summary>
     /// <param name="host">This machine: the account's home and its system.</param>
-    public static string? AccountIsolationDirectory(IHostPlatform host)
+    public static string? AccountIsolationDirectory(IHostPlatform host) => Trial ?? AccountsOwn(host);
+
+    /// <summary>The account's own isolation directory, which a build on trial keeps nothing in and hides from what it launches all the same (<see cref="AccountIsolationDirectory"/>).</summary>
+    /// <param name="host">This machine: the account's home and its system.</param>
+    internal static string? AccountsOwn(IHostPlatform host)
     {
         ArgumentNullException.ThrowIfNull(host);
 
@@ -159,14 +188,14 @@ public static class UserState
         _ => Path.Combine(home, ".cache"),
     };
 
-    /// <summary>The file <paramref name="name"/> in this user's own directory for this tool.</summary>
+    /// <summary>The file <paramref name="name"/> among this build's records: in this user's own directory for this tool, or in <see cref="Own"/>.</summary>
     /// <param name="name">The file's name.</param>
     /// <exception cref="DirectoryNotFoundException">No directory of this user's own could be named.</exception>
     public static string File(string name)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(name);
 
-        return Path.Combine(Directory, name);
+        return Path.Combine(Own ?? Directory, name);
     }
 
     /// <summary>
@@ -180,8 +209,9 @@ public static class UserState
     /// <param name="prefix">What the record's file name begins with.</param>
     /// <param name="what">What the record holds, as the line names it: <c>heavy legs</c>.</param>
     /// <param name="besideTheOld">What a command keeping a record of its own then does beside the old one.</param>
+    /// <param name="everyBuilds">Whether every build on this machine reads the one record, a build handed to it among them (<see cref="Own"/>).</param>
     /// <exception cref="DirectoryNotFoundException">No directory of this user's own could be named.</exception>
-    public static string MachineFile(IHostPlatform platform, IHarnessOutput output, string command, string prefix, string what, string besideTheOld)
+    public static string MachineFile(IHostPlatform platform, IHarnessOutput output, string command, string prefix, string what, string besideTheOld, bool everyBuilds = false)
     {
         ArgumentNullException.ThrowIfNull(platform);
         ArgumentNullException.ThrowIfNull(output);
@@ -196,7 +226,9 @@ public static class UserState
                 + $"that name changes keeps a record of its own, and {besideTheOld}.");
         }
 
-        return File(MachineFileName(prefix, machine.Id));
+        var name = MachineFileName(prefix, machine.Id);
+
+        return everyBuilds ? Path.Combine(Directory, name) : File(name);
     }
 
     /// <summary>The file name of the record <paramref name="prefix"/> keeps of the machine <paramref name="machineId"/> tells apart.</summary>

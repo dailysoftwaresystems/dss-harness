@@ -2,6 +2,7 @@ using System.Globalization;
 using System.IO.Enumeration;
 using System.Runtime.ExceptionServices;
 using System.Runtime.Versioning;
+using DssHarness.Core.Git;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Results;
@@ -36,7 +37,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
 
     /// <summary>
     /// The first wait before a refused rename is tried again, doubled each wait after it up to
-    /// <see cref="Waits.SaidEvery"/>: a holder of a file just written - a virus scanner, an indexer - mostly lets go in
+    /// <see cref="Waits.LooksAgainEvery"/>: a holder of a file just written - a virus scanner, an indexer - mostly lets go in
     /// moments, and one that holds longer is waited for as long as it holds.
     /// </summary>
     internal static readonly TimeSpan FirstReplaceWait = TimeSpan.FromMilliseconds(10);
@@ -479,6 +480,8 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
 
     public bool IsHidden(string path) => false;
 
+    public Func<string, bool>? HiddenBelow(string directory) => null;
+
     public string? SymbolicLinkTarget(string path) => LinkPaths.StoredTargetOf(path);
 
     /// <inheritdoc/>
@@ -623,6 +626,10 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         }
     }
 
+    /// <inheritdoc/>
+    public IReadOnlyList<string> LocalDrives()
+        => OperatingSystem.IsWindows() ? [.. DriveInfo.GetDrives().Where(drive => drive is { DriveType: DriveType.Fixed, IsReady: true }).Select(drive => drive.RootDirectory.FullName)] : [];
+
     public IEnumerable<string> EnumerateFiles(string path, bool recursive)
         => Walk(path, recursive, (ref FileSystemEntry entry) => !entry.IsDirectory, (ref FileSystemEntry entry) => entry.ToSpecifiedFullPath());
 
@@ -677,6 +684,18 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
             recursive: true,
             (ref FileSystemEntry entry) => !entry.IsDirectory,
             (ref FileSystemEntry entry) => new WrittenFile(entry.ToSpecifiedFullPath(), entry.LastWriteTimeUtc.UtcDateTime) { Length = entry.Length }));
+
+    /// <inheritdoc/>
+    public (IReadOnlyList<WrittenFile> Files, IReadOnlyList<string> Directories) ListWritten(string path)
+    {
+        var entries = Walk(
+            path,
+            recursive: false,
+            (ref FileSystemEntry entry) => !entry.IsDirectory || !IsLink(ref entry),
+            (ref FileSystemEntry entry) => (entry.IsDirectory, File: new WrittenFile(entry.ToSpecifiedFullPath(), entry.LastWriteTimeUtc.UtcDateTime) { Length = entry.IsDirectory ? 0 : entry.Length })).ToList();
+
+        return ([.. Dated(entries.Where(entry => !entry.IsDirectory).Select(entry => entry.File))], [.. entries.Where(entry => entry.IsDirectory).Select(entry => entry.File.Path)]);
+    }
 
     /// <summary>
     /// <paramref name="walked"/>, each dated by the walk's own reading of its time where the walk had one,
@@ -832,6 +851,46 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
                 IgnoreInaccessible = ignoreInaccessible,
                 MatchType = MatchType.Win32,
             }), directory: true, followed: true);
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> GitEntriesAndDirectories(string path)
+    {
+        try
+        {
+            return [.. new DirectoryWalk<string>(
+                path,
+                static (ref FileSystemEntry entry) => entry.FileName.Equals(GitFile.Name, StringComparison.OrdinalIgnoreCase) || (entry.IsDirectory && !IsLink(ref entry)),
+                static (ref FileSystemEntry entry) => entry.ToFullPath(),
+                static (ref FileSystemEntry _) => false,
+                new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = true, MatchType = MatchType.Win32 })];
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return [];
+        }
+    }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<(string Entry, bool Link)> LinksAndDirectories(string path)
+    {
+        try
+        {
+            return
+            [
+                .. FileHolds.OrNotThere(path, () => new FileSystemEnumerable<(string Entry, bool Link)>(
+                    path,
+                    static (ref FileSystemEntry entry) => (entry.ToFullPath(), IsLink(ref entry)),
+                    new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false, MatchType = MatchType.Win32 })
+                {
+                    ShouldIncludePredicate = static (ref FileSystemEntry entry) => IsLink(ref entry) || entry.IsDirectory,
+                }, directory: true, followed: true),
+            ];
+        }
+        catch (DirectoryNotFoundException)
+        {
+            return [];
+        }
+    }
 
     private static bool IsLink(ref FileSystemEntry entry) => (entry.Attributes & FileAttributes.ReparsePoint) != 0;
 
@@ -1774,7 +1833,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         Exception? refusal = null;
         var end = await Retrying.RunAsync(
             (_, _) => Task.FromResult(Tried()),
-            new RetryWatch($"the rename over '{destination}'", told, FirstReplaceWait, Bound: null, clock),
+            FileHolds.Watch($"the rename over '{destination}'", told, FirstReplaceWait, clock, [source, destination]),
             cancellationToken).ConfigureAwait(false);
 
         if (end.Kind == RetryEndKind.Done)

@@ -156,7 +156,7 @@ internal sealed class BuildDifference
         IReadOnlyList<string>? others = null,
         IReadOnlyList<string>? programs = null)
     {
-        var (was, made) = (NinjaManifest.Of(files, before.Build, system), NinjaManifest.Of(files, now.Build, system));
+        var (was, made) = (NinjaManifest.Of(files, before.Build, system, now.Build), NinjaManifest.Of(files, now.Build, system));
 
         if (was.PassedOver.Concat(made.PassedOver).FirstOrDefault() is { File: { } passed } over)
         {

@@ -15,7 +15,7 @@
 # diagnosis says only a person can lift what stands in the way, with the advisor's
 # recommendation and the choices; where a step still fails after five recoveries; and
 # at the end, for what the run left. An issue a step meets that was there before the run is
-# fixed at its root the same way where it is in the way or critical; about any other a person is
+# fixed at its root the same way where its mend is small; about any other a person is
 # asked - build the best solution, a workaround where one is sensible, a plan of the fix, or ignore it - and only the
 # run's end waits for the answer
 # ('onPreExisting', at the end of the flow).
@@ -34,7 +34,8 @@ maxParallelProcesses: 2
 maxOpenAgents: 4
 maxRetries: 3
 # Every agent this file runs - each reasoning step, the advisor, the reporter - says how it is
-# tried again where it failed: three times on each model it may use, waiting 30 seconds before
+# tried again: three times on each model it may use, in one count - an answer sent back because it
+# does not read or is no better than the one before, and an agent begun anew where it failed, waiting 30 seconds before
 # the first retry and twice as long before each later one, before its fallback's next model, and
 # only then asks (onFailure: pause). These two are what a step a repository adds gets where it
 # says neither.
@@ -53,7 +54,10 @@ pushCheckpoints: false
 # recovery's, and an item that needs its fix names it (needs) and waits for it; baseline.md
 # is what the baseline can say of a red test and what it cannot, read by each who judges one;
 # affected.md is how the engine chooses the tests a work item runs, read by every prompt that
-# names an item's tests or judges them.
+# names an item's tests or judges them; kind.md is how every place of a kind is found before
+# anything is written, read by the triage, the second look, the planner, its audit and the
+# review of closure; tests-kept.md says that no solution skips or loosens a test, read by each
+# who proposes or makes the mend of a red one.
 texts:
   recommendations: recommendations.md
   closure: closure.md
@@ -62,6 +66,8 @@ texts:
   fixes: fixes.md
   baseline: baseline.md
   affected: affected.md
+  kind: kind.md
+  testsKept: tests-kept.md
 advisor:
   agent: advisor
   tier: high
@@ -192,7 +198,6 @@ steps:
         outputs: schemas/priority.schema.json
       - name: triage
         type: reason
-        graph: off
         agent: triage
         tier: high
         effort: high
@@ -215,8 +220,60 @@ steps:
     questions: 'intake.stops'
     options: [continue]
     text: [continue]
-  - name: planning
+  # Work the triage judged small - one cause, one owner that decides it at every place of its
+  # kind, nothing left open - is written at once by the agent that judged it, with no plan, no
+  # audit of one and no approval. What guards it: the check of its item, the same as a plan's; one
+  # look by another agent, before the first line, for the places it misses; and the item pipeline
+  # whole, with every review. Where the second look finds more than one mend at the one owner, or
+  # the builder does, nothing is folded and the planning begins with what was found. A person who
+  # said they want to see the plan (preapproved: no) has one made.
+  - name: small
     dependsOn: [blocked]
+    when: "intake.triage.size.judged == 'small' && !empty(intake.triage.items) && input.preapproved != 'no'"
+    gather: [written, left]
+    onFailure: recover
+    steps:
+      - name: check
+        type: validate-plan
+        items: 'intake.triage.items'
+        onFailure: recover
+      - name: past-owner
+        type: reason
+        graph: tools
+        agent: place-finder
+        tier: high
+        effort: high
+        independent: true
+        dependsOn: [check]
+        when: 'check.ok'
+        retries: 3
+        backoffSeconds: 30
+        onFailure: pause
+        onPreExisting: triage-pre-existing-issue
+        prompt: prompts/past-owner.md
+        outputs: schemas/past-owner.schema.json
+      - name: make
+        dependsOn: [check, past-owner]
+        when: 'check.ok && empty(past-owner.beyond)'
+        forEach: 'check.items'
+        onFailure: recover
+        use: ./item-pipeline/item-pipeline.yml
+        with:
+          item: 'item'
+          implementPrompt: prompts/small-request.md
+          alternatives: 'false'
+          failTo: recover
+          orient: 'orient'
+          baselinePassed: 'null'
+          baselineRed: 'null'
+          foundSince: 'past-owner'
+          largerIsPlanned: 'true'
+          planSummary: 'intake.triage.summary'
+          testsKey: '{item.name}'
+          affectedFrom: "'both'"
+  - name: planning
+    dependsOn: [blocked, small]
+    when: 'empty(small.written)'
     repeat:
       until: "check.ok && empty(plan-audit.findings) && approval.answer == 'approve'"
       maxIterations: 3
@@ -281,6 +338,7 @@ steps:
           The plan for '{intake.triage.title}' passed its check and its audit.
           {plan.latest.summary}
           It is done when: {plan.latest.done}
+          Small gaps its audit found, which each item's builder closes and its review checks: {plan-audit.smallGaps}
           Answer approve to have it built, or revise with what to change.
         options: [approve, revise]
         text: [revise]
@@ -306,7 +364,7 @@ steps:
   - name: baseline
     type: test
     dependsOn: [planning]
-    when: 'orient.hasLegs'
+    when: 'orient.hasLegs && empty(small.written)'
     filter: 'planning.check.existingTests'
     noTests: 'the plan names no test that is there before its work is built'
     alone: true
@@ -330,12 +388,14 @@ steps:
     steps:
       - name: item-check
         type: validate-plan
+        # Work built small has no items of a plan: its first round builds nothing, and is judged as every other.
+        when: '!empty(previous.self-audit.latest.items ?? planning.plan.latest.items ?? null)'
         items: 'previous.self-audit.latest.items ?? planning.plan.latest.items'
         onFailure: recover
       - name: item-problems
         type: pause
         dependsOn: [item-check]
-        when: '!item-check.ok'
+        when: '!(item-check.ok ?? true)'
         # The agent that gave the items - the planner, or a later round's self-audit - was
         # told each problem the check finds within its own step, until it answered clean or
         # said it could not put one right, and so was the planner of the plan update the
@@ -370,6 +430,7 @@ steps:
         namesTests: plan-audit
       - name: items
         dependsOn: [item-problems, item-audit]
+        when: '!empty(item-check.items)'
         forEach: 'item-check.items'
         onFailure: recover
         # The item pipeline, written once in item-pipeline/item-pipeline.yml and used here and by the
@@ -387,6 +448,8 @@ steps:
           baselinePassed: 'baseline.passed ?? null'
           baselineRed: 'baseline.red ?? null'
           planSummary: 'planning.plan.latest.summary'
+          # A later round's items were audited by its own item audit, the approved plan's by the plan's.
+          smallGaps: 'item-audit.smallGaps ?? planning.plan-audit.latest.smallGaps ?? null'
           testsKey: '{item.name}'
           # The approved plan's items take the run's affectedFrom; a later round's, which the self-audit gives, run both.
           affectedFrom: 'run.laterFilterFrom ?? input.affectedFrom'
@@ -617,7 +680,7 @@ steps:
   # done (fixes.md says so to the planner, the plan audit and the self-audit); joins it, by its id, to the fix
   # of an issue taken before it, being triaged, being fixed or fixed, whose root cause it shares
   # - one fix settles both, or one fixed already gives it a fix of its own, told what that one
-  # did; and has a person asked about any other, related to the work or not, in the triage's own
+  # did; and has a person asked about any other, in the triage's own
   # words: what is wrong, the best solution, its size and its days, and a workaround where one is
   # sensible. Answered fix or workaround, it is the recovery's as the rest are; answered plan, the
   # 'fix-plan' step below makes the plan; answered ignore, nothing is done. Nothing waits for the
@@ -651,7 +714,6 @@ steps:
     backoffSeconds: 30
     onFailure: pause
     onPreExisting: triage-pre-existing-issue
-    graph: off
     prompt: prompts/fix-plan.md
     outputs: schemas/fix-plan.schema.json
 recover:
@@ -672,8 +734,10 @@ recover:
   # did not hold: a visit for another issue has its own, beside it - until the step passes or
   # the diagnosis says only a person can lift what stands in the way. The recovery never
   # calls itself: its steps have their own retries, and where its own work still fails, a
-  # person is asked (onFailure: pause). Past five recoveries of one step the run asks
-  # (recoveryBound), with the advisor's recommendation of a fix and the choices. Each step it
+  # person is asked (onFailure: pause). Past five recoveries of one step or
+  # one issue the run asks (recoveryBound), with the advisor's recommendation of a fix and the choices -
+  # and at five that stand one behind the other, each for something the one before it brought about, for
+  # then none need be over its own count and the run would mend on without end. Each step it
   # sends the run back to - when it ends, or later, when a triage settles a builder's last issue
   # that stops it - first has the tree it works in catch up (take-in, of: source): the remedies
   # fold into the main tree, and a person's retry may have mended it by hand, so a step that runs
@@ -683,8 +747,28 @@ recover:
   onFailure: pause
   maxVisits: 5
   steps:
+    # Older issues whose triage judged the mend small: one item of up to five, built by the agent
+    # that found their causes, with the conversation it found them in, so nothing is diagnosed or
+    # read twice, and reviewed once. What it cannot do in that size it says as what it cannot do,
+    # and a person is asked. One whose mend did not hold comes back here and is diagnosed.
+    - name: small-mends
+      when: '!empty(source.smallMends)'
+      forEach: 'source.smallMends'
+      use: ./item-pipeline/item-pipeline.yml
+      with:
+        item: 'item'
+        implementPrompt: prompts/small-mend.md
+        alternatives: 'false'
+        oneReview: 'true'
+        failTo: pause
+        orient: 'orient'
+        baselinePassed: 'baseline.passed ?? null'
+        baselineRed: 'baseline.red ?? null'
+        testsKey: 'mend {item.name} for {source.step}, visit {visit}'
+        affectedFrom: "'both'"
     - name: diagnose
       type: reason
+      when: 'empty(source.smallMends)'
       agent: diagnostician
       tier: high
       effort: high
@@ -701,7 +785,7 @@ recover:
       type: pause
       person: true
       dependsOn: [diagnose]
-      when: "diagnose.course == 'person'"
+      when: "(diagnose.course ?? '') == 'person'"
       question: |-
         '{source.step}' failed, and what stands in its way is a person's to settle.
         {diagnose.summary}
@@ -727,12 +811,12 @@ recover:
     - name: remedy-check
       type: validate-plan
       dependsOn: [redirect]
-      when: "diagnose.latest.course == 'fix'"
+      when: "(diagnose.latest.course ?? '') == 'fix'"
       items: 'diagnose.latest.items'
       onFailure: pause
     - name: remedies
       dependsOn: [remedy-check]
-      when: "diagnose.latest.course == 'fix'"
+      when: "(diagnose.latest.course ?? '') == 'fix'"
       forEach: 'remedy-check.items'
       # The item pipeline again, used by the recovery as the rounds use it: each remedy is built in
       # an agent of its own, tested, reviewed, folded and checkpointed. This use builds one with the
@@ -758,8 +842,8 @@ recover:
         affectedFrom: "'both'"
     - name: publish
       type: push
-      dependsOn: [remedies]
-      when: "orient.onForge && !empty(pr.url) && diagnose.latest.course == 'fix'"
+      dependsOn: [small-mends, remedies]
+      when: "orient.onForge && !empty(pr.url) && (!empty(source.smallMends) || (diagnose.latest.course ?? '') == 'fix')"
     # Raised, never scheduled: once for each step the recovery sends the run back to, at the
     # moment it is sent back, the agent that step works in takes in what the main tree holds then -
     # none where it works in the main tree - and the step runs again once it has. What conflicts

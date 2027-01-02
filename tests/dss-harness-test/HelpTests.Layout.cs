@@ -175,9 +175,12 @@ public sealed partial class HelpTests
                 + "by sync ('dssharness help side-tasks')",
             ".downloads/ contents ignored, .gitkeep tracked; the files agents download with web_download, a directory for each run and "
                 + "each side-task, in the main checkout, never sent to a host by sync and left there when its run is deleted",
-            "The worktrees root, the orchestrators directory, .m, .legs, .side-tasks and .downloads are kept in git by their placeholders, so each "
+            ".packages/ contents ignored, .gitkeep tracked; kept for the packages a project needs before it is built, one place for every "
+                + "worktree of the main checkout, which each machine has of its own: never sent to a host by sync, and written by no agent",
+            "The worktrees root, the orchestrators directory, .m, .legs, .side-tasks, .downloads and .packages are kept in git by their placeholders, so each "
                 + "reads as not ignored itself while everything made in it is, and none can be a link: init names one it finds, and "
-                + "writes nothing through it. Sync withholds each by name. Each copy in them is a whole copy of the tree, so a "
+                + "writes nothing through it. Sync withholds each by name, so init names one that held files of the repository's own before, "
+                + "and changes none of them. Each copy in them is a whole copy of the tree, so a "
                 + "program of the repository's own that walks the tree from its root - a census, a guard over every file - must "
                 + "leave out what the block ignores, as git does, or it reads every file once more for each copy kept there.",
         })

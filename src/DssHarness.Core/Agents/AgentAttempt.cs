@@ -35,7 +35,16 @@ public static class AgentAttempt
     /// </summary>
     /// <param name="stream">The step's stored stream, every attempt's events in order.</param>
     /// <param name="attempt">The attempt, from one.</param>
-    public static IReadOnlyList<AgentEvent> Of(IReadOnlyList<AgentEvent> stream, int attempt)
+    public static IReadOnlyList<AgentEvent> Of(IReadOnlyList<AgentEvent> stream, int attempt) => OfConversation(stream, attempt, attempt);
+
+    /// <summary>
+    /// As <see cref="Of"/>, of a conversation that more than one attempt went on in: every run,
+    /// after the last run of an attempt outside them, that names one from <paramref name="from"/> to <paramref name="attempt"/>.
+    /// </summary>
+    /// <param name="stream">The step's stored stream, every attempt's events in order.</param>
+    /// <param name="from">The attempt the conversation began in.</param>
+    /// <param name="attempt">The attempt that goes on in it.</param>
+    public static IReadOnlyList<AgentEvent> OfConversation(IReadOnlyList<AgentEvent> stream, int from, int attempt)
     {
         ArgumentNullException.ThrowIfNull(stream);
 
@@ -47,7 +56,7 @@ public static class AgentAttempt
             if (stream[at] is RunStarted run)
             {
                 runs = true;
-                began = run.Attempt != attempt ? -1 : began < 0 ? at : began;
+                began = run.Attempt < from || run.Attempt > attempt ? -1 : began < 0 ? at : began;
             }
         }
 

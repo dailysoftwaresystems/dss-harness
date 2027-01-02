@@ -53,7 +53,7 @@ public static class FlowGivenUp
     {
         var issue = triage.Issue!;
         var solution = TextOf(triage, "best") ?? TextOf(triage, "solution");
-        var days = triage.Output?["days"] is JsonValue value && value.TryGetValue<decimal>(out var estimated) ? estimated : (decimal?)null;
+        var days = triage.Output?["days"] is JsonValue value && value.TryGetValue<decimal>(out var estimated) && estimated > 0 ? estimated : (decimal?)null;
 
         return $"an older issue is still there, {(WasSent(triage) ? "its fix" : "its triage")} given up{by}{(tried > 0 ? $" after {ReportText.Counted(tried, "attempt")} that did not put it right" : string.Empty)}: "
             + $"'{issue.Title}' ({issue.Where}): {ReportText.Sentence(TextOf(triage, "description") ?? issue.Description)}"

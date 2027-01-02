@@ -487,22 +487,9 @@ public sealed partial class AgentToolRuntime
         }
 
         await using var lines = _records.Lines(callId);
-        var any = false;
+        var hits = new SearchHitLines(lines);
 
-        async ValueTask Found(AgentSearchHit hit, CancellationToken token)
-        {
-            if (context > 0 && any)
-            {
-                await lines.LineAsync("--", token).ConfigureAwait(false);
-            }
-
-            any = true;
-
-            foreach (var line in hit.Lines(hit.Path))
-            {
-                await lines.LineAsync(line, token).ConfigureAwait(false);
-            }
-        }
+        ValueTask Found(AgentSearchHit hit, CancellationToken token) => hits.HitAsync(hit.Path, hit, declaration: null, token);
 
         var charsets = CharsetsNow();
 
@@ -512,6 +499,7 @@ public sealed partial class AgentToolRuntime
             [.. taken.Select(at.In)],
             (file, stream, token) => count.ReadAsync(stream, $"{at.Said(file)} at {named}", at.Said(file), pattern.IsMatch, context, Found, charsets(InRoot(root, at.Said(file))), token),
             cancellationToken).ConfigureAwait(false);
+        await hits.EndAsync(cancellationToken).ConfigureAwait(false);
 
         var search = count.Search(listing);
 

@@ -86,9 +86,9 @@ namespace DssHarness.Core.Orchestration;
 /// web/searches.jsonl          what each source of the web search found once for the run, and each query it answered: the same query again is answered from here; written by every client whose step searches
 /// graph/graph.json            the run's codebase graph: the base's manifest, every file it keeps with its blob, state and extract
 /// graph/lookups/&lt;digest&gt;.json  the record of the base's link as an ask looks its answer up in it, by the manifest's digest: what it was made of, and the files beside it, &lt;name&gt;.bin, that hold it, read by place, each over the ones before
-/// graph/map.md, map.json      the run's repository map of the steps no read rule narrows, made once from the base as it stood when the first of them was given its prompt, and what it was made from; read as it is by every one after
-/// graph/map.2.md, and on      the map's pages after its first, written with it and never again, each a whole page of the same size
-/// graph/map-&lt;reads&gt;.md, .json  the same, of the steps whose read rules are the same, named by their digest: no map holds a declaration of a file the steps given it may not read
+/// graph/map.md, map.json      the run's repository map of the steps no read rule narrows, made once from the base as it stood when the first of them was pushed it or asked for it, and what it was made from; read as it is by every one after
+/// graph/map.pages.jsonl       the map's pages after its first, where each begins and then a page a line, written with it and never again, each a whole page of the same size
+/// graph/map-&lt;reads&gt;.md, .json, .pages.jsonl  the same, of the steps whose read rules are the same, named by their digest: no map holds a declaration of a file the steps given it may not read
 /// graph/extracts/&lt;ab&gt;/&lt;name&gt;   one file's extract, written once, named by its blob, its path, its implementation and version
 /// graph/extracts-unread/&lt;ab&gt;/&lt;name&gt;   the mark of an extract a read found not to read and could not take out, which the graph's next sync makes again
 /// graph/sync.jsonl            a line for each sync of the graph, and for each check that looked at a file the view keeps; of a checkout's own graph, the last that changed it alone
@@ -163,6 +163,12 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// <summary>The name of the log a run's inputs and steps are kept in, a line for each change of them.</summary>
     public const string StepsFileName = "steps.jsonl";
 
+    /// <summary>The name of the file what a run's end freed is kept in (<see cref="FreedFile"/>).</summary>
+    public const string FreedFileName = "freed.json";
+
+    /// <summary>The name of the directory what the deletion of each of a run's agents freed is kept in (<see cref="FreedDirectory"/>).</summary>
+    public const string FreedDirectoryName = "freed";
+
     /// <summary>The name of the file a run's status is kept in, for a person and a client to read.</summary>
     public const string WorkflowStatusFileName = "workflow.json";
 
@@ -200,6 +206,9 @@ public sealed record OrchestratorLayout(string Name, string Directory)
 
     /// <summary>The name of the file a run's events are appended to, one JSON object to a line.</summary>
     public const string EventsFileName = "events.jsonl";
+
+    /// <summary>The name of the log of what the turns of a run's attempts under way spend, a line for each (<see cref="Flow.FlowSpendLog"/>).</summary>
+    public const string SpendFileName = "spend.jsonl";
 
     /// <summary>The name of the log every question a run raised and every answer it was given is kept in, a line for each change of them.</summary>
     public const string QuestionsFileName = "questions.jsonl";
@@ -751,6 +760,19 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// <param name="number">Which one, from 1.</param>
     public string AdvisorTests(int number) => Path.Combine(TempDirectory, number == 1 ? AdvisorTestsName : $"{AdvisorTestsName}-{number}");
 
+    /// <summary>How many advisors ask at once at the most, as far as the length of their copies' names goes; one past it is held to the same limit as its copy is made.</summary>
+    internal const int AskingAtOnce = 9;
+
+    /// <summary>
+    /// The longest path of each kind of copy the run's advisors are made, each a repository of its own that borrows the main checkout's objects as an agent's tree does:
+    /// what a run's start asks how deep it will work (<see cref="Flow.FlowRunPaths"/>), beside <see cref="RerunCopy"/> and <see cref="SweepCopy"/>.
+    /// </summary>
+    public IReadOnlyList<string> LongestAdvisorCopies => [AdvisorCopy(AskingAtOnce), AdvisorTests(AskingAtOnce)];
+
+    /// <summary>The copy of a commit the sweep of <paramref name="instance"/> works in, by the name this build gives it: one length whichever instance it is.</summary>
+    /// <param name="instance">The step instance's id, or any text where only the length is asked.</param>
+    public string SweepCopy(string instance) => Path.Combine(TempDirectory, Flow.SweepStepRunner.CopyPrefix + StepDirectoryName(instance));
+
     /// <summary>Where a launch of the run at <paramref name="runDirectory"/> keeps its temporary directory: the name the
     /// launch is known by, in the run's temp.</summary>
     /// <param name="runDirectory">The run's own directory.</param>
@@ -774,6 +796,16 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// taken away with the run's directory.
     /// </summary>
     public string CommittedDirectory => Path.Combine(Directory, Repository.CommittedHarness.DirectoryName);
+
+    /// <summary>The name of the directory a run's listings of its legs' tests are kept in.</summary>
+    public const string ListedDirectoryName = "listed";
+
+    /// <summary>
+    /// Where the run keeps each listing of a leg's tests an agent's <c>list_tests</c> made, one file for each leg and each
+    /// state of a tree it was made of (<see cref="Flow.ListedOnce"/>), by which the next such call is answered with
+    /// nothing built - kept for the run's life, and taken away with the run's directory.
+    /// </summary>
+    public string ListedDirectory => Path.Combine(Directory, ListedDirectoryName);
 
     /// <summary>
     /// Where the run keeps the files its own inputs of the kind <c>file</c> were given (<see cref="HarnessLayout.OrchestratorInputsDirectoryName"/>):
@@ -838,8 +870,17 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// <summary>The orchestrator entry as it ran, frozen: what a resume runs, never the file the command read.</summary>
     public string DefinitionFile => Path.Combine(Directory, DefinitionFileName);
 
+    /// <summary>What the run's end freed of what nothing uses any more, and what it left (<see cref="Space.LeftoversTaken"/>); there once an end of it looked.</summary>
+    public string FreedFile => Path.Combine(Directory, FreedFileName);
+
+    /// <summary>What the deletion of each agent of the run freed, a file for each (<see cref="Space.AgentsFreed"/>).</summary>
+    public string FreedDirectory => Path.Combine(Directory, FreedDirectoryName);
+
     /// <summary>The run's events, append-only, one JSON object to a line.</summary>
     public string EventsFile => Path.Combine(Directory, EventsFileName);
+
+    /// <summary>What each turn of the run's attempts under way spent, append-only, one to a line (<see cref="Flow.FlowSpendLog"/>).</summary>
+    public string SpendFile => Path.Combine(Directory, SpendFileName);
 
     /// <summary>Every question the run raised and every answer it was given, the open ones among them: the one owner of what a question said.</summary>
     public string QuestionsFile => Path.Combine(Directory, QuestionsFileName);
@@ -913,22 +954,18 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// and read as it is by every step of those rules: <see cref="GraphMapFileName"/> where it names none.
     /// </summary>
     /// <param name="reads">The digest of the steps' read rules; null for steps no read rule narrows.</param>
-    public string GraphMapFileOf(string? reads) => GraphMapPageFileOf(reads, 1);
+    public string GraphMapFileOf(string? reads) => Path.Combine(GraphDirectory, reads is null ? GraphMapFileName : $"map-{reads}.md");
+
+    /// <summary>The name of the file the pages after the first of the run's repository map are kept in, of the steps no read rule narrows.</summary>
+    public const string GraphMapPagesFileName = "map.pages.jsonl";
 
     /// <summary>
-    /// The file page <paramref name="page"/> of the run's repository map of the steps whose read rules
-    /// <paramref name="reads"/> names is kept in: the first in <see cref="GraphMapFileName"/> and every one after it
-    /// beside it (<c>map.2.md</c> and on), all written when the map is, the first last.
+    /// The one file the pages after the first of the run's repository map of the steps whose read rules
+    /// <paramref name="reads"/> names are kept in, beside the first (<see cref="GraphMapFileOf"/>) and written before it:
+    /// where each page's line begins, then a page a line, each a JSON string, page 2 the first (<see cref="OrchestrationStore.MapPage"/>).
     /// </summary>
     /// <param name="reads">The digest of the steps' read rules; null for steps no read rule narrows.</param>
-    /// <param name="page">The page, from 1.</param>
-    public string GraphMapPageFileOf(string? reads, int page)
-    {
-        ArgumentOutOfRangeException.ThrowIfLessThan(page, 1);
-        return Path.Combine(GraphDirectory, reads is null
-            ? (page == 1 ? GraphMapFileName : $"map.{page.ToString(System.Globalization.CultureInfo.InvariantCulture)}.md")
-            : (page == 1 ? $"map-{reads}.md" : $"map-{reads}.{page.ToString(System.Globalization.CultureInfo.InvariantCulture)}.md"));
-    }
+    public string GraphMapPagesFileOf(string? reads) => Path.Combine(GraphDirectory, reads is null ? GraphMapPagesFileName : $"map-{reads}.pages.jsonl");
 
     /// <summary>What the map of the steps whose read rules <paramref name="reads"/> names was made from, kept beside it.</summary>
     /// <param name="reads">The digest of the steps' read rules; null for steps no read rule narrows.</param>

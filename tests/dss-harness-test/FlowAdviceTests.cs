@@ -4008,10 +4008,8 @@ public sealed class FlowAdviceTests
                 prompt: work.md
                 outputs: work.json
             """);
-        // The step answers once the pause its spend brings waits for it, on a clock that holds the handoff's bound: one that passed that
-        // wait at once, and the drain's after it, would end the step unanswered wherever its answer came a moment later, and the resume would pay for it again.
-        var turn = TimeSpan.FromSeconds(180);
-        var clock = new TimerClock([turn]);
+        // The budget never cuts the step whose spend reaches the reserve: the pause comes once it has answered, and no agent is asked for a handoff.
+        var clock = new TimerClock([TimeSpan.FromSeconds(180)]);
         var gateStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var gateFails = new StepStarts.Gate(_starts);
         var runner = new FakeRunner(_starts)
@@ -4025,7 +4023,6 @@ public sealed class FlowAdviceTests
             {
                 await Comes(gateStarted);
                 run.Events.Used(new FlowTurnSpend(new DssHarness.Core.Agents.AgentUsage(1_000, 0, 0, 0, 0, 0), 45.10));
-                await clock.WaitingAsync(turn);
                 return FlowStepResult.Ended(passed: true, HarnessExit.Success);
             });
         var records = new Records();
@@ -4723,10 +4720,8 @@ public sealed class FlowAdviceTests
                 prompt: work.md
                 outputs: work.json
             """);
-        // The step answers once the pause its spend brings waits for it, on a clock that holds the handoff's bound: one that passed that
-        // wait at once, and the drain's after it, would end the step unanswered wherever its answer came a moment later, and the resume would pay for it again.
-        var turn = TimeSpan.FromSeconds(180);
-        var clock = new TimerClock([turn]);
+        // The budget never cuts the step whose spend reaches the reserve: the pause comes once it has answered, and no agent is asked for a handoff.
+        var clock = new TimerClock([TimeSpan.FromSeconds(180)]);
         var gateStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var gateFails = new StepStarts.Gate(_starts);
         var runner = new FakeRunner(_starts)
@@ -4740,7 +4735,6 @@ public sealed class FlowAdviceTests
             {
                 await Comes(gateStarted);
                 run.Events.Used(new FlowTurnSpend(new DssHarness.Core.Agents.AgentUsage(1_000, 0, 0, 0, 0, 0), 45.10));
-                await clock.WaitingAsync(turn);
                 return FlowStepResult.Ended(passed: true, HarnessExit.Success);
             });
         var advisor = new Advisor(call => Task.FromResult(new FlowAdvice(call.Answers[0].Answer, $"advised for {call.Kind}", null)));
@@ -4947,7 +4941,7 @@ public sealed class FlowAdviceTests
         var question = coordinator.OpenQuestions.Single();
 
         Assert.Equal((FlowRunStatus.Paused, "budget"), (end.Status, end.Pause!.Cause));
-        Assert.Equal(("runBudget", "run 'r7' has spent 45.10 of 50.00 USD (its reserve of 10% was reached)"), (question.Kind, question.Problem));
+        Assert.Equal(("runBudget", "run 'r7' has spent 45.10 of 50.00 USD (its reserve of 10% was reached)"), (question.Kind, question.Problem.Split(". ")[0]));
         Assert.Equal(("notSought", "no recommendation: the question is whether to spend more, and asking an advisor would"), (question.Recommendation.State, question.Recommendation.Why));
 
         if (left is not null)

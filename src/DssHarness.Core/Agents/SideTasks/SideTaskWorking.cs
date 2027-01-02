@@ -397,11 +397,11 @@ internal sealed class Working : IDisposable
                 }
                 else if (open is null)
                 {
-                    open = Begin([line], front, cancellationToken);
+                    open = Begin([line], front);
                 }
                 else
                 {
-                    if (!Post(open, line, cancellationToken))
+                    if (!Post(open, line))
                     {
                         // The launch's messages were ended under it: the line is never dropped, but sent with a new one.
                         open = await GoneOnAsync(open, front, chat, cancellationToken, [line]).ConfigureAwait(false);
@@ -521,7 +521,7 @@ internal sealed class Working : IDisposable
 
         try
         {
-            return await RunWithLegsAsync(Request(message, messages: null, interrupt: cut, turn.Token) with { Raised = ended => did = ended, HandsOffFull = front.OneShot }, front, turn.Token).ConfigureAwait(false);
+            return await RunWithLegsAsync(Request(message, messages: null, interrupt: cut) with { Raised = ended => did = ended, HandsOffFull = front.OneShot }, front, turn.Token).ConfigureAwait(false);
         }
         catch (Exception stopped) when (turn.IsCancellationRequested && KnownCauses.StoppedWithoutDefect(stopped))
         {
@@ -803,9 +803,8 @@ internal sealed class Working : IDisposable
     /// </summary>
     /// <param name="lines">The lines it is given, in order.</param>
     /// <param name="front">The chat's front.</param>
-    /// <param name="stop">The side-task's stop, which each line's context pack waits on joined with the launch's interrupt (<see cref="MakePack"/>).</param>
     /// <param name="alreadyWritten">How many of the first lines the transcript holds already: given to the launch before, which never answered them.</param>
-    private Launch Begin(IReadOnlyList<string> lines, TurnFront front, CancellationToken stop, int alreadyWritten = 0)
+    private Launch Begin(IReadOnlyList<string> lines, TurnFront front, int alreadyWritten = 0)
     {
         var launch = new Launch { Entry = Serving, Isolated = _now.Isolation.Record };
 
@@ -820,12 +819,12 @@ internal sealed class Working : IDisposable
             return front.Seen.TurnUnderWay;
         });
 
-        launch.Run = RunWithLegsAsync(Request(lines[0], launch.Messages, launch.Interrupt, stop) with { Raised = ended => launch.Raised = ended }, front, _launching);
+        launch.Run = RunWithLegsAsync(Request(lines[0], launch.Messages, launch.Interrupt) with { Raised = ended => launch.Raised = ended }, front, _launching);
         launch.Given.Add(lines[0]);
 
         foreach (var line in lines.Skip(1))
         {
-            Post(launch, line, stop);
+            Post(launch, line);
         }
 
         return launch;
@@ -900,7 +899,7 @@ internal sealed class Working : IDisposable
             return null;
         }
 
-        var again = Begin(lines, front, cancellationToken, alreadyWritten);
+        var again = Begin(lines, front, alreadyWritten);
         again.Retried = true;
 
         return again;
@@ -1107,16 +1106,15 @@ internal sealed class Working : IDisposable
     /// <param name="message">The person's message, whole.</param>
     /// <param name="messages">The channel a launch held open reads the later messages from; null where each message is its own run.</param>
     /// <param name="interrupt">The signal that cuts the turn the message is for: the one turn's, or the launch's current turn alone.</param>
-    /// <param name="stop">The side-task's stop the message is sent under, which its context pack waits on joined with <paramref name="interrupt"/> (<see cref="MakePack"/>).</param>
-    private AgentStepRequest Request(string message, AgentMessages? messages, AgentTurnInterrupt interrupt, CancellationToken stop)
+    private AgentStepRequest Request(string message, AgentMessages? messages, AgentTurnInterrupt interrupt)
     {
         _attempts++;
 
         var (conversation, compacted, continuation) = GoingOn();
 
-        // The message goes as typed: the side-task's graph, where it was given one, pushes nothing, and makes the message's
-        // context pack for its tool - a launch held open's later lines make theirs as they are posted (Post).
-        MakePack(message, interrupt, stop);
+        // The message goes as typed: the side-task's graph, where it was given one, pushes nothing, and its tool
+        // follows the message - a launch held open's later lines as they are posted (Post).
+        _graph?.Follow(message);
 
         return new AgentStepRequest(
             _layout.Name,
@@ -1178,40 +1176,17 @@ internal sealed class Working : IDisposable
     }
 
     /// <summary>
-    /// Posts a later line of the person's to a launch held open, as typed - its context pack made first, where the
-    /// side-task has a graph, so the tool follows it from the moment the agent can read it, as every message of the
-    /// person's makes one whichever shape its client takes it in; false where the launch's messages were ended, and the
+    /// Posts a later line of the person's to a launch held open, as typed - followed first by the graph's tool,
+    /// where the side-task has a graph (<see cref="SideTaskGraph.Follow"/>), so it does from the moment the agent can read
+    /// it, as it follows every message of the person's whichever shape its client takes it in; false where the launch's messages were ended, and the
     /// line was not posted.
     /// </summary>
     /// <param name="launch">The launch held open.</param>
     /// <param name="line">The person's line, as typed.</param>
-    /// <param name="stop">The side-task's stop, which the line's context pack waits on joined with the launch's interrupt (<see cref="MakePack"/>).</param>
-    private bool Post(Launch launch, string line, CancellationToken stop)
+    private bool Post(Launch launch, string line)
     {
-        MakePack(line, launch.Interrupt, stop);
+        _graph?.Follow(line);
         return launch.Post(line);
-    }
-
-    /// <summary>
-    /// Makes the context pack of the person's message where the side-task has a graph (<see cref="SideTaskGraph.MakePack"/>),
-    /// its reads of the graph's view waiting on the stop the person's presses reach while it is made - the one owner of that
-    /// stop: <paramref name="stop"/>, the side-task's - a chat's second press, a one shot's first where no turn runs to cut -
-    /// joined with <paramref name="cut"/>, the interrupt of the turn the message is for, which the press that cuts that
-    /// turn raises (<see cref="AgentTurnInterrupt.Joined"/>). Never the stop the command or a launch runs under, which no
-    /// press reaches.
-    /// </summary>
-    /// <param name="message">The person's message, whole, as typed.</param>
-    /// <param name="cut">The interrupt of the turn the message is for: the one turn's, or the launch's.</param>
-    /// <param name="stop">The side-task's stop.</param>
-    private void MakePack(string message, AgentTurnInterrupt cut, CancellationToken stop)
-    {
-        if (_graph is null)
-        {
-            return;
-        }
-
-        using var packing = cut.Joined(stop);
-        _graph.MakePack(message, packing.Token);
     }
 
     /// <summary>

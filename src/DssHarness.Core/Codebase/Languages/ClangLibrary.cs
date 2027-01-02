@@ -103,6 +103,10 @@ internal sealed class ClangLibrary
         ElementType = Bound<TypeFunction>("clang_getArrayElementType");
         IsConstType = Bound<TypeQuestion>("clang_isConstQualifiedType");
         TypeDeclaration = Bound<TypeCursor>("clang_getTypeDeclaration");
+        TypeArguments = Bound<TypeCount>("clang_Type_getNumTemplateArguments");
+        TypeArgument = Bound<TypeItem>("clang_Type_getTemplateArgumentAsType");
+        GivenArguments = Bound<CursorQuestion>("clang_Cursor_getNumTemplateArguments");
+        GivenArgument = Bound<CursorTypeItem>("clang_Cursor_getTemplateArgumentType");
         IncludedFile = Bound<CursorItem>("clang_getIncludedFile");
         DiagnosticPlace = Bound<ItemLocation>("clang_getDiagnosticLocation");
         DiagnosticText = Bound<ItemText>("clang_getDiagnosticSpelling");
@@ -213,6 +217,15 @@ internal sealed class ClangLibrary
     internal delegate Cursor TypeCursor(NativeType type);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate int TypeCount(NativeType type);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate NativeType TypeItem(NativeType type, uint at);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    internal delegate NativeType CursorTypeItem(Cursor cursor, uint at);
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     internal delegate IntPtr CursorItem(Cursor cursor);
 
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
@@ -241,8 +254,8 @@ internal sealed class ClangLibrary
         internal const int Struct = 2, Union = 3, Class = 4, Enum = 5, Field = 6, EnumConstant = 7, Function = 8, Variable = 9, Parameter = 10, Typedef = 20, Method = 21,
             Namespace = 22, Constructor = 24, Destructor = 25, Conversion = 26, TypeParameter = 27, ValueParameter = 28, TemplateParameter = 29, FunctionTemplate = 30,
             ClassTemplate = 31, PartialSpecialization = 32, NamespaceAlias = 33, Using = 35, TypeAlias = 36, TypeRef = 43, Base = 44, TemplateRef = 45, NamespaceRef = 46, MemberRef = 47,
-            LabelRef = 48, OverloadedRef = 49, VariableRef = 50, NameUse = 101, MemberUse = 102, Call = 103, InitializerList = 119, Lambda = 144, FirstExpression = 100, LastExpression = 199,
-            Label = 201, Compound = 202, FirstAttribute = 400, LastAttribute = 499, RangeFor = 225, MacroDefinition = 501, MacroUse = 502, Inclusion = 503, AliasTemplate = 601, Concept = 604;
+            LabelRef = 48, OverloadedRef = 49, VariableRef = 50, NameUse = 101, MemberUse = 102, Call = 103, IntegerLiteral = 106, Cast = 117, InitializerList = 119, StaticCast = 124, ReinterpretCast = 126, FunctionalCast = 128, Measure = 136, ParenthesesList = 155, BitCast = 280, Lambda = 144, FirstExpression = 100, LastExpression = 199,
+            Label = 201, Compound = 202, FirstAttribute = 400, Alignment = 441, LastAttribute = 499, RangeFor = 225, MacroDefinition = 501, MacroUse = 502, Inclusion = 503, AliasTemplate = 601, Concept = 604;
 
         /// <summary>One libclang gives no kind of its own: the variable a template of one declares, and what a structured binding does.</summary>
         internal const int Unexposed = 1;
@@ -254,7 +267,7 @@ internal sealed class ClangLibrary
     /// <summary>The kinds of a type this tool tells apart, by libclang's own numbers.</summary>
     internal static class TypeKinds
     {
-        internal const int Unexposed = 1, Void = 2, Dependent = 26, Pointer = 101, Reference = 103, MovedReference = 104, ConstantArray = 112, IncompleteArray = 114;
+        internal const int Unexposed = 1, Void = 2, PlainChar = 4, UnsignedChar = 5, Char = 13, SignedChar = 14, Dependent = 26, Pointer = 101, Reference = 103, MovedReference = 104, ConstantArray = 112, IncompleteArray = 114;
     }
 
     internal StringFunction TextOf { get; }
@@ -393,6 +406,18 @@ internal sealed class ClangLibrary
     internal TypeQuestion IsConstType { get; }
 
     internal TypeCursor TypeDeclaration { get; }
+
+    /// <summary>How many arguments the template of a type is given; -1 of a type of none.</summary>
+    internal TypeCount TypeArguments { get; }
+
+    /// <summary>One of them, a type of no kind where it is none.</summary>
+    internal TypeItem TypeArgument { get; }
+
+    /// <summary>How many arguments the template of a function is given; -1 of a function of none.</summary>
+    internal CursorQuestion GivenArguments { get; }
+
+    /// <summary>One of them, as <see cref="TypeArgument"/>.</summary>
+    internal CursorTypeItem GivenArgument { get; }
 
     /// <summary>The file an inclusion takes in; none where clang found none.</summary>
     internal CursorItem IncludedFile { get; }

@@ -418,6 +418,61 @@ public sealed class HollowedMountsTests : IDisposable
         }
     }
 
+    /// <summary>
+    /// Commands that start at once over one directory look at each of its names once, and no more looks wait at once than for
+    /// one command alone. Red where each command looked beside the others.
+    /// </summary>
+    [Fact]
+    public void CommandsAtOnce_LookAtEachNameOnce_AndNoMoreAtOnceThanOne()
+    {
+        string[] names = [.. Enumerable.Range(0, 200).Select(at => $"/mnt/c/Users/u/name{at}")];
+        Make(names);
+
+        var files = new Watched(new Distribution(_root.Path));
+        var listings = new WindowsListings(files);
+        var listing = listings.Of("/mnt/c/Users/u", "/mnt/c");
+
+        using var ready = new Barrier(6);
+        List<TestThread> commands = [.. Enumerable.Range(0, ready.ParticipantCount).Select(_ => TestThread.Start(() =>
+        {
+            var one = listings.ForOneCommand();
+            ready.SignalAndWait(TestContext.Current.CancellationToken);
+            one.Look(listing.Names.Select(name => (listing, name)));
+        }))];
+
+        commands.ForEach(command => command.Join());
+
+        Assert.Equal(names.Order(StringComparer.Ordinal), files.Looks.Order(StringComparer.Ordinal));
+        Assert.InRange(files.Most, 2, 16);
+    }
+
+    /// <summary>Counts the looks at names, and how many were under way at once.</summary>
+    private sealed class Watched(IFileSystem files) : PassThroughFileSystem(files)
+    {
+        private int _now;
+        private int _most;
+
+        public System.Collections.Concurrent.ConcurrentQueue<string> Looks { get; } = new();
+
+        public int Most => _most;
+
+        public override PathKind KindOf(string path)
+        {
+            Looks.Enqueue(path);
+            var now = Interlocked.Increment(ref _now);
+
+            for (var most = _most; now > most && Interlocked.CompareExchange(ref _most, now, most) != most; most = _most)
+            {
+            }
+
+            // Long enough for the others to come: a look waits on the machine.
+            Thread.Sleep(2);
+            Interlocked.Decrement(ref _now);
+
+            return base.KindOf(path);
+        }
+    }
+
     private HollowedMounts Of(
         IReadOnlyList<string> places,
         (string Point, string Place)[] mounts,

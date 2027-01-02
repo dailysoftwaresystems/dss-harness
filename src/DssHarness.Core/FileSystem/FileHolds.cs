@@ -16,7 +16,7 @@ namespace DssHarness.Core.FileSystem;
 /// </remarks>
 public static class FileHolds
 {
-    /// <summary>How long a hold is first waited on, then twice as long each time (<see cref="OnceFree"/>, <see cref="Retrying.Doubled"/>).</summary>
+    /// <summary>How long a hold is first waited on, then twice as long each time, up to <see cref="Waits.LooksAgainEvery"/> (<see cref="OnceFree"/>, <see cref="RetryWatch.Held"/>).</summary>
     internal static readonly TimeSpan FirstWait = TimeSpan.FromMilliseconds(10);
 
     /// <summary>The stop of the work of this flow of execution, as its command or its session set it (<see cref="StoppedBy"/>); none where nothing did.</summary>
@@ -226,11 +226,12 @@ public static class FileHolds
     /// What a wait given no stop waits until: the stop of the work it is made for, else - for a record of what happened,
     /// which no stop may lose - the holder's letting go, whatever stop came.
     /// </param>
-    internal static T OnceFree<T>(string subject, Func<RetryTry<T>> attempt, Action<WaitTold> told, TimeProvider clock, CancellationToken cancellationToken, GivenNone givenNone = GivenNone.TheWorksStop)
+    /// <param name="files">The files a holder may have open, whom a longer wait names where the system says (<see cref="HoldersOf"/>); none where left out.</param>
+    internal static T OnceFree<T>(string subject, Func<RetryTry<T>> attempt, Action<WaitTold> told, TimeProvider clock, CancellationToken cancellationToken, GivenNone givenNone = GivenNone.TheWorksStop, IReadOnlyList<string>? files = null)
         where T : class
     {
         var stop = StopFor(cancellationToken, givenNone);
-        var end = OnceFreeAsync(subject, attempt, told, FirstWait, clock, stop, givenNone).GetAwaiter().GetResult();
+        var end = OnceFreeAsync(subject, attempt, told, FirstWait, clock, stop, givenNone, files).GetAwaiter().GetResult();
 
         // A stop that ends the wait says what it left undone, and the holder it waited on, as a put's wait does: every caller
         // carries it on, and whoever says the stop says the holder (Results.StoppedLeavingException.Said).
@@ -274,7 +275,8 @@ public static class FileHolds
             told,
             clock,
             cancellationToken,
-            givenNone);
+            givenNone,
+            [path]);
 
     /// <summary>
     /// Removes the directory at <paramref name="path"/>, below <paramref name="root"/>, and everything in it
@@ -316,6 +318,71 @@ public static class FileHolds
             cancellationToken);
 
     /// <summary>
+    /// Makes <paramref name="remove"/>, which removes the tree at <paramref name="path"/> and goes on from what is left where it is made again, once no other program forbids that: for a removal past its point of no
+    /// return, which a file another holds for a moment would leave half done. A hold, a denial on Windows of an entry this user may remove (<see cref="WindowsHolds.Unremovable"/>), and one being deleted that keeps its directory from going, are waited out, each wait told; an entry put
+    /// there meanwhile is removed with the next try, unless that meets the same again; any other refusal is raised as it came.
+    /// </summary>
+    /// <param name="path">The tree.</param>
+    /// <param name="remove">Removes it.</param>
+    /// <param name="told">Told each wait, as it begins and while it lasts.</param>
+    /// <param name="clock">Times the waits.</param>
+    /// <param name="cancellationToken">The stop of the work it is removed for; the work's own where none (<see cref="StopOf"/>).</param>
+    /// <exception cref="IOException">It could not be removed for any reason but a holder; what was removed before stays removed.</exception>
+    /// <exception cref="Results.StoppedLeavingException">The stop ended the wait for a holder; what is left stands.</exception>
+    internal static async Task RemoveTreeAsync(string path, Action remove, Action<WaitTold> told, TimeProvider clock, CancellationToken cancellationToken)
+    {
+        Exception? refusal = null;
+        var stop = StopOf(cancellationToken);
+        var end = await OnceFreeAsync<string>(
+            $"'{path}' to be removed",
+            () =>
+            {
+                try
+                {
+                    remove();
+                    return new RetryTry<string>.Done(path);
+                }
+                catch (Exception refused) when (Results.KnownCauses.FileFailure(refused))
+                {
+                    refusal = refused;
+
+                    return HeldWhy(refused) is { } held ? Held<string>(held)
+                        : OperatingSystem.IsWindows() && refused is UnauthorizedAccessException && Win32Files.RefusedPath(refused) is { } denied && !WindowsHolds.Unremovable(denied) ? Held<string>(refused.Message)
+                        : refused is HeldNotEmptyException { Directory: var full } && GoingIn(full) is { } going ? Held<string>($"'{going}' is being deleted, and keeps its name until the last program at it lets go of it")
+                        : refused is HeldNotEmptyException ? new RetryTry<string>.Failed(refused.Message, refused.Message)
+                        : new RetryTry<string>.Final(refused.Message);
+                }
+            },
+            told,
+            FirstWait,
+            clock,
+            stop).ConfigureAwait(false);
+
+        if (end.Kind == RetryEndKind.Cancelled)
+        {
+            throw Results.StoppedLeavingException.LeftUndone($"the wait for '{path}' to be removed was stopped, and part of it is left: {end.Failure ?? "another program holding it"}", stop);
+        }
+
+        if (end.Kind != RetryEndKind.Done)
+        {
+            System.Runtime.ExceptionServices.ExceptionDispatchInfo.Throw(refusal!);
+        }
+
+        // An entry being deleted, which a removal passes over as gone and Windows keeps its directory for.
+        static string? GoingIn(string directory)
+        {
+            try
+            {
+                return OperatingSystem.IsWindows() ? Directory.EnumerateFileSystemEntries(directory).FirstOrDefault(BeingDeleted) : null;
+            }
+            catch (Exception gone) when (Results.KnownCauses.FileFailure(gone))
+            {
+                return null;
+            }
+        }
+    }
+
+    /// <summary>
     /// Moves the entry at <paramref name="source"/> to <paramref name="destination"/>, where nothing stands, both below
     /// <paramref name="root"/> (<see cref="UnfollowedFiles.Move"/>), once no other program holds it or an entry in it
     /// (<see cref="OnceFree"/>), by the rule every whole write is put in place by (<see cref="PhysicalFileSystem.WaitsOn"/>):
@@ -354,7 +421,8 @@ public static class FileHolds
             },
             told,
             clock,
-            cancellationToken);
+            cancellationToken,
+            files: [source]);
 
     /// <summary>
     /// Removes the record at <paramref name="path"/>, where one is there: the one removal of a file of this tool's own that
@@ -418,12 +486,32 @@ public static class FileHolds
     /// <param name="clock">Times the waits.</param>
     /// <param name="cancellationToken">The stop of the wait; none as <paramref name="givenNone"/> says. The first try is made whatever it says.</param>
     /// <param name="givenNone">What a wait given no stop waits until: the stop of the work it is made for, else the holder's letting go, whatever stop came.</param>
-    internal static Task<RetryEnd<T>> OnceFreeAsync<T>(string subject, Func<RetryTry<T>> attempt, Action<WaitTold> told, TimeSpan firstWait, TimeProvider clock, CancellationToken cancellationToken, GivenNone givenNone = GivenNone.TheWorksStop)
+    /// <param name="files">The files a holder may have open, whom a longer wait names where the system says (<see cref="HoldersOf"/>); none where left out.</param>
+    internal static Task<RetryEnd<T>> OnceFreeAsync<T>(string subject, Func<RetryTry<T>> attempt, Action<WaitTold> told, TimeSpan firstWait, TimeProvider clock, CancellationToken cancellationToken, GivenNone givenNone = GivenNone.TheWorksStop, IReadOnlyList<string>? files = null)
     {
         ArgumentNullException.ThrowIfNull(attempt);
 
-        return Retrying.RunAsync<T>((_, _) => Task.FromResult(attempt()), new RetryWatch(subject, told, firstWait, Bound: null, clock), StopFor(cancellationToken, givenNone));
+        return Retrying.RunAsync<T>((_, _) => Task.FromResult(attempt()), Watch(subject, told, firstWait, clock, files ?? []), StopFor(cancellationToken, givenNone));
     }
+
+    /// <summary>The watch of every wait for a program that holds a file: looked at every <see cref="Waits.LooksAgainEvery"/> at the latest, and told naming who holds <paramref name="files"/> where the system says.</summary>
+    /// <param name="subject">What is waited for, as a line says it after "waits for".</param>
+    /// <param name="told">Told where the wait stands.</param>
+    /// <param name="firstWait">The first wait.</param>
+    /// <param name="clock">Times the waits.</param>
+    /// <param name="files">The files a holder may have open.</param>
+    internal static RetryWatch Watch(string subject, Action<WaitTold> told, TimeSpan firstWait, TimeProvider clock, IReadOnlyList<string> files)
+        => new(subject, told, firstWait, Bound: null, clock) { Held = true, Holder = () => HoldersOf(files) };
+
+    /// <summary>
+    /// The other processes that have one of <paramref name="files"/> open, as a line names them: <c>pid 4242 (MsMpEng)</c>. Windows
+    /// alone says, and of the files alone; null where no system says, or none has.
+    /// </summary>
+    /// <param name="files">The files.</param>
+    private static string? HoldersOf(IReadOnlyList<string> files)
+        => OperatingSystem.IsWindows() && files.SelectMany(WindowsHolds.Others).Distinct(StringComparer.Ordinal).ToList() is { Count: > 0 } others
+            ? Output.ReportText.Listed(others, "and")
+            : null;
 
     /// <summary>A try another open's hold refused, as <paramref name="why"/> says it: made again once it lets go (<see cref="OnceFree"/>).</summary>
     /// <typeparam name="T">What the act would have come to.</typeparam>

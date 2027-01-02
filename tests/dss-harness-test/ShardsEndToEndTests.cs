@@ -789,9 +789,10 @@ public sealed partial class ShardsEndToEndTests
         TempDirectory temp,
         IReadOnlyCollection<int> exits,
         string reports,
-        IReadOnlyList<string> options)
+        IReadOnlyList<string> options,
+        IReadOnlyDictionary<string, string?>? environment = null)
     {
-        var tested = await CliRunner.RunAsync(["test", "--no-build", "--json", .. options, "-C", temp.Path], TestContext.Current.CancellationToken);
+        var tested = await CliRunner.RunAsync(["test", "--no-build", "--json", .. options, "-C", temp.Path], TestContext.Current.CancellationToken, environment: environment);
 
         Assert.True(exits.Contains(tested.ExitCode), tested.StandardError + tested.StandardOutput);
 
@@ -1132,7 +1133,19 @@ public sealed partial class ShardsEndToEndTests
         // Ignored, as a repository ignores its builds: committed, a build's own files would be inputs it changes.
         File.AppendAllText(temp.Combine(".gitignore"), "build/\nbin/\nobj/\n");
         await harness.CommitAllAsync(temp.Path, "two projects of tests", token);
+        await RestoredAsync(harness, temp, string.Join(", ", packages));
+    }
 
+    /// <summary>
+    /// Restores the solution of <paramref name="temp"/>, as its own NuGet configuration says (<see cref="NuGetConfig"/>). Where
+    /// it fails the test is skipped, for want of packages the machine keeps not - and fails where they may be fetched
+    /// (<see cref="BuildTools.LacksPackages(string)"/>).
+    /// </summary>
+    /// <param name="harness">What runs it.</param>
+    /// <param name="temp">Where the solution is.</param>
+    /// <param name="packages">The packages it names, as the skip says them.</param>
+    private static async Task RestoredAsync(HarnessFactory harness, TempDirectory temp, string packages)
+    {
         using var artifacts = new TempDirectory();
         var restored = await harness.ProcessRunner.RunAsync(
             new ProcessRequest
@@ -1142,11 +1155,11 @@ public sealed partial class ShardsEndToEndTests
                 WorkingDirectory = temp.Path,
                 Timeout = TimeSpan.FromMinutes(5),
             },
-            token);
+            TestContext.Current.CancellationToken);
 
         if (restored.ExitCode != 0)
         {
-            BuildTools.LacksPackages($"This machine could not restore {string.Join(", ", packages)}: {restored.StandardOutput.Trim()} {restored.StandardError.Trim()}");
+            BuildTools.LacksPackages($"This machine could not restore {packages}: {restored.StandardOutput.Trim()} {restored.StandardError.Trim()}");
         }
     }
 }

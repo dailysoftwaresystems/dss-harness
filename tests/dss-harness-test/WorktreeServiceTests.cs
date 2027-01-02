@@ -249,12 +249,13 @@ public sealed class WorktreeServiceTests
             // Exactly enough for the worktree and the reserve, and nothing for a build directory.
             Worktrees = new WorktreeSettings { PathBudgetReserve = Reserve, PathBudgetMargin = Margin, PathLimit = path.Length + Reserve + Margin },
             BuildConfigs = { ["debug"] = new BuildConfiguration() },
+            Toolchains = { ["gcc"] = new ToolchainConfig { Env = { ["CC"] = "gcc" } } },
             Hosts = new HostsConfig { Ssh = { ["box"] = new SshHostConfig { RepositoryPath = "/srv/repo" } } },
             SshItems = { "box" },
             Legs =
             {
-                ["short"] = new LegConfig { Os = platform.PlatformKey, Processor = "arm64", Config = "debug" },
-                ["long"] = new LegConfig { Os = platform.PlatformKey, Processor = "x86_64", Config = "debug" },
+                ["short"] = new LegConfig { Os = platform.PlatformKey, Processor = "arm64", Toolchain = "gcc", Config = "debug" },
+                ["long"] = new LegConfig { Os = platform.PlatformKey, Processor = "x86_64", Toolchain = "gcc", Config = "debug" },
                 ["elsewhere"] = new LegConfig { Os = other, Processor = "loongarch64", Config = "debug" },
                 ["remote"] = new LegConfig { Os = platform.PlatformKey, Processor = "loongarch64", Config = "debug", Ssh = "box" },
             },
@@ -263,9 +264,9 @@ public sealed class WorktreeServiceTests
         var outcome = await harness.WorktreeService.CreateAsync(
             temp.Path, "wt", useRandomName: false, TestContext.Current.CancellationToken);
 
-        // '/build/x86_64-none-debug/': the long leg's, not the remote or the foreign one's. The first
+        // '/build/x86_64-gcc-debug/': the long leg's, not the remote or the foreign one's. The first
         // separator is the budget's own, joining the worktree to whatever lies below it.
-        var added = "build".Length + "x86_64-none-debug".Length + 3;
+        var added = "build".Length + "x86_64-gcc-debug".Length + 3;
 
         Assert.Equal(HarnessExit.Refused, outcome.Outcome.ExitCode);
         Assert.Contains($"needs {path.Length + added + Reserve + Margin} characters", outcome.Outcome.Message, StringComparison.Ordinal);
@@ -329,7 +330,8 @@ public sealed class WorktreeServiceTests
         {
             Worktrees = new WorktreeSettings { PathBudgetReserve = 1, PathBudgetMargin = Margin, PathLimit = path.Length + 1 + tracked.Length + Margin },
             BuildConfigs = { ["debug"] = new BuildConfiguration() },
-            Legs = { ["here"] = new LegConfig { Os = platform.PlatformKey, Processor = "x86_64", Config = "debug" } },
+            Toolchains = { ["gcc"] = new ToolchainConfig { Env = { ["CC"] = "gcc" } } },
+            Legs = { ["here"] = new LegConfig { Os = platform.PlatformKey, Processor = "x86_64", Toolchain = "gcc", Config = "debug" } },
         });
         Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(temp.Path, tracked))!);
         await File.WriteAllTextAsync(Path.Combine(temp.Path, tracked), "deep", TestContext.Current.CancellationToken);
@@ -373,6 +375,7 @@ public sealed class WorktreeServiceTests
             {
                 Worktrees = new WorktreeSettings { PathBudgetReserve = 40, PathBudgetMargin = 2, PathLimit = limit },
                 BuildConfigs = { ["debug"] = new BuildConfiguration() },
+                Toolchains = { ["gcc"] = new ToolchainConfig { Env = { ["CC"] = "gcc" } } },
             };
 
             if (placement != "none")
@@ -381,6 +384,7 @@ public sealed class WorktreeServiceTests
                 {
                     Os = placement == "elsewhere" ? other : platform.PlatformKey,
                     Processor = "x86_64",
+                    Toolchain = "gcc",
                     Config = "debug",
                     LocalCopy = placement == "in-copy",
                 };
@@ -393,13 +397,18 @@ public sealed class WorktreeServiceTests
         var definition = DssHarness.Core.Orchestration.Flow.WorkflowFileParser.Parse("workflows/flow/flow.yml", """
             name: flow
             steps:
+              - name: make
+                type: create-agent
+                agent: worker.md
               - name: build
                 type: build
+                in: make
             """);
         var context = await harness.ContextLoader.LoadAsync(temp.Path, token);
         var head = await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", token);
         var files = await WorktreeRoom.ForFilesAsync(harness.GitClient, harness.FileSystem, temp.Path, head!, token);
-        var (start, tree) = DssHarness.Core.Orchestration.Flow.FlowRunPaths.AtStart(harness.PathBudget, context, "r1", definition, platform.PlatformKey, files);
+        var reserves = await PathReserves.ReadAsync(context, harness.GitClient, harness.FileSystem, platform, _ => { }, token);
+        var (start, tree, _, _) = DssHarness.Core.Orchestration.Flow.FlowRunPaths.AtStart(harness.PathBudget, context, "r1", definition, platform.PlatformKey, reserves, files.Longest)!;
 
         // A limit one over what the start needs: the start passes, and the worktree it reckoned from must too.
         harness.WriteConfig(temp.Path, Configured(start.RequiredLength + 1));
@@ -560,6 +569,36 @@ public sealed class WorktreeServiceTests
         Assert.Equal(PathKind.Directory, harness.FileSystem.KindAtName(copy));
         Assert.Equal(commit, await harness.GitClient.ResolveCommitAsync(copy, "HEAD", token));
         Assert.False(Directory.Exists(gone));
+    }
+
+    /// <summary>
+    /// A copy whose mirror's git directory would stand at the longest path git on Windows takes one at is made, and one of a character more is refused there before
+    /// anything is made, naming it: git over its mirror would end saying the directory is too big, or its commit bad. No other system refuses it. Red where the making asks
+    /// nothing of its place, which is no agent's tree and passes no path budget.
+    /// </summary>
+    [Fact]
+    public async Task ACopyGitCouldNotFollowTheObjectsOf_IsRefusedBeforeItIsMade()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var harness = await PrepareAsync(temp);
+        var commit = (await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", token))!;
+        var copies = Directory.CreateDirectory(temp.Combine(".orchestrators", "o1", "temp")).FullName;
+        var least = GitMirrors.LongestGitDirectoryIn(Path.Combine(copies, "x", ".git"), nested: false).Length - 1;
+        var (fits, over) = (Path.Combine(copies, new string('f', 220 - least)), Path.Combine(copies, new string('o', 221 - least)));
+
+        var made = await harness.WorktreeService.CreateCopyAsync(temp.Path, fits, commit, token);
+        var refused = await harness.WorktreeService.CreateCopyAsync(temp.Path, over, commit, token);
+
+        Assert.True(made.Succeeded, made.Outcome.Message);
+        Assert.Equal(!OperatingSystem.IsWindows(), refused.Succeeded);
+        Assert.Equal(refused.Succeeded, Directory.Exists(over));
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Equal(HarnessExit.Refused, refused.Outcome.ExitCode);
+            Assert.Contains($"'{GitMirrors.LongestGitDirectoryIn(Path.Combine(over, ".git"), nested: false)}' would be 221: ", refused.Outcome.Message, StringComparison.Ordinal);
+        }
     }
 
     /// <summary>
@@ -2638,7 +2677,7 @@ public sealed class WorktreeServiceTests
             "taken for one" => () => transport.TakenForOneAsync(copy, ["main.c"], cancellationToken),
             "write file" => () => transport.WriteFileAsync(copy, "new.c", written, cancellationToken),
             "write files" => () => transport.WriteFilesAsync(copy, [new SyncFileContent("new.c", written)], cancellationToken),
-            "write piece" => () => transport.WritePieceAsync(copy, "new.c", 0, written, cancellationToken),
+            "write piece" => () => transport.WritePieceAsync(copy, "new.c", SyncKit.AnyContent, 0, written, cancellationToken),
             "place pieces" => () => transport.PlacePiecesAsync(copy, "new.c", FileContent.Of(written), cancellationToken),
             "drop pieces" => () => transport.DropPiecesAsync(copy, "new.c", cancellationToken),
             "delete file" => () => transport.DeleteFileAsync(copy, "main.c", cancellationToken),

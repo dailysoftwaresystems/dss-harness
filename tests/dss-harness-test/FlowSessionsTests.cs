@@ -9,6 +9,7 @@ using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Worktrees;
 using NSubstitute;
 
 namespace DssHarness.Tests;
@@ -24,7 +25,7 @@ public sealed class FlowSessionsTests
     private static WorkflowDefinition Parse(string text)
         => WorkflowFileParser.Parse("workflows/flow/flow.yml", text);
 
-    private static WorkflowDefinition Definition()
+    internal static WorkflowDefinition Definition()
         => Parse("""
             name: flow
             steps:
@@ -2492,29 +2493,150 @@ public sealed class FlowSessionsTests
     {
         var budget = new PathBudget(new HostPlatform());
         var settings = new WorktreeSettings { PathLimit = 600 };
-        var root = Path.Combine(Path.GetTempPath(), "trees", "r1");
-        var tree = Path.Combine(root, "a99");
+        var tree = Path.Combine(Path.GetTempPath(), "trees", "r1", "a99");
         var plain = new VariantKey("x64", "gcc", "Debug", null);
         var longer = new VariantKey("x64", "gcc-with-a-much-longer-toolchain-name", "RelWithDebInfo", "address");
 
-        var copied = FlowRunPaths.Check(budget, settings, root, "a99", [plain], []);
+        var reserves = TestReserves.Of(settings);
+        var (copied, counted) = FlowRunPaths.Check(budget, settings, tree, [plain], [], reserves);
         var copy = DssHarness.Core.Legs.LegCopies.PathOf(tree, plain);
 
         Assert.True(copied.IsWithinBudget);
-        Assert.Equal(DssHarness.Core.Legs.CopyPathBudget.Check(budget, settings, copy, plain.DirectoryUnder(copy), settings.PathBudgetReserve).RequiredLength, copied.RequiredLength);
+        Assert.Equal(DssHarness.Core.Legs.CopyPathBudget.Check(budget, settings, copy, plain.DirectoryUnder(copy), TestReserves.Longest).RequiredLength, copied.RequiredLength);
+        Assert.Equal((plain.DirectoryName, TestReserves.Longest), (counted!.Variant, counted.Length));
 
         // A worker is reckoned beside the copy, and the longest variant is what the run is held to.
-        var swept = FlowRunPaths.Check(budget, settings, root, "a99", [plain], [plain]);
+        var (swept, _) = FlowRunPaths.Check(budget, settings, tree, [plain], [plain], reserves);
         var workers = DssHarness.Core.Mutations.MutationWorkers.Of(tree, plain);
 
         Assert.Equal(
-            Math.Max(copied.RequiredLength, DssHarness.Core.Legs.CopyPathBudget.Check(budget, settings, workers.PathOf(1), workers.BuildDirectoryOf(1), settings.PathBudgetReserve).RequiredLength),
+            Math.Max(copied.RequiredLength, DssHarness.Core.Legs.CopyPathBudget.Check(budget, settings, workers.PathOf(1), workers.BuildDirectoryOf(1), TestReserves.Longest).RequiredLength),
             swept.RequiredLength);
-        Assert.True(FlowRunPaths.Check(budget, settings, root, "a99", [plain, longer], []).RequiredLength > copied.RequiredLength, "the longer variant is the one reckoned");
+        Assert.True(FlowRunPaths.Check(budget, settings, tree, [plain, longer], [], reserves).Result.RequiredLength > copied.RequiredLength, "the longer variant is the one reckoned");
 
-        var over = FlowRunPaths.Check(budget, new WorktreeSettings { PathLimit = copied.RequiredLength }, root, "a99", [plain], []);
+        var (over, _) = FlowRunPaths.Check(budget, new WorktreeSettings { PathLimit = copied.RequiredLength }, tree, [plain], [], reserves);
 
         Assert.False(over.IsWithinBudget);
+    }
+
+    /// <summary>
+    /// A run whose deepest agent's tree would hold a git directory git on Windows cannot be given, or borrow from a store it cannot follow, is refused as it starts, naming that place, its length and how much
+    /// shorter the repository's path must be - whatever limit the repository declares, and by no character more than git's own: one shorter starts. The deepest
+    /// is in the copy a sweep of a commit works on where the run has one, else in the one an advisor runs tests in where a submodule is held, else in the main checkout; a copy a leg works in borrows nothing and is not counted, though its path is longer; no other system is held to it.
+    /// </summary>
+    [Theory]
+    [InlineData(false, false, "build")]
+    [InlineData(true, false, "build")]
+    [InlineData(true, true, "build")]
+    [InlineData(false, false, "check-mutations")]
+    [InlineData(true, false, "check-mutations")]
+    public void ARunWhoseAgentsWouldBorrowPastWhatGitFollows_IsRefusedAsItStarts(bool submodule, bool copied, string type)
+    {
+        var sweeps = type == "check-mutations";
+        var definition = Parse($"""
+            name: flow
+            advisor:
+              agent: advisor
+              prompt: recommend.md
+              tier: best
+            steps:
+              - name: make
+                type: create-agent
+                agent: worker.md
+              - name: work
+                type: {type}{(sweeps ? "\n    base: HEAD" : string.Empty)}
+            """);
+        var leg = new LegConfig { Os = PlatformNames.Windows, Processor = "x64", Toolchain = "gcc", Config = "Debug", LocalCopy = copied };
+        var config = new HarnessConfig { Legs = new Dictionary<string, LegConfig>(StringComparer.Ordinal) { ["local"] = leg }, Worktrees = new WorktreeSettings { PathLimit = 5000 } };
+        var held = submodule ? "modules/lib" : null;
+
+        string? Refused(int length, string platform)
+        {
+            var root = Path.Combine(Path.GetTempPath(), "r");
+            root += new string('r', length - root.Length);
+
+            return FlowRunPaths.RefusalAtStart(new PathBudget(new HostPlatform()), new HarnessContext(new HarnessLayout(root, root), config), "r1", definition, platform, PathReserves.None, submodule: held);
+        }
+
+        var short_ = Path.GetTempPath().Length + 2;
+        var at = Enumerable.Range(short_, 259).First(length => Refused(length, PlatformNames.Windows) is not null);
+        var refused = Refused(at, PlatformNames.Windows)!;
+        var store = System.Text.RegularExpressions.Regex.Match(refused, "and '([^']+)' would be 221: move the repository to a path at least 1 character").Groups[1].Value;
+
+        Assert.StartsWith("run 'r1' of 'flow' would work in paths too long for this machine - ", refused, StringComparison.Ordinal);
+        Assert.Equal(221, store.Length);
+        var tree = store[..store.IndexOf(Path.DirectorySeparatorChar + ".git" + Path.DirectorySeparatorChar, StringComparison.Ordinal)];
+        var deepest = sweeps ? "sweep-_" + new string('0', 32) : submodule ? "advisor-tests-9" : null;
+
+        // The names a digest gives are of one length whatever they are of.
+        Assert.Equal(deepest?.Length ?? at, deepest is null ? tree.Length : Path.GetFileName(tree).Length);
+        Assert.Equal(submodule || !sweeps, store.Contains("below", StringComparison.Ordinal));
+        Assert.DoesNotContain(".legs", store, StringComparison.Ordinal);
+        Assert.Equal("git", Path.GetFileName(store));
+        Assert.Null(Refused(at, PlatformNames.Linux));
+    }
+
+    /// <summary>
+    /// What git must follow is asked of each tree a step of the run can make, and of no other: a run of no agent is refused where its test step would run red tests again in a copy of the main
+    /// checkout's, where its advisor would read one, and where its sweep works on a commit's; one whose steps make none of them is not asked, however deep the repository. Red where the copies are
+    /// counted only of a run that makes an agent: the work is paid, and then the copy is refused.
+    /// </summary>
+    [Theory]
+    [InlineData("type: test", false, "rerun")]
+    [InlineData("type: build", true, "advisor-tests-9")]
+    [InlineData("type: check-mutations\n    base: HEAD", false, "sweep-_00000000000000000000000000000000")]
+    [InlineData("type: build", false, null)]
+    [InlineData("type: check-mutations", false, null)]
+    public void ARunOfNoAgent_IsAskedOfTheCopiesItsStepsMake_AndOfNoOther(string step, bool advised, string? deepest)
+    {
+        var definition = Parse($"""
+            name: flow{(advised ? "\nadvisor:\n  agent: advisor\n  prompt: recommend.md\n  tier: best" : string.Empty)}
+            steps:
+              - name: work
+                {step}
+            """);
+        var config = new HarnessConfig { Worktrees = new WorktreeSettings { PathLimit = 5000 } };
+        var root = Path.Combine(Path.GetTempPath(), new string('r', 250));
+
+        var refused = FlowRunPaths.RefusalAtStart(new PathBudget(new HostPlatform()), new HarnessContext(new HarnessLayout(root, root), config), "r1", definition, PlatformNames.Windows, PathReserves.None, submodule: "modules/lib");
+
+        if (deepest is null)
+        {
+            Assert.Null(refused);
+            return;
+        }
+
+        var place = System.Text.RegularExpressions.Regex.Match(refused!, "and '([^']+)' would be ").Groups[1].Value;
+        var tree = Path.GetFileName(place[..place.IndexOf(Path.DirectorySeparatorChar + ".git" + Path.DirectorySeparatorChar, StringComparison.Ordinal)]);
+
+        Assert.Equal((deepest.Length, deepest[..5]), (tree.Length, tree[..5]));
+    }
+
+    /// <summary>
+    /// A copy whose builds would be too deep and that no step of the work needs refuses no start: the run says so as it begins, each copy by its name and its length, with what it does without it. Where each
+    /// fits, and where no step can make one, nothing is said. Red where the run tells it only after the tests ran.
+    /// </summary>
+    [Fact]
+    public void ACopyTooDeepForItsBuilds_IsToldAsTheRunStarts_AndRefusesNothing()
+    {
+        var platform = new HostPlatform();
+        var layout = new HarnessLayout(Path.Combine(Path.GetTempPath(), "repo"), Path.Combine(Path.GetTempPath(), "repo"));
+        var reserves = TestReserves.Of(new WorktreeSettings());
+        var leg = new LegConfig { Os = platform.PlatformKey, Processor = "x64", Toolchain = "gcc", Config = "Debug" };
+        HarnessContext Limited(int limit) => new(layout, new() { Legs = new Dictionary<string, LegConfig>(StringComparer.Ordinal) { ["local"] = leg }, Worktrees = new WorktreeSettings { PathLimit = limit } });
+        IReadOnlyList<string> Told(string type, bool advised, int limit) => FlowRunPaths.WarningsAtStart(
+            new PathBudget(platform), Limited(limit), "r1", Parse($"name: flow\n{(advised ? "advisor:\n  agent: advisor\n  prompt: recommend.md\n  tier: best\n" : string.Empty)}steps:\n  - name: work\n    type: {type}\n"), platform.PlatformKey, reserves);
+
+        var both = Told("test", advised: true, 40);
+        var run = OrchestratorLayout.Of(layout, "r1");
+
+        Assert.Equal(2, both.Count);
+        Assert.StartsWith($"run 'r1' of 'flow' goes on, but the copy its red tests are run again in is too deep for a build on this machine: '{run.RerunCopy(agent: null)}'", both[0], StringComparison.Ordinal);
+        Assert.EndsWith(" Until it fits, such a test is left untold, and its step ends red.", both[0], StringComparison.Ordinal);
+        Assert.StartsWith($"run 'r1' of 'flow' goes on, but the worktree its advisor runs tests in is too deep for a build on this machine: '{run.AdvisorTests(OrchestratorLayout.AskingAtOnce)}'", both[1], StringComparison.Ordinal);
+        Assert.EndsWith(" Until it fits, the advisor is told why and answers without them.", both[1], StringComparison.Ordinal);
+        Assert.Empty(Told("test", advised: true, 5000));
+        Assert.Empty(Told("build", advised: false, 40));
     }
 
     /// <summary>
@@ -2531,51 +2653,59 @@ public sealed class FlowSessionsTests
         var definition = Parse("""
             name: flow
             steps:
+              - name: make
+                type: create-agent
+                agent: worker.md
               - name: build
                 type: build
+                in: make
             """);
+        var reserves = TestReserves.Of(new WorktreeSettings());
         // Its os written in another case is this machine's all the same, as the configuration's check reads it.
         var leg = new LegConfig { Os = platform.PlatformKey.ToUpperInvariant(), Processor = "x64", Toolchain = "gcc", Config = "Debug", LocalCopy = true };
         HarnessConfig Limited(int limit) => new() { Legs = new Dictionary<string, LegConfig>(StringComparer.Ordinal) { ["local"] = leg }, Worktrees = new WorktreeSettings { PathLimit = limit } };
         var config = Limited(40);
 
-        var refusal = FlowRunPaths.RefusalAtStart(new PathBudget(platform), new HarnessContext(layout, config), "r1", definition, platform.PlatformKey);
-        var (inCopy, tree) = FlowRunPaths.AtStart(new PathBudget(platform), new HarnessContext(layout, config), "r1", definition, platform.PlatformKey);
+        var refusal = FlowRunPaths.RefusalAtStart(new PathBudget(platform), new HarnessContext(layout, config), "r1", definition, platform.PlatformKey, reserves);
+        var (inCopy, tree, _, _) = FlowRunPaths.AtStart(new PathBudget(platform), new HarnessContext(layout, config), "r1", definition, platform.PlatformKey, reserves)!;
 
         Assert.NotNull(refusal);
         Assert.StartsWith("run 'r1' of 'flow' would work in paths too long for this machine - the deepest of its agents' worktrees with the copies and workers its leg steps keep inside it: ", refusal, StringComparison.Ordinal);
         Assert.EndsWith(" Nothing was made.", refusal, StringComparison.Ordinal);
         Assert.Contains($"'{tree}'", refusal, StringComparison.Ordinal);
-        Assert.Null(FlowRunPaths.RefusalAtStart(new PathBudget(platform), new HarnessContext(layout, Limited(2000)), "r1", definition, platform.PlatformKey));
+        Assert.Null(FlowRunPaths.RefusalAtStart(new PathBudget(platform), new HarnessContext(layout, Limited(2000)), "r1", definition, platform.PlatformKey, reserves));
 
         // A limit the reserve alone passes names the longest reserve that fits, and a run counted by it fits.
         var near = new HarnessContext(layout, Limited(inCopy.RequiredLength - 9));
-        var mended = FlowRunPaths.RefusalAtStart(new PathBudget(platform), near, "r1", definition, platform.PlatformKey);
+        var mended = FlowRunPaths.RefusalAtStart(new PathBudget(platform), near, "r1", definition, platform.PlatformKey, reserves);
 
         Assert.EndsWith(
             " 163 of those characters are worktrees.pathBudgetReserve, the longest path a build makes below its build directory: where no build of "
             + "yours makes one longer than 153, set it to 153 in config.json, and this fits. Nothing was made.",
             mended,
             StringComparison.Ordinal);
-        Assert.True(FlowRunPaths.AtStart(new PathBudget(platform), near, "r1", definition, platform.PlatformKey, reserve: 153).Result.IsWithinBudget);
-        Assert.False(FlowRunPaths.AtStart(new PathBudget(platform), near, "r1", definition, platform.PlatformKey, reserve: 154).Result.IsWithinBudget);
+        Assert.True(FlowRunPaths.AtStart(new PathBudget(platform), near, "r1", definition, platform.PlatformKey, reserves.With(153))!.Result.IsWithinBudget);
+        Assert.False(FlowRunPaths.AtStart(new PathBudget(platform), near, "r1", definition, platform.PlatformKey, reserves.With(154))!.Result.IsWithinBudget);
 
         var inTree = Limited(40);
         inTree.Legs["local"] = new LegConfig { Os = platform.PlatformKey, Processor = "x64", Toolchain = "gcc", Config = "Debug" };
-        var (alone, _) = FlowRunPaths.AtStart(new PathBudget(platform), new HarnessContext(layout, inTree), "r1", definition, platform.PlatformKey);
+        var (alone, _, _, _) = FlowRunPaths.AtStart(new PathBudget(platform), new HarnessContext(layout, inTree), "r1", definition, platform.PlatformKey, reserves)!;
 
         // A leg working in its tree keeps no copy to count, and builds in the tree: one separator, build/<variant>/, and
         // the reserve below that.
         var variant = VariantKey.For(inTree, inTree.Legs["local"], platform.PlatformKey);
         Assert.True(alone.RequiredLength < inCopy.RequiredLength, "a leg working in its tree keeps no copy to count");
         Assert.Equal(
-            Path.TrimEndingDirectorySeparator(tree).Length + 1 + "build".Length + 1 + variant.DirectoryName.Length + 1 + inTree.Worktrees.PathBudgetReserve + inTree.Worktrees.PathBudgetMargin,
+            Path.TrimEndingDirectorySeparator(tree).Length + 1 + "build".Length + 1 + variant.DirectoryName.Length + 1 + TestReserves.Longest + inTree.Worktrees.PathBudgetMargin,
             alone.RequiredLength);
 
         // A step that keeps a shard form runs legs too, whichever one its expression yields.
         var keeping = Parse("""
             name: flow
             steps:
+              - name: make
+                type: create-agent
+                agent: worker.md
               - name: keep
                 type: shard-form
                 in: made
@@ -2583,28 +2713,28 @@ public sealed class FlowSessionsTests
                 shards: '2'
                 form: 'input.form'
             """);
-        Assert.Equal(inCopy.RequiredLength, FlowRunPaths.AtStart(new PathBudget(platform), new HarnessContext(layout, config), "r1", keeping, platform.PlatformKey).Result.RequiredLength);
+        Assert.Equal(inCopy.RequiredLength, FlowRunPaths.AtStart(new PathBudget(platform), new HarnessContext(layout, config), "r1", keeping, platform.PlatformKey, reserves)!.Result.RequiredLength);
 
         // A file the tree holds is counted as it lies below the tree: its path after one separator - alone where no leg
         // builds on this machine, and where one does only as it is the deeper.
         var bare = Limited(40);
         bare.Legs.Clear();
-        var (written, _) = FlowRunPaths.AtStart(new PathBudget(platform), new HarnessContext(layout, bare), "r1", definition, platform.PlatformKey, written: 10);
-        var (deeper, _) = FlowRunPaths.AtStart(new PathBudget(platform), new HarnessContext(layout, inTree), "r1", definition, platform.PlatformKey, written: 1000);
+        var (written, _, _, _) = FlowRunPaths.AtStart(new PathBudget(platform), new HarnessContext(layout, bare), "r1", definition, platform.PlatformKey, reserves, written: 10)!;
+        var (deeper, _, _, _) = FlowRunPaths.AtStart(new PathBudget(platform), new HarnessContext(layout, inTree), "r1", definition, platform.PlatformKey, reserves, written: 1000)!;
         Assert.Equal(Path.TrimEndingDirectorySeparator(tree).Length + 1 + 10 + bare.Worktrees.PathBudgetMargin, written.RequiredLength);
         Assert.Equal(Path.TrimEndingDirectorySeparator(tree).Length + 1 + 1000 + inTree.Worktrees.PathBudgetMargin, deeper.RequiredLength);
     }
 
     /// <summary>
     /// The deepest worktree a run's start is reckoned from is named by the cap that governs the steps making its agents: that
-    /// of the use they are steps of, in the place of the run's own, and the shortest name there is where none makes one.
+    /// of the use they are steps of, in the place of the run's own. Where none makes one no worktree is reckoned, and no other tree: the run is asked for none.
     /// </summary>
     /// <param name="type">The used workflow's one step.</param>
     /// <param name="name">The name the worktree is reckoned by.</param>
     [Theory]
     [InlineData("create-agent\n    agent: worker.md", "a99")]
-    [InlineData("orient", "a9")]
-    public void ARunsStart_IsReckonedByTheCapThatGovernsTheStepsMakingItsAgents(string type, string name)
+    [InlineData("orient", null)]
+    public void ARunsStart_IsReckonedByTheCapThatGovernsTheStepsMakingItsAgents(string type, string? name)
     {
         var platform = new HostPlatform();
         var layout = new HarnessLayout(Path.Combine(Path.GetTempPath(), "repo"), Path.Combine(Path.GetTempPath(), "repo"));
@@ -2613,7 +2743,7 @@ public sealed class FlowSessionsTests
             "flow",
             path => path == "flow/pipeline/pipeline.yml" ? $"name: pipeline\nmaxInstances: 50\nsteps:\n  - name: make\n    type: {type}\n" : null).Definition;
 
-        Assert.Equal(name, Path.GetFileName(FlowRunPaths.AtStart(new PathBudget(platform), new HarnessContext(layout, new HarnessConfig()), "r1", definition, platform.PlatformKey).Tree));
+        Assert.Equal(name, Path.GetFileName(FlowRunPaths.AtStart(new PathBudget(platform), new HarnessContext(layout, new HarnessConfig()), "r1", definition, platform.PlatformKey, PathReserves.None)?.Tree));
     }
 
     /// <summary>

@@ -1712,17 +1712,61 @@ public sealed class AgentServiceTests
     /// git or the ignore block says: a planted .env folded back could redirect a key, so the floor names the slots
     /// for every move of work, and not only for what sync withholds.
     /// </summary>
-    [Fact]
-    public async Task AKeySlot_IsNeverHandedToAnAgent()
+    /// <param name="slot">The file asked for, by one of its slot's spellings.</param>
+    [Theory]
+    [InlineData(".harness-config/workflows/.env")]
+    [InlineData(".harness-config/Workflows/.ENV")]
+    [InlineData(".Harness-Config/sshItems/h/.env")]
+    [InlineData(".harness-config/\u017f\u017fhItems/h/.env")]
+    public async Task AKeySlot_IsNeverHandedToAnAgent(string slot)
     {
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
         await kit.CreateAgentAsync("ag");
 
-        var refresh = await kit.Harness.AgentService.RefreshAsync(kit.Main, "o1", "ag", RefreshRequest.Under(".harness-config/workflows/.env"), apply: true, Token);
+        var refresh = await kit.Harness.AgentService.RefreshAsync(kit.Main, "o1", "ag", RefreshRequest.Under(slot), apply: true, Token);
 
         Assert.Equal(HarnessExit.UsageError, refresh.ExitCode);
-        Assert.StartsWith("'.harness-config/workflows/.env' is never handed to an agent: ", refresh.Message, StringComparison.Ordinal);
+        Assert.StartsWith($"'{slot}' is never handed to an agent: ", refresh.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A file git tracks in a credential slot spelt otherwise, as a file system may take it for the slot, is moved neither way, on
+    /// any system: an agent is made without it, and a fold leaves the agent's own where it is.
+    /// </summary>
+    /// <param name="slot">The slot's name, spelt otherwise.</param>
+    [Theory]
+    [InlineData("SSHITEMS")]
+    [InlineData("\u017f\u017fhItems")]
+    public async Task AFileInASlotSpeltOtherwise_IsNeitherSeededNorFolded(string slot)
+    {
+        var mine = $".harness-config/{slot}/mine/.env";
+        var planted = $".harness-config/{slot}/planted/.env";
+
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, mine, "HOST=example.invalid\n");
+        OrchestrationKit.Write(kit.Main, "a.txt", "one\nmain edit\n");
+        await kit.GitAsync(kit.Main, "add", "--force", "--", mine);
+
+        var worktree = await kit.CreateAgentAsync("ag");
+
+        Assert.Equal(["a.txt"], kit.Harness.OrchestrationStore.ReadSeed(kit.Layout, "ag")!.Paths.Keys);
+        Assert.False(File.Exists(Path.Combine(worktree, mine)));
+
+        OrchestrationKit.Write(worktree, planted, "HOST=elsewhere.invalid\n");
+        OrchestrationKit.Write(worktree, "b.txt", "two\nagent edit\n");
+        await kit.GitAsync(worktree, "add", "--force", "--", planted);
+
+        var folded = await kit.FoldAsync("ag", apply: true);
+
+        Assert.True(folded.Succeeded, OrchestrationKit.Describe(folded));
+        Assert.Equal("two\nagent edit\n", OrchestrationKit.Read(kit.Main, "b.txt"));
+        Assert.False(File.Exists(Path.Combine(kit.Main, planted)));
+
+        // git spells the path as it lists it: on Windows and macOS by the directory that stands there.
+        var said = Assert.Single(folded.Details!, line => line.StartsWith("1 path(s) changed in places no fold takes, by any spelling of them, left in the agent's worktree: ", StringComparison.Ordinal));
+        Assert.EndsWith("/planted/.env", said, StringComparison.Ordinal);
     }
 
     /// <summary>

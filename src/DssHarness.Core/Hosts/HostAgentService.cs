@@ -4,6 +4,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.ExceptionServices;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Channels;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
@@ -50,7 +51,8 @@ public sealed class HostAgentService(
     IHostAgentLastResort lastResort,
     Configuration.MachineSettingsFile machineSettings,
     HostAgentPatience? patience = null,
-    HostHeldRuns? held = null) : DssHarness.Core.Application.IUseCase
+    HostHeldRuns? held = null,
+    MachineDispatchQueue? queue = null) : DssHarness.Core.Application.IUseCase
 {
     private readonly IHostPlatform _platform = platform;
     private readonly IToolIdentityProvider _identity = identity;
@@ -70,6 +72,12 @@ public sealed class HostAgentService(
 
     /// <summary>The held runs this host keeps, and relays; <see langword="null"/> where it keeps none, and refuses a request for one.</summary>
     private readonly HostHeldRuns? _held = held;
+
+    /// <summary>This machine's dispatch queue, whose heavy legs it answers; <see langword="null"/> where it answers none.</summary>
+    private readonly MachineDispatchQueue? _queue = queue;
+
+    /// <summary>The heavy legs that stand on this machine, as this machine answers them to itself; <see langword="null"/> where it keeps none.</summary>
+    public HeavyLine? HeavyLine() => _queue?.HeavyLine();
 
     /// <summary>
     /// What this machine's settings file says, as this machine answers it to itself: its path as it is, never with its home
@@ -111,66 +119,11 @@ public sealed class HostAgentService(
             return await RefuseAsync(error, HarnessExit.UsageError, "the request is empty").ConfigureAwait(false);
         }
 
-        // The protocol is read on its own first, so a request from a build that shapes requests differently is
-        // refused as exactly that, rather than as whichever of its fields this build happens not to know.
-        if (!TryReadProtocol(line, out var protocol, out var problem))
-        {
-            return await RefuseAsync(error, HarnessExit.UsageError, $"the request is not valid: {problem}").ConfigureAwait(false);
-        }
-
-        if (protocol != HostAgentProtocol.Version)
-        {
-            return await RefuseAsync(
-                error,
-                HarnessExit.UsageError,
-                $"the request speaks protocol {protocol}, and {ToolPackage.Id} {_identity.Current.Version} on this host speaks {HostAgentProtocol.Version}").ConfigureAwait(false);
-        }
-
-        HostAgentRequest? request;
-
-        try
-        {
-            request = JsonSerializer.Deserialize<HostAgentRequest>(line, HostAgentProtocol.JsonOptions);
-        }
-        catch (JsonException ex)
-        {
-            return await RefuseAsync(error, HarnessExit.UsageError, $"the request is not valid: {JsonRefusal.Said(ex).TrimEnd().TrimEnd('.')}").ConfigureAwait(false);
-        }
+        var (request, refused) = Read(line);
 
         if (request is null)
         {
-            return await RefuseAsync(error, HarnessExit.UsageError, "the request is empty").ConfigureAwait(false);
-        }
-
-        // A beat no machine writes, every so many seconds below none: refused, where watched for it would be a silence that
-        // has passed before it began, and the run cancelled at once. Any count of seconds from one up is a beat a host
-        // watches for, however long: the silence it lets pass is a span of time that holds any count of them, waited in
-        // looks that each fit a timer (WatchBeatAsync).
-        if (request.BeatSeconds < 0)
-        {
-            return await RefuseAsync(
-                error,
-                HarnessExit.UsageError,
-                $"the request says its asker writes a beat every {request.BeatSeconds.ToString(CultureInfo.InvariantCulture)} s, and a host counts "
-                + "one of 0, for none, or of a second or more").ConfigureAwait(false);
-        }
-
-        // A hold below none is refused as a beat below none is: held for it, a run would be stopped before its connection
-        // ended. Any count of seconds from one up is a hold a keeper keeps, watched in looks of its own (WatchHeldAsync).
-        if (request.HoldSeconds < 0)
-        {
-            return await RefuseAsync(
-                error,
-                HarnessExit.UsageError,
-                $"the request asks for its run to be held {request.HoldSeconds.ToString(CultureInfo.InvariantCulture)} s once its connection ends, and a "
-                + "host holds one 0 s, for not held, or a second or more").ConfigureAwait(false);
-        }
-
-        // What is no request's of its kind is refused, never ignored: served without it, the request would be one its machine
-        // did not mean (HostAgentRequest.Problem).
-        if (request.Problem() is { } stray)
-        {
-            return await RefuseAsync(error, HarnessExit.UsageError, stray).ConfigureAwait(false);
+            return await RefuseAsync(error, HarnessExit.UsageError, refused).ConfigureAwait(false);
         }
 
         // A held run, and a request to take one up again, are relayed from the run's journal: the run's keeper serves it
@@ -191,27 +144,122 @@ public sealed class HostAgentService(
         // nothing, so a run request is cancelled as well once the beat it said it would write has stopped.
         using var abandoned = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         using var served = new CancellationTokenSource();
-        var gone = new Gone(abandoned, request.Kind == HostAgentRequestKind.Run ? error : null);
         var heard = new StrongBox<long>(_patience.Clock.GetTimestamp());
         var answers = new HostAnswers();
+        var asker = new Asker(request.Nonce, new Gone(abandoned, request.Kind == HostAgentRequestKind.Run ? error : null), answers, request.Further);
 
-        _ = WatchInputAsync(input, new AnswerLines(request.Nonce, answers), heard, gone, _patience.Clock);
+        _ = WatchInputAsync(input, asker, heard, _patience.Clock);
 
         if (request.Kind == HostAgentRequestKind.Run && _patience.SilenceOf(request) is { } silence)
         {
-            _ = WatchBeatAsync(silence, heard, gone, _patience, served.Token);
+            _ = WatchBeatAsync(silence, heard, asker, _patience, served.Token);
         }
 
         try
         {
-            return await ServeAsync(request, answers, output, error, run, gone, abandoned.Token, cancellationToken).ConfigureAwait(false);
+            await using var connection = new Connection();
+
+            while (true)
+            {
+                var exitCode = await ServeAsync(request, answers, output, error, run, asker.Serving, connection, abandoned.Token, cancellationToken).ConfigureAwait(false);
+
+                // Its machine asks nothing more on this input, or has gone since: this one's end is this process's.
+                if (!request.Further || asker.Serving.Ending || await asker.NextAsync(cancellationToken).ConfigureAwait(false) is not { } further)
+                {
+                    return exitCode;
+                }
+
+                (request, refused) = Read(further);
+
+                // One that cannot be read says no nonce its refusal could be marked with, so its machine would wait for its end
+                // for ever: the connection ends with it, which that machine hears.
+                if (request is null)
+                {
+                    return await RefuseAsync(error, HarnessExit.UsageError, refused).ConfigureAwait(false);
+                }
+
+                // Each is served by services of its own, made for its command, as the first is. What a process keeps beside them
+                // was looked through for the operations of a sync alone, so nothing else is served after another.
+                if (request is not { Kind: HostAgentRequestKind.Run, HoldSeconds: 0, Arguments: [{ Text: Sync.SyncServe.CommandName }, ..] })
+                {
+                    return await RefuseAsync(error, HarnessExit.UsageError, $"a further request on a connection is one of a sync's operations ('{Sync.SyncServe.CommandName}'), which this is not").ConfigureAwait(false);
+                }
+
+                if (!asker.Asks(request.Nonce, new Gone(abandoned, error)))
+                {
+                    return exitCode;
+                }
+            }
         }
         finally
         {
             // Nothing is said, or cancelled, for a request already answered.
-            gone.Served();
+            asker.Serving.Served();
             await served.CancelAsync().ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// The request <paramref name="line"/> holds, read by the one reading of a request - the first on an input and each further
+    /// one alike (<see cref="HostAgentRequest.Further"/>) - or why it is refused.
+    /// </summary>
+    /// <param name="line">The line, never empty.</param>
+    private (HostAgentRequest? Request, string Refused) Read(string line)
+    {
+        // The protocol is read on its own first, so a request from a build that shapes requests differently is
+        // refused as exactly that, rather than as whichever of its fields this build happens not to know.
+        if (!TryReadProtocol(line, out var protocol, out var problem))
+        {
+            return (null, $"the request is not valid: {problem}");
+        }
+
+        if (protocol != HostAgentProtocol.Version)
+        {
+            return (null, $"the request speaks protocol {protocol}, and {ToolPackage.Id} {_identity.Current.Version} on this host speaks {HostAgentProtocol.Version}");
+        }
+
+        HostAgentRequest? request;
+
+        try
+        {
+            request = JsonSerializer.Deserialize<HostAgentRequest>(line, HostAgentProtocol.JsonOptions);
+        }
+        catch (JsonException ex)
+        {
+            return (null, $"the request is not valid: {JsonRefusal.Said(ex).TrimEnd().TrimEnd('.')}");
+        }
+
+        if (request is null)
+        {
+            return (null, "the request is empty");
+        }
+
+        // A beat no machine writes, every so many seconds below none: refused, where watched for it would be a silence that
+        // has passed before it began, and the run cancelled at once. Any count of seconds from one up is a beat a host
+        // watches for, however long: the silence it lets pass is a span of time that holds any count of them, waited in
+        // looks that each fit a timer (WatchBeatAsync).
+        if (request.BeatSeconds < 0)
+        {
+            return (null, $"the request says its asker writes a beat every {request.BeatSeconds.ToString(CultureInfo.InvariantCulture)} s, and a host counts "
+                + "one of 0, for none, or of a second or more");
+        }
+
+        // A hold below none is refused as a beat below none is: held for it, a run would be stopped before its connection
+        // ended. Any count of seconds from one up is a hold a keeper keeps, watched in looks of its own (WatchHeldAsync).
+        if (request.HoldSeconds < 0)
+        {
+            return (null, $"the request asks for its run to be held {request.HoldSeconds.ToString(CultureInfo.InvariantCulture)} s once its connection ends, and a "
+                + "host holds one 0 s, for not held, or a second or more");
+        }
+
+        // What is no request's of its kind is refused, never ignored: served without it, the request would be one its machine
+        // did not mean (HostAgentRequest.Problem).
+        if (request.Problem() is { } stray)
+        {
+            return (null, stray);
+        }
+
+        return (request, string.Empty);
     }
 
     /// <summary>Serves <paramref name="request"/>, once it is read and its input is watched.</summary>
@@ -222,6 +270,7 @@ public sealed class HostAgentService(
         TextWriter error,
         Func<string, string[], Dispatch, CancellationToken, Task<int>> run,
         Gone gone,
+        Connection connection,
         CancellationToken abandoned,
         CancellationToken cancellationToken)
     {
@@ -259,14 +308,16 @@ public sealed class HostAgentService(
         // A run that is not held is recorded while it is served, so a machine that lost the connection to it and asks to
         // take it up is answered gone only once this agent has ended - and, with it, what the run started. Once it is
         // recorded and said served, the journals nothing serves any longer are swept, as a held run's relay sweeps them
-        // (HostHeldRuns.SweepAsync): what an agent killed outright left goes with the next run served here.
-        IDisposable? serving = null;
+        // (HostHeldRuns.SweepAsync): what an agent killed outright left goes with the next run served here. The first request
+        // of a connection is recorded for all of them, until the last is served: their machine asks after that one.
+        Func<Task>? swept = null;
 
-        if (_held is not null && HostRunJournal.IsNonce(request.Nonce))
+        if (_held is not null && !connection.Recorded && HostRunJournal.IsNonce(request.Nonce))
         {
             try
             {
-                serving = _held.Serving(request.Nonce, cancellationToken);
+                connection.Record(_held.Serving(request.Nonce, cancellationToken));
+                swept = _held.SweepAsync;
             }
             catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
@@ -274,17 +325,14 @@ public sealed class HostAgentService(
             }
         }
 
-        using (serving)
-        {
-            return await WithinTheUnwindAsync(
-                    RunAsync(request, answers, output, error, run, gone, abandoned, swept: serving is null ? null : _held!.SweepAsync),
-                    request,
-                    error,
-                    gone,
-                    abandoned,
-                    cancellationToken)
-                .ConfigureAwait(false);
-        }
+        return await WithinTheUnwindAsync(
+                RunAsync(request, answers, output, error, run, gone, abandoned, swept: swept, connection: connection),
+                request,
+                error,
+                gone,
+                abandoned,
+                cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -868,6 +916,8 @@ public sealed class HostAgentService(
             // Read here, by the machine whose file it is, as it reads it to admit its legs: another machine's look at it
             // would be a second reading of a file only this one keeps.
             MachineSettings = MachineSettings(),
+            HeavyLine = HeavyLine(),
+            MemoryUnread = Processes.ChildrenTake.Unread(),
         };
     }
 
@@ -904,6 +954,7 @@ public sealed class HostAgentService(
         Space = info.Space is { } space ? Told(space) : null,
         Builds = [.. info.Builds.Select(build => build with { Room = Told(build.Room) })],
         MachineSettings = info.MachineSettings is { } settings ? settings with { Path = Told(settings.Path), Problem = Told(settings.Problem) } : null,
+        HeavyLine = info.HeavyLine is { } line ? line with { Unread = Told(line.Unread) } : null,
     };
 
     private string? Told(string? text) => text is null ? null : _home.Shown(text);
@@ -1072,7 +1123,8 @@ public sealed class HostAgentService(
         CancellationToken cancellationToken,
         Action? watched = null,
         Func<Task>? swept = null,
-        Action? reported = null)
+        Action? reported = null,
+        Connection? connection = null)
     {
         if (string.IsNullOrWhiteSpace(request.Nonce))
         {
@@ -1094,7 +1146,7 @@ public sealed class HostAgentService(
             await swept().ConfigureAwait(false);
         }
 
-        var exitCode = await ServeRunAsync(request, answers, error, run, cancellationToken).ConfigureAwait(false);
+        var exitCode = await ServeRunAsync(request, answers, error, run, connection, cancellationToken).ConfigureAwait(false);
 
         // The run has answered: nothing is said or cancelled for it after this, and each sign that settled before it is
         // held with what it said. Everything the run said where the machine that asked reads - why it was stopped, if it
@@ -1134,6 +1186,14 @@ public sealed class HostAgentService(
             gone.Unrecorded!.Throw();
         }
 
+        // On a connection that goes on, no stream ends with the request, and the two reach the machine that asked each in its own
+        // time: said on this one too, after all the request wrote on it, so that machine knows it has read all of the answer.
+        if (request.Further)
+        {
+            await output.WriteLineAsync(HostAgentProtocol.CompletionLine(request.Nonce, exitCode)).ConfigureAwait(false);
+            await output.FlushAsync(CancellationToken.None).ConfigureAwait(false);
+        }
+
         await error.WriteLineAsync(HostAgentProtocol.CompletionLine(request.Nonce, exitCode)).ConfigureAwait(false);
         await error.FlushAsync(CancellationToken.None).ConfigureAwait(false);
         reported?.Invoke();
@@ -1146,6 +1206,7 @@ public sealed class HostAgentService(
         HostAnswers answers,
         TextWriter error,
         Func<string, string[], Dispatch, CancellationToken, Task<int>> run,
+        Connection? connection,
         CancellationToken cancellationToken)
     {
         if (request.Arguments.Count == 0)
@@ -1221,12 +1282,17 @@ public sealed class HostAgentService(
             // Inside the try, because filling the command's placeholders refuses a request that names one
             // this build cannot fill, and a refusal raised outside it would be reported as a request that
             // never said how it finished rather than as the configuration error it is.
-            await using var awake = _keepAwake.Hold(
+            //
+            // On a connection that goes on it is held until the last request of it is served, its first alone carrying the
+            // command: begun and ended with each, the host would be let sleep between two.
+            var awake = _keepAwake.Hold(
                 HostAgentProtocol.CommandName,
                 request.Arguments[0].Text,
                 new LocalHostConfig { KeepAwake = [.. request.KeepAwake], Env = new(request.KeepAwakeEnvironment) },
                 [.. request.KeepAwakeDirectories],
                 cancellationToken);
+
+            await using var ended = request.Further && connection is not null ? connection.Awake(awake) : awake;
 
             return await run(directory, [.. request.Arguments.Select(argument => argument.Text)], dispatch, cancellationToken).ConfigureAwait(false);
         }
@@ -1282,12 +1348,12 @@ public sealed class HostAgentService(
 
     /// <summary>
     /// Reads <paramref name="input"/> to its end, noting in <paramref name="heard"/> when anything was last read on it -
-    /// whatever follows the request is a beat, and each of its <paramref name="lines"/> may be an answer too - and says the
-    /// machine that asked has gone once the input ends, or cannot be read.
+    /// whatever follows the request is a beat, and each of its lines may be an answer or a further request too
+    /// (<see cref="Asker"/>) - and says the machine that asked has gone once the input ends, or cannot be read.
     /// </summary>
-    private static async Task WatchInputAsync(TextReader input, AnswerLines lines, StrongBox<long> heard, Gone gone, TimeProvider clock)
+    private static async Task WatchInputAsync(TextReader input, Asker asker, StrongBox<long> heard, TimeProvider clock)
     {
-        var buffer = new char[256];
+        var buffer = new char[InputRead];
         var failed = false;
         string why;
 
@@ -1296,7 +1362,7 @@ public sealed class HostAgentService(
             while (await input.ReadAsync(buffer.AsMemory(), CancellationToken.None).ConfigureAwait(false) is > 0 and var read)
             {
                 Volatile.Write(ref heard.Value, clock.GetTimestamp());
-                lines.Read(buffer.AsSpan(0, read));
+                asker.Read(buffer.AsSpan(0, read));
             }
 
             why = "the input it holds open here ended";
@@ -1313,14 +1379,14 @@ public sealed class HostAgentService(
         // An input that ended is said to nobody: a machine whose end of it is gone reads nothing this one writes. One
         // that could not be read is said, since that is this host's own fault as likely as the other machine's going,
         // and a machine still reading is owed why its run stopped.
-        await gone.BecauseAsync(why, say: failed).ConfigureAwait(false);
+        await asker.LeftAsync(why, say: failed).ConfigureAwait(false);
     }
 
     /// <summary>
     /// Says the machine that asked has gone once nothing has been read on its input for <paramref name="silence"/>
     /// (<see cref="HostAgentPatience.SilentAsync"/>), until <paramref name="served"/>.
     /// </summary>
-    private static async Task WatchBeatAsync(TimeSpan silence, StrongBox<long> heard, Gone gone, HostAgentPatience patience, CancellationToken served)
+    private static async Task WatchBeatAsync(TimeSpan silence, StrongBox<long> heard, Asker asker, HostAgentPatience patience, CancellationToken served)
     {
         if (!await patience.SilentAsync(silence, () => Volatile.Read(ref heard.Value), served).ConfigureAwait(false))
         {
@@ -1329,21 +1395,49 @@ public sealed class HostAgentService(
 
         // Said, because this is the one sign that may be wrong: a machine still there, whose beats were held up, reads why
         // its run was stopped.
-        await gone.BecauseAsync(
+        await asker.LeftAsync(
             $"it wrote nothing on the input it holds open here for {Math.Ceiling(silence.TotalSeconds).ToString(CultureInfo.InvariantCulture)} s, where it "
             + "writes a beat while it is there",
             say: true).ConfigureAwait(false);
     }
 
+    /// <summary>How many characters of the input are read at a time: a further request is as long as the piece of a file it carries.</summary>
+    private const int InputRead = 16 * 1024;
+
     /// <summary>
-    /// Gathers what follows a request on its input into lines, however they are cut as they are read, and gives
-    /// <paramref name="answers"/> each whole one that answers a question of the request's command.
+    /// The machine that asked, as this agent hears it on the input: gathers what follows a request there into lines, however
+    /// they are cut as they are read - an answer to a question of the request being served goes to what waits for it, and a
+    /// further request (<see cref="HostAgentRequest.Further"/>) is kept until the one before it is served - and says it has gone
+    /// to the request being served as it went.
     /// </summary>
-    /// <param name="nonce">The request's nonce; a request with none runs no command, and nothing answers it.</param>
+    /// <remarks>
+    /// Its machine asks the next only once the last is answered, so what is kept here is one request at the most, and this
+    /// agent holds no more of what is carried than its machine sends at once.
+    /// </remarks>
+    /// <param name="nonce">The first request's nonce; a request with none runs no command, and nothing answers it.</param>
+    /// <param name="serving">What says to the first request that its machine has gone.</param>
     /// <param name="answers">What waits for the answers.</param>
-    private sealed class AnswerLines(string? nonce, HostAnswers answers)
+    /// <param name="further">Whether further requests may follow the first on the input.</param>
+    private sealed class Asker(string? nonce, Gone serving, HostAnswers answers, bool further)
     {
         private readonly StringBuilder _line = new();
+        private readonly Channel<string> _asked = Channel.CreateUnbounded<string>();
+        private readonly Lock _gate = new();
+        private string? _nonce = nonce;
+        private Gone _serving = serving;
+        private bool _left;
+
+        /// <summary>What says to the request being served, the last asked, that its machine has gone.</summary>
+        public Gone Serving
+        {
+            get
+            {
+                lock (_gate)
+                {
+                    return _serving;
+                }
+            }
+        }
 
         /// <summary>Takes the next characters read.</summary>
         public void Read(ReadOnlySpan<char> read)
@@ -1351,17 +1445,129 @@ public sealed class HostAgentService(
             for (var end = read.IndexOf('\n'); end >= 0; end = read.IndexOf('\n'))
             {
                 _line.Append(read[..end]);
-
-                if (!string.IsNullOrWhiteSpace(nonce) && HostAgentProtocol.TryReadAnswerLine(_line.ToString(), nonce, out var question, out var text))
-                {
-                    answers.Take(question, text);
-                }
-
+                Take(_line.ToString());
                 _line.Clear();
                 read = read[(end + 1)..];
             }
 
             _line.Append(read);
+        }
+
+        private void Take(string line)
+        {
+            string? nonce;
+
+            lock (_gate)
+            {
+                nonce = _nonce;
+            }
+
+            if (!string.IsNullOrWhiteSpace(nonce) && HostAgentProtocol.TryReadAnswerLine(line, nonce, out var question, out var text))
+            {
+                answers.Take(question, text);
+            }
+            else if (further && HostAgentProtocol.IsRequestLine(line))
+            {
+                _asked.Writer.TryWrite(line);
+            }
+        }
+
+        /// <summary>The next request asked, once there is one; <see langword="null"/> once its machine has gone, whatever it had asked.</summary>
+        public async Task<string?> NextAsync(CancellationToken cancellationToken)
+        {
+            while (await _asked.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                lock (_gate)
+                {
+                    if (_left)
+                    {
+                        return null;
+                    }
+                }
+
+                if (_asked.Reader.TryRead(out var line))
+                {
+                    return line;
+                }
+            }
+
+            return null;
+        }
+
+        /// <summary>
+        /// The request <paramref name="nonce"/> names is served from now on, <paramref name="gone"/> saying to it that its machine
+        /// has gone; false, with nothing changed, where that machine has gone already.
+        /// </summary>
+        public bool Asks(string? nonce, Gone gone)
+        {
+            lock (_gate)
+            {
+                if (_left)
+                {
+                    return false;
+                }
+
+                (_nonce, _serving) = (nonce, gone);
+                return true;
+            }
+        }
+
+        /// <summary>The machine that asked has gone, as <see cref="Gone.BecauseAsync"/> says it to the request being served; no further one is served.</summary>
+        public async Task LeftAsync(string why, bool say)
+        {
+            Gone serving;
+
+            lock (_gate)
+            {
+                _left = true;
+                serving = _serving;
+            }
+
+            _asked.Writer.TryComplete();
+            await serving.BecauseAsync(why, say).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>
+    /// What is kept for every request of one connection, from the first that asked for it until the last is served: the record
+    /// that this agent serves them (<see cref="HostHeldRuns.Serving"/>), and what holds the host awake.
+    /// </summary>
+    private sealed class Connection : IAsyncDisposable
+    {
+        private IDisposable? _record;
+        private IAsyncDisposable? _awake;
+
+        /// <summary>Whether this agent is recorded as serving the connection.</summary>
+        public bool Recorded => _record is not null;
+
+        /// <summary>Keeps <paramref name="record"/>, that this agent serves the connection.</summary>
+        public void Record(IDisposable record) => _record = record;
+
+        /// <summary>Keeps <paramref name="awake"/>, the first given, and ends nothing of it as the request that gave it is served; hands back any later one, which carries nothing, to end with its own.</summary>
+        public IAsyncDisposable? Awake(IAsyncDisposable awake)
+        {
+            if (_awake is not null)
+            {
+                return awake;
+            }
+
+            _awake = awake;
+            return null;
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                if (_awake is not null)
+                {
+                    await _awake.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                _record?.Dispose();
+            }
         }
     }
 

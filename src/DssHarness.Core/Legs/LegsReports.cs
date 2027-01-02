@@ -101,7 +101,7 @@ public static class LegsReports
             var host = placement.Host!;
             var through = placement.Leg.Leg.Emulator is { } emulator ? $" through {emulator}" : string.Empty;
 
-            details.Add($"{placement.Leg.Name.PadRight(width)}  runs on {host.Host} ({host.Os} {host.Processor}){through}");
+            details.Add($"{placement.Leg.Name.PadRight(width)}  runs on {host.Host} ({host.Os} {host.Processor}){through}{(placement.Chosen is { } chosen ? $": {chosen.Describe()}" : string.Empty)}");
         }
 
         return new CommandOutcome(exitCode, message, details);
@@ -129,6 +129,7 @@ public static class LegsReports
             placement.Runnable,
             Host = placement.Host?.Host.ToString(),
             placement.Reason,
+            Placed = placement.Chosen,
         }),
         Hosts = report.Hosts.Select(host => new
         {

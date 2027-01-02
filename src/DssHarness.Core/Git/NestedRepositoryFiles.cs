@@ -108,7 +108,7 @@ internal sealed class NestedRepositoryFiles(
                     ? GitClient.Placed(persons, $"for the excludes file read in '{nested.WorkTree}'", GitPlaceRemedy.Setting(GitClient.ExcludesFileSetting), directory: false, from: nested.WorkTree)
                     : null)
             .ConfigureAwait(false);
-        await KeepAsync("own", Path.Combine(NestedRepository.SharedBy(nested.GitDirectory), "info", "exclude")).ConfigureAwait(false);
+        await KeepAsync("own", nested.IsUnlooked(fileSystem, gitClient.Pins) ? null : Path.Combine(NestedRepository.SharedBy(nested.GitDirectory), "info", "exclude")).ConfigureAwait(false);
 
         var asked = nested with { Index = Path.Combine(scratch.Path, "index"), Excludes = excludes };
 
@@ -208,7 +208,7 @@ internal sealed class NestedRepositoryFiles(
         try
         {
             // Where a file names its git directory, that can be anywhere.
-            if (!fileSystem.IsDirectoryOrUnlooked(nested.GitDirectory) || nested.NamesObjectsBy(fileSystem) != _treeNamesObjectsBy)
+            if (nested.IsUnlooked(fileSystem, gitClient.Pins) || !fileSystem.IsDirectoryOrUnlooked(nested.GitDirectory) || nested.NamesObjectsBy(fileSystem) != _treeNamesObjectsBy)
             {
                 return null;
             }

@@ -653,8 +653,10 @@ public sealed partial class HelpTests
             "It has no lock and no record of git's. Once its checks pass, git is asked once more what changed in it and what "
                 + "was committed in it, and a file changed or added since, beyond the changes being discarded, or a commit made "
                 + $"since, refuses it ({HarnessExit.Refused}) with nothing removed; then everything in it but its own .git directory "
-                + "is deleted, and that last, its read-only object files with it, so one stopped part way is still a repository "
-                + "holding every commit made in it;",
+                + "is deleted, and that last, its read-only object files with it. That it began is noted first, on the disk, in the "
+                + "account's isolation directory, so one cut off, by a loss of power too, is finished by the same delete-worktree or delete-agent again, never forced",
+            $"list-worktree passes such a tree over, saying so, and a command started in it is refused ({HarnessExit.Refused}). Before that it waits for a git of the tool's in another command that is at work "
+                + "over the tree - one that wrote it, as a commit does, has it looked at once more - and, as it deletes, for another program that has a file in it open, and says what it waits for;",
             "The worktree of an orchestrator's live agent - one whose record says it is live and names that worktree - is "
                 + $"refused ({HarnessExit.Refused}), naming the delete-agent that deletes it with the agent, its evidence and "
                 + "transcripts kept; one whose record cannot be read is refused too, since whether the agent is live cannot be "

@@ -52,7 +52,7 @@ public sealed class PhaseFloodTests
 
         PhaseResult result;
 
-        using (var heap = new HeapWatch())
+        using (var heap = new HeapWatch(HeapBound))
         {
             result = await new PhaseRunner(factory.ProcessRunner, factory.FileSystem, factory.Output).RunAsync(
                 Child("flood", log, FloodLines.ToString(CultureInfo.InvariantCulture), LineLength.ToString(CultureInfo.InvariantCulture)) with
@@ -76,7 +76,7 @@ public sealed class PhaseFloodTests
 
         AssertLogHolds(log, FloodLines, LineLength);
 
-        using (var heap = new HeapWatch())
+        using (var heap = new HeapWatch(HeapBound))
         {
             var read = 0L;
 
@@ -118,7 +118,7 @@ public sealed class PhaseFloodTests
 
         PhaseResult result;
 
-        using (var heap = new HeapWatch())
+        using (var heap = new HeapWatch(HeapBound))
         {
             result = await new PhaseRunner(factory.ProcessRunner, factory.FileSystem, factory.Output).RunAsync(
                 Child("flood", log, "2", LineLength.ToString(CultureInfo.InvariantCulture), Giant.ToString(CultureInfo.InvariantCulture)),

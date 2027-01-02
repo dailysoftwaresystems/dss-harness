@@ -235,6 +235,11 @@ internal sealed class TypeScriptFiles(IFileSystem fileSystem, CodeGraphTree tree
     /// <param name="path">The file's path from the root.</param>
     public TypeScriptFile? Held(string path) => _read.GetValueOrDefault(path);
 
+    /// <summary>Each file read from the disk, by its full path, with how it stood before it was: what holds the read to the tree's listing once the bind is made (<see cref="CodeGraphTree.ListedStillAsync"/>).</summary>
+    public IReadOnlyList<(string Path, FileStanding? Seen)> Seen => _seen;
+
+    private readonly List<(string Path, FileStanding? Seen)> _seen = [];
+
     /// <summary>The file at <paramref name="path"/>, read once; null where the graph links none there, or it is there no more.</summary>
     /// <param name="path">The file's path from the root.</param>
     /// <param name="cancellationToken">Stops the read.</param>
@@ -253,6 +258,11 @@ internal sealed class TypeScriptFiles(IFileSystem fileSystem, CodeGraphTree tree
         if (!linked.Contains(path) || !(texts?.TryGetValue(path, out held) ?? false ? held is not null : fileSystem.IsFileOrRaise(full)))
         {
             return _read[path] = null;
+        }
+
+        if (held is null)
+        {
+            _seen.Add((full, fileSystem.StandingOf(full)));
         }
 
         var text = held is not null ? CodeText.Of(held) : await CodeText.OpenAsync(() => fileSystem.OpenRead(full), path, cancellationToken).ConfigureAwait(false);

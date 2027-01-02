@@ -20,6 +20,7 @@ internal sealed class RootCommands(Func<string, string[], Dispatch, Cancellation
     [
         (InitCommand.Name, () => InitCommand.Create()),
         (VerifyGitCommand.Name, () => VerifyGitCommand.Create()),
+        (CheckCommand.Name, () => CheckCommand.Create()),
         (QueueCommand.Name, () => QueueCommand.Create()),
         (CreateWorktreeCommand.Name, () => CreateWorktreeCommand.Create()),
         (DeleteWorktreeCommand.Name, () => DeleteWorktreeCommand.Create()),
@@ -65,6 +66,7 @@ internal sealed class RootCommands(Func<string, string[], Dispatch, Cancellation
         (FollowSubmodulesCommand.Name, () => FollowSubmodulesCommand.Create()),
         (LegsCommand.Name, () => LegsCommand.Create()),
         (InstallMissingToolsCommand.Name, () => InstallMissingToolsCommand.Create()),
+        (PrebuildCommand.Name, () => PrebuildCommand.Create()),
         (UpdateToolCommand.Name, () => UpdateToolCommand.Create()),
         (SyncCommand.Name, () => SyncCommand.Create()),
         (BuildCommand.Name, () => BuildCommand.Create()),
@@ -76,6 +78,7 @@ internal sealed class RootCommands(Func<string, string[], Dispatch, Cancellation
         (ReadRunStateCommand.Name, () => ReadRunStateCommand.Create()),
         (QueryCodebaseGraphCommand.Name, () => QueryCodebaseGraphCommand.Create()),
         (CleanCommand.Name, () => CleanCommand.Create()),
+        (FreeDiskCommands.Name, () => FreeDiskCommands.Create()),
         (UpCommand.Name, () => UpCommand.Create()),
         (DownCommand.Name, () => DownCommand.Create()),
         (HostExecCommand.Name, () => HostExecCommand.Create()),

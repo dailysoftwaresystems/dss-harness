@@ -512,6 +512,81 @@ public sealed class PublishStepRunnerTests
     }
 
     /// <summary>
+    /// The pull request a run opens says, below the text its step was given, each test the run's legs did not run for the isolation they ran inside, with those legs: whoever
+    /// judges the work there reads that nothing proved them.
+    /// </summary>
+    [Fact]
+    public async Task APullRequest_SaysWhichTestsTheRunDidNotRun_ForTheyNeedAnIsolationOfTheirOwn()
+    {
+        using var temp = new TempDirectory();
+        var kit = await ForgedAsync(temp);
+        var leg = new FlowStepLeg("linux", "passed", NotRunIsolated: ["*.ContainerTests"]);
+        var tested = new FlowStepRecord("test", "test", false, "Done", 1, 1, [], [], Type: "test", Measure: new FlowStepMeasure(Attempts: [new FlowStepAttempt(1, Outcome: "Done", Legs: [leg])], Totals: new FlowStepTotals()));
+        kit.Harness.OrchestrationStore.WriteFlow(
+            kit.Layout,
+            new FlowFile(FlowState.CurrentSchema, OrchestrationKit.Orchestrator, "flow", "digest", new Dictionary<string, string>(), "Running", new FlowBudgetRecord(0, 0, 0), 0, [tested], [], DateTimeOffset.UnixEpoch));
+
+        var forge = PullRequests(kit, [], null, Exited(0, "[]\n"), Exited(0, "https://github.com/acme/widgets/pull/42\n"), Exited(0, "[]\n"), Exited(0, "https://github.com/acme/widgets/pull/42\n"));
+        var opened = await forge.RunAsync(Run(kit, PullRequestStep(), body: "the body\n"), Token);
+
+        Assert.True(opened.Passed, opened.Error);
+        Assert.Equal(
+            "the body\n\n## Tests that were not run\n\n1 test(s) needed an isolation of its own, and the run worked inside one. Nothing here proves them; a run outside, as CI's is, has to:\n\n- `*.ContainerTests` (`linux`)\n",
+            File.ReadAllText(kit.Layout.InstancePullRequestBodyFile(kit.Harness.FileSystem, "pr")));
+
+        // The step's own text takes all a forge takes and more: it is cut, and what was not run is said all the same.
+        _ = await forge.RunAsync(Run(kit, PullRequestStep(), body: string.Concat(Enumerable.Repeat("a line of the plan\n", 5000))), Token);
+        var said = File.ReadAllText(kit.Layout.InstancePullRequestBodyFile(kit.Harness.FileSystem, "pr"));
+        Assert.InRange(said.Length, PullRequestStepRunner.BodyLimit - 200, PullRequestStepRunner.BodyLimit);
+        Assert.Contains("a line of the plan\n\nThe rest of this text was left out, for a pull request takes no longer one: the run's own records hold it.\n\n## Tests that were not run\n", said, StringComparison.Ordinal);
+    }
+
+    /// <summary>A title longer than a forge takes, or of several lines, opens the pull request all the same: cut at a word on one line, and said whole at the head of its text.</summary>
+    [Fact]
+    public async Task ALongTitle_IsCutAtAWord_AndSaidWholeInTheText()
+    {
+        using var temp = new TempDirectory();
+        var kit = await ForgedAsync(temp);
+        var requests = new List<ProcessRequest>();
+        var title = string.Join(' ', Enumerable.Repeat("word", 40)) + "\nand more";
+
+        var opened = await PullRequests(kit, requests, null, Exited(0, "[]\n"), Exited(0, "https://github.com/acme/widgets/pull/42\n")).RunAsync(Run(kit, PullRequestStep() with { Title = title }, body: "the body\n"), Token);
+
+        Assert.True(opened.Passed, opened.Error);
+        var given = requests[^1].Arguments;
+        Assert.Equal(title.Replace('\n', ' '), given[given.ToList().IndexOf("--title") + 1]);
+
+        title += string.Concat(Enumerable.Repeat(" word", 40));
+        _ = await PullRequests(kit, requests, null, Exited(0, "[]\n"), Exited(0, "https://github.com/acme/widgets/pull/42\n")).RunAsync(Run(kit, PullRequestStep() with { Title = title }, body: "the body\n"), Token);
+        given = requests[^1].Arguments;
+        var cut = given[given.ToList().IndexOf("--title") + 1];
+        Assert.InRange(cut.Length, 250, PullRequestStepRunner.TitleLimit);
+        Assert.EndsWith("…", cut, StringComparison.Ordinal);
+        Assert.StartsWith(cut[..^1] + " ", title.Replace('\n', ' '), StringComparison.Ordinal);
+        Assert.Equal($"{title.Replace('\n', ' ')}\n\nthe body\n", File.ReadAllText(kit.Layout.InstancePullRequestBodyFile(kit.Harness.FileSystem, "pr")));
+    }
+
+    /// <summary>A text cut inside a block of code has the block closed, so what is said after it is no code; and no character of two halves is parted.</summary>
+    [Theory]
+    [InlineData("a\n```text\nbbbb\ncccc\n```\nend", "```")]
+    [InlineData("a\n~~~~\nbbbb\n```\ncccc\n~~~~\nend", "~~~~")]
+    public void ATextCutInABlockOfCode_ClosesIt(string head, string fence)
+    {
+        var text = head[..head.LastIndexOf("cccc", StringComparison.Ordinal)] + string.Concat(Enumerable.Repeat("code\n", 200));
+        var cut = PullRequestStepRunner.Cropped(text, 400);
+
+        Assert.InRange(cut.Length, 300, 400);
+        Assert.Contains($"code\n{fence}\n\nThe rest of this text was left out", cut, StringComparison.Ordinal);
+        Assert.Equal(text, PullRequestStepRunner.Cropped(text, text.Length));
+
+        foreach (var room in new[] { 400, 401 })
+        {
+            var halves = PullRequestStepRunner.Cropped(string.Concat(Enumerable.Repeat("\U0001F600", 300)), room);
+            Assert.Equal(halves.Count(char.IsHighSurrogate), halves.Count(char.IsLowSurrogate));
+        }
+    }
+
+    /// <summary>
     /// One already open from the run's branch to its base - the step's own here - is answered as it is, not created, and
     /// nothing is opened or written: its title and body are a person's now.
     /// </summary>
@@ -694,7 +769,7 @@ public sealed class PublishStepRunnerTests
     private static WorkflowStep PullRequestStep() => new() { Name = "pr", Type = "pull-request", Title = "the run's work", Body = "body.md" };
 
     private static PushStepRunner Push(OrchestrationKit kit, IGitPublisher? publisher = null, IAgentIsolation? isolation = null)
-        => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.GitClient, publisher ?? kit.Harness.GitPublisher, isolation ?? new TestIsolation());
+        => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.GitClient, publisher ?? kit.Harness.GitPublisher, isolation ?? new TestIsolation(), new SshHostNames(kit.Harness.ProcessRunner, kit.Harness.Platform));
 
     /// <summary>
     /// A pull-request step whose forge's tool answers each call with the next of <paramref name="answers"/>, the last again
@@ -723,7 +798,7 @@ public sealed class PublishStepRunnerTests
             kit.Harness.GitClient,
             new GitPublisher(kit.Harness.GitClient, gh),
             kit.Harness.FileSystem,
-            new SshHostNames(processes));
+            new SshHostNames(processes, kit.Harness.Platform));
     }
 
     /// <summary>The workflow, its push step naming <paramref name="remote"/>.</summary>

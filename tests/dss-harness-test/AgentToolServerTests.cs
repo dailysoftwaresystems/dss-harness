@@ -73,6 +73,29 @@ public sealed class AgentToolServerTests : IDisposable
         Assert.All(tools, tool => Assert.IsType<JsonObject>(tool!["inputSchema"]));
         Assert.Equal("url", tools[0]!["inputSchema"]!["required"]![0]!.GetValue<string>());
         Assert.Contains("alpha", tools[1]!["description"]!.GetValue<string>(), StringComparison.Ordinal);
+        Assert.All(tools, tool => Assert.Equal("""{"readOnlyHint":true}""", tool!["annotations"]!.ToJsonString()));
+    }
+
+    /// <summary>
+    /// The list tells a client of each tool whether it may ask it beside others (<see cref="AgentToolDefinition.ReadsAlone"/>), as Claude
+    /// Code needs to ask two of one answer together: every tool that reads, a build and a test among them, and a wait; none that writes
+    /// a file or a record, runs a runner or a program, or fetches a file; and the graph where it has no edit. Red where a tool that
+    /// writes is said to read, or one that reads is asked one after another.
+    /// </summary>
+    [Fact]
+    public void TheToolsAClientMayAskTogether_AreThoseNoCallOfWhichChangesWhatAnotherReads()
+    {
+        Assert.Equal(
+            new[]
+            {
+                AgentTools.ViewFile, AgentTools.FindFiles, AgentTools.SearchFiles, AgentTools.ReadResult, AgentTools.GitHistory, AgentTools.HarnessRead,
+                AgentTools.WebFetch, AgentTools.WebSearch, AgentTools.WaitCall, AgentTools.SearchIssues, AgentTools.ListSlices, AgentTools.KeepStanding,
+                AgentMeasureSupport.ToolName, AgentLegCalls.ListTestsToolName, AgentLegCalls.BuildToolName,
+            }.Order(StringComparer.Ordinal),
+            AgentTools.Registry.Where(tool => tool.ReadsAlone && tool.Name != AgentGraphSupport.ToolName).Select(tool => tool.Name).Order(StringComparer.Ordinal));
+
+        var graph = AgentTools.Registry.Single(tool => tool.Name == AgentGraphSupport.ToolName);
+        Assert.Equal((true, false), ((graph with { Edits = false }).ReadsAlone, (graph with { Edits = true }).ReadsAlone));
     }
 
     /// <summary>

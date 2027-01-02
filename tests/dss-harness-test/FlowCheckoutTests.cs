@@ -67,9 +67,10 @@ public sealed class FlowCheckoutTests : IDisposable
         var (harness, repository, _) = await WithOriginAsync();
         var git = harness.GitClient;
 
-        Assert.Equal(["origin"], await git.ListRemotesAsync(repository.Path, Token));
-        Assert.Equal("origin", await git.TrackedRemoteAsync(repository.Path, "main", Token));
-        Assert.Null(await git.TrackedRemoteAsync(repository.Path, "work", Token));
+        var remotes = await git.RemotesAsync(repository.Path, Token);
+
+        Assert.Equal(["origin"], remotes.Names);
+        Assert.Equal([new("main", "origin")], remotes.Tracked);
         Assert.Equal(new GitDefaultBranch("origin/main", "origin/main"), await git.DefaultBranchAsync(repository.Path, "origin", Token));
         Assert.Equal("work", await git.GetBranchAsync(repository.Path, Token));
     }
@@ -317,10 +318,10 @@ public sealed class FlowCheckoutTests : IDisposable
         var (harness, repository, _) = await WithOriginAsync();
         File.AppendAllText(Path.Combine(repository.Path, ".git", "config"), "[branch \"work\"\n\tremote = broken\n");
 
-        var refused = await Assert.ThrowsAsync<HarnessException>(() => harness.GitClient.TrackedRemoteAsync(repository.Path, "work", Token));
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => harness.GitClient.RemotesAsync(repository.Path, Token));
 
         Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
-        Assert.StartsWith("git could not read the remote branch 'work' tracks: ", refused.Message, StringComparison.Ordinal);
+        Assert.StartsWith("git could not read the repository's remotes, and which one a branch tracks: ", refused.Message, StringComparison.Ordinal);
     }
 
     /// <summary>The pull request's base is filled from the inputs and the run's name; with no pull-request base, none; a name that reads nothing, why.</summary>

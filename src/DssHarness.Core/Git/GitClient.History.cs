@@ -35,8 +35,20 @@ public sealed partial class GitClient
     private const string HeadMovedBy = "dssharness sync: moved to the commit of the tree synced";
 
     public async Task<GitHistoryWanted> DescribeHistoryAsync(string directory, bool whole, CancellationToken cancellationToken = default, bool ofASubmodule = false)
+        => await DescribeHistoryAsync(
+                directory,
+                await ResolveCommitAsync(directory, "HEAD", fetches: !ofASubmodule, cancellationToken).ConfigureAwait(false),
+                whole,
+                ofASubmodule,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+    public Task<GitHistoryWanted> DescribeHistoryAsync(string directory, string? commit, bool whole, CancellationToken cancellationToken = default)
+        => DescribeHistoryAsync(directory, commit, whole, ofASubmodule: false, cancellationToken);
+
+    /// <summary>The history of <paramref name="directory"/>, whose HEAD names <paramref name="commit"/>: how it names its objects and where git records its history to stop, both of one git.</summary>
+    private async Task<GitHistoryWanted> DescribeHistoryAsync(string directory, string? commit, bool whole, bool ofASubmodule, CancellationToken cancellationToken)
     {
-        var commit = await ResolveCommitAsync(directory, "HEAD", fetches: !ofASubmodule, cancellationToken).ConfigureAwait(false);
         var tags = whole ? await ListTagsAsync(directory, cancellationToken).ConfigureAwait(false) : [];
 
         // The tree's own git fetches what it lacks as it packs; one inside the tree has nothing fetched, and gives a history
@@ -45,11 +57,14 @@ public sealed partial class GitClient
             && await IsPartialAsync(directory, cancellationToken).ConfigureAwait(false)
             && !(await WalkedAsync(directory, [], [commit, .. tags.Select(tag => tag.Id)], cancellationToken, fetches: false).ConfigureAwait(false)).Succeeded;
 
-        return new(
-            commit,
-            whole && !filtered,
-            await ObjectFormatAsync(directory, cancellationToken).ConfigureAwait(false),
-            await ListShallowAsync(directory, cancellationToken).ConfigureAwait(false))
+        var asked = await RunAsync(directory, ["rev-parse", "--show-object-format", .. ShallowAsked], cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        // Each asked alone where the two are not answered, so what fails is said in its own words.
+        var (format, stops) = asked.Succeeded && GitLines.Of(asked.StandardOutput) is [var named, { Length: > 0 } recorded] && IsObjectFormat(named)
+            ? (named, ReadShallow(directory, ShallowAt(directory, recorded)))
+            : (await ObjectFormatAsync(directory, cancellationToken).ConfigureAwait(false), await ListShallowAsync(directory, cancellationToken).ConfigureAwait(false));
+
+        return new(commit, whole && !filtered, format, stops)
         {
             OfASubmodule = ofASubmodule,
             Filtered = filtered,
@@ -151,7 +166,7 @@ public sealed partial class GitClient
         {
             throw GitFailure.Of(
                 $"Could not pack {commit} for a copy of '{directory}', a clone made with a filter, which lacks objects its commit names, and a sync has "
-                + $"no repository inside the tree fetch: {packed.FailureSentence} Fetch them here with '{FetchWhole(directory)}'.");
+                + $"no repository inside the tree fetch: {packed.FailureSentence} Fetch them here with '{FetchWhole(directory)}'.", met: packed);
         }
 
         Ensure(packed, $"pack {commit} for a copy of '{directory}'");
@@ -295,14 +310,70 @@ public sealed partial class GitClient
     }
 
     public async Task<GitHistoryHeld> ReadHistoryAsync(string directory, GitHistoryWanted? wanted, CancellationToken cancellationToken = default, bool ours = false)
+        => await HeldAsync(
+                directory,
+                await StandingAsync(directory, cancellationToken).ConfigureAwait(false) ?? await StandingAloneAsync(directory, cancellationToken).ConfigureAwait(false),
+                wanted,
+                ours,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+    public async Task<GitHistoryHeld?> ReadOwnHistoryAsync(string directory, GitHistoryWanted? wanted, CancellationToken cancellationToken = default, bool ours = false)
+    {
+        var standing = await StandingAsync(directory, cancellationToken).ConfigureAwait(false);
+
+        // Where git did not answer all of it, whose repository it is comes first: nothing more is asked of another's.
+        if ((standing is null ? await GetLocationAsync(directory, cancellationToken).ConfigureAwait(false) : standing.Location) is not { Prefix.Length: 0 })
+        {
+            return null;
+        }
+
+        return await HeldAsync(directory, standing ?? await StandingAloneAsync(directory, cancellationToken).ConfigureAwait(false), wanted, ours, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>Where a repository stands, as one git answers it.</summary>
+    /// <param name="Location">Where the directory asked in sits in it; null where it was not asked.</param>
+    /// <param name="Format">How it names its objects.</param>
+    /// <param name="Head">The commit its HEAD names; null where it names none.</param>
+    /// <param name="Branch">The branch its HEAD is on, where it names a commit through one.</param>
+    /// <param name="Shallow">Where it records where its history stops; null where it was not asked.</param>
+    private sealed record Standing(GitLocation? Location, string Format, string? Head, string? Branch, string? Shallow);
+
+    /// <summary>
+    /// Where the repository of <paramref name="directory"/> stands, all of one git and so of one moment; null where git did not answer all of it - its HEAD
+    /// names no commit yet, no repository is there - and each question is then to be asked alone, answered or failing in its own words.
+    /// </summary>
+    private async Task<Standing?> StandingAsync(string directory, CancellationToken cancellationToken)
+    {
+        // The branch last, as its option holds for every name after it: spelt as 'symbolic-ref --short' spells it, and 'HEAD' where HEAD is on none.
+        var result = await RunQueryAsync(
+                directory,
+                [.. LocationAsked, "--show-object-format", .. ShallowAsked, "HEAD^{commit}", "--abbrev-ref=loose", "HEAD"],
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        return result.Succeeded
+            && GitLines.Of(result.StandardOutput) is [var prefix, { Length: > 0 } gitDirectory, var format, { Length: > 0 } shallow, var head, { Length: > 0 } branch]
+            && IsObjectFormat(format)
+            && GitObjectId.IsWhole(head)
+                ? new(LocationOf(directory, prefix, gitDirectory), format, head, branch == "HEAD" ? null : branch, ShallowAt(directory, shallow))
+                : null;
+    }
+
+    /// <summary>How the repository of <paramref name="directory"/> names its objects, its HEAD and its branch, each asked alone.</summary>
+    private async Task<Standing> StandingAloneAsync(string directory, CancellationToken cancellationToken)
     {
         var format = await ObjectFormatAsync(directory, cancellationToken).ConfigureAwait(false);
         var head = await ResolveCommitAsync(directory, "HEAD", cancellationToken).ConfigureAwait(false);
-        var here = new GitHistoryHeld(format)
-        {
-            Head = head,
-            Branch = head is null ? null : await GetBranchAsync(directory, cancellationToken).ConfigureAwait(false),
-        };
+
+        return new(null, format, head, head is null ? null : await GetBranchAsync(directory, cancellationToken).ConfigureAwait(false), null);
+    }
+
+    /// <summary>What the repository that stands so holds of what is <paramref name="wanted"/>.</summary>
+    private async Task<GitHistoryHeld> HeldAsync(string directory, Standing standing, GitHistoryWanted? wanted, bool ours, CancellationToken cancellationToken)
+    {
+        var (_, format, head, branch, at) = standing;
+        var here = new GitHistoryHeld(format) { Head = head, Branch = branch };
 
         // Nothing asked; or objects named another way, which are no objects of this repository's: it holds none of what is
         // asked, and can take none.
@@ -315,21 +386,25 @@ public sealed partial class GitClient
         var boundary = wanted.Boundary.Select(id => GitObjectId.Require(id, "a place history stops")).ToHashSet(StringComparer.Ordinal);
 
         // Where this repository's history stops and the asker's does not: behind each, the asker holds what this one lacks.
-        var shallow = await ListShallowAsync(directory, cancellationToken).ConfigureAwait(false);
-        var short_ = (await HeldAsync(directory, [.. shallow.Where(id => !boundary.Contains(id))], cancellationToken).ConfigureAwait(false))
-            .Order(StringComparer.Ordinal)
-            .ToList();
+        // Looked for with the commit itself, by one git.
+        List<string> stops = [.. (at is null ? await ListShallowAsync(directory, cancellationToken).ConfigureAwait(false) : ReadShallow(directory, at)).Where(id => !boundary.Contains(id))];
+        var there = await HeldAsync(directory, [.. stops.Append(commit).Distinct(StringComparer.Ordinal)], cancellationToken).ConfigureAwait(false);
+        List<string> short_ = [.. stops.Where(there.Contains).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 
         var tags = await TagsAsync(directory, wanted, ours, cancellationToken).ConfigureAwait(false);
 
-        var holds = await HoldsAsync(directory, commit, wanted, tags, head, short_, cancellationToken).ConfigureAwait(false);
+        var holds = there.Contains(commit) && await HoldsAsync(directory, commit, wanted, tags, head, short_, cancellationToken).ConfigureAwait(false);
+
+        // One made with a filter lacks objects its own commits name, and where nothing is fetched they are to be sent: nothing it holds is left out but by a walk of it all.
+        var lacks = !holds && !fetchesLacked && wanted.Whole && await IsPartialAsync(directory, cancellationToken).ConfigureAwait(false)
+            && (head is null || !(await WalkedAsync(directory, [], [head, .. tags.Standing], cancellationToken).ConfigureAwait(false)).Succeeded);
 
         return here with
         {
             Holds = holds,
-            HeadHeld = !holds && head is not null && await HeadHeldAsync(directory, head, wanted, short_, cancellationToken).ConfigureAwait(false),
+            HeadHeld = !holds && !lacks && head is not null && await HeadHeldAsync(directory, head, wanted, short_, cancellationToken).ConfigureAwait(false),
             TagsStand = tags is { Changed.Count: 0, Gone.Count: 0 },
-            TagsHeld = holds || short_.Count > 0 ? [] : tags.Standing,
+            TagsHeld = holds || lacks || short_.Count > 0 ? [] : tags.Standing,
         };
     }
 
@@ -379,6 +454,40 @@ public sealed partial class GitClient
         {
             // A write into a copy as any other (SyncRefusals.Unwritten): a full disk or a held file is the machine's failure.
             throw SyncRefusals.Unwritten($"A piece of the history sent to '{directory}' could not be kept at '{kept}'", ex);
+        }
+    }
+
+    public async Task<PiecesHeld> HeldHistoryAsync(string directory, string pack, long bytes, int pieceBytes, CancellationToken cancellationToken = default, string? within = null)
+    {
+        var top = within ?? directory;
+        var incoming = await IncomingAsync(directory, cancellationToken).ConfigureAwait(false);
+
+        // Where git keeps it outside the copy nothing is ever kept (ReceiveHistoryAsync).
+        if (Outside(top, incoming))
+        {
+            return new PiecesHeld([]);
+        }
+
+        var kept = PiecesOf(incoming, pack);
+
+        try
+        {
+            using var all = ArrivingPieces.HeldIfThere(_fileSystem, top, incoming);
+
+            if (all is null)
+            {
+                return new PiecesHeld([]);
+            }
+
+            all.Empty([Path.GetFileName(kept)], cancellationToken);
+
+            using var pieces = ArrivingPieces.HeldIfThere(_fileSystem, top, kept);
+
+            return pieces is null ? new PiecesHeld([]) : ArrivingPieces.Held(pieces, bytes, pieceBytes, cancellationToken);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw SyncRefusals.Unwritten($"What '{incoming}' keeps of the history sent to '{directory}' could not be gone on with", ex);
         }
     }
 
@@ -577,7 +686,7 @@ public sealed partial class GitClient
         {
             throw GitFailure.Of(
                 $"'{directory}' does not hold all that {commit} names after taking what it was sent, so its HEAD was left "
-                + $"where it was: {connected.FailureSentence}{(cut is null ? string.Empty : " " + cut)}");
+                + $"where it was: {connected.FailureSentence}{(cut is null ? string.Empty : " " + cut)}", met: connected);
         }
 
         // Where it names the commit already it is left as it is, on whatever branch it is on.
@@ -738,11 +847,24 @@ public sealed partial class GitClient
 
         Ensure(result, what);
 
-        // git answers relative to the directory it ran in, where it can.
-        var asked = $"for where it keeps {name} in '{directory}'";
-
-        return Placed(PlaceAnswered(result, asked), asked, GitPlaceRemedy.Moving("that git directory"), names, from: directory);
+        return GitPathAt(directory, name, PlaceAnswered(result, GitPathAsked(directory, name)), names);
     }
+
+    private static string GitPathAsked(string directory, string name) => $"for where it keeps {name} in '{directory}'";
+
+    /// <summary>The place git printed for <c>--git-path</c> of <paramref name="name"/>, made whole: it answers relative to the directory it ran in, where it can.</summary>
+    private static string GitPathAt(string directory, string name, string answered, bool names)
+        => Placed(answered, GitPathAsked(directory, name), GitPlaceRemedy.Moving("that git directory"), names, from: directory);
+
+    /// <summary>The question of where git records where a repository's history stops.</summary>
+    private static readonly string[] ShallowAsked = ["--git-path", "shallow"];
+
+    /// <summary>The place git printed for <see cref="ShallowAsked"/> in <paramref name="directory"/>, made whole as <see cref="GitPathAsync"/> makes one.</summary>
+    private static string ShallowAt(string directory, string answered)
+        => GitPathAt(directory, "shallow", answered, names: false);
+
+    /// <summary>Whether git's answer <paramref name="said"/> names a way to name objects.</summary>
+    private static bool IsObjectFormat(string said) => said.Length > 0 && said.All(char.IsAsciiLetterOrDigit);
 
     /// <summary>How the repository at <paramref name="directory"/> names its objects.</summary>
     private async Task<string> ObjectFormatAsync(string directory, CancellationToken cancellationToken)
@@ -753,7 +875,7 @@ public sealed partial class GitClient
 
         var said = result.StandardOutput.Trim();
 
-        return said.Length > 0 && said.All(char.IsAsciiLetterOrDigit) ? said
+        return IsObjectFormat(said) ? said
             : throw GitFailure.Of($"Could not read how the repository at '{directory}' names its objects: git answered '{said}'{Echoed(said)}.");
     }
 
@@ -837,8 +959,7 @@ public sealed partial class GitClient
         // Each tag by the object it names; one that stands there already names what the repository holds.
         List<string> named = [.. tags.Changed.Select(change => change.Tag.Id).Distinct(StringComparer.Ordinal)];
 
-        if ((await HeldAsync(directory, [commit], cancellationToken).ConfigureAwait(false)).Count == 0
-            || (await HeldAsync(directory, named, cancellationToken, anyKind: true).ConfigureAwait(false)).Count < named.Count)
+        if ((await HeldAsync(directory, named, cancellationToken, anyKind: true).ConfigureAwait(false)).Count < named.Count)
         {
             return false;
         }

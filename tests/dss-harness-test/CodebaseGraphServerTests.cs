@@ -1,4 +1,5 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Help;
@@ -33,7 +34,9 @@ public sealed class CodebaseGraphServerTests
 
         Assert.Equal(("2025-06-18", "4.5.6"), (greeted["protocolVersion"]!.GetValue<string>(), greeted["serverInfo"]!["version"]!.GetValue<string>()));
         Assert.Equal("graph", tool["name"]!.GetValue<string>());
-        Assert.Equal(["find", "node", "related", "outline", "around", "impact", "body", "sites"], tool["inputSchema"]!["properties"]!["op"]!["enum"]!.AsArray().Select(op => op!.GetValue<string>()));
+        // The verb's read operations, as the tool's own list has them; which they are, CodebaseGraphToolTests holds.
+        string[] read = [.. CodebaseGraphTool.Read.Select(CodebaseGraphTool.NameOf)];
+        Assert.Equal(read, tool["inputSchema"]!["properties"]!["op"]!["enum"]!.AsArray().Select(op => op!.GetValue<string>()));
 
         var misused = await CalledAsync(client, 3, """{"op":"find"}""");
         Assert.True(misused.Error);
@@ -49,7 +52,7 @@ public sealed class CodebaseGraphServerTests
         Assert.Contains("src/beta.toy", beta.Text, StringComparison.Ordinal);
 
         Assert.Equal(
-            (true, "op 'edit' is not one this step may use: find, node, related, outline, around, impact, body, sites"),
+            (true, $"op 'edit' is not one this step may use: {string.Join(", ", read)}"),
             await CalledAsync(client, 6, """{"op":"edit","symbol":"Beta","hash":"0","text":"gone"}"""));
 
         Assert.Equal([], await client.EndAsync());

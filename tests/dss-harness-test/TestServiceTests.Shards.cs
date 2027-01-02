@@ -260,7 +260,7 @@ public sealed partial class TestServiceTests
         else
         {
             temp.WriteFile(Path.Combine("theirs", "kept"), "the person's own");
-            named = $"-p:DssHarnessTested={temp.Combine("theirs")}";
+            named = $"-p:DssHarnessTested={TempDirectory.InTemplate(temp.Combine("theirs"))}";
             kept = [temp.Combine("theirs", "kept")];
         }
 
@@ -462,6 +462,8 @@ public sealed partial class TestServiceTests
         }
 
         public string Runner => "dotnet test of the test's own";
+
+        public string? TakesWhole => null;
 
         public string Reports => "*.xml";
 

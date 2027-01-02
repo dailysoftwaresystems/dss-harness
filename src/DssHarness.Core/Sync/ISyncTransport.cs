@@ -14,9 +14,16 @@ namespace DssHarness.Core.Sync;
 /// sync to a directory here run the same code and cannot drift apart. Every path a caller passes is
 /// relative to the tree root and spelled with forward separators; the transport joins it to whatever
 /// the far side calls that root.
+/// <para>
+/// Whoever makes one disposes it: every request to a host goes over one connection, a login and a start of the host's
+/// DssHarness for all of them, which ends as the transport is disposed. One that opened nothing has nothing to end.
+/// </para>
 /// </remarks>
-public interface ISyncTransport
+public interface ISyncTransport : IAsyncDisposable
 {
+    /// <inheritdoc/>
+    ValueTask IAsyncDisposable.DisposeAsync() => ValueTask.CompletedTask;
+
     /// <summary>The host this transport reaches, as reports name it.</summary>
     HostId Host { get; }
 
@@ -327,12 +334,55 @@ public interface ISyncTransport
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Begins, or goes on with, a file on its way into the copy a piece at a time: answers the hash of each piece kept of it by
+    /// a carrying whose connection was lost, from its start and as far as each follows the one before, taken now of what is on
+    /// the disk - never believed by a name, a size or a date - so the carrying goes on at the first that is not its own. What is
+    /// kept of the path for another content, or beyond those, is removed.
+    /// </summary>
+    /// <param name="root">The copy's root.</param>
+    /// <param name="relativePath">Where the file goes, relative to the root.</param>
+    /// <param name="whole">What the file holds where it was read: what its pieces are kept under.</param>
+    /// <param name="pieceBytes">How many bytes each piece but the last holds.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    /// <exception cref="HarnessException">
+    /// The room free there is less than the pieces to come and the whole they are joined to need
+    /// (<see cref="SyncRefusals.Unwritten"/>), told before any of it crosses; or what is kept could not be read or removed.
+    /// </exception>
+    Task<PiecesHeld> BeginPiecesAsync(string root, string relativePath, FileContent whole, int pieceBytes, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The hashes of the first <paramref name="count"/> pieces of a file of the tree, or of all it has where those are fewer,
+    /// read there in one pass: what <see cref="BeginPiecesAsync"/> answers of the other side is held against.
+    /// </summary>
+    /// <param name="root">The tree's root.</param>
+    /// <param name="relativePath">The file, relative to the root.</param>
+    /// <param name="pieceBytes">How many bytes each piece but the last holds.</param>
+    /// <param name="count">How many pieces are asked after.</param>
+    /// <param name="hidden">The places a pull never reaches, or null for a read that follows no link.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    /// <exception cref="HarnessException">As <see cref="ReadFileAsync"/>.</exception>
+    Task<PiecesHeld> HashPiecesAsync(string root, string relativePath, int pieceBytes, int count, IReadOnlyList<IsolatedPath>? hidden, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Begins, or goes on with, a pack of history on its way to the copy, as <see cref="BeginPiecesAsync"/> does a file: a pack
+    /// larger than one piece, whose carrying a lost connection may have left part way.
+    /// </summary>
+    /// <param name="root">The copy's root.</param>
+    /// <param name="submodule">The submodule whose repository takes it, relative to the root; <see langword="null"/> for the copy's own.</param>
+    /// <param name="pack">The name git gave the pack.</param>
+    /// <param name="bytes">How many bytes the pack holds.</param>
+    /// <param name="pieceBytes">How many bytes each piece but the last holds.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    Task<PiecesHeld> BeginHistoryAsync(string root, string? submodule, string pack, long bytes, int pieceBytes, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Keeps one piece of a file on its way into the copy aside - in the copy's own harness directory, which no sync carries
     /// or deletes - until <see cref="PlacePiecesAsync"/> puts the whole of it in place: the file at its path is left as it
     /// is until then.
     /// </summary>
     /// <param name="root">The copy's root.</param>
     /// <param name="relativePath">Where the file goes, relative to the root.</param>
+    /// <param name="content">The hash of the whole file it is a piece of, which its pieces are kept under.</param>
     /// <param name="offset">
     /// How many bytes of the file come before this piece: a piece at the start begins the file again, clearing what an
     /// earlier carrying of it left aside, and any other follows exactly what arrived before it.
@@ -348,6 +398,7 @@ public interface ISyncTransport
     Task WritePieceAsync(
         string root,
         string relativePath,
+        string content,
         long offset,
         ReadOnlyMemory<byte> piece,
         CancellationToken cancellationToken = default);
@@ -496,7 +547,7 @@ public interface ISyncTransport
     /// A copy nothing marks that cannot be looked in, so whether it holds anything cannot be told, is the file failure its look
     /// met: raised as the disk raised it where the copy is this machine's, and in <see cref="HarnessExit.FileFailed"/> from a host.
     /// </exception>
-    Task<CopyRemoval> RemoveCopyAsync(string root, CancellationToken cancellationToken = default);
+    Task<CopyRemoved> RemoveCopyAsync(string root, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// The worktree copies kept beside the main copy at <paramref name="repositoryPath"/> - each directory named
@@ -591,7 +642,7 @@ public interface ISyncTransport
     /// </summary>
     /// <param name="root">The copy's root.</param>
     /// <param name="reachable">
-    /// The places the isolation hides on this machine (<see cref="Agents.Isolation.IAgentIsolation.Hidden"/>) where that side
+    /// The places the isolation hides on this machine (<see cref="Agents.Isolation.IAgentIsolation.HiddenAsync"/>) where that side
     /// reaches them, each in that side's spelling, as this machine judged where it reaches them; none where it reaches none.
     /// </param>
     /// <param name="cancellationToken">Stops the asking.</param>
@@ -634,6 +685,22 @@ public interface ISyncTransport
     Task<SyncFilePiece> PullFileAsync(string root, string relativePath, long offset, int count, IReadOnlyList<IsolatedPath> hidden, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// The first pieces of the first of <paramref name="relativePaths"/>, in order, each read as <see cref="PullFileAsync"/> reads
+    /// one, as many as <paramref name="pieceBytes"/> bytes and <see cref="SyncServe.MostFilesInABatch"/> files hold together, and at
+    /// least one: small files brought back share an answer, where each asked for alone waits a journey of its own.
+    /// </summary>
+    /// <param name="root">The copy's root.</param>
+    /// <param name="relativePaths">The files, never none; those past the ones answered are asked for next.</param>
+    /// <param name="pieceBytes">The most bytes a piece holds, and all of them together.</param>
+    /// <param name="hidden">As <see cref="PullFileAsync"/> takes them.</param>
+    /// <param name="cancellationToken">Stops the read.</param>
+    /// <exception cref="HarnessException">
+    /// As <see cref="PullFileAsync"/>, of the first file alone: those before one that cannot be read are answered, and it is
+    /// refused as the first of the next request.
+    /// </exception>
+    Task<IReadOnlyList<SyncFilePiece>> PullFilesAsync(string root, IReadOnlyList<string> relativePaths, int pieceBytes, IReadOnlyList<IsolatedPath> hidden, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// What one directory of the copy holds, for a pull that names it: every file below it with its size, and every link
     /// below it, which is neither followed nor read: every one, however many, however large and however much they hold
     /// together. The directory named is reached as its path is spelt, a link along it followed, where <paramref name="hidden"/> is
@@ -669,6 +736,17 @@ public sealed record SyncFileContent(string Path, byte[] Contents, bool? Executa
 /// history kept aside is (<see cref="Git.GitHeadMoved.LeftAside"/>): the file is there.
 /// </param>
 public sealed record PiecesPlaced(string? LeftAside);
+
+/// <summary>
+/// The hashes of a file's pieces, in order from its start: those a side keeps of one on its way
+/// (<see cref="ISyncTransport.BeginPiecesAsync"/>), or those of the file they are sent from (<see cref="ISyncTransport.HashPiecesAsync"/>).
+/// </summary>
+/// <param name="Hashes">Each piece's hash, taken as it was asked.</param>
+public sealed record PiecesHeld(IReadOnlyList<string> Hashes)
+{
+    /// <summary>Each piece's hash, in order: a list or one of it answered as none is refused as it is read.</summary>
+    public IReadOnlyList<string> Hashes { get; } = SyncServe.AnsweredEach(Hashes, "The pieces held of a file", "hashes");
+}
 
 /// <summary>What became of one file asked deleted (<see cref="ISyncTransport.DeleteFilesAsync"/>).</summary>
 /// <param name="Path">The file, relative to the copy's root.</param>

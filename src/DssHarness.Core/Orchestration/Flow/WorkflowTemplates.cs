@@ -98,14 +98,14 @@ public static class WorkflowTemplates
     /// <summary>The agent files the implementation workflow names at its own levels.</summary>
     private static IReadOnlyList<string> Agents =>
     [
-        "prioritizer", "triage", "planner", "plan-auditor",
+        "prioritizer", "triage", "place-finder", "planner", "plan-auditor",
         "scribe", "auditor", "diagnostician", "pre-existing-triage", "advisor", "reporter",
     ];
 
     /// <summary>The prompt files the implementation workflow names at its own levels.</summary>
     private static IReadOnlyList<string> Prompts =>
     [
-        "priority", "triage", "plan", "replan", "plan-update", "plan-audit", "item-audit",
+        "priority", "triage", "past-owner", "plan", "replan", "plan-update", "plan-audit", "item-audit",
         "anchors", "deferrals", "handoff",
         "self-audit", "way-on", "pr-body",
         "diagnose", "rediagnose", "redirect", "pre-existing", "fix-plan",
@@ -115,7 +115,7 @@ public static class WorkflowTemplates
     /// <summary>The schema files the implementation workflow names at its own levels.</summary>
     private static IReadOnlyList<string> Schemas =>
     [
-        "priority", "triage", "plan", "plan-audit",
+        "priority", "triage", "past-owner", "plan", "plan-audit",
         "self-audit", "summary", "diagnosis", "pre-existing", "fix-plan",
     ];
 
@@ -148,7 +148,7 @@ public static class WorkflowTemplates
     /// <summary>The prompt files the item pipeline names, the two its uses hand it among them.</summary>
     private static IReadOnlyList<string> PipelinePrompts =>
     [
-        "implement", "remedy", "redo", "undo", "unblock", "mend", "reconcile", "anchors",
+        "implement", "remedy", "small-mend", "small-request", "redo", "undo", "unblock", "mend", "reconcile", "anchors",
         "closure-record", "home-audit", "rearm",
         "review-scope", "review", "rework",
     ];
@@ -248,6 +248,8 @@ public static class WorkflowTemplates
         "fixes.md",
         "baseline.md",
         "affected.md",
+        "kind.md",
+        "tests-kept.md",
         .. PipelineFiles,
         .. ShardTestsFiles,
         $"{ShippedWorkflowName}{HarnessLayout.WorkflowFileExtension}",

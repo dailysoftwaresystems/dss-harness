@@ -140,6 +140,140 @@ public sealed class WindowsHostTests
     }
 
     /// <summary>
+    /// What Windows tells of its start is an instant no file written since can be dated before, whatever its clock or a distribution's did:
+    /// the clock it started with less all it was set back since, or an earlier one worked out from how long it has run. A distribution's
+    /// clock that a sleep left behind lags by no more than the time since the start, so a record it dates is never before that instant. Red
+    /// where the start is worked out from the clock now alone: a clock set forward, or a lag made good, puts it after such a record.
+    /// </summary>
+    [Fact]
+    public void NothingWrittenSinceWindowsStarted_IsDatedBeforeTheStartItTells()
+    {
+        var began = new DateTime(2026, 12, 28, 8, 0, 0, DateTimeKind.Utc);
+        var ran = TimeSpan.FromHours(10);
+
+        // No clock was set: the start itself. Asleep all but the moment a record was written in, its clock lagging by the whole time since.
+        Assert.Equal(new WindowsStartTold(began, "CD", null), Told(began, TimeSpan.Zero, began + ran));
+
+        for (var written = TimeSpan.Zero; written <= ran; written += TimeSpan.FromHours(1))
+        {
+            Assert.False(began + written - written < Told(began, TimeSpan.Zero, began + ran).NoneBeforeUtc);
+        }
+
+        // A clock years behind as it started, set right since: a record written before that is dated by the wrong one.
+        var wrong = new DateTime(2020, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(wrong, Told(wrong, TimeSpan.Zero, began + ran).NoneBeforeUtc);
+
+        // Set back by three hours, a record written an hour after the start, and set right again.
+        var back = TimeSpan.FromHours(3);
+        Assert.False(began + TimeSpan.FromHours(1) - back < Told(began, back, began + ran).NoneBeforeUtc);
+
+        // Taken up from the disk by fast start-up: running on since long before the date it wrote down.
+        Assert.Equal(began - TimeSpan.FromDays(3), Told(began, TimeSpan.Zero, began - TimeSpan.FromDays(3) + ran).NoneBeforeUtc);
+
+        WindowsStartTold Told(DateTime started, TimeSpan setBack, DateTime asked)
+            => WindowsHost.ReadStart(
+                $"fixed={Base64("CD")}\r\nstarted={Base64($"{started.Ticks}")}\r\nback={Base64($"{setBack.Ticks}")}\r\nup={Base64($"{(long)ran.TotalMilliseconds}")}\r\n",
+                asked);
+    }
+
+    /// <summary>
+    /// An answer that leaves out any of what the start is told by, or says why it could not tell, tells no start; and the machine is asked once
+    /// for the process, by the harness's own script, whatever it answered. Red where a part left out is read as nothing set back, and where each
+    /// record of zeros starts the program again.
+    /// </summary>
+    [Fact]
+    public async Task AStartThatIsNotToldWhole_IsNotTold_AndEitherIsAskedOnce()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var asked = new DateTime(2026, 12, 28, 18, 0, 0, DateTimeKind.Utc);
+        const string NotTold = "powershell.exe, asked when Windows started, did not tell it";
+        var whole = new[] { $"fixed={Base64("C")}", $"started={Base64($"{asked.AddHours(-2).Ticks}")}", $"back={Base64("0")}", $"up={Base64("7200000")}" };
+
+        Assert.All([1, 2, 3], left => Assert.Equal(WindowsStartTold.Not(NotTold), WindowsHost.ReadStart(string.Join('\n', whole.Where((_, at) => at != left)), asked)));
+        Assert.Equal(WindowsStartTold.Not($"{NotTold}: the log is off"), WindowsHost.ReadStart($"untold={Base64("the log is off.")}\n", asked));
+        Assert.Equal(WindowsStartTold.Not(NotTold), WindowsHost.ReadStart(string.Join('\n', whole[..3].Append($"up={Base64($"{long.MaxValue}")}")), asked));
+
+        var runner = Substitute.For<IProcessRunner>();
+        var scripts = new List<string>();
+        runner.RunAsync(Arg.Do<ProcessRequest>(request => scripts.Add(Encoding.Unicode.GetString(Convert.FromBase64String(request.Arguments[^1])))), Arg.Any<CancellationToken>())
+            .Returns(new ProcessResult(1, string.Empty, "interop is off", TimeSpan.Zero, false), new ProcessResult(0, string.Join('\n', whole), string.Empty, TimeSpan.Zero, false));
+
+        foreach (var answer in new[] { WindowsStartTold.Not("powershell.exe, asked when Windows started, told nothing (exit 1): interop is off"), new WindowsStartTold(asked.AddHours(-2), "C", null) })
+        {
+            var host = new WindowsHost(runner, new ManualClock(new DateTimeOffset(asked)));
+            var told = await host.StartAsync(token);
+
+            Assert.Equal(answer, told);
+            Assert.Same(told, await host.StartAsync(token));
+        }
+
+        Assert.Equal([WindowsHost.StartScript, WindowsHost.StartScript], scripts);
+    }
+
+    /// <summary>
+    /// The script read against a System log a test gives in place of the machine's: each step the clock was set back is summed and none it was set
+    /// forward; and a log that lacks the start's entry - cleared, or filled since -, one that may lack steps since it, and one that cannot be read
+    /// tell no start, each saying why. Red where a log that lost entries is read as one in which no clock was set.
+    /// </summary>
+    [Theory]
+    [InlineData("Circular", true, true, "", null)]
+    [InlineData("Circular", true, false, "", ": its System log no longer holds the entry of that start")]
+    [InlineData("Retain", true, true, "", ": its System log is turned off, or keeps nothing new once it is full, so a clock set since that start may not stand in it")]
+    [InlineData("Circular", false, true, "", ": its System log is turned off, or keeps nothing new once it is full, so a clock set since that start may not stand in it")]
+    [InlineData("Circular", true, true, "throw 'acesso negado.'", ": acesso negado")]
+    public async Task ALogThatMayHaveLostWhatItIsAskedFor_TellsNoStart(string mode, bool enabled, bool startKept, string refuses, string? why)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows' own PowerShell runs the script; its answer as WSL reads it is held on every system.");
+
+        // A function is found before the command of its name, so the script's own words read this log.
+        var log = $$"""
+            function Get-WinEvent {
+                param($ListLog, $LogName, $FilterXPath, $MaxEvents)
+                if ($ListLog) { return [pscustomobject] @{ IsEnabled = ${{(enabled ? "true" : "false")}}; LogMode = '{{mode}}' } }
+                {{refuses}}
+                $began = [datetime]::new(2020, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+                if ($FilterXPath -like '*EventID=27*BootType*=0*' -and ${{(startKept ? "true" : "false")}}) { return [pscustomobject] @{ RecordId = 7; TimeCreated = $began } }
+                if ($FilterXPath -like '*EventID=1 and EventRecordID>7*') {
+                    return @(2, -5, 3 | ForEach-Object { [pscustomobject] @{ Properties = @([pscustomobject] @{ Value = $began }, [pscustomobject] @{ Value = $began.AddHours($_) }) } })
+                }
+                throw [Management.Automation.ErrorRecord]::new([Exception]::new('Nenhum evento.'), 'NoMatchingEventsFound', 'ObjectNotFound', $null)
+            }
+
+            """;
+        var ran = await new HarnessFactory().ProcessRunner.RunAsync(
+            new ProcessRequest
+            {
+                FileName = WindowsHost.Program,
+                Arguments = ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", Convert.ToBase64String(Encoding.Unicode.GetBytes(log + WindowsHost.StartScript))],
+            },
+            TestContext.Current.CancellationToken);
+        var told = WindowsHost.ReadStart(ran.StandardOutput, DateTime.UtcNow);
+
+        Assert.Equal(0, ran.ExitCode);
+        Assert.Equal(
+            why is null ? (new DateTime(2019, 12, 31, 19, 0, 0, DateTimeKind.Utc), null) : ((DateTime?)null, $"powershell.exe, asked when Windows started, did not tell it{why}"),
+            (told.NoneBeforeUtc, told.Why));
+    }
+
+    /// <summary>
+    /// The very script a WSL distribution asks Windows' start by, run here by Windows' own PowerShell, tells an instant no later than how long this
+    /// system has run says, and the drives this system calls fixed.
+    /// </summary>
+    [Fact]
+    public async Task WindowsAskedInEarnestWhenItStarted_TellsNoLaterThanItHasRunFor()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows answers its own script; its answer as WSL reads it is held on every system.");
+
+        var told = await new WindowsHost(new HarnessFactory().ProcessRunner).StartAsync(TestContext.Current.CancellationToken);
+
+        SkipWhereItsLogLacksIt(told);
+        Assert.Null(told.Why);
+        var byItsRun = DateTime.UtcNow - TimeSpan.FromMilliseconds(Environment.TickCount64);
+        Assert.True(told.NoneBeforeUtc <= byItsRun + TimeSpan.FromSeconds(2), $"{told.NoneBeforeUtc:O} against {byItsRun:O}");
+        Assert.Equal(string.Concat(DriveInfo.GetDrives().Where(drive => drive.DriveType == DriveType.Fixed).Select(drive => drive.Name[0]).Order()), told.FixedDrives);
+    }
+
+    /// <summary>
     /// Where this tool keeps a user's own records on Windows, as that machine names it, by the rule it keeps there: the
     /// directory DSSHARNESS_USER_STATE names, where it names one whole - and none, saying why, where it names no fully qualified
     /// path, which Windows refuses too; else this tool's directory in LOCALAPPDATA where it names one whole, else in the folder
@@ -154,6 +288,15 @@ public sealed class WindowsHostTests
         Assert.Equal((@"C:\folder\dssharness", null), UserState.OnWindows(null, "local", @"C:\folder"));
         Assert.Equal((null, "no directory of that user's own application data is named there"), UserState.OnWindows(null, null, string.Empty));
     }
+
+    /// <summary>
+    /// Skips the row where this machine's own log no longer holds its start, or may lack a step since - a container's, one that was cleared - and
+    /// for nothing else: a script that failed is red. A query that found nothing it should would be skipped as such a log is, so these rows have to be seen run on a machine whose log is whole.
+    /// </summary>
+    internal static void SkipWhereItsLogLacksIt(WindowsStartTold told)
+        => Assert.SkipWhen(
+            told.Why is { } why && (why.EndsWith(WindowsHost.LostStart, StringComparison.Ordinal) || why.EndsWith(WindowsHost.LostSteps, StringComparison.Ordinal)),
+            $"This machine's own log tells no start: {told.Why}.");
 
     private static string Base64(string value) => Convert.ToBase64String(Encoding.UTF8.GetBytes(value));
 }

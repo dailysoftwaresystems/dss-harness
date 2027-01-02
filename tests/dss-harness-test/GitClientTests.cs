@@ -832,8 +832,7 @@ public sealed class GitClientTests
         await harness.InitializeGitRepositoryAsync(inner, cancellationToken);
         await harness.InitializeGitRepositoryAsync(super, cancellationToken);
 
-        // git refuses a submodule from a local path unless told to allow the file protocol.
-        await harness.RunGitAsync(super, ["-c", "protocol.file.allow=always", "submodule", "add", "--quiet", inner, "sub"], cancellationToken);
+        await harness.AddSubmoduleAsync(super, inner, "sub", cancellationToken);
 
         return Path.Combine(super, "sub");
     }

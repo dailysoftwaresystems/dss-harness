@@ -7,6 +7,7 @@ using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Space;
 using DssHarness.Core.Walks;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -188,6 +189,9 @@ public static class FoldStandings
 /// <param name="changes">Tells what the agent changed itself, before anything takes it.</param>
 public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, FoldLedger? ledger, FlowGraphSyncs graph, ItemChanges changes) : IFlowStepTypeRunner
 {
+    /// <summary>Reads the run's agents.</summary>
+    protected OrchestrationStore Store => store;
+
     /// <inheritdoc/>
     public abstract string Type { get; }
 
@@ -389,7 +393,7 @@ public abstract class FoldFamilyStepRunner(IHarnessContextLoader contextLoader, 
 
                 case FoldStanding.Asks:
                 {
-                    var dryRun = FlowDryRun.Of(dry.Facts!, outside, agent, run.Target) with
+                    var dryRun = FlowDryRun.Of(dry.Facts!, outside, agent, run.Target, deletes: Type == "delete-agent") with
                     {
                         OutsideSaid = FoldWithin.Said(outside, WithinOf(call, folds).Patterns, call.Place.Directories, platform.PathComparison),
                     };
@@ -733,7 +737,8 @@ public sealed class FoldStepRunner(IHarnessContextLoader contextLoader, IHostPla
 /// <param name="graph">The engine's own syncs of the run's codebase graph.</param>
 /// <param name="changes">Tells what the agent changed itself, before anything takes it.</param>
 /// <param name="rerun">Takes away the copy the agent's red tests were run again in.</param>
-public sealed class DeleteAgentStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IAgentService agents, FoldLedger ledger, FlowGraphSyncs graph, ItemChanges changes, RerunTree rerun)
+/// <param name="fileSystem">Reads what the builds in the agent's tree came to, for the run's end to say what its slices freed; <see langword="null"/> where that is not to be said.</param>
+public sealed class DeleteAgentStepRunner(IHarnessContextLoader contextLoader, IHostPlatform platform, OrchestrationStore store, IAgentService agents, FoldLedger ledger, FlowGraphSyncs graph, ItemChanges changes, RerunTree rerun, IFileSystem? fileSystem = null)
     : FoldFamilyStepRunner(contextLoader, platform, store, ledger, graph, changes)
 {
     /// <inheritdoc/>
@@ -748,18 +753,28 @@ public sealed class DeleteAgentStepRunner(IHarnessContextLoader contextLoader, I
         => Folds(call) && AllowancesOf(call).Problem(OptionSpelling.Key) is { } problem ? $"allow: {problem}" : null;
 
     /// <inheritdoc/>
-    protected override Task<UseCaseResult<AgentVerbFacts>> CallAsync(FoldCall call, CancellationToken cancellationToken)
+    protected override async Task<UseCaseResult<AgentVerbFacts>> CallAsync(FoldCall call, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(call);
 
-        return agents.DeleteAsync(
+        var layout = new HarnessLayout(call.Place.Repository, call.Place.Repository);
+        var run = OrchestratorLayout.Of(layout, call.Place.Run);
+        var built = call.Apply && fileSystem is not null ? AgentsFreed.Built(fileSystem, Store, layout, run, call.Agent) : null;
+        var deleted = await agents.DeleteAsync(
             new DeleteAgentRequest(call.Place.Repository, call.Place.Run, call.Agent, Folds(call) ? AllowancesOf(call) : new FoldAllowances(), call.Apply, Discards(call))
             {
                 Expected = call.Expected,
                 Intent = call.Intent,
                 ByRun = true,
             },
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
+
+        if (built is { } bytes && deleted.Outcome.Succeeded)
+        {
+            AgentsFreed.Keep(fileSystem!, run, call.Agent, bytes);
+        }
+
+        return deleted;
     }
 
     /// <inheritdoc/>

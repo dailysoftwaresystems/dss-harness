@@ -148,9 +148,11 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
             request.BoundWhole($"what '{untold}' held when it was last bound does not read, so which files saw what it declared is not told");
         }
 
-        // A file refused before is asked again at each sync; what imports it is as it was for as long as what it is told, and refused for, is.
+        // A file refused before is asked again at each sync; what imports it is as it was for as long as what it is told, and refused for, is. So is one no compiler is here to bind: it is asked of by each sync
+        // as every file nothing bound is, and shows the others what it did, for a compiler that came since has every file asked.
         var still = follow is null ? []
-            : kept!.Refused.Keys.Where(path => linked.Contains(path) && follow.Changed.Contains(path) && follow.Since.GetValueOrDefault(path)?.Blob is { } blob && blob == request.Tree.Entries[path].Blob).ToHashSet(StringComparer.Ordinal);
+            : follow.Changed.Where(path => linked.Contains(path) && follow.Since.GetValueOrDefault(path)?.Blob is { } blob && blob == request.Tree.Entries[path].Blob
+                && (kept!.Refused.ContainsKey(path) || judged.All.OfFile(path).Found.Compiler is null)).ToHashSet(StringComparer.Ordinal);
         using var files = await FilesOfAsync(request.Tree, linked, null, cancellationToken).ConfigureAwait(false);
         var reach = follow is not null && untold is null
             ? await ReachedAsync(follow.Changed.Where(path => !still.Contains(path)).ToHashSet(StringComparer.Ordinal), taken!.Value.Again.Concat(still).Concat(await MergedAsync(Unlike(kept!.Beside, beside)).ConfigureAwait(false)).ToHashSet(StringComparer.Ordinal), Unlike(kept!.Beside, beside)).ConfigureAwait(false) : null;
@@ -213,7 +215,7 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
                 await AskAsync(next, named).ConfigureAwait(false);
 
                 // One refused as it was tells nothing new; one bound now that declares to every file does so to each.
-                var told = next.Where(path => still.Contains(path) && (refused.TryGetValue(path, out var why) ? why != kept!.Refused[path] : bound[path].Extract.Lack is null)).ToList();
+                var told = next.Where(path => still.Contains(path) && (refused.TryGetValue(path, out var why) ? why != kept!.Refused.GetValueOrDefault(path) : bound[path].Extract.Lack is null)).ToList();
 
                 if (told.Any(path => !TypeScriptImports.IsModule(path, bound[path].Extract)))
                 {
@@ -371,6 +373,12 @@ internal sealed class TypeScriptResolver(IProcessRunner runner, IFileSystem file
         foreach (var path in Work.Each(request.Changed ?? (IEnumerable<string>)linked).Where(path => linked.Contains(path) && !bound.ContainsKey(path)).ToList())
         {
             bound[path] = new CodeGraphBoundFile(request.Held(path)!, request.Tree.Entries[path].Settings!);
+        }
+
+        // What was read is what the tree lists: a file written as the compiler ran is bound at the next sync, with the others of this.
+        if (request.Tree.ListedStillAsync is { } listed && files.Seen.Count > 0 && !await listed(files.Seen, cancellationToken).ConfigureAwait(false))
+        {
+            throw new IOException("a file of the tree changed while TypeScript read it");
         }
 
         var tree = request.Tree.DigestWith(Languages, bound);

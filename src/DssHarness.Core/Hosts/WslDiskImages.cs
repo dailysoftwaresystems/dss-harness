@@ -680,7 +680,7 @@ public sealed record WindowsMount(string Place, string Mount);
 /// table (<see cref="WindowsMountTable"/>), the place of that machine it really opens (<see cref="Opened"/>), judged against
 /// the spellings told of each hidden place, read by that same owner (<see cref="Agents.Isolation.PlaceSpellings"/>) once, as
 /// the isolation judged them and handed them back - a place whose spellings cannot all be told refused there
-/// (<see cref="Agents.Isolation.IAgentIsolation.Hidden"/>) - and never spelt again here. A mount whose
+/// (<see cref="Agents.Isolation.IAgentIsolation.HiddenAsync"/>) - and never spelt again here. A mount whose
 /// place holds a hidden place hides it below the mount, by the rest of that name; one whose place lies inside a hidden place
 /// is hidden whole, for all it reaches is in it.
 /// </summary>

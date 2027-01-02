@@ -173,6 +173,7 @@ public sealed partial class ImplementationFlowTests
             harness.Local(fileSystem),
             FlowSlicesTests.Look(harness, TimeProvider.System),
             FlowNoteSenderTests.SenderOf(harness),
+            new DssHarness.Core.Git.SshHostNames(harness.ProcessRunner, harness.Platform),
             updates);
 
         var machineTypes = "build test run check-mutations anchor-balance anchor-citations ci-read ci-wait"
@@ -264,14 +265,15 @@ public sealed partial class ImplementationFlowTests
                 harness.GitClient,
                 new DssHarness.Core.Git.GitPublisher(harness.GitClient, new GhProcess(harness.ProcessRunner)),
                 fileSystem,
-                new TestIsolation()));
+                new TestIsolation(),
+                new DssHarness.Core.Git.SshHostNames(harness.ProcessRunner, harness.Platform)));
         }
 
         IFlowStepRunner runner = new FlowStepRunners(
             [
                 new OrientRunner(harness.ContextLoader, harness.Platform, harness.GitClient, fileSystem, store, harness.WorktreeService, harness.RunLock, new TreeHolders(harness.RunLock, harness.Slots, harness.Identity)),
                 new GraphifyCodebaseRunner(harness.ContextLoader, harness.Platform, harness.CodebaseGraph, store, harness.Output),
-                new PlanCheckRunner(harness.ContextLoader, harness.Platform, new PlanValidator(fileSystem, harness.PathBudget, harness.Platform)),
+                new FailingAsQueued(machine, new PlanCheckRunner(harness.ContextLoader, harness.Platform, new PlanValidator(fileSystem, harness.PathBudget, harness.Platform, harness.GitClient, harness.Output))),
                 new RouteFindingsStepRunner(harness.ContextLoader, harness.Platform, store),
                 new ReviewDeltaStepRunner(harness.ContextLoader, harness.Platform, store, harness.GitClient, harness.CodebaseGraph),
                 create,
@@ -328,6 +330,39 @@ public sealed partial class ImplementationFlowTests
     /// <summary>An answer to the run's open question, within the bound.</summary>
     private static Task<CommandOutcome> AnswerAsync(Kit kit, string answer, string? text = null)
         => kit.Service.AnswerAsync(kit.Tree.Path, "r1", answer, question: null, text: text, textFile: null, again: false, json: false, cancellationToken: Token).WaitAsync(Bound, Token);
+
+    /// <summary>What a run goes on to once a person answered the one question it holds, of an older issue whose mend is not small, with its fix.</summary>
+    private static async Task<CommandOutcome> FixAnsweredAsync(Kit kit, CommandOutcome paused)
+    {
+        Assert.True(FlowExit.Paused == paused.ExitCode, $"{paused.Message} | {string.Join(" | ", paused.Details ?? [])} | {Shown(kit)}");
+        var asked = Questions(kit).Open.Single();
+        Assert.True(FlowQuestions.OlderIssue == asked.Kind, $"{asked.Kind}: {paused.Message} | {string.Join(" | ", paused.Details ?? [])}");
+
+        return await AnswerAsync(kit, "fix");
+    }
+
+    /// <summary>The kind a triage's answer says its issue is one place of, the place itself the only one its search found.</summary>
+    private static JsonObject OnePlace(string where) => new()
+    {
+        ["says"] = "Something is decided wrong at one place.",
+        ["sites"] = new JsonArray(new JsonObject { ["path"] = where, ["symbol"] = "", ["decides"] = "the issue, as it was met" }),
+        ["searches"] = new JsonArray(1),
+        ["others"] = new JsonArray(),
+    };
+
+    /// <summary>The answer of the agent that goes on from its triage to make the small mends it judged: each it is given, mended. Null for every other request.</summary>
+    private static AgentRunResult? MendsTheSmall(AgentStepRequest step)
+    {
+        if (!step.Prompt.Contains("You found the cause of each problem below, and judged its mend small.", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        var mended = Implement();
+        mended["mends"] = new JsonArray([.. System.Text.RegularExpressions.Regex.Matches(step.Prompt, "Its id: `([^`]+)`").Select(id => (JsonNode)new JsonObject { ["id"] = id.Groups[1].Value, ["outcome"] = "mended" })]);
+
+        return Completed(mended);
+    }
 
     /// <summary>The end of a run whose first round's gate is red and whose audit names nothing that would mend it: the run asks, and the red is accepted.</summary>
     private static async Task<CommandOutcome> AcceptedRedAsync(Kit kit, CommandOutcome paused)
@@ -880,6 +915,7 @@ public sealed partial class ImplementationFlowTests
             => step.AgentDefinition switch
             {
                 "triage" => Completed(Triage()),
+                "place-finder" => Completed(PastOwner()),
                 "planner" => Completed(Plan(One())),
                 "plan-auditor" => Completed(Audit()),
                 "implementer" => Completed(Implement()),
@@ -1323,12 +1359,15 @@ public sealed partial class ImplementationFlowTests
             ["kind"] = "feature",
             ["summary"] = "The orders report, shipped.",
             ["touches"] = new JsonArray("src/**"),
+            ["reading"] = new JsonArray(new JsonObject { ["where"] = "src/orders.cs:1-9, Orders", ["says"] = "where a report is made" }),
             ["plan"] = new JsonObject { ["found"] = false, ["where"] = "none", ["file"] = "", ["text"] = "" },
             ["rebuilds"] = new JsonArray([.. rebuilds ?? []]),
             ["preapproval"] = new JsonObject { ["given"] = sentence is not null, ["sentence"] = sentence ?? "" },
             ["ambiguities"] = new JsonArray(),
             ["blockers"] = new JsonArray(),
             ["stops"] = new JsonArray([.. stops ?? []]),
+            ["size"] = new JsonObject { ["judged"] = "planned", ["why"] = "it is new behaviour", ["owner"] = "", ["hours"] = 4 },
+            ["items"] = new JsonArray(),
             ["preExisting"] = new JsonArray(),
         };
 
@@ -1397,6 +1436,7 @@ public sealed partial class ImplementationFlowTests
         => new()
         {
             ["findings"] = new JsonArray([.. findings]),
+            ["smallGaps"] = new JsonArray(),
             ["unchecked"] = new JsonArray(),
             ["tests"] = new JsonArray(),
             ["closure"] = new JsonArray(),
@@ -1580,6 +1620,21 @@ public sealed partial class ImplementationFlowTests
         public IReadOnlyList<string> Names { get; init; } = [];
     }
 
+    /// <summary>The plan's check as the engine runs it, save where a test queued what a run of it ends by: a check that could not look, which no plan makes.</summary>
+    private sealed class FailingAsQueued(MachineSteps script, PlanCheckRunner check) : IFlowStepTypeRunner, IFlowAnswerCheckRunner
+    {
+        /// <inheritdoc/>
+        public string Type => check.Type;
+
+        /// <inheritdoc/>
+        public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
+            => script.Queued(Type) is { } queued ? Task.FromResult(queued) : check.RunAsync(run, cancellationToken);
+
+        /// <inheritdoc/>
+        public Task<IReadOnlyList<string>> AnswerProblemsAsync(FlowStepRun run, CancellationToken cancellationToken)
+            => check.AnswerProblemsAsync(run, cancellationToken);
+    }
+
     /// <summary>
     /// The machine steps of the shipped flow, answered by the script: every run of every type kept as it was handed
     /// in, each answered by the results a test queued for its type in turn - past them, by the type's own standing
@@ -1732,6 +1787,15 @@ public sealed partial class ImplementationFlowTests
 
         private static FlowStepResult Ended(JsonObject output)
             => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: output);
+
+        /// <summary>The next result a test queued for <paramref name="type"/>, a type a runner of its own serves; null where none is.</summary>
+        public FlowStepResult? Queued(string type)
+        {
+            lock (_kept)
+            {
+                return _queued.TryGetValue(type, out var queued) && queued.Count > 0 ? queued.Dequeue() : null;
+            }
+        }
 
         /// <summary>One type this script serves: every run kept, each answered by the queue, else by the type's standing answer.</summary>
         private sealed class Served(MachineSteps script, string type) : IFlowStepTypeRunner
@@ -2159,6 +2223,51 @@ public sealed partial class ImplementationFlowTests
             Assert.False(checks[0].Output!["ok"]!.GetValue<bool>());
             Assert.Contains(checks[0].Output!["problems"]!.AsArray(), problem => problem!.GetValue<string>().Contains("src/not-there.cs", StringComparison.Ordinal));
             Assert.True(checks[1].Output!["ok"]!.GetValue<bool>());
+        }
+
+        /// <summary>
+        /// A small gap of the plan costs no new plan: the audit gives it apart from its findings, the person who approves is
+        /// shown it, the item's builder is handed it, and its review is asked whether it was closed. A finding costs a
+        /// plan as before, and the audit after it is given what the one before found and what changed since, never the items whole again.
+        /// </summary>
+        [Fact]
+        public async Task ASmallGapOfThePlan_GoesToTheBuilderWithTheApproval_AndAFindingToThePlanner()
+        {
+            const string Finding = "one: its instructions leave out where the report is written.";
+            const string Gap = "one: its instructions call the tool by an old name; use the one of src/tool.cs.";
+            using var temp = new TempDirectory();
+            var second = One();
+            var first = second["instructions"]!.GetValue<string>();
+            second["instructions"] = first + "\nWrite the report beside the tool.";
+            var kit = await PrepareAsync(
+                temp,
+                agents =>
+                {
+                    agents.Queue("triage", Completed(Triage()));
+                    agents.Queue("planner", Completed(Plan(One())), Completed(Plan(second)));
+                    var gaps = Audit();
+                    gaps["smallGaps"] = new JsonArray(Gap);
+                    agents.Queue("plan-auditor", Completed(Audit(Finding)), Completed(gaps));
+                });
+
+            var paused = await StartAsync(kit, "request=Ship the orders report.");
+
+            Assert.Equal(FlowExit.Paused, paused.ExitCode);
+            Assert.Equal(2, kit.Agents.Of("planner").Count);
+
+            var audits = kit.Agents.Of("plan-auditor");
+            Assert.Contains("No audit read them before. The items, whole:", audits[0].Prompt, StringComparison.Ordinal);
+            Assert.Contains($"'planning#1.plan-audit' read them before, and found:\n\n- {Finding}\n", audits[1].Prompt.ReplaceLineEndings("\n"), StringComparison.Ordinal);
+            Assert.Contains("Item 'one':\n  instructions:\n  + Write the report beside the tool.\n\nThe items whole", audits[1].Prompt.ReplaceLineEndings("\n"), StringComparison.Ordinal);
+            Assert.DoesNotContain(first, audits[1].Prompt, StringComparison.Ordinal);
+            Assert.Contains(Gap, kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Questions.Single().ProblemShown!.Happened, StringComparison.Ordinal);
+
+            var end = await AnswerAsync(kit, "approve");
+
+            Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {string.Join(" | ", end.Details ?? [])} | {Shown(kit)}");
+            Assert.Equal(2, kit.Agents.Of("planner").Count);
+            Assert.Contains(Gap, kit.Agents.Of("implementer")[0].Prompt, StringComparison.Ordinal);
+            Assert.Contains(Gap, kit.Agents.Of("reviewer-correctness")[0].Prompt, StringComparison.Ordinal);
         }
 
         /// <summary>What the plan's check says of an item that reuses a path the tree does not hold.</summary>
@@ -2832,12 +2941,12 @@ public sealed partial class ImplementationFlowTests
                             ["shows"] = "the frame, twice",
                         },
                         ["solution"] = "Decide it in one method that both call.",
-                        ["size"] = new JsonObject { ["files"] = new JsonArray("src/tool.cs"), ["build"] = "", ["measureFirst"] = new JsonArray() },
+                        ["kind"] = OnePlace("src/tool.cs"),
+                        ["size"] = new JsonObject { ["files"] = new JsonArray("src/tool.cs"), ["build"] = "", ["measureFirst"] = new JsonArray(), ["judged"] = "medium", ["why"] = "two methods change, and each caller of either" },
                         ["priority"] = "P3",
                         ["days"] = 1.5,
                         ["workaround"] = new JsonObject { ["does"] = "", ["days"] = 0, ["leaves"] = "" },
                         ["blocks"] = false,
-                        ["related"] = false,
                         ["critical"] = false,
                         ["why"] = "none held",
                         ["duplicates"] = "",
@@ -3394,7 +3503,7 @@ public sealed partial class ImplementationFlowTests
             // Its comments aside, which speak of the step and are read by no one.
             var lines = WithoutEntry(File.ReadAllText(workflow).Split('\n'), "- name: review-delta").Where(line => !line.TrimStart().StartsWith('#') && line.Trim() != "commit: '{review-delta.commit}'");
             var text = string.Join('\n', lines)
-                .Replace("        dependsOn: [review-delta]\n        when: 'review-delta.first'\n", string.Empty, StringComparison.Ordinal)
+                .Replace("        dependsOn: [review-delta]\n        when: \"review-delta.first && !(input.oneReview ?? false)\"\n", string.Empty, StringComparison.Ordinal)
                 .Replace("[review-delta, review-scope]", "[review-scope]", StringComparison.Ordinal)
                 .Replace("            when: \"any(review-delta.aspects, it == 'correctness')\"\n", string.Empty, StringComparison.Ordinal)
                 .Replace(" && any(review-delta.aspects, it == 'closure')", string.Empty, StringComparison.Ordinal);
@@ -4137,9 +4246,9 @@ public sealed partial class ImplementationFlowTests
         }
 
         /// <summary>
-        /// The fix of an older issue no step waits for always finds a seat in the shipped flow, at its shipped limit of open agents and
-        /// at one: each agent the run holds as the issue is met - the item's, met by its builder or a reviewer, or the scribe's at the
-        /// run's end - is deleted by steps that wait for no issue, so the fix takes the seat after it. Red where such a deletion
+        /// The small fix of an older issue no step waits for, made by the agent that triaged it, always finds a seat in the shipped flow, at its
+        /// shipped limit of open agents and at one: each agent the run holds as the issue is met - the item's, met by its builder or a reviewer, or
+        /// the scribe's at the run's end - is deleted by steps that wait for no issue, so the fix takes the seat after it. Red where such a deletion
         /// comes to stand behind a step that takes the run's issues or sends the work on.
         /// </summary>
         /// <param name="reporter">Who meets the issue.</param>
@@ -4170,7 +4279,7 @@ public sealed partial class ImplementationFlowTests
                 ground: new Ground(Legs: true),
                 script: agents =>
                 {
-                    agents.Queue("diagnostician", Completed(Diagnosis(course: "fix", items: [Remedy("parser", "src/parser/**")])));
+                    agents.Answer = MendsTheSmall;
                     agents.Queue(reporter, Completed(met));
                     agents.Queue("pre-existing-triage", Completed(new JsonObject
                     {
@@ -4184,12 +4293,12 @@ public sealed partial class ImplementationFlowTests
                             ["shows"] = "the frame, twice",
                         },
                         ["solution"] = "Decide it in one method that both call.",
-                        ["size"] = new JsonObject { ["files"] = new JsonArray("src/parser/parser.cs"), ["build"] = "", ["measureFirst"] = new JsonArray() },
+                        ["kind"] = OnePlace("src/parser/parser.cs"),
+                        ["size"] = new JsonObject { ["files"] = new JsonArray("src/parser/parser.cs"), ["build"] = "", ["measureFirst"] = new JsonArray(), ["judged"] = "small", ["why"] = "one line of one file, and its cause is known" },
                         ["priority"] = "",
-                        ["days"] = 1.5,
+                        ["days"] = 0.25,
                         ["workaround"] = new JsonObject { ["does"] = "", ["days"] = 0, ["leaves"] = "" },
                         ["blocks"] = false,
-                        ["related"] = false,
                         ["critical"] = true,
                         ["why"] = "the last line of each file is lost",
                         ["duplicates"] = "",
@@ -4207,7 +4316,8 @@ public sealed partial class ImplementationFlowTests
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
             var flow = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!;
             Assert.Equal(nameof(FlowRunStatus.Done), flow.Status);
-            Assert.Contains(flow.Steps, step => step.Step == "recover.remedies.checkpoint" && step.State == nameof(FlowInstanceState.Done));
+            Assert.Contains(flow.Steps, step => step.Step == "recover.small-mends.checkpoint" && step.State == nameof(FlowInstanceState.Done));
+            Assert.Empty(kit.Agents.Of("diagnostician"));
             Assert.DoesNotContain(flow.Steps, step => step.Error?.Contains("it waits on open agents", StringComparison.Ordinal) == true);
         }
 
@@ -4253,12 +4363,12 @@ public sealed partial class ImplementationFlowTests
                             ["shows"] = "the frame, twice",
                         },
                         ["solution"] = "Decide it in one method that both call.",
-                        ["size"] = new JsonObject { ["files"] = new JsonArray("src/parser/parser.cs"), ["build"] = "", ["measureFirst"] = new JsonArray() },
-                        ["priority"] = "",
+                        ["kind"] = OnePlace("src/parser/parser.cs"),
+                        ["size"] = new JsonObject { ["files"] = new JsonArray("src/parser/parser.cs"), ["build"] = "", ["measureFirst"] = new JsonArray(), ["judged"] = "medium", ["why"] = "two methods change, and each caller of either" },
+                        ["priority"] = "P2",
                         ["days"] = 1.5,
                         ["workaround"] = new JsonObject { ["does"] = "", ["days"] = 0, ["leaves"] = "" },
                         ["blocks"] = true,
-                        ["related"] = false,
                         ["critical"] = false,
                         ["why"] = "the frame cannot be named while two methods decide it",
                         ["duplicates"] = "",
@@ -4267,7 +4377,7 @@ public sealed partial class ImplementationFlowTests
                 },
                 machine: steps => steps.Queue("build", MachineSteps.Red(HarnessExit.CommandFailed, "the build is red: Tool.Frame is not defined")));
 
-            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+            var done = await FixAnsweredAsync(kit, await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes"));
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
             Assert.Equal(
@@ -4541,7 +4651,7 @@ public sealed partial class ImplementationFlowTests
         /// <summary>
         /// A verify whose inputs moved raises nothing and asks no builder: the retry table runs it again as the tree
         /// settles, and past its retries the step fails as what it is - no verdict of its own - which no handler takes and
-        /// the recovery puts to the person.
+        /// no change of the code mends: the person is asked at once, and no agent is paid to find out why.
         /// </summary>
         [Fact]
         public async Task AVerifyWhoseInputsMoved_RaisesNothing_AndIsAskedOfThePerson()
@@ -4558,12 +4668,6 @@ public sealed partial class ImplementationFlowTests
                 temp,
                 ground: new Ground(Legs: true),
                 clock: clock,
-                script: agents => agents.Queue(
-                    "diagnostician",
-                    Completed(Diagnosis(
-                        course: "person",
-                        summary: "The tree will not settle while the verify runs",
-                        choices: [Choice("Retry the verify", "the step runs again once the tree settles")]))),
                 machine: steps => steps.Queue("test", MachineSteps.Green(), moved, moved, moved, moved));
 
             var starting = StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
@@ -4578,15 +4682,12 @@ public sealed partial class ImplementationFlowTests
             Assert.True(kit.Agents.Of("implementer").Count == 1, $"the builder was asked {kit.Agents.Of("implementer").Count} times | {Shown(kit)}");
             Assert.Equal(4, kit.Steps.Of("test").Count(run => run.Step.Name == "verify"));
 
-            var diagnoses = kit.Agents.Of("diagnostician");
-
-            Assert.True(diagnoses.Count == 1, Shown(kit));
-            Assert.Contains("verify", diagnoses[0].Prompt, StringComparison.Ordinal);
+            Assert.Empty(kit.Agents.Of("diagnostician"));
 
             var asked = Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltQuestions(kit.RunOf())!.Open);
 
-            Assert.True(asked.RaisedBy?.Step?.Contains("direction", StringComparison.Ordinal) == true, Shown(kit));
-            Assert.Contains("The tree will not settle while the verify runs", asked.ProblemShown!.Happened, StringComparison.Ordinal);
+            Assert.Equal(("failure", "rounds#1.items[0].verify"), (asked.Kind, asked.RaisedBy?.Step));
+            Assert.Contains("the leg's inputs moved while it ran", asked.ProblemShown!.Happened, StringComparison.Ordinal);
         }
 
         /// <summary>
@@ -4607,7 +4708,7 @@ public sealed partial class ImplementationFlowTests
         /// what went wrong and no person anything.
         /// </summary>
         [Theory]
-        [InlineData("symbolic-ref", 2, "orient")]
+        [InlineData("MERGE_HEAD", 2, "orient")]
         [InlineData("init", 1, "intake.triage")]
         public async Task AMachineWithNoRoomForOneGit_CostsItsStepOneRetry_AndTheRunGoesOnToItsEnd(string git, int at, string step)
         {
@@ -4620,7 +4721,7 @@ public sealed partial class ImplementationFlowTests
                 temp,
                 clock: clock,
 
-                // The step's own question alone: which branch the main checkout is on the command that begins the run asks first.
+                // The step's own question alone: where the main checkout stands the command that begins the run asks first.
                 processes: inner => full = new NoRoomOnce(inner, request => started && request.Arguments.Contains(git) && Interlocked.Increment(ref asked) == at));
             started = true;
 
@@ -4890,7 +4991,6 @@ public sealed partial class ImplementationFlowTests
                         ["where"] = new JsonArray("tests/ReportTests.cs"),
                         ["size"] = new JsonObject { ["files"] = new JsonArray(), ["build"] = "", ["measureFirst"] = new JsonArray() },
                         ["blocks"] = true,
-                        ["related"] = false,
                         ["critical"] = false,
                         ["why"] = "the test is green on the base commit",
                         ["duplicates"] = "",
@@ -5235,7 +5335,7 @@ public sealed partial class ImplementationFlowTests
         /// and both are named together, never one alone, by the item and by the gate. The items are built one at a time - the
         /// run's agents narrowed to one open at once - so each is made from a main tree that holds every fold before it: a,
         /// then c, then b. Item a's file turns RateTests red only beside item c's, and c runs PriceTests alone, so a's verify
-        /// and c's are green; b, made from a tree that holds both, finds RateTests red. Its proof runs it again in b's tree,
+        /// and c's are green; b, made from a tree that holds both, finds RateTests red, which its own changes chose and its step does not name. Its proof runs it again in b's tree,
         /// red; twice without b's own changes, red - so it was red before them - and twice without the folded changes of a,
         /// the one other item that selected it, green: a is needed. With a's changes alone - b's own and c's taken out - it
         /// passes too, so it needs another's as well: c, whose record selected nothing of it, is tried, twice without its
@@ -5255,7 +5355,7 @@ public sealed partial class ImplementationFlowTests
             const string Together = $"it is red only with {ASaid}'s and {CSaid}'s changes together: taking out either made it pass, so neither is blamed alone";
 
             using var temp = new TempDirectory();
-            var legs = new TreeLegs([Prices, Rates], (tree, unit) => unit == Rates && Holds(tree, AWrites) && Holds(tree, CWrites));
+            var legs = new TreeLegs([Prices, Rates], (tree, unit) => unit == Rates && Holds(tree, AWrites) && Holds(tree, CWrites)) { Chosen = (tree, unit) => unit == Rates && Holds(tree, BWrites) };
             var kit = await PrepareAsync(
                 temp,
                 ground: new Ground(Legs: true),
@@ -5264,7 +5364,7 @@ public sealed partial class ImplementationFlowTests
                 builds: legs,
                 script: agents =>
                 {
-                    agents.Queue("planner", Completed(Plan(One("a", "src/a/**", tests: [Rates]), One("c", "src/c/**", tests: [Prices]), One("b", "src/b/**", tests: [Rates]))));
+                    agents.Queue("planner", Completed(Plan(One("a", "src/a/**", tests: [Rates]), One("c", "src/c/**", tests: [Prices]), One("b", "src/b/**", tests: [Prices]))));
                     agents.Answer = step => Writes(step, ("src/a/**", AWrites, "a\n"), ("src/c/**", CWrites, "c\n"), ("src/b/**", BWrites, "b\n"));
                 });
 
@@ -5285,14 +5385,15 @@ public sealed partial class ImplementationFlowTests
             var verify = Done(kit, $"{B}.verify");
 
             Assert.Single(kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps, step => step.Instance.StartsWith($"{B}.verify", StringComparison.Ordinal));
-            Assert.Equal(
-                [(RatesTest, (string?)Rates, FlowProofVerdicts.Before, (string?)null, false, $"red without {BSaid}'s own changes too: it was red without them, twice; {Together}; also selected by {ASaid} (named; passed in its own run)")],
-                Told(verify));
+            // Red before b and none of its own, so among nothing b is to mend: counted, and told whole by the proof.
+            Assert.Empty(Told(verify));
+            Assert.Equal(1, verify.Output!["red"]![0]!["olderTests"]!.GetValue<int>());
 
             var proof = ProofOf(kit, verify)!;
             var test = Assert.Single(Assert.Single(proof.Legs, leg => leg.Leg == Leg).Tests);
 
             Assert.Equal((B, BSaid, true), (proof.Item, proof.ItemSaid, proof.Ended));
+            Assert.Equal($"red without {BSaid}'s own changes too: it was red without them, twice; {Together}; also selected by {ASaid} (named; passed in its own run)", test.Said(BSaid));
             Assert.Equal((RatesTest, (string?)Rates, FlowProofVerdicts.Before, (string?)null, $"it was red without them, twice; {Together}", false), (test.Test, test.Unit, test.Verdict, test.Owner, test.Why, test.CombinedOnly));
             Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, AgainOutcomes.Red, AgainOutcomes.Red, AgainOutcomes.Red) { InCopy = AgainOutcomes.Red }, test.Runs);
             Assert.Equal([(A, ASaid, AffectedSources.Named, 0, (string?)AgainOutcomes.Passed, (string?)null, (string?)"rounds#1.items[0].verify")], test.Evidence.Select(Reached));
@@ -5341,7 +5442,7 @@ public sealed partial class ImplementationFlowTests
             const string GateWhy = $"it was red when run again in the same tree; {Together}";
 
             Assert.Equal(
-                [(RatesTest, (string?)Rates, FlowProofVerdicts.Red, (string?)null, false, $"red: {GateWhy}; selected by {ASaid} (named; passed in its own run), {BSaid} (named; red in its own run (before))")],
+                [(RatesTest, (string?)Rates, FlowProofVerdicts.Red, (string?)null, false, $"red: {GateWhy}; selected by {ASaid} (named; passed in its own run), {BSaid} (changes; red in its own run (before))")],
                 Told(gate));
             Assert.Equal(((string?)null, (string?)null, true), (atGate.Item, atGate.ItemSaid, atGate.Ended));
             Assert.Equal((FlowProofVerdicts.Red, (string?)null, GateWhy, false), (red.Verdict, red.Owner, red.Why, red.CombinedOnly));
@@ -5349,7 +5450,7 @@ public sealed partial class ImplementationFlowTests
             Assert.Equal(
                 [
                     (A, ASaid, AffectedSources.Named, 0, (string?)AgainOutcomes.Passed, (string?)null, (string?)"rounds#1.items[0].verify"),
-                    (B, BSaid, AffectedSources.Named, 0, (string?)AgainOutcomes.Red, (string?)FlowProofVerdicts.Before, (string?)$"{B}.verify"),
+                    (B, BSaid, AffectedSources.Changes, 0, (string?)AgainOutcomes.Red, (string?)FlowProofVerdicts.Before, (string?)$"{B}.verify"),
                 ],
                 red.Evidence.Select(Reached));
             Assert.Equal(
@@ -5370,6 +5471,549 @@ public sealed partial class ImplementationFlowTests
                     (C, string.Empty, CWrites, 0, (string?)null),
                 ],
                 atGate.Views.Select(Viewed));
+        }
+
+        /// <summary>What the build of a tree that does not build says first (<see cref="TreeLegs.Unbuilt"/>).</summary>
+        private const string BuildError = "the name 'Frame' does not exist";
+
+        /// <summary>The answer of a triage that has <paramref name="title"/> fixed.</summary>
+        private static JsonObject Fixes(string title, string where, string solution) => new()
+        {
+            ["course"] = "fix",
+            ["title"] = title,
+            ["description"] = "What the item met, there before it.",
+            ["where"] = new JsonArray(where),
+            ["proof"] = new JsonObject
+            {
+                ["call"] = new JsonObject { ["call"] = 1, ["tool"] = "build_leg", ["asked"] = Leg, ["found"] = title },
+                ["shows"] = title,
+            },
+            ["solution"] = solution,
+            ["kind"] = OnePlace(where),
+            ["size"] = new JsonObject { ["files"] = new JsonArray(where), ["build"] = "", ["measureFirst"] = new JsonArray(), ["judged"] = "medium", ["why"] = "it is more than one agent's small mend" },
+            ["priority"] = "P2",
+            ["days"] = 0.5,
+            ["workaround"] = new JsonObject { ["does"] = "", ["days"] = 0, ["leaves"] = "" },
+            ["blocks"] = true,
+            ["critical"] = true,
+            ["why"] = "the item cannot be proved past it",
+            ["duplicates"] = "",
+            ["joins"] = "",
+        };
+
+        /// <summary>
+        /// A build other items' folds broke together, each of which builds without the other: b, made from a tree that holds a's and c's folds, does not build, nor does it without
+        /// b's own changes. Its builder is not asked; the engine reports it, naming whose changes broke it, to the triage and through it
+        /// to the recovery, whose remedy puts a's file right in the main tree; then b's verify runs again on that tree, builds, and b folds.
+        /// Red where b goes on unbuilt, where its builder is asked for a build it cannot mend, or where nobody is told who broke it.
+        /// </summary>
+        [Fact]
+        public async Task ABuildOtherItemsFoldsBroke_IsReportedByTheEngine_NamingThem_AndFixedAtItsRoot_BeforeTheItemThatMeetsItFolds()
+        {
+            const string B = "rounds#1.items[2]";
+            const string Breakers = $"The changes this run folded of {ASaid} and work item 'c' (rounds#1.items[1]) broke it";
+            using var temp = new TempDirectory();
+            var legs = new TreeLegs([Prices, Rates], (_, _) => false) { Unbuilt = tree => Holds(tree, AWrites, "a\n") && Holds(tree, CWrites) };
+            string? main = null;
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                commits: true,
+                legs: legs,
+                builds: legs,
+                script: agents =>
+                {
+                    agents.Queue("planner", Completed(Plan(One("a", "src/a/**", tests: [Rates]), One("c", "src/c/**", tests: [Prices]), One("b", "src/b/**", tests: [Rates]))));
+                    agents.Queue("pre-existing-triage", Completed(Fixes("The build is broken", "src/a/a.txt", "Put a's file right.")));
+                    agents.Queue("diagnostician", Completed(Diagnosis(course: "fix", items: [Remedy("mended", "src/a/**", Rates)])));
+                    agents.Answer = step =>
+                    {
+                        if (step.AgentDefinition?.StartsWith("review", StringComparison.Ordinal) == true)
+                        {
+                            // Neither of the first two is let go before both are folded: b's tree is made with both.
+                            TestWaits.Until(() => Holds(main!, AWrites) && Holds(main!, CWrites));
+                        }
+
+                        return Writes(step, ("src/a/**", AWrites, step.Prompt.StartsWith(RemedyBuilt, StringComparison.Ordinal) ? "mended\n" : "a\n"), ("src/c/**", CWrites, "c\n"), ("src/b/**", BWrites, "b\n"));
+                    };
+                });
+
+            main = kit.Tree.Path;
+            await EditWorkflowAsync(kit, lines => WithLineInstead(lines, "maxOpenAgents: 4", "maxOpenAgents: 2"));
+
+            var done = await FixAnsweredAsync(kit, await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=both"));
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+            Assert.DoesNotContain(kit.Agents.Of("implementer"), step => step.Prompt.StartsWith(Mend, StringComparison.Ordinal));
+
+            var asked = Assert.Single(kit.Agents.Of("pre-existing-triage")).Prompt;
+            Assert.Contains(Breakers, asked, StringComparison.Ordinal);
+            Assert.Contains(BuildError, asked, StringComparison.Ordinal);
+            _ = Assert.Single(kit.Agents.Of("diagnostician"));
+            FoldedOnceBuilt(kit, B, BWrites);
+        }
+
+        /// <summary>
+        /// A build broken before the run is an older issue that blocks, and one fix serves the two items that meet it side by side: the
+        /// engine reports it with no builder asked, one triage and one diagnostician are asked, and once it is fixed at its root each item is
+        /// tested again, and folded. Red where an item goes on unbuilt, for its build was red without its changes too, and where each has it fixed.
+        /// </summary>
+        [Fact]
+        public async Task ABuildBrokenBeforeTheRun_IsFixedOnce_ForBothItemsThatMeetIt_ThenEachIsVerifiedAndFolded()
+        {
+            const string Frame = "src/frame/frame.cs";
+            using var temp = new TempDirectory();
+            var legs = new TreeLegs([Rates], (_, _) => false) { Unbuilt = tree => !Holds(tree, Frame) };
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                commits: true,
+                legs: legs,
+                builds: legs,
+                script: agents =>
+                {
+                    agents.Queue("planner", Completed(Plan(One("a", "src/a/**", tests: [Rates]), One("b", "src/b/**", tests: [Rates]))));
+                    agents.Queue("diagnostician", Completed(Diagnosis(course: "fix", items: [Remedy("frame", "src/frame/**", Rates)])));
+                    agents.Queue("pre-existing-triage", Completed(Fixes("The tree does not build", Frame, "Declare the frame.")));
+                    agents.Answer = step => step.AgentDefinition == "implementer" && step.Workspace.Worktree is { } tree && step.Prompt.StartsWith(RemedyBuilt, StringComparison.Ordinal)
+                        ? Framed(tree)
+                        : Writes(step, ("src/a/**", AWrites, "a\n"), ("src/b/**", BWrites, "b\n"));
+                });
+
+            var done = await FixAnsweredAsync(kit, await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=both"));
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+            Assert.DoesNotContain(kit.Agents.Of("implementer"), step => step.Prompt.StartsWith(Mend, StringComparison.Ordinal));
+            _ = Assert.Single(kit.Agents.Of("pre-existing-triage"));
+            _ = Assert.Single(kit.Agents.Of("diagnostician"));
+            FoldedOnceBuilt(kit, A, AWrites);
+            FoldedOnceBuilt(kit, "rounds#1.items[1]", BWrites);
+
+            static AgentRunResult? Framed(string tree)
+            {
+                OrchestrationKit.Write(tree, Frame, "frame\n");
+                return null;
+            }
+        }
+
+        /// <summary>
+        /// A test an item of the plan names that was red before it is that item's work: its own builder is asked, once, and mends it - no
+        /// triage, no diagnostician. Where that builder says its cause is not the item's, in words of its own, it is an older failure that
+        /// blocks: fixed at its root first, by a remedy whose own builder mends what its first try leaves red; then the item is tested
+        /// again, and folded. Red where the item folds on a test that proves nothing of it, and where the remedy does.
+        /// Another issue it tells beside its mending, which only speaks of the test or stands at a test whose name begins as that one's, is
+        /// that other issue still.
+        /// </summary>
+        /// <param name="its">Whether the cause is the item's to mend.</param>
+        /// <param name="beside">Where another issue its builder tells stands; null for none.</param>
+        [Theory]
+        [InlineData(true, null)]
+        [InlineData(false, null)]
+        [InlineData(true, "docs/notes.md")]
+        [InlineData(true, "LongerName")]
+        public async Task ATestTheItemNames_RedBeforeIt_IsItsBuildersToMend_AndAnOlderFailureOnceItSaysItIsNot(bool its, string? beside)
+        {
+            const string Rate = "src/rate/rate.txt";
+            using var temp = new TempDirectory();
+            var legs = new TreeLegs([Rates], (tree, _) => !Holds(tree, Rate, "right\n") && !Holds(tree, AWrites, "right\n"));
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                commits: true,
+                legs: legs,
+                builds: legs,
+                script: agents =>
+                {
+                    agents.Queue("planner", Completed(Plan(One("a", "src/a/**", tests: [Rates]))));
+                    agents.Queue("diagnostician", Completed(Diagnosis(course: "fix", items: [Remedy("rate", "src/rate/**", Rates)])));
+                    agents.Queue("pre-existing-triage", Completed(beside is null ? Fixes("The rate is wrong", Rate, "Put the rate right.") : Unproven(Fixes("The notes are out of date", "docs/notes.md", ""))));
+                    agents.Answer = step => step.AgentDefinition != "implementer" || step.Workspace.Worktree is not { } tree ? null
+                        : Mends(step) && Holds(tree, AWrites) && !Holds(tree, Rate) ? its ? beside is null ? Wrote(tree, AWrites, "right\n") : MendedAndTold(tree, beside) : NotIts(Rates)
+                        : Mends(step) ? Wrote(tree, Rate, "right\n")
+                        : step.Prompt.StartsWith(RemedyBuilt, StringComparison.Ordinal) ? Wrote(tree, Rate, "wrong\n")
+                        : Writes(step, ("src/a/**", AWrites, "a\n"));
+                });
+
+            var ended = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=both");
+            var done = its ? ended : await FixAnsweredAsync(kit, ended);
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+            Assert.Equal(
+                its ? (1, beside is null ? 0 : 1, 0) : (2, 1, 1),
+                (kit.Agents.Of("implementer").Count(Mends), kit.Agents.Of("pre-existing-triage").Count, kit.Agents.Of("diagnostician").Count));
+
+            if (!its)
+            {
+                // Its own words, told by the engine as the one failure every item that meets it means.
+                var asked = Assert.Single(kit.Agents.Of("pre-existing-triage")).Prompt;
+                Assert.Contains($"The test '{Rates}.Holds' is red", asked, StringComparison.Ordinal);
+
+                // And what it found of the cause is told with it.
+                Assert.Contains("The rate the test reads is not written by this item.", asked, StringComparison.Ordinal);
+            }
+            else if (beside is not null)
+            {
+                var asked = Assert.Single(kit.Agents.Of("pre-existing-triage")).Prompt;
+                Assert.Contains("The notes are out of date", asked, StringComparison.Ordinal);
+                Assert.DoesNotContain($"The test '{Rates}.Holds' is red", asked, StringComparison.Ordinal);
+            }
+
+            FoldedOnceBuilt(kit, A, AWrites);
+
+            static JsonObject Unproven(JsonObject answer)
+            {
+                (answer["course"], answer["blocks"], answer["critical"]) = ("unproven", false, false);
+                return answer;
+            }
+
+            static AgentRunResult MendedAndTold(string tree, string where)
+            {
+                _ = Wrote(tree, AWrites, "right\n");
+                var answer = Implement();
+                answer["preExisting"] = new JsonArray(new JsonObject
+                {
+                    ["title"] = "The notes are out of date",
+                    ["description"] = $"Seen while running {Rates}.Holds.",
+                    ["where"] = new JsonArray(where == "LongerName" ? $"{Rates}.HoldsTwice" : where),
+                    ["evidence"] = new JsonArray($"{Rates}.Holds names them"),
+                    ["blocks"] = false,
+                    ["reaches"] = "nothing",
+                });
+                return Completed(answer);
+            }
+        }
+
+        /// <summary>
+        /// Two items of the plan name one test that was red before both: the first to meet it has its builder mend it, and the other waits
+        /// for that one's work, its own builder never asked; once it is folded the other's tree takes it in, its tests run again, and it is
+        /// folded. No triage, and no second fix. Red where both mend it.
+        /// </summary>
+        [Fact]
+        public async Task ATestTwoItemsName_RedBeforeBoth_IsMendedByTheOne_AndTheOtherWaitsForItsWork()
+        {
+            using var temp = new TempDirectory();
+            const string Right = "right\n";
+            var both = 0;
+            var met = new TaskCompletionSource();
+            var legs = new TreeLegs([Rates], (tree, _) => !Holds(tree, AWrites, Right) && !Holds(tree, BWrites, Right));
+            var waited = new System.Collections.Concurrent.ConcurrentBag<string>();
+            Kit? run = null;
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                commits: true,
+                legs: legs,
+                builds: legs,
+                script: agents =>
+                {
+                    agents.Queue("planner", Completed(Plan(One("a", "src/a/**", tests: [Rates]), One("b", "src/b/**", tests: [Rates]))));
+                    agents.Answer = step =>
+                    {
+                        if (step.AgentDefinition != "implementer" || step.Workspace.Worktree is not { } tree)
+                        {
+                            return null;
+                        }
+
+                        if (!Mends(step))
+                        {
+                            return Writes(step, ("src/a/**", AWrites, "a\n"), ("src/b/**", BWrites, "b\n"));
+                        }
+
+                        // Mended only once the other's tests are red too, and it waits: its record says for whom.
+                        _ = Interlocked.Increment(ref both);
+                        TestWaits.Until(() => WaitsOfMends(run!).Any());
+                        waited.Add(string.Join("; ", WaitsOfMends(run!)));
+                        return Wrote(tree, Holds(tree, AWrites) ? AWrites : BWrites, Right);
+                    };
+                });
+
+            run = kit;
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=both");
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+            Assert.Equal((1, 0, 0), (both, kit.Agents.Of("pre-existing-triage").Count, kit.Agents.Of("diagnostician").Count));
+            Assert.Contains($"to fold its work, which mends '{Rates}.Holds'", Assert.Single(waited), StringComparison.Ordinal);
+            FoldedOnceBuilt(kit, A, AWrites);
+            FoldedOnceBuilt(kit, "rounds#1.items[1]", BWrites);
+        }
+
+        /// <summary>
+        /// The item that met the test first is still the one that mends it after a pause: its builder's first repair leaves the test red, its
+        /// second breaks off and a person is asked, and the session that takes the run up asks that item's builder again, never the other's,
+        /// whose repair was raised before that second one. Red where a session reads only the repairs still to start.
+        /// </summary>
+        [Fact]
+        public async Task ATestTwoItemsName_IsStillMendedByTheOneThatMetItFirst_AfterAPause()
+        {
+            using var temp = new TempDirectory();
+            const string Right = "right\n";
+            var asked = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            var legs = new TreeLegs([Rates], (tree, _) => !Holds(tree, AWrites, Right) && !Holds(tree, BWrites, Right));
+            Kit? run = null;
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                commits: true,
+                legs: legs,
+                builds: legs,
+                script: agents =>
+                {
+                    agents.Queue("planner", Completed(Plan(One("a", "src/a/**", tests: [Rates]), One("b", "src/b/**", tests: [Rates]))));
+                    agents.Answer = step =>
+                    {
+                        if (step.AgentDefinition != "implementer" || step.Workspace.Worktree is not { } tree)
+                        {
+                            return null;
+                        }
+
+                        if (!Mends(step))
+                        {
+                            return Writes(step, ("src/a/**", AWrites, "a\n"), ("src/b/**", BWrites, "b\n"));
+                        }
+
+                        var own = Holds(tree, AWrites) ? AWrites : BWrites;
+                        asked.Enqueue(own);
+
+                        if (asked.Count == 1)
+                        {
+                            // The other's repair is raised, and waits, before this one's second is.
+                            TestWaits.Until(() => WaitsOfMends(run!).Any());
+                            return null;
+                        }
+
+                        return asked.Count == 2 ? new AgentRunResult(AgentRunStatus.Failed, Error: "the session broke off") : Wrote(tree, own, Right);
+                    };
+                });
+
+            run = kit;
+            var paused = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=both");
+
+            Assert.True(FlowExit.Paused == paused.ExitCode, $"{paused.Message} | {Shown(kit)}");
+            Assert.EndsWith(".mend+2", Questions(kit).Open.Single().RaisedBy?.Step, StringComparison.Ordinal);
+
+            var done = await AnswerAsync(kit, "retry");
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+            Assert.True(asked.TryPeek(out var first));
+            Assert.Equal([first, first, first], asked);
+            Assert.Empty(kit.Agents.Of("pre-existing-triage"));
+            FoldedOnceBuilt(kit, A, AWrites);
+            FoldedOnceBuilt(kit, "rounds#1.items[1]", BWrites);
+        }
+
+        /// <summary>
+        /// Where the item that met the test first leaves the run without mending it - its builder says it cannot, and a person skips the
+        /// item - the one that waited for its work has its own builder mend the test, and is folded. Red where it waits for ever.
+        /// </summary>
+        [Fact]
+        public async Task ATestTwoItemsName_IsMendedByTheOther_WhereTheOneThatMetItFirstIsSkipped()
+        {
+            using var temp = new TempDirectory();
+            const string Right = "right\n";
+            var asked = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            var legs = new TreeLegs([Rates], (tree, _) => !Holds(tree, AWrites, Right) && !Holds(tree, BWrites, Right));
+            Kit? run = null;
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                commits: true,
+                legs: legs,
+                builds: legs,
+                script: agents =>
+                {
+                    agents.Queue("planner", Completed(Plan(One("a", "src/a/**", tests: [Rates]), One("b", "src/b/**", tests: [Rates]))));
+                    agents.Answer = step =>
+                    {
+                        if (step.AgentDefinition != "implementer" || step.Workspace.Worktree is not { } tree)
+                        {
+                            return null;
+                        }
+
+                        if (!Mends(step))
+                        {
+                            return Writes(step, ("src/a/**", AWrites, "a\n"), ("src/b/**", BWrites, "b\n"));
+                        }
+
+                        var own = Holds(tree, AWrites) ? AWrites : BWrites;
+                        asked.Enqueue(own);
+
+                        if (asked.Count > 1)
+                        {
+                            return Wrote(tree, own, Right);
+                        }
+
+                        TestWaits.Until(() => WaitsOfMends(run!).Any());
+                        return Completed(Implement(blocked: [Blocked()]));
+                    };
+                });
+
+            run = kit;
+            var paused = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=both");
+
+            Assert.True(FlowExit.Paused == paused.ExitCode, $"{paused.Message} | {Shown(kit)}");
+            Assert.Contains(".item-blocked", Questions(kit).Open.Single().RaisedBy?.Step, StringComparison.Ordinal);
+
+            var done = await AnswerAsync(kit, "skip");
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+            Assert.True(asked.TryPeek(out var first));
+            var (item, other) = first == AWrites ? ("rounds#1.items[1]", BWrites) : (A, AWrites);
+            Assert.Equal([first, other], asked);
+            FoldedOnceBuilt(kit, item, other);
+            Assert.False(Holds(kit.Tree.Path, first), "the skipped item's work is in the main tree");
+        }
+
+        /// <summary>What the repairs of the run's items wait for, where that is another item's work.</summary>
+        private static IEnumerable<string> WaitsOfMends(Kit kit)
+            => kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps
+                .Where(step => step.Instance.EndsWith(".mend", StringComparison.Ordinal))
+                .SelectMany(step => step.WaitsOn)
+                .Where(wait => wait.Contains("to fold its work", StringComparison.Ordinal));
+
+        /// <summary>Whether <paramref name="step"/> asks a builder to mend what its tests show.</summary>
+        private static bool Mends(AgentStepRequest step) => step.Prompt.StartsWith(Mend, StringComparison.Ordinal);
+
+        /// <summary>A builder's answer as it is, with a file written.</summary>
+        private static AgentRunResult? Wrote(string tree, string file, string text)
+        {
+            OrchestrationKit.Write(tree, file, text);
+            return null;
+        }
+
+        /// <summary>A builder's answer that <paramref name="unit"/>'s red test is none of its item's, in its own words.</summary>
+        private static AgentRunResult NotIts(string unit)
+        {
+            var answer = Implement();
+            answer["preExisting"] = new JsonArray(new JsonObject
+            {
+                ["title"] = "The rate is wrong",
+                ["description"] = "The rate the test reads is not written by this item.",
+                ["where"] = new JsonArray($"{unit}.Holds"),
+                ["evidence"] = new JsonArray("it was red without the item's changes, twice"),
+                ["blocks"] = true,
+                ["reaches"] = "nothing",
+            });
+            return Completed(answer);
+        }
+
+        /// <summary>
+        /// A remedy that cannot mend the failure it is there to fix has the person asked, once, at the bound of its repairs - never each of the
+        /// two items that wait for it, and none of them is stuck: once the person has lifted what kept it red, both are tested and folded.
+        /// </summary>
+        [Fact]
+        public async Task ARemedyThatCannotMendItsOwnFailure_AsksThePersonOnce_AndBothItemsThatWaitGoOnAfter()
+        {
+            const string Rate = "src/rate/rate.txt";
+            using var temp = new TempDirectory();
+            var lifted = false;
+            var legs = new TreeLegs([Rates], (_, _) => !lifted);
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                commits: true,
+                legs: legs,
+                builds: legs,
+                script: agents =>
+                {
+                    agents.Queue("planner", Completed(Plan(One("a", "src/a/**", tests: [Rates]), One("b", "src/b/**", tests: [Rates]))));
+                    agents.Queue("diagnostician", Completed(Diagnosis(course: "fix", items: [Remedy("rate", "src/rate/**", Rates)])));
+                    agents.Queue("pre-existing-triage", Completed(Fixes("The rate is wrong", Rate, "Put the rate right.")));
+                    agents.Answer = step =>
+                    {
+                        if (step.AgentDefinition != "implementer" || step.Workspace.Worktree is not { } tree)
+                        {
+                            return null;
+                        }
+
+                        if (Mends(step) && !Holds(tree, Rate))
+                        {
+                            return NotIts(Rates);
+                        }
+
+                        if (step.Prompt.StartsWith(RemedyBuilt, StringComparison.Ordinal) || Mends(step))
+                        {
+                            OrchestrationKit.Write(tree, Rate, "wrong\n");
+                            return null;
+                        }
+
+                        return Writes(step, ("src/a/**", AWrites, "a\n"), ("src/b/**", BWrites, "b\n"));
+                    };
+                });
+
+            var paused = await FixAnsweredAsync(kit, await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=both"));
+
+            Assert.True(FlowExit.Paused == paused.ExitCode, $"{paused.Message} | {Shown(kit)}");
+            var question = Questions(kit).Open.Single();
+            Assert.Contains("recover", question.RaisedBy?.Step ?? string.Empty, StringComparison.Ordinal);
+            
+            // Three by the remedy's builder, its bound; and one by the item's that met it first, which said it is not its own.
+            Assert.Equal(4, kit.Agents.Of("implementer").Count(Mends));
+
+            lifted = true;
+            var done = await AnswerAsync(kit, "retry");
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+            _ = Assert.Single(kit.Agents.Of("pre-existing-triage"));
+            _ = Assert.Single(kit.Agents.Of("diagnostician"));
+            FoldedOnceBuilt(kit, A, AWrites);
+            FoldedOnceBuilt(kit, "rounds#1.items[1]", BWrites);
+        }
+
+        /// <summary>
+        /// A build whose cause lies outside the repository is put to a person, with the build's own error: the diagnosis says no item can
+        /// put it right, the run asks, and once the person has lifted it the item is verified, and folded. Red where the item goes on unbuilt.
+        /// </summary>
+        [Fact]
+        public async Task ABuildBrokenByWhatNoFileHolds_IsPutToAPerson_WithTheBuildsOwnError_AndTheItemWaits()
+        {
+            using var temp = new TempDirectory();
+            var lifted = false;
+            var legs = new TreeLegs([Rates], (_, _) => false) { Unbuilt = _ => !lifted };
+            var outside = Diagnosis(course: "person", choices: [Choice("Sign in", "the build finds the frame")]);
+            outside["summary"] = $"The build needs a sign-in: {BuildError}";
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                commits: true,
+                legs: legs,
+                builds: legs,
+                script: agents =>
+                {
+                    agents.Queue("planner", Completed(Plan(One("a", "src/a/**", tests: [Rates]))));
+                    agents.Queue("pre-existing-triage", Completed(Fixes("The build needs a sign-in", "the build", "A person signs in.")));
+                    agents.Queue("diagnostician", Completed(outside));
+                    agents.Answer = step => Writes(step, ("src/a/**", AWrites, "a\n"));
+                });
+
+            var paused = await FixAnsweredAsync(kit, await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=both"));
+
+            Assert.True(FlowExit.Paused == paused.ExitCode, $"{paused.Message} | {Shown(kit)}");
+            var question = Questions(kit).Open.Single();
+            Assert.StartsWith("recover", question.RaisedBy?.Step, StringComparison.Ordinal);
+            Assert.Contains(BuildError, string.Join(" ", paused.Details ?? []), StringComparison.Ordinal);
+            Assert.DoesNotContain(kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps, step => step.Instance == $"{A}.fold" && step.State == nameof(FlowInstanceState.Done));
+
+            lifted = true;
+            var done = await AnswerAsync(kit, "retry", null);
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+            FoldedOnceBuilt(kit, A, AWrites);
+        }
+
+        /// <summary>How the prompt of a remedy's builder begins.</summary>
+        private const string RemedyBuilt = "Build this work item. It puts right a failure of this run";
+
+        /// <summary>That <paramref name="item"/> was folded, its verify having failed first and then passed, before its fold.</summary>
+        private static void FoldedOnceBuilt(Kit kit, string item, string file)
+        {
+            var steps = kit.Harness.OrchestrationStore.ReadSpeltFlow(kit.RunOf())!.Steps;
+            var fold = Assert.Single(steps, step => step.Instance == $"{item}.fold");
+            var last = steps.Last(step => step.Instance.StartsWith($"{item}.verify", StringComparison.Ordinal));
+
+            Assert.Equal((nameof(FlowInstanceState.Done), nameof(FlowInstanceState.Done)), (fold.State, last.State));
+            Assert.True(last.Output!["passed"]!.GetValue<bool>(), "the item was folded on a build that failed");
+            Assert.True(last.Attempt > 1 || last.Visit > 1, "the item's build never failed");
+            Assert.True(Holds(kit.Tree.Path, file), "the item's file is not in the main tree");
         }
 
         /// <summary>
@@ -5888,6 +6532,12 @@ public sealed partial class ImplementationFlowTests
             /// <summary>Told of each run of tests as it starts, where a test orders the run's work by it.</summary>
             public Action<TestLegsRequest>? Running { get; init; }
 
+            /// <summary>Whether a tree does not build, by its root: no test of it runs then. None fails to where a test gives none.</summary>
+            public Func<string, bool>? Unbuilt { get; init; }
+
+            /// <summary>Whether an item's own changes choose a unit its step names not, by its tree's root and the unit. None are where a test gives none.</summary>
+            public Func<string, string, bool>? Chosen { get; init; }
+
             /// <inheritdoc/>
             public Task<LegRunResult> RunAsync(TestLegsRequest request, RunId run, CancellationToken cancellationToken = default)
             {
@@ -5898,6 +6548,7 @@ public sealed partial class ImplementationFlowTests
                 var keeps = request.EachTest || (again is not null ? again.Filters.Count > 0 : request.Filters.Count > 0);
                 var given = again is null && request.Together?.Invoke(leg) is { Step: true };
                 IReadOnlyList<string> units;
+                IReadOnlyList<string> chosen = [];
 
                 if (again is not null)
                 {
@@ -5910,14 +6561,20 @@ public sealed partial class ImplementationFlowTests
                 else if (request.Affected is { } ask)
                 {
                     units = [.. ask.Named.Select(one => one.Unit).Distinct(StringComparer.Ordinal)];
+                    chosen = [.. listed.Where(unit => !units.Contains(unit) && Chosen?.Invoke(request.Directory, unit) == true)];
                 }
                 else
                 {
                     units = request.Filters.Count > 0 ? request.Filters : listed;
                 }
 
-                IReadOnlyList<DssHarness.Core.Testing.LegRedTest> tests = again?.Tests ?? [.. units.Select(unit => new DssHarness.Core.Testing.LegRedTest($"{unit}.Holds", unit))];
+                IReadOnlyList<DssHarness.Core.Testing.LegRedTest> tests = again?.Tests ?? [.. units.Concat(chosen).Select(unit => new DssHarness.Core.Testing.LegRedTest($"{unit}.Holds", unit))];
                 var reds = tests.Where(test => red(request.Directory, test.Unit!)).ToList();
+
+                if (Unbuilt?.Invoke(request.Directory) == true)
+                {
+                    return Task.FromResult(Ran("test", run, request, NotBuilt(leg)));
+                }
 
                 return Task.FromResult(Ran(
                     "test",
@@ -5930,7 +6587,7 @@ public sealed partial class ImplementationFlowTests
                         Detail = reds.Count == 0 ? "every test passed" : $"{reds.Count} of {tests.Count} tests red",
                         TailPhase = reds.Count == 0 ? null : "test",
                         Affected = again is null && (request.Affected is not null || given)
-                            ? new AffectedLeg(leg, listed.Count, [.. units.Select(unit => new AffectedUnit(unit, AffectedSources.Named, [], [], []))], [], Whole: false)
+                            ? new AffectedLeg(leg, listed.Count, [.. units.Select(unit => new AffectedUnit(unit, AffectedSources.Named, [], [], [])), .. chosen.Select(unit => new AffectedUnit(unit, AffectedSources.Changes, [], [], []))], [], Whole: false) { NamedUnits = [.. units.Select(unit => new AffectedNamedUnits(unit, [unit]))] }
                             : null,
                         Red = reds.Count == 0 ? null : new DssHarness.Core.Testing.LegRed(reds),
                         Again = again is null ? null : [.. tests.Select(test => new LegAgainTest(test.Name, test.Unit, reds.Contains(test) ? AgainOutcomes.Red : AgainOutcomes.Passed))],
@@ -5940,7 +6597,21 @@ public sealed partial class ImplementationFlowTests
 
             /// <inheritdoc/>
             public Task<LegRunResult> RunAsync(BuildLegsRequest request, RunId run, CancellationToken cancellationToken = default)
-                => Task.FromResult(Ran("build", run, request, new LegEntry { Leg = request.LegNames is [{ } named, ..] ? named : Leg, Verdict = LegVerdict.Passed, Detail = "built" }));
+            {
+                var leg = request.LegNames is [{ } named, ..] ? named : Leg;
+
+                return Task.FromResult(Ran("build", run, request, Unbuilt?.Invoke(request.Directory) == true ? NotBuilt(leg) : new LegEntry { Leg = leg, Verdict = LegVerdict.Passed, Detail = "built" }));
+            }
+
+            /// <summary>The line of a leg whose build failed, with its first error.</summary>
+            private static LegEntry NotBuilt(string leg) => new()
+            {
+                Leg = leg,
+                Verdict = LegVerdict.Failed,
+                Detail = "build exited 1",
+                TailPhase = "build",
+                Digest = DssHarness.Core.Results.ResultDigest.Of([new DssHarness.Core.Results.Diagnostic("csc", "error", "CS0103", BuildError, "src/frame/frame.cs")], [], []),
+            };
 
             /// <summary>The run of <paramref name="command"/> that kept <paramref name="line"/>, its code the line's.</summary>
             private static LegRunResult Ran(string command, RunId run, LegCommandRequest request, LegEntry line)
@@ -6185,6 +6856,7 @@ public sealed partial class ImplementationFlowTests
                             "a path the fold was refused for")
                         {
                             Agent = "a1",
+                            OfItsChange = true,
                         })));
 
                 var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
@@ -7284,6 +7956,51 @@ public sealed partial class ImplementationFlowTests
             Assert.Equal(("amendment", "done"), (entry.Cause, entry.State));
             Assert.Null(entry.Pieces!.Single(piece => piece.Kind == "told").Item);
             Assert.Equal("rounds#1.items[0]", entry.Pieces!.Single().For);
+        }
+
+        /// <summary>
+        /// A request amended while the run asks for a direction, for the check of its plan failed itself: the question goes with that
+        /// check, the updated plan passes its own, and a person is asked for nothing but its approval. Red where the old
+        /// question stands, and the rounds wait on it.
+        /// </summary>
+        [Fact]
+        public async Task ARequestAmendedWhileThePlansFailedCheckAsksForADirection_IsAskedForItsPlansApprovalAlone()
+        {
+            using var temp = new TempDirectory();
+            var kit = await PrepareAsync(
+                temp,
+                script: agents =>
+                {
+                    agents.Queue(
+                        "planner",
+                        Completed(Plan(One())),
+                        Completed(
+                            new JsonObject
+                            {
+                                ["summary"] = "Two items ship the report and the invoices view.",
+                                ["done"] = "the report ships; its view ships; its test holds",
+                                ["source"] = "made",
+                                ["departures"] = new JsonArray(),
+                                ["disagreement"] = null,
+                                ["items"] = new JsonArray(One(), One(name: "three", owned: "src/three/**", reuses: "src/tool.cs")),
+                                ["scope"] = new JsonArray(),
+                                ["preExisting"] = new JsonArray(),
+                            }));
+                    agents.Queue("diagnostician", Completed(Diagnosis(course: "person", choices: [Choice("Look again", "the check runs again"), Choice("Leave it", "the run waits")])));
+                },
+                machine: steps => steps.Queue("validate-plan", FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "the check could not look")));
+
+            var paused = await StartAsync(kit, "request=Ship the orders report.");
+            Assert.True(paused.ExitCode == FlowExit.Paused, $"{paused.Message} | {Shown(kit)}");
+            Assert.Contains("direction", Assert.Single(Questions(kit).Open).RaisedBy!.Step!, StringComparison.Ordinal);
+
+            var amended = await AmendAsync(kit, "Also ship the invoices view.");
+            Assert.True(amended.ExitCode is HarnessExit.Success or FlowExit.Paused, $"{amended.Message} | {Shown(kit)}");
+            _ = await ResumeAsync(kit);
+
+            var asked = Assert.Single(Questions(kit).Open);
+            Assert.True(asked.RaisedBy?.Step == "planning#1.approval", $"{asked.RaisedBy?.Step} | {Shown(kit)}");
+            Assert.Contains("Two items ship the report", asked.ProblemShown!.Happened, StringComparison.Ordinal);
         }
 
         /// <summary>

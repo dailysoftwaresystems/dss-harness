@@ -44,6 +44,37 @@ public sealed class CSharpAssemblyIdsTests
         Assert.Equal($"mvid:{ModuleVersionIdOf(second):D}", Id(second));
     }
 
+    /// <summary>
+    /// A large assembly's metadata is read from its file as bytes and no map of it is made, for a build may write the file again, and a process that reads a map of a file cut short is ended on Linux and macOS. Red where the
+    /// metadata comes by no read of the file.
+    /// </summary>
+    [Fact]
+    public void ALargeAssembly_IsReadAsBytes_AndNeverMapped()
+    {
+        var path = typeof(CSharpAssemblyIds).Assembly.Location;
+        using var reader = new System.Reflection.PortableExecutable.PEReader(new MemoryStream(File.ReadAllBytes(path)));
+        using var counting = new CountingFile(path);
+
+        Assert.Equal($"mvid:{ModuleVersionIdOf(File.ReadAllBytes(path)):D}", CSharpAssemblyIds.Of(counting));
+        Assert.InRange(counting.Taken, reader.PEHeaders.MetadataSize, long.MaxValue);
+    }
+
+    /// <summary>A file that counts the bytes read of it: a map of it takes none by a read.</summary>
+    private sealed class CountingFile(string path) : FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read)
+    {
+        public long Taken { get; private set; }
+
+        public override int Read(byte[] buffer, int offset, int count) => Counted(base.Read(buffer, offset, count));
+
+        public override int Read(Span<byte> buffer) => Counted(base.Read(buffer));
+
+        private int Counted(int read)
+        {
+            Taken += read;
+            return read;
+        }
+    }
+
     /// <summary>An assembly at a path is told by its id as its file holds it; a path no file is at, by nothing.</summary>
     [Fact]
     public void AnAssemblyAtAPath_IsToldByItsId_AndAPathNoFileIsAtByNothing()

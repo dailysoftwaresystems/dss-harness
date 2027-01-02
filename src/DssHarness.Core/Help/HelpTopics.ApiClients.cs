@@ -223,7 +223,6 @@ public static partial class HelpTopics
     /// </summary>
     private static string StructuredOutputProse()
     {
-        var output = new Agents.AgentOutput("o", "{}");
         static string Members(System.Text.Json.Nodes.JsonObject shape) => string.Join(", ", shape["properties"]!.AsObject().Select(member => member.Key));
 
         return $"Where a step names an output, every client asks the agent for one envelope - {Agents.AgentEnvelope.Notes}, "
@@ -256,14 +255,19 @@ public static partial class HelpTopics
             + "message of its own after the step's first, in every conversation the step begins, and asks an answer that read "
             + "as no JSON again in JSON alone - no tool offered, "
             + "response_format a JSON object. An answer that does not read is sent back in the same conversation, "
-            + $"{ReportText.Times(output.MaxRepairs)} at most, and the step is then {nameof(Agents.AgentRunStatus.InvalidOutput)}. "
+            + $"while its model has one of the step's retries left, and the step is then {nameof(Agents.AgentRunStatus.InvalidOutput)}. "
+            + "Those retries are one count for a model: an answer sent back because it does not read, one sent back that is no better, and a launch begun anew once "
+            + "the agent failed each take one, so with retries: 3 a model gives a first answer and three more at most that are no better, however they fail. "
             + "An answer to one sent back gives only the members of its output that change, each whole: one it leaves out keeps its last "
             + "value, as the message that sends it back says, on every client, and for a step taken up between two answers. "
             + "An answer that reads, but that a check the engine runs on it next finds wrong - a plan check over the items it "
             + "gives, a class closure over its record, each by that check's own rules - is sent back in the same conversation "
-            + "with what the check found, no repair counted, for as long as each answer is new; one that gives again an output "
-            + "it was sent back with is taken as given, for the check to record what is still wrong. "
-            + "An output that does not read whole is held to those checks by its members that do, and what they find goes back in that same message.";
+            + "with what the check found, for as long as each answer has fewer problems than the best before it; one that has not is sent back where "
+            + "the step still has one of its retries, and else, as one that gives again an output it was sent back with, "
+            + "is taken as given, for the check to record what is still wrong. "
+            + "One that still cites a call that was never made ends the attempt as an answer that does not read, naming it, unless the check reads that itself. "
+            + "An output that does not read whole is held to those checks by its members that do, and what they find goes back in that same message. "
+            + "A triage's answer the run cannot act on is sent back so too, told why.";
     }
 
     /// <summary>What a failure of <paramref name="kind"/> is to a step, as the loop acts on it.</summary>

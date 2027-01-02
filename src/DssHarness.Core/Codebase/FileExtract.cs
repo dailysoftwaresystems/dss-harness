@@ -86,6 +86,12 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     public IReadOnlyList<ExtractReference> References { get; init; } = [];
 
     /// <summary>
+    /// The ways by which what the file's code names has a say in what its variables are given as it is loaded, before any test of it
+    /// runs: each reference that has one names the way it begins (<see cref="ExtractReference.Way"/>). <see langword="null"/> where none has.
+    /// </summary>
+    public IReadOnlyList<ExtractWay>? Ways { get; init; }
+
+    /// <summary>
     /// Why the file is generated code, where the implementation knows a generator wrote it; <see langword="null"/> where
     /// it is not. Its declarations are then kept, its file's entry naming why it is generated, or left out under
     /// <c>codebaseGraph.generated: exclude</c>.
@@ -604,6 +610,15 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     /// </summary>
     internal void KnownSound(string language, int lineCount) => FoundSound.AddOrUpdate(this, new Sound(language, lineCount));
 
+    /// <summary>What is wrong with its ways (<see cref="Ways"/>), and with what names one; <see langword="null"/> where nothing is.</summary>
+    private string? WayProblem(Dictionary<QualifiedName, ExtractNode> ids)
+        => Ways is { Count: 0 } ? "it lists no way: where there is none, the list is absent"
+            : (Ways ?? []).Any(way => way is null || (way.To ?? []).Any(to => !IsWay(to)) || (way.Variables ?? []).Any(variable => variable is null || !ids.ContainsKey(variable))) ? "one of its ways is null, goes on by one it does not hold, or comes to a variable it holds no node of"
+            : (References ?? []).FirstOrDefault(reference => reference.Way is { } way && !IsWay(way)) is { } wrong ? $"a reference to '{wrong.Name}' has a way it does not hold"
+            : null;
+
+    private bool IsWay(int at) => at >= 0 && at < (Ways?.Count ?? 0);
+
     /// <summary>What <see cref="Problem(string, int)"/> answers of one it has not found sound: everything it holds looked over.</summary>
     private string? ProblemLookedFor(string language, int lineCount)
     {
@@ -726,6 +741,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
                 : reference.Targets is not null && !Bound ? $"a reference to '{reference.Name}' is bound by a compiler, and the extract is not read with one"
                 : reference.Targets is null && Bound && !reference.IsByName ? $"a reference to '{reference.Name}' is bound by no compiler, and the extract is read with one"
                 : null).FirstOrDefault(found => found is not null)
+            ?? WayProblem(ids)
             ?? ChangeProblem()
             ?? (Edges is { Count: 0 } ? "it lists no edge the compiler says: where there is none, the list is absent" : null)
             ?? (Edges is not null && !Bound ? "it holds edges a compiler says, and is not read with one" : null)
@@ -1222,6 +1238,30 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
     }
 
     /// <summary>
+    /// This extract with its ways (<see cref="Ways"/>) standing after <paramref name="before"/> others, each field that names one naming it
+    /// there: where a markup file's reader puts the ways of the code it embeds after others'.
+    /// </summary>
+    /// <param name="before">How many ways stand before.</param>
+    internal FileExtract WaysAfter(int before)
+        => Ways is null || before == 0 ? this : this with
+        {
+            Ways = [.. Ways.Select(way => way.To is { } to ? way with { To = [.. to.Select(at => at + before)] } : way)],
+            References = [.. References.Select(reference => reference.Way is { } way ? reference with { Way = way + before } : reference)],
+        };
+
+    /// <summary>This extract with each node that says whether some of what its code names has a way (<see cref="ExtractNode.OnWay"/>) saying so by its references: what each reader that makes them does last.</summary>
+    internal FileExtract OnWays()
+    {
+        if (Ways is null)
+        {
+            return this;
+        }
+
+        var from = Work.Each(References).Where(reference => reference.Way is not null).Select(reference => reference.From).ToHashSet();
+        return this with { Nodes = [.. Nodes.Select(node => node.OnWay == from.Contains(node.Id) ? node : node with { OnWay = !node.OnWay })] };
+    }
+
+    /// <summary>
     /// This extract with every field that names one of its nodes given the id <paramref name="renamed"/> gives - each
     /// node's id, the id of the node it is declared inside and of each node its name is written onto
     /// (<see cref="ExtractNode.SuffixOf"/>), the node each reference is made from and the node of its own file it names
@@ -1259,6 +1299,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             Paths = Paths is null ? null : [.. Paths.Select(path => path.Node is { } node ? path with { Node = renamed(node) } : path)],
             BuiltInCalls = BuiltInCalls is null ? null : [.. BuiltInCalls.Select(call => call.Node is { } node ? call with { Node = renamed(node) } : call)],
             Dynamic = [.. Dynamic.Select(mark => mark with { Node = mark.Node is { } node ? renamed(node) : null })],
+            Ways = Ways is null ? null : [.. Ways.Select(way => way.Variables is { } variables ? way with { Variables = [.. variables.Select(renamed)] } : way)],
             NodesByValue = NodesByValue is { } byValue ? byValue.Select(renamed).ToHashSet() : null,
             Surface = Surface is { Also: { } also } surface ? surface with { Also = [.. also.Select(place => place with { Id = Id(place.Id) })] } : Surface,
         };
@@ -1332,7 +1373,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             placeOf[at] = pairs[at] ?? next++;
         }
 
-        var moved = other.Placed(at => at >= 0 && at < placeOf.Length ? placeOf[at] : at);
+        var moved = other.Placed(at => at >= 0 && at < placeOf.Length ? placeOf[at] : at).WaysAfter(Ways?.Count ?? 0);
         var references = new List<ExtractReference>(References);
 
         for (var at = 0; at < moved.References.Count; at++)
@@ -1398,6 +1439,7 @@ public sealed record FileExtract(IReadOnlyList<ExtractNode> Nodes)
             CodeOutside = CodeOutside is { Length: > 0 } ? CodeOutside : other.CodeOutside ?? CodeOutside,
             CodeOrders = CodeOrders is null ? other.CodeOrders : [.. CodeOrders, .. (other.CodeOrders ?? []).Where(order => CodeOrders.All(held => held.Type != order.Type))],
             Surface = ExtractSurface.Joined(this, other),
+            Ways = Ways is null ? other.Ways : [.. Ways, .. moved.Ways ?? []],
             Builds = Builds is null ? other.Builds : [.. Builds, .. (other.Builds ?? []).Where(build => Builds.All(held => held.Name != build.Name))],
             References = references,
             Scopes = [.. Scopes, .. other.Scopes.Where(scope => scopes.Add(scope.Name))],
@@ -1832,14 +1874,25 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
     public bool Only { get; init; }
 
     /// <summary>
+    /// Whether it is a test, or a group of them, whose own code says it may not run - skipped, to do, or run only under a condition
+    /// (<see cref="Languages.Scanning.ScanCalls.MaySkip"/>): so where any test of a file does, another is chosen before it.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool Skips { get; init; }
+
+    /// <summary>
     /// What a group of tests, or a class whose language runs its body, gives the variables of its file as the file is loaded,
     /// before any test of it runs, and the functions of the file it calls then, in the order it does - and of a function of a
     /// file with tests, what its own code does so -; <see langword="null"/> where it does neither. What a hook, a test or any other function given to a call does
-    /// is none of it: that runs later, by the order the tests run in, which nothing here follows. What such a statement names is
-    /// named by the variable too, as what it is made of.
+    /// is none of it: that runs later, by the order the tests run in, which nothing here follows. What such a statement names leads
+    /// to the variable by its way (<see cref="ExtractReference.Way"/>).
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<ExtractLoaded>? AtLoad { get; init; }
+
+    /// <summary>Whether some of what its code names has a say in what a variable of its file is given as the file is loaded (<see cref="ExtractReference.Way"/>).</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool OnWay { get; init; }
 
     /// <summary>
     /// Whether it is a test where a type is a test type that its own file cannot tell is one - a type built on bases, of which
@@ -2156,6 +2209,8 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
             Prototype = Prototype && other.Prototype,
             Test = Test || other.Test,
             Only = Only || other.Only,
+            Skips = Skips || other.Skips,
+            OnWay = OnWay || other.OnWay,
             AtLoad = AtLoad is null ? other.AtLoad : other.AtLoad is null ? AtLoad : [.. AtLoad, .. other.AtLoad],
             TestByType = TestByType || other.TestByType,
             TestByMacro = TestByMacro || other.TestByMacro,
@@ -2222,7 +2277,7 @@ public sealed record ExtractNode(QualifiedName Id, string Kind, string Name, Qua
             : SuffixOf is not null && Name is not ['&', _, ..] ? "it stands for names written onto others', and its name is no & and the suffix it writes"
             : SuffixOf is not null && Exports is { } suffixes && suffixes.Any(exported => exported is not ['&', ..]) ? "it stands for names written onto others', and a name it is exported by is no & and a suffix"
             : Only && !Test ? "its runner runs no test but it, and it is no test nor a group of them"
-            : AtLoad is { } loaded && (loaded.Count == 0 || loaded.Any(one => string.IsNullOrWhiteSpace(one.Name) || one.Said is { Length: 0 })) ? "what it does as its file is loaded names nothing, or is none"
+            : AtLoad is { } loaded && (loaded.Count == 0 || loaded.Any(one => string.IsNullOrWhiteSpace(one.Name) || one.Of is { Length: 0 })) ? "what it does as its file is loaded names nothing, or is none"
             : TestByType && Kind is not (CodeNodeKinds.Type or CodeNodeKinds.Member) ? $"it is a test by its type, and a node of kind '{Kind}' is neither a type nor a member a type holds"
             : TestByType && Kind == CodeNodeKinds.Member && Parent is null ? "it is a member that is a test by its type, and no type holds it"
             : TestBase && Kind != CodeNodeKinds.Type ? $"it is a type tests are built on, and a node of kind '{Kind}' is no type"
@@ -2949,6 +3004,14 @@ public sealed record ExtractReference(QualifiedName From, string Kind, string Na
     /// <summary>Whether it gives what it names, a variable, a value whatever it had, itself or by a member of it, and so reads none of what it was.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
     public bool Gives { get; init; }
+
+    /// <summary>
+    /// The way by which what it names has a say in what a variable of its file is given as the file is loaded, by its place among the
+    /// file's (<see cref="FileExtract.Ways"/>): a change of what it names reaches each variable the way comes to, and so what reads
+    /// that. <see langword="null"/> where it has none.
+    /// </summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public int? Way { get; init; }
 
     /// <summary>
     /// Whether it is made around the node it is made from rather than in that node's body - a function's decorator, a
@@ -4101,13 +4164,12 @@ public sealed record ExtractRoot(string Directory)
 
 /// <summary>One thing code run as its file is loaded does to what the file declares (<see cref="ExtractNode.AtLoad"/>).</summary>
 /// <param name="Name">The variable of the file it gives a value, or the function of the file it calls.</param>
-/// <param name="Said">The statement that gives it, as the code spells it; <see langword="null"/> where it calls a function.</param>
-public sealed record ExtractLoaded(string Name, [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? Said = null)
+public sealed record ExtractLoaded(string Name)
 {
     /// <summary>
-    /// A digest of what else has a say in the value the statement gives, by its text: the conditions and the loops around it, what
+    /// A digest of the value it gives, by the text of all that has a say in it: the statement, the conditions and the loops around it, what
     /// the names it reads were given in the same code, and what a function it stands in is called with; <see langword="null"/>
-    /// where nothing has.
+    /// where it calls a function.
     /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Of { get; init; }
@@ -4115,6 +4177,22 @@ public sealed record ExtractLoaded(string Name, [property: JsonIgnore(Condition 
     /// <summary>The type of the file it is a static member of, by its name alone; <see langword="null"/> where it is of none.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? On { get; init; }
+}
+
+/// <summary>
+/// One way what the code of a test file names comes to have a say in the value of a variable of the file as it is loaded
+/// (<see cref="FileExtract.Ways"/>): the ways it goes on by, and the variables it comes to. What many variables are made of is told
+/// once so, and each of them by the ways to it.
+/// </summary>
+public sealed record ExtractWay
+{
+    /// <summary>The ways it goes on by, by their places among the file's; <see langword="null"/> for none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<int>? To { get; init; }
+
+    /// <summary>The variables of the file it comes to, by id; <see langword="null"/> for none.</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<QualifiedName>? Variables { get; init; }
 }
 
 /// <summary>

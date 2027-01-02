@@ -31,6 +31,16 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     private readonly RecordedEvents _events = new();
     private readonly List<IDisposable> _opened = [];
 
+    /// <summary>
+    /// What each leg tool takes is said in the words the engine's own schema reader knows, so a call can be held to it: one that says
+    /// another is refused at every call. Red where list_tests said its name's least length, which the reader does not know, and no call of it ran.
+    /// </summary>
+    [Fact]
+    public void WhatEachLegToolTakes_IsReadByTheEnginesOwnSchemaReader()
+        => Assert.All(
+            [AgentLegCalls.ListTestsAsked(["windows"]), AgentLegCalls.BuildAsked(["windows"], []), AgentMeasureSupport.Asked(["windows"])],
+            asked => Assert.Empty(DssHarness.Core.Schemas.JsonSchemaSubset.SubsetProblems(JsonNode.Parse(asked)!)));
+
     /// <summary>The first cut of a turn stands: what cuts it later answers no call, and a cut says why.</summary>
     [Fact]
     public void TheFirstCutOfATurn_Stands()
@@ -112,6 +122,167 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Assert.Equal(
             [false, true, true],
             new[] { AgentTestListing.Refused("nothing listed"), new AgentTestListing([], null), new AgentTestListing([], "listed") }.Select(listing => AgentLegCalls.ListedSaid(call, listing)["listed"]!.GetValue<bool>()));
+    }
+
+    /// <summary>
+    /// A call whose program still runs after four minutes is answered then with how far it is, and its own answer comes by
+    /// wait_call as the program ends, whole: the program is begun once. Until then a write and another program are answered
+    /// at once that they did not run, and a read runs. In the stream the call is answered by the wait that gave its answer,
+    /// and is in flight before. Red where the call is waited for past four minutes, a write lands beside the program, or the
+    /// answer is read as the wait's own.
+    /// </summary>
+    [Fact]
+    public async Task ACallWhoseProgramGoesOn_IsAnsweredAfterFourMinutes_AndByWaitCallAsItEnds()
+    {
+        var clock = new TimerClock([AgentToolRuntime.AnswersWithin]);
+        var ended = new TaskCompletionSource<AgentMeasureAnswer>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var begun = 0;
+        await using var runtime = Open(clock: clock, legs: Measuring((_, _) =>
+        {
+            begun++;
+            return ended.Task;
+        }));
+        Write("a.txt", "one\n");
+
+        var asked = runtime.ServeAsync(Request("m1", AgentMeasureSupport.ToolName, ("leg", "windows"), ("cell", "the cell")), Token);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, Token);
+        clock.Advance(AgentToolRuntime.AnswersWithin);
+        var first = await asked.WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal((true, true, true, null), (first.Ok, first.Ran, first.GoesOn, first.AnswerOf));
+        Assert.StartsWith("measure still runs, 4m00s in. ask wait_call with id 'm1' for its answer", first.Text, StringComparison.OrdinalIgnoreCase);
+
+        var write = await Call(runtime, AgentTools.CreateFile, "w1", ("path", "b.txt"), ("content", "two\n"));
+        var second = await Call(runtime, AgentMeasureSupport.ToolName, "m2", ("leg", "windows"), ("cell", "another"));
+
+        Assert.All([write, second], call => Assert.Equal((false, false), (call.Ok, call.Ran)));
+        Assert.StartsWith("not run: measure still runs", write.Text, StringComparison.Ordinal);
+        Assert.False(File.Exists(Path.Combine(_worktree, "b.txt")));
+        Assert.True((await View(runtime, "a.txt")).Ok);
+
+        var waited = runtime.RunAsync(Request("t1", AgentTools.WaitCall, ("id", "m1")), Token);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, Token);
+        clock.Advance(AgentToolRuntime.AnswersWithin);
+        var still = await waited.WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal((true, false, null), (still.Ok, still.Ran, still.AnswerOf));
+        Assert.StartsWith("measure still runs, 8m00s in", still.Text, StringComparison.Ordinal);
+
+        waited = runtime.RunAsync(Request("t2", AgentTools.WaitCall, ("id", "m1")), Token);
+        ended.SetResult(new AgentMeasureAnswer(Measured: true, Passed: true, "passed", null, null));
+        var answer = await waited.WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal(("t2", true, "m1", "measure"), (answer.Id, answer.Ok, answer.AnswerOf!.Id, answer.AnswerOf.Tool));
+        Assert.Equal("passed", JsonNode.Parse(answer.Text)!["result"]!.GetValue<string>());
+        Assert.Equal(1, begun);
+        Assert.True((await Call(runtime, AgentTools.CreateFile, "w2", ("path", "b.txt"), ("content", "two\n"))).Ok);
+        Assert.Equal("no call 'm1' goes on: none does, for each was answered", (await Call(runtime, AgentTools.WaitCall, "t3", ("id", "m1"))).Text);
+
+        // As the stream is read: the call was in flight until the wait that gave its answer, which is the call's.
+        AgentEvent Made(string id, string tool) => new ToolCallStarted(id, tool, default);
+        var interim = new ToolCallFinished("m1", true, TimeSpan.Zero, """{"leg":"windows"}""", first.Text, Ran: true) { GoesOn = true };
+        var last = _events.All.OfType<ToolCallFinished>().Single(call => call.Id == "t2");
+        AgentEvent[] stream = [Made("m1", "mcp__dssharness__measure"), interim, Made("t2", "mcp__dssharness__wait_call"), last];
+
+        Assert.Equal(["m1", "t2"], AgentStreamCalls.Open(stream[..3]).Select(call => call.Id));
+        Assert.Empty(AgentStreamCalls.Open(stream));
+        Assert.Equal([("m1", "measure", answer.Text)], AgentStreamCalls.Answered(stream).Select(call => (call.Id, call.Tool, call.Result)));
+    }
+
+    /// <summary>A leg that goes on is told with what runs of it on this machine used of the processor, so a test of it that tries one thing without end is told from one that waits.</summary>
+    [Fact]
+    public async Task ACallWhoseLegWorksHere_IsToldWithWhatItUsed()
+    {
+        var clock = new TimerClock([AgentToolRuntime.AnswersWithin]);
+        var began = new TaskCompletionSource<ChildrenTake>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var runtime = Open(clock: clock, legs: Measuring(async (_, token) =>
+        {
+            var runs = _harness.ProcessRunner.RunAsync(TestHost.ChildRequest("work-in-silence") with { Contained = true }, token);
+            began.SetResult(ChildrenTake.Current!);
+            await runs;
+            return new AgentMeasureAnswer(Measured: true, Passed: true, "passed", null, null);
+        }));
+
+        var asked = runtime.ServeAsync(Request("m1", AgentMeasureSupport.ToolName, ("leg", "windows"), ("cell", "the cell")), Token);
+        var takes = await began.Task.WaitAsync(TestBound.Hang, Token);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, Token);
+        await TestWaits.UntilAsync(() => takes.Worked() >= TimeSpan.FromSeconds(1), Token, seen: () => $"it used {takes.Worked()}");
+        clock.Advance(AgentToolRuntime.AnswersWithin);
+
+        Assert.Matches(@"\Ameasure still runs, 4m00s in; what runs of it on this machine used \d+\.\d s of the processor in the last 4m00s\. ask wait_call", (await asked.WaitAsync(TestBound.Hang, Token)).Text);
+    }
+
+    /// <summary>
+    /// Two waits for one call, side by side in one turn, one of them asking for its end: one gives the call's answer, and the
+    /// other says it was given. Red where both give it, or the later one meets a call already let go of.
+    /// </summary>
+    [Fact]
+    public async Task TwoWaitsForOneCall_GiveItsAnswerOnce_AndTheOtherSaysSo()
+    {
+        var clock = new TimerClock([AgentToolRuntime.AnswersWithin]);
+        var ended = new TaskCompletionSource<AgentMeasureAnswer>(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var runtime = Open(clock: clock, legs: Measuring((_, _) => ended.Task));
+        var asked = Call(runtime, AgentMeasureSupport.ToolName, "m1", ("leg", "windows"), ("cell", "the cell"));
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, Token);
+        clock.Advance(AgentToolRuntime.AnswersWithin);
+        Assert.True((await asked.WaitAsync(TestBound.Hang, Token)).GoesOn);
+
+        var waits = Task.WhenAll(
+            Call(runtime, AgentTools.WaitCall, "t1", ("id", "m1")),
+            Call(runtime, AgentTools.WaitCall, "t2", ("id", "m1"), (AgentToolRuntime.EndMember, true)));
+        ended.SetResult(new AgentMeasureAnswer(Measured: true, Passed: true, "passed", null, null));
+        var both = await waits.WaitAsync(TestBound.Hang, Token);
+
+        Assert.Equal("m1", Assert.Single(both, answer => answer.AnswerOf is not null).AnswerOf!.Id);
+        Assert.Equal("call 'm1' was answered already, by another wait_call beside this one", Assert.Single(both, answer => answer.AnswerOf is null).Text);
+    }
+
+    /// <summary>The end of the run ends a program that goes on past its call's answer, and is over only once the program is. Red where it runs on.</summary>
+    [Fact]
+    public async Task TheRunsEnd_EndsAProgramThatGoesOn()
+    {
+        var clock = new TimerClock([AgentToolRuntime.AnswersWithin]);
+        var over = false;
+        var runtime = Open(clock: clock, legs: Measuring(async (_, token) =>
+        {
+            try
+            {
+                await Task.Delay(Timeout.Infinite, token);
+                throw new InvalidOperationException("it ended by itself");
+            }
+            finally
+            {
+                over = true;
+            }
+        }));
+
+        var asked = runtime.ServeAsync(Request("m1", AgentMeasureSupport.ToolName, ("leg", "windows"), ("cell", "the cell")), Token);
+        await clock.WaitingAsync().WaitAsync(TestBound.Hang, Token);
+        clock.Advance(AgentToolRuntime.AnswersWithin);
+        Assert.True((await asked.WaitAsync(TestBound.Hang, Token)).GoesOn);
+        Assert.False(over);
+
+        await runtime.DisposeAsync().AsTask().WaitAsync(TestBound.Hang, Token);
+        Assert.True(over);
+    }
+
+    /// <summary>
+    /// A listing asked for a name answers what holds it alone, in any case: a unit so named whole, and of any other its tests
+    /// so named; and says how many of the leg's units those are, so none found is told from a leg with none.
+    /// </summary>
+    [Fact]
+    public void AListingAskedForAName_AnswersWhatHoldsItAlone_AndOfHowMany()
+    {
+        var listing = new AgentTestListing([new("Shop.CartTests", ["Shop.CartTests.Adds", "Shop.CartTests.Drops"]), new("Shop.BoxTests", ["Shop.BoxTests.OpensACart", "Shop.BoxTests.Shuts"]) { Off = ["Shop.BoxTests.Shuts"] }, new("Shop.Else", ["Shop.Else.Is"])], null);
+        var call = new AgentListTestsCall("l1", "native", "records") { Name = "cart" };
+        var held = listing.Holding(call.Name);
+
+        Assert.Equal(["Shop.CartTests: Shop.CartTests.Adds, Shop.CartTests.Drops", "Shop.BoxTests: Shop.BoxTests.OpensACart"], held.Units!.Select(unit => $"{unit.Name}: {string.Join(", ", unit.Tests)}"));
+        Assert.Empty(held.Units![1].Off);
+        Assert.Equal(("cart", "2 of the leg's 3 unit(s)"), (AgentLegCalls.ListedSaid(call, held)["name"]!.GetValue<string>(), AgentLegCalls.ListedSaid(call, held)["holding"]!.GetValue<string>()));
+        Assert.Equal("none of the leg's 3 unit(s)", AgentLegCalls.ListedSaid(call, listing.Holding("absent"))["holding"]!.GetValue<string>());
+        Assert.Same(listing, listing.Holding(null));
+        Assert.False(AgentLegCalls.ListedSaid(call, listing).ContainsKey("holding"));
     }
 
     /// <summary>
@@ -803,7 +974,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
             Assert.Equal((false, refused), (answer.Ok, answer.Text));
         }
 
-        Assert.Equal("plain.md:1: BEGIN nothing", (await Call(runtime, AgentTools.SearchFiles, ("pattern", "BEGIN"))).Text);
+        Assert.Equal("plain.md\n 1: BEGIN nothing", (await Call(runtime, AgentTools.SearchFiles, ("pattern", "BEGIN"))).Text);
         Assert.Equal("plain.md", (await Call(runtime, AgentTools.FindFiles, ("pattern", "*.md"))).Text);
         Assert.Equal("BEGIN PRIVATE KEY", File.ReadAllText(key));
         Assert.Equal([ConfinedPaths.RootsRule, ConfinedPaths.RootsRule, ConfinedPaths.RootsRule, ConfinedPaths.RootsRule], _events.All.OfType<PermissionDenied>().Select(denied => denied.Rule));
@@ -1355,6 +1526,57 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Assert.Equal(["the step's writes", "the step's writes", "the step's writes"], _events.All.OfType<PermissionDenied>().Select(denial => denial.Rule));
     }
 
+    /// <summary>What is moved lets no container's program write it where it is now by an access list of its own, which the work that made it may have given it, a directory with all it holds.</summary>
+    [Fact]
+    [System.Runtime.Versioning.SupportedOSPlatform("windows")]
+    public async Task MovePath_LeavesNoContainerWritingByAListOfItsOwn()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows lets a container's programs in by an entry's own access list.");
+        Write("dir/f.txt", "f");
+        var dir = new DirectoryInfo(Path.Combine(_worktree, "dir"));
+        var list = dir.GetAccessControl();
+        list.AddAccessRule(new(new System.Security.Principal.SecurityIdentifier("S-1-15-2-1"), System.Security.AccessControl.FileSystemRights.FullControl, System.Security.AccessControl.InheritanceFlags.ContainerInherit | System.Security.AccessControl.InheritanceFlags.ObjectInherit, System.Security.AccessControl.PropagationFlags.None, System.Security.AccessControl.AccessControlType.Allow));
+        dir.SetAccessControl(list);
+        var runtime = Open();
+
+        Assert.True((await Call(runtime, AgentTools.MovePath, ("from", "dir"), ("to", "new/dir"))).Ok);
+
+        foreach (var moved in new[] { "new/dir", "new/dir/f.txt" })
+        {
+            Assert.DoesNotContain(";;;AC)", new FileInfo(Path.Combine(_worktree, moved)).GetAccessControl().GetSecurityDescriptorSddlForm(System.Security.AccessControl.AccessControlSections.Access), StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>What lets a container's programs write it and may not be closed by this user stays where it is, and the move is told as not done.</summary>
+    [Fact]
+    public async Task MovePath_MovesNothingItMayNotClose()
+    {
+        Write("theirs/f.txt", "f");
+        Write("plain/f.txt", "f");
+        var runtime = Open(fileSystem: new PhysicalFileSystem(DssHarness.Core.Platform.FilePermissionsFactory.Create()) { Native = new ClosingRefused("theirs") });
+
+        Assert.False((await Call(runtime, AgentTools.MovePath, ("from", "theirs"), ("to", "new/theirs"))).Ok);
+        Assert.Equal((true, false), (Directory.Exists(Path.Combine(_worktree, "theirs")), Directory.Exists(Path.Combine(_worktree, "new", "theirs"))));
+        Assert.True((await Call(runtime, AgentTools.MovePath, ("from", "plain"), ("to", "new/plain"))).Ok);
+        Assert.True(Directory.Exists(Path.Combine(_worktree, "new", "plain")));
+    }
+
+    /// <summary>The system as it is, but that it refuses to close the entry <paramref name="refused"/> to containers, as Windows does who may not write its access list.</summary>
+    private sealed class ClosingRefused(string refused) : PassThroughNative
+    {
+        public override bool ListsLetContainersIn => true;
+
+        public override void CloseToContainers(Microsoft.Win32.SafeHandles.SafeFileHandle parent, string name, WalkedPath path)
+        {
+            if (name == refused)
+            {
+                throw new UnauthorizedAccessException($"Access to '{path.Text}' is denied.");
+            }
+
+            base.CloseToContainers(parent, name, path);
+        }
+    }
+
     /// <summary>A file or a directory is moved, the directories on the way made; a file at the end is replaced only when asked, a directory never.</summary>
     [Fact]
     public async Task MovePath_MovesAFileOrADirectory()
@@ -1489,13 +1711,13 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         async Task<(bool, string)> Search(string pattern, string glob) => Said(await Call(runtime, AgentTools.SearchFiles, ("pattern", pattern), ("glob", glob)));
         async Task<(bool, string)> Find(string pattern) => Said(await Call(runtime, AgentTools.FindFiles, ("pattern", pattern)));
 
-        Assert.Equal((true, "src/a.c:1: beta\nsrc/a.h:1: beta"), await Search("beta", "*.{c,h}"));
-        Assert.Equal((true, "src/a.c:1: beta\nsrc/a.h:1: beta"), await Search("beta", "*.[ch]"));
-        Assert.Equal((true, "src/a.cs:1: beta\ntests/deep/t.cs:1: beta"), await Search("beta", "{src,tests}/**/*.cs"));
-        Assert.Equal((true, "app/[id]/page.tsx:1: beta"), await Search("beta", "app/[id]/*.{ts,tsx}"));
+        Assert.Equal((true, "src/a.c\n 1: beta\nsrc/a.h\n 1: beta"), await Search("beta", "*.{c,h}"));
+        Assert.Equal((true, "src/a.c\n 1: beta\nsrc/a.h\n 1: beta"), await Search("beta", "*.[ch]"));
+        Assert.Equal((true, "src/a.cs\n 1: beta\ntests/deep/t.cs\n 1: beta"), await Search("beta", "{src,tests}/**/*.cs"));
+        Assert.Equal((true, "app/[id]/page.tsx\n 1: beta"), await Search("beta", "app/[id]/*.{ts,tsx}"));
         Assert.Equal((true, "src/a.c\nsrc/a.h"), await Find("*.{c,h}"));
         Assert.Equal((true, "app/[id]/page.tsx"), await Find("app/[id]/page.tsx"));
-        Assert.Equal((true, "app/[id]/page.tsx:1: beta\ntests/deep/t.cs:1: beta"), await Search("beta", "!src/**"));
+        Assert.Equal((true, "app/[id]/page.tsx\n 1: beta\ntests/deep/t.cs\n 1: beta"), await Search("beta", "!src/**"));
         Assert.Equal((true, "no line matches, in 2 file(s) read"), await Search("zeta", "!src/**"));
         Assert.Equal((true, "no file's path under '.' matches the glob '!**'"), await Search("beta", "!**"));
 
@@ -1545,7 +1767,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         var runtime = Open(slots: [slot]);
 
         Assert.Equal("src/a.cs\n[1 file(s) you may not read were left out]", (await Call(runtime, AgentTools.FindFiles, ("pattern", "*"))).Text);
-        Assert.Equal("src/a.cs:1: beta\n[1 file(s) you may not read were left out]", (await Call(runtime, AgentTools.SearchFiles, ("pattern", "beta"))).Text);
+        Assert.Equal("src/a.cs\n 1: beta\n[1 file(s) you may not read were left out]", (await Call(runtime, AgentTools.SearchFiles, ("pattern", "beta"))).Text);
 
         var inside = await Call(runtime, AgentTools.SearchFiles, ("pattern", "beta"), ("path", "slot"));
         Assert.False(inside.Ok);
@@ -1588,18 +1810,35 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         var runtime = Open(restrictions: [Restriction("Read(src/secret.cs)")]);
 
         Assert.Equal(
-            "src/a.cs:2: beta\nsrc/b.cs:1: beta two\n[1 file(s) you may not read were left out]\n[1 file(s) passed over: binary, or no text this tool reads]",
+            "src/a.cs\n 2: beta\nsrc/b.cs\n 1: beta two\n[1 file(s) you may not read were left out]\n[1 file(s) passed over: binary, or no text this tool reads]",
             (await Call(runtime, AgentTools.SearchFiles, ("pattern", "beta"))).Text);
         Assert.Equal(
-            "src/a.cs-1- alpha\nsrc/a.cs:2: beta\nsrc/a.cs-3- gamma\n--\nsrc/b.cs:1: beta two\n[1 file(s) you may not read were left out]",
+            "src/a.cs\n 1- alpha\n 2: beta\n 3- gamma\nsrc/b.cs\n 1: beta two\n[1 file(s) you may not read were left out]",
             (await Call(runtime, AgentTools.SearchFiles, ("pattern", "beta"), ("glob", "*.cs"), ("context", 1))).Text);
-        Assert.Equal("src/a.cs:2: beta", (await Call(runtime, AgentTools.SearchFiles, ("pattern", "^BETA$"), ("case_insensitive", true), ("path", "src"), ("glob", "a.cs"))).Text);
+        Assert.Equal("src/a.cs\n 2: beta", (await Call(runtime, AgentTools.SearchFiles, ("pattern", "^BETA$"), ("case_insensitive", true), ("path", "src"), ("glob", "a.cs"))).Text);
         Assert.Equal("no line matches, in 2 file(s) read\n[1 file(s) you may not read were left out]", (await Call(runtime, AgentTools.SearchFiles, ("pattern", "zeta"), ("glob", "*.cs"))).Text);
 
         Assert.Contains("'('", (await Call(runtime, AgentTools.SearchFiles, ("pattern", "("))).Text, StringComparison.Ordinal);
         Assert.Equal(
             "search_files's input does not hold: $.context: -1 is less than 0, the least it may be; search_files takes pattern (string), path? (string), glob? (string), case_insensitive? (boolean), context? (integer)",
             (await Call(runtime, AgentTools.SearchFiles, ("pattern", "a"), ("context", -1))).Text);
+    }
+
+    /// <summary>
+    /// The lines around hits that stand near one another are given once, in the file's order, each hit as a hit whatever
+    /// other hit's context it stands in: a search costs no line twice, and none is missing.
+    /// </summary>
+    [Fact]
+    public async Task HitsNearOneAnother_ShareTheirContext_EachLineOnce()
+    {
+        Write("near.txt", string.Concat(Enumerable.Range(1, 12).Select(at => at is 3 or 4 or 6 or 11 ? $"hit {at}\n" : $"line {at}\n")));
+
+        foreach (var (context, given) in new (int, int[])[] { (0, []), (1, [2, 5, 7, 10, 12]), (2, [1, 2, 5, 7, 8, 9, 10, 12]), (50, [1, 2, 5, 7, 8, 9, 10, 12]) })
+        {
+            Assert.Equal(
+                string.Join('\n', ["near.txt", .. Enumerable.Range(1, 12).Where(at => at is 3 or 4 or 6 or 11 || given.Contains(at)).Select(at => at is 3 or 4 or 6 or 11 ? $" {at}: hit {at}" : $" {at}- line {at}")]),
+                (await Call(Open(), AgentTools.SearchFiles, ("pattern", "^hit"), ("context", context))).Text);
+        }
     }
 
     /// <summary>
@@ -1633,13 +1872,14 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         var hit = await Call(runtime, AgentTools.SearchFiles, ("pattern", "^the hit$"), ("context", 50));
 
         Assert.Equal(
-            string.Join('\n', [.. Enumerable.Range(50, 50).Select(at => $"long.txt-{at}- line {at}"), "long.txt:100: the hit", .. Enumerable.Range(101, 50).Select(at => $"long.txt-{at}- line {at}")]),
+            string.Join('\n', ["long.txt", .. Enumerable.Range(50, 50).Select(at => $" {at}- line {at}"), " 100: the hit", .. Enumerable.Range(101, 50).Select(at => $" {at}- line {at}")]),
             hit.Text);
     }
 
     /// <summary>
     /// A thousand matching lines - twice the 500 a search once gave at most - are every one given: the answer kept whole in
-    /// the call's file and its first page given, every page after it by read_result, every hit once and in order.
+    /// the call's file and its first page given, every page after it by read_result, beginning with the file's path again,
+    /// every hit once and in order.
     /// </summary>
     [Fact]
     public async Task AThousandMatches_AreReachableByPage()
@@ -1648,20 +1888,20 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         var runtime = Open();
 
         var found = await Call(runtime, AgentTools.SearchFiles, "hits", ("pattern", "^match"));
-        var expected = Enumerable.Range(1, 1000).Select(at => $"hits.txt:{at}: match {at:D4} {new string('m', 60)}").ToList();
+        List<string> expected = ["hits.txt", .. Enumerable.Range(1, 1000).Select(at => $" {at}: match {at:D4} {new string('m', 60)}")];
 
         Assert.Equal(AgentCallRecords.ResultFile(_step, "hits"), found.File);
         Assert.Equal(string.Join('\n', expected), File.ReadAllText(found.File!));
 
         var header = found.Text.Split('\n')[0];
         var pages = int.Parse(header.Split(' ')[3], System.Globalization.CultureInfo.InvariantCulture);
-        Assert.Equal($"page 1 of {pages} · 1000 results · ask read_result with id: 'hits', page: 2 for the next · the whole is '{found.File}'", header);
+        Assert.Equal($"page 1 of {pages} · 1001 results · ask read_result with id: 'hits', page: 2 for the next · the whole is '{found.File}'", header);
 
         var given = found.Text.Split('\n').Skip(1).ToList();
 
         for (var page = 2; page <= pages; page++)
         {
-            given.AddRange((await Call(runtime, AgentTools.ReadResult, $"read_{page}", ("id", "hits"), ("page", page))).Text.Split('\n').Skip(1));
+            given.AddRange((await Call(runtime, AgentTools.ReadResult, $"read_{page}", ("id", "hits"), ("page", page))).Text.Split('\n').Skip(2));
         }
 
         Assert.Equal(expected, given);
@@ -1695,7 +1935,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         var found = await Call(Open(), AgentTools.SearchFiles, ("pattern", "needle"), ("path", "big"));
 
         Assert.True(found.Ok, found.Text);
-        Assert.Matches(@"^big/dump\.sql:\d+: -- the needle$", found.Text);
+        Assert.Matches(@"^big/dump\.sql\n \d+: -- the needle$", found.Text);
     }
 
     /// <summary>
@@ -1782,7 +2022,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         var runtime = Open(fileSystem: new UnreadFiles(_harness.FileSystem, gone: "d.txt", "b.txt", "c.txt"));
 
         Assert.Equal(
-            "unread/a.txt:1: beta\n[2 file(s) could not be read, the first 'unread/b.txt': it is held by another process]",
+            "unread/a.txt\n 1: beta\n[2 file(s) could not be read, the first 'unread/b.txt': it is held by another process]",
             (await Call(runtime, AgentTools.SearchFiles, ("pattern", "beta"), ("path", "unread"))).Text);
     }
 
@@ -1804,7 +2044,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
             "places/a.txt\n[2 place(s) could not be read, the first 'places/locked': it is closed to this process]",
             (await Call(runtime, AgentTools.FindFiles, ("pattern", "*.txt"), ("path", "places"))).Text);
         Assert.Equal(
-            "places/a.txt:1: beta\n[2 place(s) could not be read, the first 'places/locked': it is closed to this process]",
+            "places/a.txt\n 1: beta\n[2 place(s) could not be read, the first 'places/locked': it is closed to this process]",
             (await Call(runtime, AgentTools.SearchFiles, ("pattern", "beta"), ("path", "places"))).Text);
     }
 
@@ -1827,7 +2067,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Assert.Equal($"view_file failed: '{pipe}' is a pipe, which is no file to read", (await Bounded(() => View(runtime, "pipes/pipe"))).Text);
         Assert.Equal($"replace_in_file failed: '{pipe}' is a pipe, which is no file to read", (await Bounded(() => Replace(runtime, "pipes/pipe", "a", "b"))).Text);
         Assert.Equal(
-            $"pipes/plain.txt:1: beta\n[1 file(s) could not be read, the first 'pipes/pipe': '{pipe}' is a pipe, which is no file to read]",
+            $"pipes/plain.txt\n 1: beta\n[1 file(s) could not be read, the first 'pipes/pipe': '{pipe}' is a pipe, which is no file to read]",
             (await Bounded(() => Call(runtime, AgentTools.SearchFiles, ("pattern", "beta"), ("path", "pipes")))).Text);
 
         // Run beside the test, so a call that waits on the pipe fails the test rather than holding it.
@@ -1874,7 +2114,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         var runtime = Open();
 
         Assert.Equal("names/plain.txt\nnames/x\\..\\y.txt\n[1 file(s) whose names no pattern reads were left out: it holds a name of white space alone]", (await Call(runtime, AgentTools.FindFiles, ("pattern", "*.txt"), ("path", "names"))).Text);
-        Assert.Equal("names/plain.txt:1: beta\nnames/x\\..\\y.txt:1: beta\n[1 file(s) whose names no pattern reads were left out: it holds a name of white space alone]", (await Call(runtime, AgentTools.SearchFiles, ("pattern", "beta"), ("path", "names"))).Text);
+        Assert.Equal("names/plain.txt\n 1: beta\nnames/x\\..\\y.txt\n 1: beta\n[1 file(s) whose names no pattern reads were left out: it holds a name of white space alone]", (await Call(runtime, AgentTools.SearchFiles, ("pattern", "beta"), ("path", "names"))).Text);
     }
 
     /// <summary>
@@ -1908,7 +2148,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Assert.Equal(
             "deps/own.txt\n[not looked in, as each is a repository of its own: deps/lib; find_files and search_files look in one given as path]",
             (await Call(runtime, AgentTools.FindFiles, ("pattern", "*.txt"), ("path", "deps"))).Text);
-        Assert.Equal("deps/lib/inner.txt:1: gamma", (await Call(runtime, AgentTools.SearchFiles, ("pattern", "gamma"), ("path", "deps/lib"))).Text);
+        Assert.Equal("deps/lib/inner.txt\n 1: gamma", (await Call(runtime, AgentTools.SearchFiles, ("pattern", "gamma"), ("path", "deps/lib"))).Text);
 
         // One the agent may not read is counted and never named; one among the harness's own files is told with those.
         var own = Directory.CreateDirectory(Path.Combine(_worktree, HarnessLayout.DirectoryName, "kept")).FullName;
@@ -2099,6 +2339,15 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
 
         Assert.Equal(Enumerable.Range(0, count).Select(at => $"1\t{at}"), results.Select(result => result.Text));
         Assert.Equal(AgentToolRuntime.MostTogether, reads.Most);
+
+        // Served, as Claude Code asks them: together too, and no more at once.
+        var asked = new GatedReads(_harness.FileSystem, _worktree, AgentToolRuntime.MostTogether);
+        var serving = Open(fileSystem: asked);
+
+        var served = await Task.WhenAll(Enumerable.Range(0, count).Select(at => serving.ServeAsync(Request($"s{at}", AgentTools.ViewFile, ("path", $"f{at}.txt")), Token)));
+
+        Assert.Equal(Enumerable.Range(0, count).Select(at => $"1\t{at}"), served.Select(result => result.Text));
+        Assert.Equal(AgentToolRuntime.MostTogether, asked.Most);
     }
 
     /// <summary>
@@ -2651,8 +2900,8 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
 
         var big = await Call(runtime, AgentTools.SearchFiles, "big", ("pattern", "x"), ("glob", "big.txt"));
         Assert.Equal(AgentCallRecords.ResultFile(_step, "big"), big.File);
-        Assert.StartsWith($"page 1 of 2 · 400 results · ask read_result with id: 'big', page: 2 for the next · the whole is '{big.File}'\nbig.txt:1: ", big.Text, StringComparison.Ordinal);
-        Assert.EndsWith("big.txt:400: " + new string('x', 99), File.ReadAllText(big.File!), StringComparison.Ordinal);
+        Assert.StartsWith($"page 1 of 2 · 401 results · ask read_result with id: 'big', page: 2 for the next · the whole is '{big.File}'\nbig.txt\n 1: ", big.Text, StringComparison.Ordinal);
+        Assert.EndsWith("\n 400: " + new string('x', 99), File.ReadAllText(big.File!), StringComparison.Ordinal);
         Assert.Equal((big.File, big.Text), (_events.All.OfType<ToolCallFinished>().Last().ResultFile, _events.All.OfType<ToolCallFinished>().Last().Result));
     }
 
@@ -2694,7 +2943,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         var big = await Call(runtime, AgentTools.SearchFiles, "big", ("pattern", "x"), ("glob", "big.txt"));
         var lines = DssHarness.Core.Codebase.CodeFileText.Lines(File.ReadAllText(big.File!));
 
-        // Whole lines while a page's room lasts, each costing its characters and its line's end.
+        // Whole lines while a page's room lasts, each costing its characters and its line's end, beneath their file's path again.
         var pages = new List<List<string>> { new() };
         var left = KeptResults.Room;
 
@@ -2702,8 +2951,8 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         {
             if (line.Length + 1 > left)
             {
-                pages.Add([]);
-                left = KeptResults.Room;
+                pages.Add(["big.txt … goes on"]);
+                left = KeptResults.Room - pages[^1][0].Length - 1;
             }
 
             pages[^1].Add(line);
@@ -2900,9 +3149,9 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Assert.NotEmpty(declared);
         Assert.Equal(
             string.Join('\n', [
-                "'src/Big.cs' is 222 lines and in the codebase graph, so its outline is given in place of the whole file: read the lines you need with start_line and end_line, or the file a page at a time with page, ask graph's body for a declaration by its handle, or, if you need the file whole, say why with graph's wholeFile",
+                "'src/Big.cs' is 222 lines and in the codebase graph, so its outline is given in place of the whole file: read the lines you need with start_line and end_line, or the file a page at a time with page, ask graph's body for a declaration by its name, or, if you need the file whole, say why with graph's wholeFile",
                 $"outline of src/Big.cs ({ReportText.Counted(declared.Count, "declaration")}):",
-                .. declared.Select(GraphLines.Of)]),
+                .. declared.Select(card => card.Start == card.End ? $" {card.Name} {card.Start}" : $" {card.Name} {card.Start}-{card.End}")]),
             outlined.Text);
         Assert.Equal((1, 0), (runtime.Tally.Calls, runtime.Tally.Denials));
         Assert.Empty(_events.All.OfType<PermissionDenied>());
@@ -3166,7 +3415,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
             legs: Measuring((_, _) => Task.FromResult(new AgentMeasureAnswer(Measured: true, Passed: true, "passed", null, null))),
             calls: new AgentCallLog(_harness.FileSystem, kept, "one", TimeProvider.System));
 
-        Assert.Equal("call 1\nb.txt:1: one", (await Call(runtime, AgentTools.SearchFiles, "s1", ("pattern", "one"), ("glob", "b.txt"))).Text);
+        Assert.Equal("call 1\nb.txt\n 1: one", (await Call(runtime, AgentTools.SearchFiles, "s1", ("pattern", "one"), ("glob", "b.txt"))).Text);
 
         var paged = await Call(runtime, AgentTools.SearchFiles, "s2", ("pattern", "one"), ("glob", "a.txt"));
         var second = await Call(runtime, AgentTools.ReadResult, "s3", ("id", "2"), ("page", 2));
@@ -3184,7 +3433,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Assert.False((await Call(runtime, AgentTools.CreateFile, "w1", ("path", "c.txt"), ("content", "x"))).Text.StartsWith("call ", StringComparison.Ordinal));
         Assert.Equal(["s1", "s2", "m1"], AgentCallLog.Read(_harness.FileSystem, kept).Select(call => call.Id));
 
-        Assert.Equal("b.txt:1: one", (await Call(Open(), AgentTools.SearchFiles, "s1", ("pattern", "one"), ("glob", "b.txt"))).Text);
+        Assert.Equal("b.txt\n 1: one", (await Call(Open(), AgentTools.SearchFiles, "s1", ("pattern", "one"), ("glob", "b.txt"))).Text);
     }
 
     /// <summary>
@@ -3211,7 +3460,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     }
 
     /// <summary>
-    /// Each write of the run's is followed by its graph's sync, by what it wrote: a file created or edited by its path, both
+    /// Each write of the run's is followed by its graph's sync, by what it wrote, once the graph is asked: a file created or edited by its path, both
     /// ends of a move, a directory deleted whole by the directory - which names every file the graph held beneath it - and a
     /// runner that writes the tree, which may have written anything, by no path; a read is followed by nothing.
     /// </summary>
@@ -3230,18 +3479,27 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
             },
             Runners = ["generate"],
         };
-        var runtime = Open(legs: legs, graph: new AgentGraphSupport(null, AfterWriteAsync: (write, _) =>
-        {
-            synced.Add((write.Tool, write.Paths));
-            return Task.FromResult<string?>(null);
-        }));
+        using var behind = new GraphBehindWrites(
+            (write, _) =>
+            {
+                synced.Add((write.Tool, write.Paths));
+                return Task.FromResult<string?>(null);
+            },
+            new TimerClock());
+        var runtime = Open(legs: legs, graph: new AgentGraphSupport(null, Behind: behind));
 
-        Assert.True((await Call(runtime, AgentTools.CreateFile, ("path", "src/a.txt"), ("content", "alpha\n"))).Ok);
-        Assert.True((await View(runtime, "src/a.txt")).Ok);
-        Assert.True((await Replace(runtime, "src/a.txt", "alpha", "beta")).Ok);
-        Assert.True((await Call(runtime, AgentTools.MovePath, ("from", "src"), ("to", "lib"))).Ok);
-        Assert.True((await Call(runtime, AgentTools.DeleteDirectory, ("path", "lib"), ("recursive", true))).Ok);
-        Assert.True((await Call(runtime, AgentLegCalls.RunRunnerToolName, ("runner", "generate"))).Ok);
+        async Task Followed(Task<AgentToolCallResult> call)
+        {
+            Assert.True((await call).Ok);
+            await behind.UpToDateAsync(Token);
+        }
+
+        await Followed(Call(runtime, AgentTools.CreateFile, ("path", "src/a.txt"), ("content", "alpha\n")));
+        await Followed(View(runtime, "src/a.txt"));
+        await Followed(Replace(runtime, "src/a.txt", "alpha", "beta"));
+        await Followed(Call(runtime, AgentTools.MovePath, ("from", "src"), ("to", "lib")));
+        await Followed(Call(runtime, AgentTools.DeleteDirectory, ("path", "lib"), ("recursive", true)));
+        await Followed(Call(runtime, AgentLegCalls.RunRunnerToolName, ("runner", "generate")));
 
         Assert.Equal(
             [
@@ -3256,31 +3514,36 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
 
     /// <summary>
     /// A write whose graph sync could not be made stands, answered as written, and the run is told what the sync answered of
-    /// it - what the view owes - as a notice; a write whose sync went through tells it nothing.
+    /// it - what the view owes - as a notice, once its next call ends; a write whose sync went through tells it nothing.
     /// </summary>
     [Fact]
     public async Task AWriteWhoseGraphSyncFailed_StandsAnswered_AndTheRunIsToldWhatTheViewOwes()
     {
         const string Owes = "the codebase graph's view 'base' owes a sync: create_file wrote 'src/b.txt', and the view was not synced after it: the disk is full";
-        var runtime = Open(graph: new AgentGraphSupport(null, AfterWriteAsync: (write, _) => Task.FromResult(write.Paths![0].EndsWith("b.txt", StringComparison.Ordinal) ? Owes : null)));
+        using var behind = new GraphBehindWrites((write, _) => Task.FromResult(write.Paths![0].EndsWith("b.txt", StringComparison.Ordinal) ? Owes : null), new TimerClock());
+        var runtime = Open(graph: new AgentGraphSupport(null, Behind: behind));
 
         Assert.True((await Call(runtime, AgentTools.CreateFile, "call_1", ("path", "src/a.txt"), ("content", "alpha\n"))).Ok);
+        await behind.UpToDateAsync(Token);
         Assert.True((await Call(runtime, AgentTools.CreateFile, "call_2", ("path", "src/b.txt"), ("content", "beta\n"))).Ok);
+        await behind.UpToDateAsync(Token);
 
         Assert.Equal("beta\n", Read("src/b.txt"));
+        Assert.Empty(_events.All.OfType<Notice>());
+        Assert.True((await View(runtime, "src/b.txt")).Ok);
         Assert.Equal([Owes], _events.All.OfType<Notice>().Select(notice => notice.Text));
     }
 
     /// <summary>
-    /// A write whose graph sync meets a place the walk could not see past stands, and its call is kept and ended as answered
-    /// - never answered as a write that failed - and only then is the place raised, as every untold path is, once: the next
-    /// call runs as any other.
+    /// A write whose graph sync meets a place the walk could not see past stands, answered as written; the place is raised, as every untold path
+    /// is, once the run's next call is kept and ended as answered - never as one that failed - and once alone: the call after it runs as any other.
     /// </summary>
     [Fact]
     public async Task AWriteWhoseGraphSyncMeetsAnUntoldPlace_IsKeptAndEnded_ThenThePlaceIsRaised()
     {
         var untold = new UntoldPathException(Path.Combine(_worktree, "src", "a.txt"), Path.Combine(_worktree, "src"), UntoldPast.Why);
-        var runtime = Open(graph: new AgentGraphSupport(null, AfterWriteAsync: (write, _) => write.Tool == AgentTools.CreateFile ? Task.FromException<string?>(untold) : Task.FromResult<string?>(null)));
+        using var behind = await MetAsync(untold);
+        var runtime = Open(graph: new AgentGraphSupport(null, Behind: behind));
 
         var raised = await Assert.ThrowsAsync<UntoldPathException>(() => Call(runtime, AgentTools.CreateFile, ("path", "src/a.txt"), ("content", "alpha\n")));
 
@@ -3294,6 +3557,23 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
         Assert.Equal("beta\n", Read("src/a.txt"));
     }
 
+    /// <summary>The syncs behind a run's writes, one of which met <paramref name="met"/>, which no call raised yet; every later one goes through.</summary>
+    internal static async Task<GraphBehindWrites> MetAsync(Exception met)
+    {
+        var first = true;
+        var behind = new GraphBehindWrites(
+            (_, _) =>
+            {
+                var raises = first;
+                first = false;
+                return raises ? Task.FromException<string?>(met) : Task.FromResult<string?>(null);
+            },
+            new TimerClock());
+        behind.Wrote(AgentGraphWrite.Command("before"));
+        await behind.UpToDateAsync(TestContext.Current.CancellationToken);
+        return behind;
+    }
+
     /// <summary>
     /// A served write - Claude Code's, whose own stream ends the call - whose graph sync meets a place the walk could not see
     /// past stands, and its call is kept as answered before the place is raised.
@@ -3302,7 +3582,8 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     public async Task AServedWriteWhoseGraphSyncMeetsAnUntoldPlace_IsKept_ThenThePlaceIsRaised()
     {
         var untold = new UntoldPathException(Path.Combine(_worktree, "src", "a.txt"), Path.Combine(_worktree, "src"), UntoldPast.Why);
-        var runtime = Open(graph: new AgentGraphSupport(null, AfterWriteAsync: (_, _) => Task.FromException<string?>(untold)));
+        using var behind = await MetAsync(untold);
+        var runtime = Open(graph: new AgentGraphSupport(null, Behind: behind));
 
         var raised = await Assert.ThrowsAsync<UntoldPathException>(() => runtime.ServeAsync(Request("call_1", AgentTools.CreateFile, ("path", "src/a.txt"), ("content", "alpha\n")), Token));
 
@@ -3382,7 +3663,7 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     [Fact]
     public async Task AGraphPagesCallEnd_SaysTheAnswerAsTheToolKeptIt_AndARunCountsEachSpellingOfOneAskAsOneAnswer()
     {
-        using var tree = await CodebaseGraphToolTests.TreeAsync(("src/Hub.cs", CodebaseGraphToolTests.HubFile(220)), ("src/Kin.cs", CodebaseGraphToolTests.KinFile(220)));
+        using var tree = await CodebaseGraphToolTests.TreeAsync(("src/Hub.cs", CodebaseGraphToolTests.HubFile(220, CodebaseGraphToolTests.Longer)), ("src/Kin.cs", CodebaseGraphToolTests.KinFile(220, CodebaseGraphToolTests.Longer)));
         var runtime = OverTree(tree, new AgentGraphSupport(CodebaseGraphToolTests.Tool(tree, await CodebaseGraphToolTests.QueriesAsync(tree))));
         var first = await runtime.RunAsync(new AgentToolCallRequest("n0", AgentGraphSupport.ToolName, """{"op":"node","symbol":"Stem"}"""), Token);
         var handle = first.Text.Split('\n')[1][..6];

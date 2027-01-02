@@ -56,11 +56,11 @@ internal sealed class CodeBoundNames(CodebaseGraphQueries view, Func<string, Fil
         public IReadOnlySet<string> Whole { get; } = Work.Each(Passed.SelectMany(bound => bound).Where(bound => bound.Shown is null).Concat(PassedStars)).Select(bound => bound.Path).OfType<string>().ToHashSet(StringComparer.Ordinal);
     }
 
-    /// <summary>What the names each declaration of the file at <paramref name="path"/> uses are bound to by an import, by the declaration's id; none where the view has no such file.</summary>
+    /// <summary>What the names each declaration of the file at <paramref name="path"/> uses are bound to by an import, each with the name, by the declaration's id; none where the view has no such file.</summary>
     /// <param name="path">A file's path.</param>
-    public IReadOnlyDictionary<string, HashSet<string>> Of(string path)
+    public IReadOnlyDictionary<string, HashSet<(string Name, string To)>> Of(string path)
     {
-        var used = new Dictionary<string, HashSet<string>>(StringComparer.Ordinal);
+        var used = new Dictionary<string, HashSet<(string Name, string To)>>(StringComparer.Ordinal);
 
         if (extractOf(path) is not { } extract)
         {
@@ -79,7 +79,7 @@ internal sealed class CodeBoundNames(CodebaseGraphQueries view, Func<string, Fil
         {
             if (_named[at] is { Count: > 0 } named)
             {
-                (used.TryGetValue(from, out var its) ? its : used[from] = new(StringComparer.Ordinal)).UnionWith(named);
+                (used.TryGetValue(from, out var its) ? its : used[from] = []).UnionWith(named.Select(to => (at.Name, to)));
             }
         }
 

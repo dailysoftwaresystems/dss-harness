@@ -22,7 +22,8 @@ namespace DssHarness.Core.Execution;
 /// <param name="RunId">The run the command named as it began, when it began one.</param>
 /// <param name="Verdict">
 /// The verdict of the run, which a run that reported on its legs names; <see langword="null"/> where something other
-/// than its legs ended it, as <see cref="LedgerReport"/> writes such a run.
+/// than its legs ended it, as <see cref="LedgerReport"/> writes such a run, and where a stop left a leg with no line
+/// (<see cref="LedgerReport.VerdictGiven"/>).
 /// </param>
 /// <param name="SetUpsLeftRunning">Each set-up a leg of the run left running, where one did.</param>
 /// <param name="OutageRecords">
@@ -43,6 +44,7 @@ namespace DssHarness.Core.Execution;
 /// The attempt of a workflow's step the ledger is of, as the step's own ledger names it; <see langword="null"/> of a command's answer
 /// and of a leg tool's call's.
 /// </param>
+/// <param name="Mend">Who can mend what ended the run, where something other than its legs did and its code does not tell (<see cref="EndMends"/>); <see langword="null"/> otherwise.</param>
 public sealed record LedgerDocument(
     [property: JsonPropertyName("legs")] IReadOnlyList<LedgerDocumentLeg>? Legs,
     [property: JsonPropertyName("runDirectory")] string? RunDirectory = null,
@@ -52,7 +54,8 @@ public sealed record LedgerDocument(
     [property: JsonPropertyName("outageRecords")] IReadOnlyList<LedgerDocumentOutageRecord>? OutageRecords = null,
     [property: JsonPropertyName("metBesideTheStop")] LedgerDocumentMet? MetBesideTheStop = null,
     [property: JsonPropertyName(Application.CommandSession.MetAtItsEnd)] IReadOnlyList<string>? MetAtItsEnd = null,
-    [property: JsonPropertyName("attempt")] int? Attempt = null)
+    [property: JsonPropertyName("attempt")] int? Attempt = null,
+    [property: JsonPropertyName("mend")] LedgerMend? Mend = null)
 {
     /// <summary>
     /// How the document is read: by the camel-cased names it is written under, at any depth (<see cref="JsonDepth"/>), a
@@ -232,6 +235,8 @@ public sealed record LedgerDocumentLeg(
     Build.FailedUnits? FailedUnits = null,
     IReadOnlyList<string>? Named = null,
     string? Unwitnessed = null,
+    LedgerMend? Mend = null,
+    bool PathTooLong = false,
     JsonObject? Digest = null,
     string? Leg = null,
     IReadOnlyList<LedgerDocumentPhase>? Phases = null,
@@ -245,9 +250,11 @@ public sealed record LedgerDocumentLeg(
     IReadOnlyList<HostOutage>? Outages = null,
     IReadOnlyList<Testing.Affected.LegListedUnit>? Listed = null,
     Testing.LegReported? Reported = null,
+    IReadOnlyList<string>? NotRunIsolated = null,
     IReadOnlyList<Testing.Affected.LegAgainTest>? Asked = null,
     string? HostLedger = null,
-    int? ExitCode = null)
+    int? ExitCode = null,
+    LegChosen? Placed = null)
 {
     /// <summary>
     /// The line as the entry it was written from: every member the ledger writes of a leg's work, read back - its phases
@@ -316,6 +323,8 @@ public sealed record LedgerDocumentLeg(
 
             // A line an earlier release wrote says nothing of it, and a word of a later one's reads as none.
             Lacks = written is LegVerdict.Unwitnessed ? BuildLack.Read(Unwitnessed) : null,
+            Mend = written is null ? null : Mend?.Read(),
+            PathTooLong = PathTooLong,
             Duration = TimeSpan.FromSeconds(DurationSeconds),
             CommandTime = TimeSpan.FromSeconds(CommandSeconds),
             TestCount = TestCount,
@@ -341,6 +350,9 @@ public sealed record LedgerDocumentLeg(
             DeveloperEnvironment = DeveloperEnvironment,
             SetUps = [.. SetUps ?? []],
             Admission = Admission,
+
+            // A line an earlier release wrote says nothing of why the leg ran where it did.
+            Chosen = Placed,
             Space = Space,
             KeptOutputs = [.. KeptOutputs ?? []],
             KeptOnFailure = KeptOnFailure,
@@ -376,6 +388,7 @@ public sealed record LedgerDocumentLeg(
             // A line an earlier release wrote kept no test a run under a filter reported, and reads as one that kept none; one
             // that kept none apart as skipped reads as one where none was.
             Reported = Reported?.Through(said),
+            NotRunIsolated = [.. (NotRunIsolated ?? []).Select(said)],
 
             // A line an earlier release wrote lost no host, and reads as one that lost none. Where the run kept the tries is
             // the document's to say, beside the lines (LedgerDocument.Report).

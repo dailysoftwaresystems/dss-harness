@@ -773,6 +773,9 @@ public sealed record HiddenPlace(string Path, bool Directory) : ReadPlace
 
     /// <summary>The files inside it that stay read, each whole: what a program reads there by itself.</summary>
     public IReadOnlyList<string> Readable { get; init; } = [];
+
+    /// <summary>What it is hidden as, where this checkout names it nowhere: the login of another. Null where it is a place of the one list.</summary>
+    public string? As { get; init; }
 }
 
 /// <summary>

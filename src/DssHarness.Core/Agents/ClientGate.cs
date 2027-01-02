@@ -6,39 +6,28 @@ namespace DssHarness.Core.Agents;
 /// <summary>
 /// One client's bounds as the gate holds them: how many of its requests - its launches, for
 /// Claude Code, which has no seam between one request and the next - are under way at once on one provider and one
-/// key, and the optional buckets that pace them. The built-in clients each name their own parallel bound; nothing else
-/// is said by default, and the provider's answers pace the client.
+/// key, and the optional buckets that pace them. Nothing
+/// is said by default: the run's own bound on its agents (<c>maxReasoningAgents</c>) is the only one on how many are under way,
+/// and the provider's answers pace the client.
 /// </summary>
-/// <param name="MaxParallel">The most requests under way at once on one lane.</param>
+/// <param name="MaxParallel">The most requests under way at once on one lane; null for no bound of the lane's own.</param>
 /// <param name="RequestsPerMinute">At most this many requests in any minute; null for no bucket.</param>
 /// <param name="InputTokensPerMinute">At most this many input tokens in any minute; null for no bucket.</param>
 /// <param name="OutputTokensPerMinute">At most this many output tokens in any minute; null for no bucket.</param>
 public sealed record ClientGateSettings(
-    int MaxParallel,
+    int? MaxParallel = null,
     int? RequestsPerMinute = null,
     int? InputTokensPerMinute = null,
     int? OutputTokensPerMinute = null)
 {
     /// <summary>
-    /// The parallel bound of each client the tool builds in, where its entry says none: the requests of one provider and
-    /// key a client has under way at once.
+    /// The settings of a client: its entry's bounds, each left out where it
+    /// declares none.
     /// </summary>
-    public static IReadOnlyDictionary<string, int> BuiltIn { get; } = new Dictionary<string, int>(StringComparer.Ordinal)
-    {
-        [ClaudeCode.ClaudeCodeClient.ClientName] = 3,
-        [ClaudeApi.ClaudeApiClient.ClientName] = 4,
-        [ZaiApi.ZaiApiClient.ClientName] = 2,
-    };
-
-    /// <summary>
-    /// The settings of the client <paramref name="client"/>: its entry's bounds, each at the client's own where its
-    /// entry says none and its buckets left out where it declares none.
-    /// </summary>
-    /// <param name="client">The client's name, as the configuration declares it or the built-in's own.</param>
     /// <param name="entry">Its entry under <c>agentClients</c>; null where the configuration declares none.</param>
-    public static ClientGateSettings Of(string client, AgentClientConfig? entry)
+    public static ClientGateSettings Of(AgentClientConfig? entry)
         => new(
-            entry?.MaxParallel ?? BuiltIn[client],
+            entry?.MaxParallel,
             entry?.RequestsPerMinute,
             entry?.InputTokensPerMinute,
             entry?.OutputTokensPerMinute);
@@ -89,7 +78,7 @@ public sealed class ClientGates(TimeProvider clock, Func<TimeSpan, CancellationT
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(client);
 
-        return Lane(provider, key is { Value.Length: > 0 } signed ? FileSystem.FileContentHash.OfText(signed.Value) : client, ClientGateSettings.Of(client, entry));
+        return Lane(provider, key is { Value.Length: > 0 } signed ? FileSystem.FileContentHash.OfText(signed.Value) : client, ClientGateSettings.Of(entry));
     }
 }
 
@@ -108,7 +97,7 @@ public sealed class ClientGate
     private readonly ClientGateSettings _settings;
     private readonly TimeProvider _clock;
     private readonly Func<TimeSpan, CancellationToken, Task> _wait;
-    private readonly SemaphoreSlim _slots;
+    private readonly SemaphoreSlim? _slots;
 
     private readonly Lock _state = new();
     private readonly List<long> _requests = [];
@@ -122,7 +111,7 @@ public sealed class ClientGate
         _settings = settings;
         _clock = clock;
         _wait = wait;
-        _slots = new SemaphoreSlim(settings.MaxParallel, settings.MaxParallel);
+        _slots = settings.MaxParallel is { } most ? new SemaphoreSlim(most, most) : null;
     }
 
     /// <summary>
@@ -153,7 +142,8 @@ public sealed class ClientGate
     /// <summary>
     /// Takes the lane's turn as <see cref="EnterAsync(long, CancellationToken)"/> does for a request of
     /// <paramref name="model"/> - held by the key's cool-down and that model's alone - telling <paramref name="waiting"/>
-    /// each wait before it is waited - how long, and why - so the caller says it rather than going silent.
+    /// each wait before it is waited - how long, null where it is for a place another request gives back, and why - so the
+    /// caller says it rather than going silent.
     /// </summary>
     /// <remarks>
     /// A request whose own input is more than the input bucket holds in a minute waits for the bucket to be empty and is
@@ -163,13 +153,21 @@ public sealed class ClientGate
     /// <param name="model">The model the request asks; null where it names none.</param>
     /// <param name="waiting">Told each wait before it is waited, with what holds the lane; null where nothing is told.</param>
     /// <param name="cancellationToken">Stops the wait.</param>
-    public async Task<ClientSlot> EnterAsync(long inputTokens, string? model, Func<TimeSpan, string, ValueTask>? waiting, CancellationToken cancellationToken)
+    public async Task<ClientSlot> EnterAsync(long inputTokens, string? model, Func<TimeSpan?, string, ValueTask>? waiting, CancellationToken cancellationToken)
     {
         ArgumentOutOfRangeException.ThrowIfNegative(inputTokens);
 
         while (true)
         {
-            await _slots.WaitAsync(cancellationToken).ConfigureAwait(false);
+            if (_slots is { } places && !places.Wait(0, cancellationToken))
+            {
+                if (waiting is not null)
+                {
+                    await waiting(null, PlacesTaken(_settings.MaxParallel!.Value)).ConfigureAwait(false);
+                }
+
+                await places.WaitAsync(cancellationToken).ConfigureAwait(false);
+            }
 
             TimeSpan spent;
             string why;
@@ -197,7 +195,7 @@ public sealed class ClientGate
                 // its turn is none of them.
             }
 
-            _slots.Release();
+            Leave();
 
             if (waiting is not null)
             {
@@ -207,6 +205,11 @@ public sealed class ClientGate
             await _wait(spent, cancellationToken).ConfigureAwait(false);
         }
     }
+
+    /// <summary>What a lane whose every place is taken is said to wait for, with the setting that says how many it has.</summary>
+    /// <param name="places">How many it has.</param>
+    public static string PlacesTaken(int places)
+        => $"one of the {places.ToString(System.Globalization.CultureInfo.InvariantCulture)} its client's maxParallel (agentClients) lets be under way at once to end";
 
     /// <summary>What a lane a 429 holds is said to wait for.</summary>
     public const string CoolDown = "the lane's cool-down after a 429";
@@ -362,13 +365,13 @@ public sealed class ClientGate
     }
 
     /// <summary>Releases the parallel slot.</summary>
-    private void Leave() => _slots.Release();
+    private void Leave() => _slots?.Release();
 
     private static long Sum(IEnumerable<(long At, long Tokens)> entries) => entries.Sum(entry => entry.Tokens);
 
     /// <summary>
     /// One request's place in its lane: released when the request is done, and the answer's tokens charged to the output
-    /// bucket once it has them - at most <see cref="ClientGateSettings.MaxParallel"/> held at once.
+    /// bucket once it has them - at most <see cref="ClientGateSettings.MaxParallel"/> held at once, where it says one.
     /// </summary>
     public sealed class ClientSlot(ClientGate gate) : IDisposable
     {

@@ -26,6 +26,12 @@ internal enum WorktreeMembership
     /// a repository of its own, borrowing the main checkout's objects, that git records no worktree for.
     /// </summary>
     AgentRepository,
+
+    /// <summary>
+    /// What is left of an agent's repository whose deletion began, every check of it passed, and was cut off (<see cref="AgentRepositories.DeletionBegan"/>): git tells nothing of it, and all there is to do with it is to
+    /// finish that deletion.
+    /// </summary>
+    BeingDeleted,
 }
 
 /// <summary>Which repository a directory belongs to, and where git keeps its record of it.</summary>
@@ -197,6 +203,12 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
         string path,
         CancellationToken cancellationToken)
     {
+        // Before git is asked anything, which may read a repository still in one half gone.
+        if (new AgentRepositories(_gitClient, _fileSystem).DeletionBegan(mainCheckoutRoot, address, path))
+        {
+            return new WorktreeIdentity(WorktreeMembership.BeingDeleted, null);
+        }
+
         var main = await MainGitDirectoryAsync(mainCheckoutRoot, cancellationToken).ConfigureAwait(false);
         var here = await SessionTrees.LocationAsync(path, _fileSystem, () => _gitClient.GetLocationAsync(path, cancellationToken)).ConfigureAwait(false);
 
@@ -729,7 +741,8 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
         {
             var address = WorktreeAddress.Nested(Path.GetFileName(Path.TrimEndingDirectorySeparator(path)), Path.GetFileName(child));
 
-            if (await repositories.IsAtAsync(mainCheckoutRoot, address, child, cancellationToken).ConfigureAwait(false))
+            // One whose deletion is not finished is one still, which its own deletion finishes.
+            if (repositories.DeletionBegan(mainCheckoutRoot, address, child) || await repositories.IsAtAsync(mainCheckoutRoot, address, child, cancellationToken).ConfigureAwait(false))
             {
                 found.Add(address.Name);
             }
@@ -891,6 +904,26 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
 
         return main?.GitDirectory ?? throw GitFailure.Of(
             $"git no longer finds a repository at '{mainCheckoutRoot}'.");
+    }
+
+    /// <summary>
+    /// The submodules of the checkout at <paramref name="root"/>, down to the last, whose repositories <paramref name="gitDirectory"/>
+    /// keeps: found by the one look a worktree's deletion takes, for whoever asks more of each than that does.
+    /// </summary>
+    /// <param name="root">The checkout: a repository's main one, or a worktree.</param>
+    /// <param name="gitDirectory">Its own git directory, as git names it.</param>
+    /// <param name="cancellationToken">Stops the questions.</param>
+    /// <exception cref="HarnessException">git could not be asked, or a directory could not be looked in.</exception>
+    public async Task<SubmodulesFound> SubmodulesAsync(string root, string gitDirectory, CancellationToken cancellationToken)
+    {
+        var changes = new List<WorktreeChange>();
+        var found = new SubmoduleFind(_platform.PathComparison);
+        var index = await _gitClient.ListIndexAsync(root, cancellationToken).ConfigureAwait(false);
+
+        _ = await CollectCheckedOutSubmodulesAsync(root, root, gitDirectory, index, found, changes, cancellationToken).ConfigureAwait(false);
+        await CollectModuleRepositoriesAsync(root, Path.Combine(gitDirectory, "modules"), string.Empty, found, cancellationToken).ConfigureAwait(false);
+
+        return new SubmodulesFound([.. changes.Select(change => change.Shown)], found.WorkTrees, [.. found.Repositories.Select(repository => (repository.Shown, repository.GitDirectory))]);
     }
 
     /// <summary>
@@ -1078,6 +1111,12 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
                 // One that could not be looked at is read next, and is said as a submodule whose repository could not be told.
                 if (!HoldsOwnGitOrUnlooked(_fileSystem, directory))
                 {
+                    // Nor does git's status tell of files put where a submodule it knows is not checked out.
+                    if (HoldsAnything(directory))
+                    {
+                        changes.Add(new WorktreeChange(frame.Shown + entry.Name.Quoted, $"{frame.Shown}{entry.Path} (a submodule that is not checked out, with files in its place)"));
+                    }
+
                     continue;
                 }
 
@@ -1114,6 +1153,11 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
                     : !await IsItsWorkTreeAsync(directory, cancellationToken).ConfigureAwait(false) ? "is of another work tree"
                     : null;
 
+                if (unseen is null)
+                {
+                    found.WorkTrees.Add((shown, directory));
+                }
+
                 if (unseen is not null)
                 {
                     changes.RemoveAll(change => string.Equals(change.Path, at, StringComparison.Ordinal));
@@ -1149,6 +1193,21 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
 
         static IEnumerator<GitIndexEntry> Submodules(IReadOnlyList<GitIndexEntry> entries)
             => entries.Where(entry => entry.IsSubmodule && entry.Stage == 0).GetEnumerator();
+    }
+
+    /// <summary>Whether <paramref name="directory"/> is a folder, reached by no link at its name, that holds anything.</summary>
+    /// <exception cref="HarnessException">It could not be looked in.</exception>
+    private bool HoldsAnything(string directory)
+    {
+        try
+        {
+            return _fileSystem.KindAtName(directory) == PathKind.Directory
+                && (_fileSystem.EnumerateDirectories(directory).Any() || _fileSystem.EnumerateFiles(directory, recursive: false).Any());
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw CouldNotBeLookedIn(directory, ex);
+        }
     }
 
     /// <summary>
@@ -1355,6 +1414,9 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
 
         /// <summary>Every repository found, in the order it was found.</summary>
         public List<SubmoduleRepository> Repositories { get; } = [];
+
+        /// <summary>Every submodule's checkout looked into, by how it is named and where it is.</summary>
+        public List<(string Shown, string Directory)> WorkTrees { get; } = [];
 
         /// <summary>The work trees walked for checked-out submodules, by where their links lead.</summary>
         private readonly HashSet<string> _trees = new(StringComparer.FromComparison(comparison));
@@ -1621,6 +1683,15 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     /// <param name="GitDirectory">Its git directory, as git reports it.</param>
     private sealed record SubmoduleRepository(string Shown, string GitDirectory);
 }
+
+/// <summary>The submodules of a checkout, down to the last (<see cref="WorktreeInspector.SubmodulesAsync"/>).</summary>
+/// <param name="Changes">Each with work not committed, or that could not be looked into, as a refusal names it.</param>
+/// <param name="WorkTrees">Each checkout looked into, by how the submodule is named and where it is.</param>
+/// <param name="Repositories">Each repository, checked out or not, by how the submodule is named and its git directory.</param>
+internal sealed record SubmodulesFound(
+    IReadOnlyList<string> Changes,
+    IReadOnlyList<(string Shown, string Directory)> WorkTrees,
+    IReadOnlyList<(string Shown, string GitDirectory)> Repositories);
 
 /// <summary>A link on the way to a worktree (<see cref="WorktreeInspector.LinkOnTheWayTo"/>).</summary>
 /// <param name="Path">Where the link stands.</param>

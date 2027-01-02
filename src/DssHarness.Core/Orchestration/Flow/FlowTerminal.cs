@@ -62,14 +62,16 @@ public sealed class FlowInterrupts(Action? stopAsked = null)
             apply = UnappliedLocked();
         }
 
-        foreach (var meaning in apply)
-        {
-            meaning();
-        }
-
+        // Told before the engine is asked: the ask waits for a write of the run's records under way, which waits for as long as
+        // another program holds one, and what bounds the stop - the terminal's drain - is what ends that wait.
         if (count == 2)
         {
             _stopAsked?.Invoke();
+        }
+
+        foreach (var meaning in apply)
+        {
+            meaning();
         }
 
         return count;

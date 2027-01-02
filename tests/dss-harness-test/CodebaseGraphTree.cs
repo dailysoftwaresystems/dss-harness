@@ -347,11 +347,12 @@ internal sealed class CodebaseGraphTree : IDisposable
         return this;
     }
 
-    public async Task<CodebaseGraphSynced> SyncAsync(bool rebuild = false)
+    /// <summary>A whole sync of the base, stopped by <paramref name="token"/> where it is given, and by the test's own where it is not.</summary>
+    public async Task<CodebaseGraphSynced> SyncAsync(bool rebuild = false, CancellationToken? token = null)
     {
         // Every sync of the test is told apart by the clock, as syncs a minute apart are.
         Clock.Advance(TimeSpan.FromSeconds(1));
-        return await _service.SyncAsync(Request(rebuild: rebuild), _token);
+        return await _service.SyncAsync(Request(rebuild: rebuild), token ?? _token);
     }
 
     /// <summary>A whole sync of <paramref name="agent"/>'s view of <paramref name="worktree"/>.</summary>

@@ -803,11 +803,6 @@ public sealed class FlowPlanUpdateTests
                   outcome: failure
                 then: first
                 maxVisits: 1
-              - name: mark
-                type: orient
-                on:
-                  step: fix
-                  outcome: success
 
             """);
 
@@ -823,7 +818,7 @@ public sealed class FlowPlanUpdateTests
             .On("source", run => run.Visit == 1
                 ? FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "leg 'native' ended Red (20)")
                 : FlowStepResult.Ended(passed: true, HarnessExit.Success));
-        var (slow, think, mark) = (runner.Hold("slow"), runner.Hold("think-0"), runner.Hold("mark"));
+        var (slow, think) = (runner.Hold("slow"), runner.Hold("think-0"));
         FlowCoordinator? coordinator = null;
         var asked = 0;
 
@@ -844,16 +839,17 @@ public sealed class FlowPlanUpdateTests
             coordinator.Takes(coordinator.OpenQuestions.Single().Id, "go", null);
 
             // The planning ends and `first` with it; source fails, and fix's ending decides the redirect - owed while slow
-            // and think-0 run - and raises mark, which starts once the redirect keeps the other reason steps from starting.
+            // and think-0 run - in the turn that records it done, so what is offered after that finds the redirect keeping the
+            // other reason steps from starting.
             var session = coordinator.RunAsync(Token);
-            await runner.StartedAsync("mark");
+            await runner.StartedAsync("think-0");
+            await UntilItIsAsync(harness, layout, "fix", FlowInstanceState.Done);
 
             Assert.Equal(0, asked);
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("in fact, build only the parser")));
 
             _ = think.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
             _ = slow.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
-            _ = mark.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
             // The update is planned and its plan stands; the redirect is made, every step after `first` runs again, and
             // the run waits at the gate.
@@ -2554,7 +2550,7 @@ public sealed class FlowPlanUpdateTests
             await runner.StartedAsync("long");
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("in fact, build only the parser")));
             await runner.StartedAsync("planning.planupdate");
-            await AnsweredAsync(coordinator, coordinator.OpenQuestions.Single(question => question.Kind == "failure").Id, "retry");
+            await AnsweredAsync(coordinator, coordinator.OpenQuestions.Single(question => question.Kind == "failure").Id, "goOn");
             Assert.DoesNotContain(runner.Started, started => started is "recover.mend+2" or "recover.folded");
 
             planned.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"items": [], "scope": []}""")));
@@ -3620,13 +3616,19 @@ public sealed class FlowPlanUpdateTests
     }
 
     /// <summary>
-    /// A handler's group whose ending asked twice - of its own handler at its bound, then of the agents its <c>then</c> would
-    /// leave open - has both questions withdrawn as a plan update puts it in progress again, not the newer alone, and its next
-    /// ending asks both anew. Red where the reopening withdraws the question the group waits on alone: the older stands open,
-    /// and an answer to it is taken for an ending that is over (FlowCoordinator.WithdrawWhatItsEndingAsks).
+    /// A handler's group whose ending asks twice - of its own handler at its bound, then of the agents its <c>then</c> would
+    /// leave open - asks one after the other, for the group has ended for the ending it answers only once its own handlers
+    /// have. None of its questions outlives the ending that asked it: the answer to the first brings the second, and a plan
+    /// update that puts the group in progress again withdraws whichever stands; an answer that ends the group failed brings no
+    /// second. Red where a question of an ending that is
+    /// over stands open, or an answer brings none of what is still to ask (FlowCoordinator.WithdrawWhatItsEndingAsks,
+    /// FlowCoordinator.EndedForItsEnding).
     /// </summary>
-    [Fact]
-    public async Task EveryQuestionAGroupsEndingAsked_IsWithdrawn_AsAnUpdatePutsTheGroupInProgressAgain()
+    /// <param name="accepted">Whether the first question, asked again, is answered <c>accept</c>; <c>fail</c> where not.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EveryQuestionAGroupsEndingAsked_EndsWithThatEnding(bool accepted)
     {
         using var temp = new TempDirectory();
         var definition = NestedIn(ThenOverAnAgent + "\n  - name: tell\n    type: orient\n    maxVisits: 1\n    on:\n      step: prep\n      outcome: success");
@@ -3640,19 +3642,33 @@ public sealed class FlowPlanUpdateTests
             var session = coordinator.RunAsync(Token);
             await UntilItIsAsync(harness, layout, "tell", FlowInstanceState.Done);
 
-            // The first ending asks of the agent alone; the second asks of the handler at its bound too; the third asks both.
+            // The first ending asks of the agent alone; each after it of the handler at its bound, and of the agent once that is answered.
             await TestWaits.UntilAsync(() => Asked("openAgents").Count == 1, Token);
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("two items, in fact")));
-            await TestWaits.UntilAsync(() => Asked("visitBound").Count == 1 && Asked("openAgents").Count == 2, Token);
+            await TestWaits.UntilAsync(() => Asked("visitBound").Count == 1, Token);
+            Assert.Equal(["withdrawn"], Asked("openAgents"));
             Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("two items still")));
-            await TestWaits.UntilAsync(() => Asked("visitBound").Count == 2 && Asked("openAgents").Count == 3, Token);
+            await TestWaits.UntilAsync(() => Asked("visitBound").Count == 2, Token);
+            Assert.Equal(["withdrawn"], Asked("openAgents"));
+
+            await AnsweredAsync(coordinator, QuestionsOf(harness, layout).Questions.Single(question => question is { Kind: "visitBound", State: "open" }).Id, accepted ? "accept" : "fail");
+
+            if (accepted)
+            {
+                await TestWaits.UntilAsync(() => Asked("openAgents").Count == 2, Token);
+                Assert.Equal(["withdrawn", "answered"], Asked("visitBound"));
+                Assert.Equal(["withdrawn", "open"], Asked("openAgents"));
+                Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAmendmentAsync("two items after all")));
+                await TestWaits.UntilAsync(() => Asked("visitBound").Count == 3, Token);
+            }
+
             survey.TrySetResult(FlowStepResult.Ended(passed: true, HarnessExit.Success));
 
-            Assert.Equal(FlowRunStatus.Paused, (await coordinator.Ends(session)).Status);
+            Assert.NotEqual(FlowRunStatus.Done, (await coordinator.Ends(session)).Status);
         }
 
-        Assert.Equal(["withdrawn", "open"], Asked("visitBound"));
-        Assert.Equal(["withdrawn", "withdrawn", "open"], Asked("openAgents"));
+        Assert.Equal(accepted ? ["withdrawn", "answered", "open"] : ["withdrawn", "answered"], Asked("visitBound"));
+        Assert.Equal(accepted ? ["withdrawn", "withdrawn"] : ["withdrawn"], Asked("openAgents"));
 
         // Where each question of the kind stands, in the order asked.
         List<string> Asked(string kind)
@@ -4363,6 +4379,53 @@ public sealed class FlowPlanUpdateTests
         // The session goes on in the visit that failed, where it stood: the planning that ran there stands, and only the step
         // that failed runs again - the check, or the plan before it.
         await PlannedInTheNextVisitAsync(temp.Path, definition, harness, layout, inOrder: false, visit: "planning", runAgain: failed ? [] : ["planning.plan"]);
+    }
+
+    /// <summary>
+    /// A person who amends the request while the recovery of the plan's failed check asks them has that question taken back: the
+    /// update's plan is checked anew, the failure the recovery was for is over, and the run goes on to its gate with nothing else
+    /// asked. The shape of the shipped flow's planning, its check and the direction its recovery asks for. Red where the recovery's
+    /// question stands, and the planning is held open by it.
+    /// </summary>
+    [Fact]
+    public async Task ARequestAmendedWhileTheRecoveryOfThePlansCheckAsks_TakesThatQuestionBack()
+    {
+        using var temp = new TempDirectory();
+        var definition = Deciding(
+            Parse(Lean + """
+
+                recover:
+                  onSuccess: failed-step
+                  onFailure: pause
+                  steps:
+                    - name: diagnose
+                      type: orient
+                    - name: direction
+                      type: pause
+                      dependsOn: [diagnose]
+                      question: what now?
+                      options: [retry, continue]
+                """),
+            "check",
+            "recover");
+        var (harness, layout, records) = Records("r1", temp.Path, definition);
+        var runner = new FakeRunner().On("check", run => run.Visit == 1 ? Red : FlowStepResult.Ended(passed: true, HarnessExit.Success));
+
+        using (records)
+        {
+            var coordinator = Begun(definition, records, harness, layout, runner);
+            _ = await coordinator.EndsAsync(Token);
+            Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "go", null, out _));
+            _ = await coordinator.EndsAsync(Token);
+            Assert.Equal("what now?", coordinator.OpenQuestions.Single().Problem);
+
+            Assert.Equal(FlowHandedOver.Taken, coordinator.AmendmentHandedOver("in fact, build only the parser", "amend-orchestrator-request", out _));
+            Assert.Equal(FlowRunStatus.Paused, (await coordinator.EndsAsync(Token)).Status);
+            Assert.Equal("held?", coordinator.OpenQuestions.Single().Problem);
+        }
+
+        Assert.Equal(FlowUpdateStates.Done, StateOfTheUpdate(harness, layout));
+        Assert.Equal(["answered", "withdrawn", "open"], QuestionsOf(harness, layout).Questions.Select(question => question.State));
     }
 
     /// <summary>

@@ -292,21 +292,24 @@ public sealed partial class AgentToolRuntime
         return answer.Refusal is null ? Answer.Page(answer.Text) : Answer.Failed(answer.Text);
     }
 
-    /// <summary>What heads the declarations a range of a file meets, where the run's graph holds the file as parsed.</summary>
-    internal const string RangeDeclarations = "[the codebase graph's declarations these lines meet:]";
+    /// <summary>
+    /// What a range of a file says before its lines, where the run's graph holds the file as parsed: each declaration the lines
+    /// are a part of, by its name and its lines - one that begins before the first line given or goes on after the last. One
+    /// whole within the lines is there to read, and is not said.
+    /// </summary>
+    /// <param name="names">The declarations, each as <see cref="GraphLines.NameAndLines"/> says it.</param>
+    internal static string PartOf(IEnumerable<string> names) => $"[part of {string.Join(", ", names)}]";
 
     /// <summary>
     /// The lines of a file from <paramref name="first"/> to <paramref name="end"/> - as far as its last where no end is
     /// given - within the page that holds the first (<see cref="TextPages.PageOfLine"/>), numbered, and how to ask for the
     /// rest: the next start, or the next page where the page ends inside a line wider than its room. Where the run's graph
-    /// holds the file as parsed, the <paramref name="declarations"/> the lines given meet head them, each as the graph names
-    /// a node - its handle, kind, signature and <c>path:start-end #hash</c> - so the agent can ask a body of one, or read the
-    /// lines beside it, exactly; the head is charged to the page's room with the lines (<see cref="KeptResults.Room"/>), the
-    /// first line's among them, the lines stopping where the two would pass it, the rest asked for as any is - and a head
-    /// that passes the room with the first line is never sent over it: the two are written as a call's answer a line at a
-    /// time (<see cref="ResultLines"/>), the head a block, kept and given a page at a time by <c>read_result</c> as every
-    /// answer longer than a page is, a later page that begins inside the head giving its first line again, the last line
-    /// saying how to ask for the lines after the first.
+    /// holds the file as parsed, the <paramref name="declarations"/> the lines given are a part of are said before them
+    /// (<see cref="PartOf"/>), so the agent knows what it reads and where the rest of it is; the line is charged to the page's
+    /// room with the lines (<see cref="KeptResults.Room"/>), the first line's among them, the lines stopping where the two would
+    /// pass it, the rest asked for as any is - and one that passes the room with the first line is never sent over it: the two
+    /// are written as a call's answer a line at a time (<see cref="ResultLines"/>), kept and given a page at a time by
+    /// <c>read_result</c> as every answer longer than a page is, the last line saying how to ask for the lines after the first.
     /// </summary>
     private async Task<Answer> RangeAsync(string callId, string full, TextPagesKept kept, long first, long? end, string? note, GraphFileDeclarations? declarations, CancellationToken cancellationToken)
     {
@@ -321,17 +324,11 @@ public sealed partial class AgentToolRuntime
         var entries = answer.Sections.SelectMany(section => section.Entries).ToList();
         var last = Math.Min(end ?? long.MaxValue, kept.Lines);
         var cut = holding < kept.Marks.Count && kept.Marks[holding].FirstColumn > 0;
-        var builder = new StringBuilder();
 
-        if (note is not null)
-        {
-            builder.Append('[').Append(note).Append("]\n");
-        }
-
-        // The declarations the lines may meet, in the order they begin, each said as the graph names a node: one joins the
-        // head once a line given reaches its first line, so the head names those the lines given meet, and no other.
-        var cards = declarations?.Meeting(first, last) ?? [];
-        var meeting = cards.Select(card => "  " + GraphLines.Of(card)).ToList();
+        // The declarations the lines may be a part of, in the order they begin: at each line, those begun by then that do not
+        // end by it, or began before the first - what each costs taken off again where it ends within the lines given.
+        var cards = declarations?.Named(first, last) ?? [];
+        var ending = new Dictionary<long, int>();
         var given = new StringBuilder();
         var joined = 0;
         var headCost = 0;
@@ -354,19 +351,25 @@ public sealed partial class AgentToolRuntime
                 break;
             }
 
-            var joins = joined;
-            var headed = headCost;
-
-            while (joins < meeting.Count && cards[joins].Start <= line)
+            for (; joined < cards.Count && cards[joined].Card.Start <= line; joined++)
             {
-                headed += meeting[joins].Length + 1;
-                joins++;
+                var (card, name) = cards[joined];
+                var cost = name.Length + ", ".Length;
+                headCost += cost;
+
+                if (card.Start >= first)
+                {
+                    ending[card.End] = ending.GetValueOrDefault(card.End) + cost;
+                }
             }
 
-            // The head is charged to the page's room with the lines, the first line's among them: a line the room no longer
-            // holds beside the head and the lines before it is asked for again, and a first line it does not hold beside the
-            // head is paged with it. The page's own lines fit its room, so a range with no head is given as its page holds it.
-            if (headed > 0 && headed + given.Length + entries[at].Text.Length + 1 > KeptResults.Room)
+            headCost -= ending.GetValueOrDefault(line);
+
+            // The line that says the declarations is charged to the page's room with the lines, the first line's among them: a
+            // line the room no longer holds beside it and the lines before is asked for again, and a first line it does not
+            // hold beside it is paged with it. The page's own lines fit its room, so a range of no declaration's part is given
+            // as its page holds it.
+            if (headCost > 0 && PartOf([]).Length + 1 + headCost + given.Length + entries[at].Text.Length + 1 > KeptResults.Room)
             {
                 if (shown >= first)
                 {
@@ -376,8 +379,6 @@ public sealed partial class AgentToolRuntime
                 paged = true;
             }
 
-            joined = joins;
-            headCost = headed;
             given.Append(entries[at].Text).Append('\n');
             shown = line;
             goesOn = cut && at == entries.Count - 1;
@@ -391,55 +392,19 @@ public sealed partial class AgentToolRuntime
         var rest = goesOn ? $"[line {Count(shown)} goes on: ask again with page: {Count(holding + 1)}]"
             : shown < last ? Rest("lines", first, shown, kept.Lines)
             : null;
+        var parted = cards.Where(one => one.Card.Start <= shown && (one.Card.Start < first || one.Card.End > shown)).Select(one => one.Name).ToList();
+        List<string> said = [.. note is null ? Array.Empty<string>() : [$"[{note}]"], .. parted.Count == 0 ? Array.Empty<string>() : [PartOf(parted)], given.ToString().TrimEnd('\n'), .. rest is null ? Array.Empty<string>() : [rest]];
 
-        if (paged)
+        if (!paged)
         {
-            return await PagedRangeAsync(callId, note, meeting.Take(joined), given.ToString().TrimEnd('\n'), rest, cancellationToken).ConfigureAwait(false);
+            return Answer.Page(string.Join('\n', said).TrimEnd('\n'));
         }
 
-        if (joined > 0)
-        {
-            builder.Append(RangeDeclarations).Append('\n');
-
-            foreach (var said in meeting.Take(joined))
-            {
-                builder.Append(said).Append('\n');
-            }
-        }
-
-        builder.Append(given).Append(rest);
-
-        return Answer.Page(builder.ToString().TrimEnd('\n'));
-    }
-
-    /// <summary>
-    /// A range whose head passes a page's room with its first line, as the call <paramref name="callId"/>'s answer: what
-    /// its view says, the head - <see cref="RangeDeclarations"/> heading a block of every declaration <paramref name="head"/>
-    /// says - the first line, and how to ask for the lines after it, written a line at a time and given as every answer
-    /// written so is: whole where it fits a page, else kept and given a page at a time by <c>read_result</c>, a page that
-    /// begins among the declarations giving the head's first line again.
-    /// </summary>
-    private async Task<Answer> PagedRangeAsync(string callId, string? note, IEnumerable<string> head, string line, string? rest, CancellationToken cancellationToken)
-    {
         await using var lines = _records.Lines(callId);
 
-        if (note is not null)
+        foreach (var line in said)
         {
-            await lines.LineAsync($"[{note}]", cancellationToken).ConfigureAwait(false);
-        }
-
-        await lines.HeadAsync(RangeDeclarations, cancellationToken).ConfigureAwait(false);
-
-        foreach (var said in head)
-        {
-            await lines.BlockLineAsync(said, cancellationToken).ConfigureAwait(false);
-        }
-
-        await lines.LineAsync(line, cancellationToken).ConfigureAwait(false);
-
-        if (rest is not null)
-        {
-            await lines.LineAsync(rest, cancellationToken).ConfigureAwait(false);
+            await lines.LineAsync(line, cancellationToken).ConfigureAwait(false);
         }
 
         return await EndedAsync(callId, lines, ok: true, cancellationToken).ConfigureAwait(false);
@@ -584,12 +549,13 @@ public sealed partial class AgentToolRuntime
     /// <c>search_files</c>: every line of a file, or under a directory - the harness's own files below it left out and said
     /// (<see cref="HarnessOwnFiles"/>) - a pattern matches - the pattern matched in time linear in each
     /// line (<see cref="LinearRegex"/>), every file read whatever its size, a line at a time - written into the call's
-    /// answer as each hit is found, with as many lines of context around it as are asked: a page of it given, every page
+    /// answer as each hit is found, with as many lines of context around it as are asked, beneath its file's path
+    /// (<see cref="SearchHitLines"/>): a page of it given, every page
     /// of it by <c>read_result</c>. Where the run has a graph, a hit inside a declaration of a file the graph parsed is
-    /// written under that declaration's line, as the graph names a node, as the file stands now
+    /// written under that declaration's name and lines, as the file stands now
     /// (<see cref="CodebaseGraphTool.DeclarationsAsync"/>), so the agent knows the declaration and the lines to read next
-    /// without a view; a line each, paged as every line of the answer is, a page that begins among a declaration's lines
-    /// giving its line again first (<see cref="ResultLines.HeadAsync"/>). Every file of the call whose declarations moved
+    /// without a view; a line each, paged as every line of the answer is, a page that begins among a file's lines, or a
+    /// declaration's, giving the file's path and the declaration's line again first (<see cref="ResultLines.InnerHeadAsync"/>). Every file of the call whose declarations moved
     /// since the graph read it is checked again in one check before any hit is written under them
     /// (<see cref="CodebaseGraphTool.ReadAgainAsync"/>), so a call pays for those files and one view, however many it meets.
     /// </summary>
@@ -631,48 +597,18 @@ public sealed partial class AgentToolRuntime
                 ? _host.Files.SearchFileAsync(full, pattern.IsMatch, take, context, MayRead, MayReadOpened, found, cancellationToken, file => charsets(Path.Combine(directory, file)))
                 : _host.Files.SearchAsync(directory, pattern.IsMatch, take, context, MayRead, MayReadOpened, found, read: null, cancellationToken, file => charsets(Path.Combine(directory, file.Replace('/', Path.DirectorySeparatorChar))));
 
-        // Where the run has a graph, each hit inside a declaration of a file it parsed is shown under that declaration -
-        // the innermost that holds the hit's line, as the file stands now - its line said as the graph names a node, the
-        // declaration's hits and their context indented beneath it; a hit outside every declaration is shown as it is. Hits
-        // come file by file, each file's in its order, so one file's declarations are read at its first hit and held while
-        // its hits are written, and a declaration is said again only where a hit outside it came between. The declaration's
-        // line heads a block of the answer and the lines beneath it are the block's (ResultLines.HeadAsync), so a page of
-        // the answer that begins among them gives the declaration's line again first.
+        // Where the run has a graph, each hit inside a declaration of a file it parsed is shown under that declaration - the
+        // innermost that holds the hit's line, as the file stands now - by its name and its lines alone; what more the graph
+        // knows of it is asked of the graph. Hits come file by file, each file's in its order, so one file's declarations are
+        // read at its first hit and held while its hits are written.
         var tool = _run.Graph?.Tool;
         var lines = _records.Lines(callId);
+        var hits = new SearchHitLines(lines);
         GraphFileDeclarations? declarations = null;
-        string? under = null;
-        var any = false;
 
         // A hit written into the answer, under the declaration of its file's that holds its line, where one does.
-        async ValueTask WrittenAsync(AgentSearchHit hit, CancellationToken token)
-        {
-            var said = Said(Path.Combine(directory, hit.Path.Replace('/', Path.DirectorySeparatorChar)));
-            var card = declarations?.Holding(hit.Line);
-            var opens = card is not null && !string.Equals(card.Id, under, StringComparison.Ordinal);
-
-            // A line of the hit, beneath its declaration's line where it is inside one: a line of that block.
-            ValueTask Beneath(string line) => card is null ? lines.LineAsync(line, token) : lines.BlockLineAsync("  " + line, token);
-
-            if (context > 0 && any)
-            {
-                // The separator before a declaration's line is no line of its block.
-                await (opens ? lines.LineAsync("--", token) : Beneath("--")).ConfigureAwait(false);
-            }
-
-            any = true;
-            under = card?.Id;
-
-            if (opens)
-            {
-                await lines.HeadAsync(GraphLines.Of(card!), token).ConfigureAwait(false);
-            }
-
-            foreach (var line in hit.Lines(said))
-            {
-                await Beneath(line).ConfigureAwait(false);
-            }
-        }
+        ValueTask WrittenAsync(AgentSearchHit hit, CancellationToken token)
+            => hits.HitAsync(Said(Path.Combine(directory, hit.Path.Replace('/', Path.DirectorySeparatorChar))), hit, declarations?.NameHolding(hit.Line), token);
 
         // The files that held a hit, in the order met, and those of them whose declarations moved since the graph read them
         // - an edit no sync followed. From the first such file the search writes nothing and only finds the rest: each is
@@ -686,7 +622,6 @@ public sealed partial class AgentToolRuntime
             {
                 held.Add(hit.Path);
                 declarations = tool is null ? null : await DeclarationsAsync(Path.Combine(directory, hit.Path.Replace('/', Path.DirectorySeparatorChar)), again: false, token, charsets).ConfigureAwait(false);
-                under = null;
 
                 if (declarations is { Moved: > 0 } && tool!.ChecksAgain)
                 {
@@ -715,9 +650,9 @@ public sealed partial class AgentToolRuntime
                 await lines.DisposeAsync().ConfigureAwait(false);
 
                 lines = _records.Lines(callId);
+                hits = new SearchHitLines(lines);
                 var again = held.ToHashSet(StringComparer.Ordinal);
                 string? file = null;
-                any = false;
 
                 async ValueTask FoundAgain(AgentSearchHit hit, CancellationToken token)
                 {
@@ -725,7 +660,6 @@ public sealed partial class AgentToolRuntime
                     {
                         file = hit.Path;
                         declarations = await DeclarationsAsync(Path.Combine(directory, hit.Path.Replace('/', Path.DirectorySeparatorChar)), again: false, token, charsets).ConfigureAwait(false);
-                        under = null;
                     }
 
                     await WrittenAsync(hit, token).ConfigureAwait(false);
@@ -733,6 +667,8 @@ public sealed partial class AgentToolRuntime
 
                 _ = await Searched(again.Contains, FoundAgain).ConfigureAwait(false);
             }
+
+            await hits.EndAsync(cancellationToken).ConfigureAwait(false);
 
             if (search.Found == 0)
             {

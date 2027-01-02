@@ -7,13 +7,14 @@
     "description",
     "where",
     "proof",
+    "kind",
     "solution",
+    "other",
     "days",
     "size",
     "workaround",
     "priority",
     "blocks",
-    "related",
     "critical",
     "why",
     "duplicates",
@@ -30,7 +31,7 @@
         "unproven",
         "join"
       ],
-      "description": "fix: it blocks the reporting step or is critical - the run's recovery fixes it at its root now. ask: it does neither, related to the work or not - a person is asked, in the words of this answer, what becomes of it, and nothing of the run waits for the answer but its end. list: it is proven and too small to ask a person about - nothing reaches it today, or it is a matter of taste - and it is shown in the pull request's body and the handoff. duplicate: the issues the run took before it hold it, or a person ignored it in an earlier run and it has not grown worse, and duplicates names its id. unproven: you could not reproduce it on the base commit - it is not listed. join: it is another issue, whose root cause is that of one taken before it that is being triaged, being fixed or fixed, and joins names that one's id - its fix is that issue's, which settles both, or, where that fix is done already, a fix of its own told what that one did."
+      "description": "fix: it is proven and its mend is small - the run mends it at its root now, asking nobody. ask: it is proven and its mend is medium or big - a person is asked, in the words of this answer, what becomes of it, or, where it blocks the reporting step, how it is mended. The run takes fix or ask by size.judged, whichever of the two is named. list: only where your task says that its run mends nothing by itself - it is shown to the person at the end. duplicate: the issues the run took before it hold it, or a person ignored it in an earlier run and it has not grown worse, and duplicates names its id. unproven: you could not reproduce it on the base commit, or it is a matter of taste and no defect, which why then says - nothing is done of it. join: it is another issue, whose root cause is that of one taken before it that is being triaged, being fixed or fixed, and joins names that one's id - its fix is that issue's, which settles both, or, where that fix is done already, a fix of its own told what that one did."
     },
     "title": {
       "type": "string",
@@ -58,11 +59,90 @@
         "call": {
           "type": "integer",
           "cites": "call",
-          "description": "The number of the call that shows it, as its answer says it: 7 for the answer that begins 'call 7'. The engine keeps the commit, the tool and what it was asked. Left out only where you could not reproduce it, and the course is unproven."
+          "description": "The number of the call that shows it, as its answer says it: 7 for the answer that begins 'call 7'. The engine keeps the commit, the tool and what it was asked. Left out only where you could not reproduce it, and the course is unproven. Of an issue the engine's own runs proved that your tree does not show, the call that shows your tree without it."
         },
         "shows": {
           "type": "string",
           "description": "The words of that answer that show it, as few as do; where you could not reproduce it, what you tried."
+        }
+      }
+    },
+    "kind": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "says",
+        "sites",
+        "searches",
+        "others"
+      ],
+      "description": "For fix and ask, the kind the issue is one place of, and every place of it, as the search for the kind finds them. Every member empty for every other course.",
+      "properties": {
+        "says": {
+          "type": "string",
+          "description": "The kind, by what goes wrong for whoever is served, in one sentence; never by the method, the file or the case it was seen in."
+        },
+        "sites": {
+          "type": "array",
+          "description": "Every place of the kind, the one it was seen at first. The solution settles each.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "symbol",
+              "decides"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "The file of the place, from the repository's root."
+              },
+              "symbol": {
+                "type": "string",
+                "description": "The symbol there, as the source writes it; empty only where the file as a whole is the place."
+              },
+              "decides": {
+                "type": "string",
+                "description": "What goes wrong there, in a sentence."
+              }
+            }
+          }
+        },
+        "searches": {
+          "type": "array",
+          "description": "The number of each search that found the places, as its answer says it, 7 for the answer that begins 'call 7': the graph's sites first, and text search for what it does not see.",
+          "items": {
+            "type": "integer",
+            "cites": "search"
+          }
+        },
+        "others": {
+          "type": "array",
+          "description": "Each place you looked at and judged not the same. Empty where the search met none.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "symbol",
+              "why"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "description": "The file of the place."
+              },
+              "symbol": {
+                "type": "string",
+                "description": "The symbol there, as the source writes it."
+              },
+              "why": {
+                "type": "string",
+                "description": "Why it is not of the kind, by what its code does."
+              }
+            }
+          }
         }
       }
     },
@@ -72,7 +152,11 @@
     },
     "solution": {
       "type": "string",
-      "description": "For fix, for ask, and for any other course where it blocks or is critical, the best long-term solution, at the issue's root and never a workaround, as one work item could build it, in words a person who never saw the run understands: the recovery starts from it, and the person is told it. Otherwise empty."
+      "description": "For fix, for ask, and for duplicate of an issue ignored in an earlier run where it blocks or is critical, the best long-term solution, at the issue's root and never a workaround, as one work item could build it, in words a person who never saw the run understands: the recovery starts from it, and the person is told it. Otherwise empty: for join and for any other duplicate the run goes by the solution of the issue it names."
+    },
+    "other": {
+      "type": "string",
+      "description": "For ask, another long-term solution at the root, where there is a sensible one a person could choose in its place, with its working days; empty where there is none, and for every other course. Never a workaround."
     },
     "days": {
       "type": "number",
@@ -82,15 +166,30 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
+        "judged",
+        "why",
         "files",
         "build",
         "measureFirst"
       ],
-      "description": "What the solution takes: the files it touches, what must be built, and what must be measured first. Each empty where no solution is given.",
+      "description": "What the solution takes: how large it is and why, the files it touches, what must be built, and what must be measured first. The last three empty where no solution is given.",
       "properties": {
+        "judged": {
+          "type": "string",
+          "enum": [
+            "small",
+            "medium",
+            "big"
+          ],
+          "description": "How large the mend is. small: minutes to two hours of a person, one cause in one place, nothing users see changed, no file format and no dependency, nothing to measure first. big: a piece of work of its own, of days. medium: any other, and wherever you are not sure, or give no solution."
+        },
+        "why": {
+          "type": "string",
+          "description": "What makes it that, in one sentence, which a person who is asked reads."
+        },
         "files": {
           "type": "array",
-          "description": "The files the solution touches, from the repository's root; for ask, one at least.",
+          "description": "The files the solution touches, from the repository's root; its tests among them; for fix and ask, one at least.",
           "items": {
             "type": "string"
           }
@@ -145,13 +244,9 @@
       ],
       "description": "For ask, how much the issue matters to the repository, P0 the most and P5 the least; otherwise empty."
     },
-    "related": {
-      "type": "boolean",
-      "description": "True where the issue is in a path the plan's items change or depend on, or in the behaviour the request asks for."
-    },
     "critical": {
       "type": "boolean",
-      "description": "True where, on the base commit, it loses data, opens a security hole, crashes, or keeps the build or the tests from passing."
+      "description": "True where, on the base commit, it loses data, opens a security hole, crashes, or keeps the build or the tests from passing - never for a test alone that is red in a leg the reporting step went on past."
     },
     "why": {
       "type": "string",
@@ -159,7 +254,7 @@
     },
     "duplicates": {
       "type": "string",
-      "description": "For duplicate, the id of the issue it repeats, taken before it, or of one ignored in an earlier run, whole as search_issues gives it. For ask and fix, the id of the one only listed that it is, where it is one; otherwise empty."
+      "description": "For duplicate, the id of the issue it repeats, taken before it, or of one ignored in an earlier run, whole as search_issues gives it. For ask and fix, the id of the one only listed that it is, where it is one; and for fix, the id of the one it is whose line says [fixed before yours was met], so that the run counts how often it was fixed. Otherwise empty."
     },
     "joins": {
       "type": "string",

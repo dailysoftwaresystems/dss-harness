@@ -35,11 +35,11 @@ public sealed partial class RunStatesTests
 
         Assert.Equal(
             [
-                "arm  its changes chose 1 of its 2 unit(s), holding 2 of its 5 test(s)",
+                "arm  its changes chose 1 of its 2 unit(s), running 2 of its 5 test(s)",
                 "arm  ShopTests.APrice: Price.Of changed in 'src/Shop.cs'; ShopTests.APrice calls Price.Of",
-                "native  its changes chose 1 of its 2 unit(s), holding 2 of its 5 test(s)",
+                "native  its changes chose 1 of its 2 unit(s), running 2 of its 5 test(s)",
                 "native  ShopTests.APrice: Price.Of changed in 'src/Shop.cs'; ShopTests.APrice calls Price.Of",
-                "tree  its changes chose 1 of its 2 unit(s), holding 2 of its 5 test(s)",
+                "tree  its changes chose 1 of its 2 unit(s), running 2 of its 5 test(s)",
                 "tree  ShopTests.APrice: Rate.Of changed in 'src/Shop.cs'; ShopTests.APrice calls Rate.Of",
             ],
             all.Data.Take(6));

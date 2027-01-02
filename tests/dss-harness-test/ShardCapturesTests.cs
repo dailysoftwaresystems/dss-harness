@@ -53,6 +53,9 @@ public sealed class ShardCapturesTests : IDisposable
         var reported = new List<ReportedTest>();
 
         Assert.Equal(capture.Project.Units, listing.Units.Select(unit => unit.Name).Order(StringComparer.Ordinal));
+
+        // Every question of the strategy's was answered as its runner answers it: one that was not would say so here. Dart's says what each run of its writes.
+        Assert.Equal(capture.Strategy is DartRunnerShards dart ? $"each run of {dart.Runner} writes the one file that every other's compiler starts from" : null, listing.OneAtATime);
         Assert.Null(ResultFiles.ReadTests(() => new MemoryStream(Encoding.UTF8.GetBytes(_captures.Text(folder, capture.Report))), reported.Add));
         Assert.Equal(capture.Project.Reports, reported.Where(test => !test.Loaded).Select(test => test.Joined).Order(StringComparer.Ordinal));
 

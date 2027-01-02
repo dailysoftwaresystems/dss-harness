@@ -71,6 +71,7 @@ internal sealed record TreeSubmodules(IReadOnlyList<TreeSubmodule> All, IReadOnl
     /// <param name="fileSystem">Finds each repository.</param>
     /// <param name="identity">This process, whose packs are its own.</param>
     /// <param name="root">The tree's root.</param>
+    /// <param name="index">What the tree's own index lists.</param>
     /// <param name="files">What a sync carries of it.</param>
     /// <param name="repositories">Every directory of it that holds a <c>.git</c> of its own, as the disk spells it (<see cref="SyncManifest.Repositories"/>).</param>
     /// <param name="exclusions">What the sync withholds.</param>
@@ -83,6 +84,7 @@ internal sealed record TreeSubmodules(IReadOnlyList<TreeSubmodule> All, IReadOnl
         IFileSystem fileSystem,
         IProcessIdentity identity,
         string root,
+        IReadOnlyList<GitIndexEntry> index,
         SyncManifest files,
         IReadOnlyList<string> repositories,
         SyncExclusions exclusions,
@@ -95,8 +97,8 @@ internal sealed record TreeSubmodules(IReadOnlyList<TreeSubmodule> All, IReadOnl
             {
                 var paths = files.Paths.ToList();
                 var names = files.NamesIgnoreCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
-                var (_, found) = await RecordedSubmodules
-                    .ReadAsync(git, fileSystem, root, warn, path => !exclusions.IsWithheldFromTransfer(path), cancellationToken, repositories, names)
+                var found = await RecordedSubmodules
+                    .OfIndexAsync(git, fileSystem, root, index, warn, path => !exclusions.IsWithheldFromTransfer(path), cancellationToken, repositories, names)
                     .ConfigureAwait(false);
 
                 if (found.Count == 0)

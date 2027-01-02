@@ -74,7 +74,7 @@ internal static class RefusedEnd
     {
         using var self = new SafeProcessHandle(GetCurrentProcess(), ownsHandle: false);
 
-        Write(self, everything ? "D:(D;;0x1fffff;;;WD)(A;;0x1fffff;;;SY)" : $"D:(D;;0x1;;;WD)(A;;0x1fffff;;;{User})(A;;0x1fffff;;;SY)");
+        Write(self, everything ? $"D:{Contained(WriteSecurity)}(D;;0x1fffff;;;WD)(A;;0x1fffff;;;SY)" : $"D:(D;;0x1;;;WD)(A;;0x1fffff;;;{User})(A;;0x1fffff;;;SY){Contained(0x1f_fffe)}");
     }
 
     /// <summary>
@@ -113,7 +113,7 @@ internal static class RefusedEnd
         {
             if (!handle.IsInvalid && Stands(process))
             {
-                Write(handle, $"D:(A;;0x1fffff;;;{User})(A;;0x1fffff;;;SY)");
+                Write(handle, $"D:(A;;0x1fffff;;;{User})(A;;0x1fffff;;;SY){Contained(0x1f_ffff)}");
             }
         }
 
@@ -214,6 +214,13 @@ internal static class RefusedEnd
 
         return true;
     }
+
+    /// <summary>
+    /// The entry that gives the container this process runs in <paramref name="rights"/>; nothing outside one. In a container a right
+    /// takes two yeses, the user's and the container's, and an owner's own right to write the security takes the second too: without
+    /// this entry a process that refuses its end alone refuses there every right, and no list shows it.
+    /// </summary>
+    private static string Contained(uint rights) => new ProcessView().Own is { } container ? $"(A;;0x{rights:x};;;{container})" : string.Empty;
 
     /// <summary>The user this process runs as, by its SID.</summary>
     private static string User

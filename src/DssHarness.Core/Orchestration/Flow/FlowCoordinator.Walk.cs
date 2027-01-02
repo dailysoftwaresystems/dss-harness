@@ -577,6 +577,9 @@ public sealed partial class FlowCoordinator
         private readonly Dictionary<string, Marks> _marks = new(StringComparer.Ordinal);
         private readonly HashSet<string> _oneByOneTrees = new(StringComparer.Ordinal);
         private readonly List<FlowInstance> _aloneOneByOne = [];
+
+        /// <summary>The queues of alone steps that open an agent whose pool has a seat for one as the walk begins.</summary>
+        private readonly List<FlowQueues<FlowInstance>.Queue> _aloneSeated = [];
         private int _aloneAt;
         private FlowInstance? _alone;
         private Written? _written;
@@ -790,12 +793,27 @@ public sealed partial class FlowCoordinator
                 }
             }
 
+            // An alone step that waits for an agent's seat holds nothing up, however quiet the run: what frees the seat is another
+            // step's work, which would wait for it as it waits for the seat. It is the barrier again once a seat is free.
             foreach (var step in Work.Each(_oneByOne))
             {
-                if (step.Step.Alone == true)
+                if (step.Step.Alone == true && !WaitsForASeat(step))
                 {
                     _aloneOneByOne.Add(step);
                 }
+            }
+
+            foreach (var queue in _queues.Queues)
+            {
+                if (queue.Key.AloneForASeat && queue.Steps.First is { } first && !WaitsForASeat(first))
+                {
+                    _aloneSeated.Add(queue);
+                }
+            }
+
+            if (barrier is not null && WaitsForASeat(barrier))
+            {
+                barrier = null;
             }
 
             _aloneOneByOne.Sort(_order);
@@ -899,10 +917,21 @@ public sealed partial class FlowCoordinator
             Barrier = atIt ? step : NextAlone(step);
         }
 
-        /// <summary>The first ready alone step after <paramref name="after"/>; the first of all where it is null.</summary>
+        /// <summary>Whether <paramref name="step"/> opens an agent and its pool has no seat for it as the walk begins.</summary>
+        private bool WaitsForASeat(FlowInstance step) => run.CounterFull(step, room, out _) is FlowWaits.OpenAgents;
+
+        /// <summary>The first ready alone step after <paramref name="after"/>, of those that do not wait for an agent's seat; the first of all where it is null.</summary>
         private FlowInstance? NextAlone(FlowInstance? after)
         {
             var queued = after is null ? _queues.Alone.First : _queues.Alone.After(after);
+
+            foreach (var queue in Work.Each(_aloneSeated))
+            {
+                if ((after is null ? queue.Steps.First : queue.Steps.After(after)) is { } seated && (queued is null || _order.Compare(seated, queued) < 0))
+                {
+                    queued = seated;
+                }
+            }
 
             while (_aloneAt < _aloneOneByOne.Count && after is not null && _order.Compare(_aloneOneByOne[_aloneAt], after) <= 0)
             {

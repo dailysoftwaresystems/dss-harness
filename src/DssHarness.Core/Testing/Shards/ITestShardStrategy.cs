@@ -162,12 +162,6 @@ public interface ITestShardStrategy
     int? Collected(Execution.PhaseOutput output) => null;
 
     /// <summary>
-    /// Why no two of its runs over one leg may run at once, to follow that they run one at a time: what they share, and
-    /// nothing keeps apart. <see langword="null"/> where they may.
-    /// </summary>
-    string? OneAtATime => null;
-
-    /// <summary>
     /// Whether a run's console still holds what its runner prints at its end - its count of what passed, its word that all
     /// did - which the leg's success pattern is matched on. False where the report the run is given takes the place of what
     /// the runner prints, and its runner prints the summary to nothing else: a run of it that ended 0, and whose report was
@@ -204,6 +198,23 @@ public interface ITestShardStrategy
     /// <param name="listing">What the strategy listed of the leg's tests.</param>
     /// <param name="test">A test the codebase graph says a change reaches, with what a runner lists it by.</param>
     IEnumerable<TestUnit> Holding(TestListing listing, AffectedTest test) => [];
+
+    /// <summary>
+    /// Why its runner is given no less than a unit where the changes reach some of the tests one holds, as a clause that
+    /// begins with it - what a leg's line says each such unit ran whole for; <see langword="null"/> where a unit is one
+    /// test, or where the runner is given a part of one (<see cref="ListedTest.Alone"/>). Said by every strategy: a unit run
+    /// whole for some of its tests is never run so unsaid.
+    /// </summary>
+    string? TakesWhole { get; }
+
+    /// <summary>
+    /// The name <paramref name="unit"/>, one that holds <paramref name="test"/> (<see cref="Holding"/>), lists it by;
+    /// the unit's own name where the test is the unit; <see langword="null"/> where that cannot be told. Asked where its
+    /// runner can be given a part of a unit.
+    /// </summary>
+    /// <param name="unit">The unit.</param>
+    /// <param name="test">A test the codebase graph says a change reaches.</param>
+    string? NameIn(TestUnit unit, AffectedTest test) => null;
 
     /// <summary>
     /// The units of <paramref name="listing"/> whose tests the strategy cannot tell, any of which may hold a test the changes
@@ -295,6 +306,13 @@ public sealed record TestListing(IReadOnlyList<TestUnit> Units, params IReadOnly
     /// did not; <see langword="null"/> where nothing is known of it.
     /// </summary>
     public string? MayBeGone { get; init; }
+
+    /// <summary>
+    /// Why no two runs of its units may run at once, to follow that they run one at a time: what every run of the runner
+    /// shares and nothing keeps apart, or that its author has its tests run one at a time. <see langword="null"/> where they
+    /// may; what holds of some units alone is theirs to say (<see cref="TestUnit.Together"/>, <see cref="TestUnit.Alone"/>).
+    /// </summary>
+    public string? OneAtATime { get; init; }
 
     /// <summary>
     /// The names of what the runner runs of its own accord in every run whose units need it, dealt to none: the tests of
@@ -612,6 +630,10 @@ public sealed record RedRunEnded(int? ExitCode, Execution.PhaseOutput Output, Te
     /// <see langword="null"/> of a leg's whole command run as one process, and of a run that says no one file.
     /// </summary>
     public string? Report { get; init; }
+
+    /// <summary>Its reports, each whole, in the order of their paths, looked for as they are asked for: what each says of its run beside its tests, where a runner writes more than one.</summary>
+    /// <exception cref="HarnessException">Its results directory could not be looked at.</exception>
+    public Func<IReadOnlyList<string>> Reports { get; init; } = () => [];
 
     /// <summary>
     /// Why its reports may not hold an outcome of each test it was dealt (<see cref="Reported"/>), as a clause;

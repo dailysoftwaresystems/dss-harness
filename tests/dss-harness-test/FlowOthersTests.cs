@@ -104,6 +104,50 @@ public sealed class FlowOthersTests
     }
 
     /// <summary>
+    /// A step a fold's refusal ends says the fold's own lines beneath its words - each path it was refused for - wherever its
+    /// failure is read: its record, the question a person is asked of it, and what the step that recovers it is given. Red
+    /// where the summary alone is kept (FlowDryRun.Said): "1 of its paths cannot be folded", and no path anywhere.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ARefusedFold_NamesItsPaths_InItsRecord_ItsQuestion_AndWhatItsRecoveryIsGiven(bool recovers)
+    {
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", $"""
+            name: flow
+            recover:
+              onSuccess: failed-step
+              onFailure: stop
+              steps:
+                - name: mend
+                  type: pause
+                  question: '{"{source.error}"}'
+                  options: [ok]
+            steps:
+              - name: one
+                type: create-agent
+                agent: worker.md
+              - name: fold
+                type: fold
+                of: one
+                dependsOn: [one]
+                onFailure: {(recovers ? "recover" : "pause")}
+            """);
+        const string Said = "agent 'one' was not folded: 1 of its paths cannot be folded\n1 problem, and nothing was written:\n  'open/x.txt' lies in 'open'";
+        var runner = new Runner().On("fold", _ => FlowStepResult.Standing(new FlowDryRun(RequestStanding.Refused, [], [], [RefusalKind.Other], "agent 'one' was not folded: 1 of its paths cannot be folded")
+        {
+            Lines = ["1 problem, and nothing was written:", "  'open/x.txt' lies in 'open'"],
+            OfItsChange = true,
+        }));
+        var coordinator = TestAdvice.Coordinator(definition, runner, new Facts(), new JumpingClock());
+
+        _ = await coordinator.EndsAsync(Token);
+
+        Assert.Equal(Said, coordinator.Instances["fold"].Error);
+        Assert.Equal(recovers ? Said : $"'fold' failed (13): {Said}\nWhat does the run do?", Assert.Single(coordinator.OpenQuestions).Problem);
+    }
+
+    /// <summary>
     /// A question a target's dry run raises names the target beside the step; answered fail, it ends that target with the
     /// kind's code, and the next target has its turn.
     /// </summary>
@@ -189,7 +233,8 @@ public sealed class FlowOthersTests
     /// <summary>
     /// A step of others that failed and is run again - answered retry - gives each target that failed its turn again,
     /// whole, from its first attempt, and those done keep what they did; and a target that failed over a held lock gives
-    /// the step that cause, which its code alone cannot say.
+    /// the step that cause, which its code alone cannot say. The run stands and waits for that lock itself, its question open: only the lock's own retries pass at once here,
+    /// so a person's answer comes before the run's own. Red where the session stands on for a question that is answered: this clock stands between its looks.
     /// </summary>
     [Fact]
     public async Task AStepOfOthersRunAgain_GivesEachFailedTargetItsTurnAgain_AndAHeldLockIsTheStepsCause()
@@ -219,24 +264,103 @@ public sealed class FlowOthersTests
         var runner = new Runner().On("refresh", run => run.Target == "a2" && held
             ? FlowStepResult.Ended(passed: false, HarnessExit.Refused, "a run holds its tree") with { Cause = OutcomeCause.LockHeld }
             : FlowStepResult.Ended(passed: true, HarnessExit.Success));
-        var coordinator = TestAdvice.Coordinator(definition, runner, new Facts(), new JumpingClock());
+        var asked = new Asked(runner.Starts);
+        var coordinator = TestAdvice.Coordinator(definition, runner, new Facts(), new JumpingClock { Only = LocksOwnWaits }, records: asked);
 
-        var paused = await coordinator.EndsAsync(Token);
+        var session = coordinator.RunAsync(Token);
+        Assert.Equal(FlowRunStatus.Paused, await asked.Status);
         var refresh = coordinator.Instances["refresh"];
 
-        Assert.Equal(FlowRunStatus.Paused, paused.Status);
         Assert.Equal((FlowInstanceState.Paused, HarnessExit.Refused, OutcomeCause.LockHeld), (refresh.State, refresh.Exit, refresh.Cause));
         Assert.Equal(("failed", nameof(OutcomeCause.LockHeld)), (refresh.Targets![0].State, refresh.Targets[0].Cause));
 
         held = false;
-        Assert.True(coordinator.TryAnswer(Assert.Single(coordinator.OpenQuestions).Id, "retry", out var problem), problem);
-        var end = await coordinator.EndsAsync(Token);
+        Assert.Equal(new FlowWeighed(FlowHandedOver.Taken), await coordinator.Weighed(coordinator.OfferAnswerAsync(Assert.Single(coordinator.OpenQuestions).Id, "retry")));
+        var end = await coordinator.Ends(session);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
+        Assert.Equal("person", Assert.Single(coordinator.Questions).Given[^1].By);
         Assert.Equal(
             [new FlowTargetRecord("a2", FlowTargetRecord.Done, 1, HarnessExit.Success), new FlowTargetRecord("a3", FlowTargetRecord.Done, 1, HarnessExit.Success)],
             coordinator.Instances["refresh"].Targets);
         Assert.Equal(1, runner.Runs.Count(run => run.Spelling == "refresh" && run.Target == "a3"));
+    }
+
+    /// <summary>
+    /// A lock another program holds for an hour: the three retries a step has first, then the question of it stands open, saying who holds it, and the run tries again by itself after 2, 4, 8 and then each 15 minutes. Each
+    /// of those turns of the target begins its own retries anew: 24 refused tries in six turns, and the one that goes through. Nothing else is run for it, the target that is done is done once, and the run goes on by itself once the lock is free. Red where a try follows the one before at once, where a
+    /// recovery is begun, and where a target already done has its turn again.
+    /// </summary>
+    [Fact]
+    public async Task ALockHeldForAnHour_IsTriedForEverLessOften_AndTheRunGoesOnByItselfOnceItIsFree()
+    {
+        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
+            name: flow
+            maxOpenAgents: 4
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: diagnose
+                  type: orient
+            steps:
+              - name: one
+                type: create-agent
+                agent: worker.md
+              - name: two
+                type: create-agent
+                agent: worker.md
+                dependsOn: [one]
+              - name: three
+                type: create-agent
+                agent: worker.md
+                dependsOn: [two]
+              - name: refresh
+                type: refresh
+                others: one
+                dependsOn: [three]
+                onFailure: recover
+            """);
+        var clock = new JumpingClock();
+        var began = clock.GetUtcNow();
+        var runner = new Runner().On("refresh", run => run.Target == "a2" && clock.GetUtcNow() - began < TimeSpan.FromHours(1)
+            ? FlowStepResult.Ended(passed: false, HarnessExit.Refused, "run r2 holds its tree since 10:00") with { Cause = OutcomeCause.LockHeld }
+            : FlowStepResult.Ended(passed: true, HarnessExit.Success));
+        var coordinator = TestAdvice.Coordinator(definition, runner, new Facts(), clock);
+
+        var end = await coordinator.EndsAsync(Token);
+
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+        Assert.Equal(["2", "4", "8", "15", "15", "15"], coordinator.Questions.Select(asked => System.Text.RegularExpressions.Regex.Match(asked.Problem, "tries the step again in ([0-9]+) minutes").Groups[1].Value));
+        Assert.All(coordinator.Questions, asked => Assert.Contains("run r2 holds its tree since 10:00", asked.Problem, StringComparison.Ordinal));
+        Assert.All(coordinator.Questions, asked => Assert.Equal(FlowQuestions.ByTheRun, asked.Given[^1].By));
+        Assert.InRange(clock.GetUtcNow() - began, TimeSpan.FromHours(1), TimeSpan.FromMinutes(76));
+        Assert.Equal(["one", "two", "three", "refresh"], runner.Runs.Select(run => run.Step.Name).Distinct());
+        Assert.Equal((25, 1), (runner.Runs.Count(run => run.Step.Name == "refresh" && run.Target == "a2"), runner.Runs.Count(run => run.Step.Name == "refresh" && run.Target == "a3")));
+    }
+
+    /// <summary>The waits a step refused over a held lock is given before the run asks of it.</summary>
+    private static IReadOnlyCollection<TimeSpan> LocksOwnWaits
+        => [.. Enumerable.Range(0, 99).Select(attempt => FlowRetry.Wait(HarnessExit.Refused, OutcomeCause.LockHeld, attempt)).TakeWhile(wait => wait is not null).Select(wait => wait!.Value)];
+
+    /// <summary>Tells how the run stands once a question of it waits for an answer.</summary>
+    /// <param name="starts">What holds the run's calls.</param>
+    private sealed class Asked(StepStarts starts) : RecordsOver(null)
+    {
+        private readonly TaskCompletionSource<FlowRunStatus> _asked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        /// <summary>How the run stood on its records then.</summary>
+        public RunWait<FlowRunStatus> Status => starts.Until(_asked.Task, "no question of the run waited for an answer");
+
+        public override void Write(FlowChangeKind kind, FlowSnapshot snapshot, string? instance = null, string? from = null, string? to = null, int? attempt = null, string? detail = null)
+        {
+            base.Write(kind, snapshot, instance, from, to, attempt, detail);
+
+            if (snapshot.Said() is { WaitingOn.Count: > 0 } said)
+            {
+                _ = _asked.TrySetResult(said.Status);
+            }
+        }
     }
 
     /// <summary>

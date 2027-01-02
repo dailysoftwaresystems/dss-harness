@@ -2,7 +2,7 @@
 # A line each: the system it is for, or both; its name; its version; the sum of its archive - the registry's integrity, in
 # hexadecimal -; and the folder whose node_modules it goes to. A package whose code runs is here with every package it
 # requires; of @vue/test-utils only its types are read, so it is here with the one those name.
-Linux pyright 1.1.414 14f6596f9d637a90d7e1e3fb4c460378d16d984dd683092411c269bc7dff426512b23d04032dcb5eefb10784ff1560de8edb179427c5affadb5858f0bb0b97c3 pyright
+both pyright 1.1.414 14f6596f9d637a90d7e1e3fb4c460378d16d984dd683092411c269bc7dff426512b23d04032dcb5eefb10784ff1560de8edb179427c5affadb5858f0bb0b97c3 pyright
 both typescript 6.0.3 cb64efbb14993c3c906a490544f6472859be28a56a222b1d83dfc26709bd7edbca5cb3fc3515a3dfcfce0e335baf8dd2b285ea36e022b047f519d0b1a9671d07 typescript-6
 both typescript 7.0.2 f0561abbdea8dcd28e85b8ca8bfa8dbc6fd6e63873c646dd9b9b23f406d9ff94f9b16aa7de12602df1b1dbbb11299593bf2cc23fc74b4414dfe6d05349155434 typescript-7
 Linux @typescript/typescript-linux-x64 7.0.2 11875fd9c360eeb8025899f109d27e177577f4ef2285bdfb78702ed4b2bca00162ce04d06cf38aef31c75db3edf2b5f6e023aa3835de237b087f47c25c6ec7fc typescript-7

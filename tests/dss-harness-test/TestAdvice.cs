@@ -205,7 +205,8 @@ internal static class TestAdvice
         Func<FlowInstance, Task>? earlyAnswerHeld = null,
         Func<string?>? newestCommit = null,
         Action<IReadOnlyList<FlowInstance>>? seatsLetGo = null,
-        TimeSpan? adviceMoment = null)
+        TimeSpan? adviceMoment = null,
+        Action? asTheLoopsWaitTurns = null)
     {
         var named = Named(definition);
 
@@ -247,6 +248,7 @@ internal static class TestAdvice
                 },
                 Scheduled = looks.Scheduled + scheduled,
                 AdviceMoment = adviceMoment ?? looks.AdviceMoment,
+                AsTheLoopsWaitTurns = looks.AsTheLoopsWaitTurns + asTheLoopsWaitTurns,
             },
             BeforeTheStopStands = beforeTheStopStands,
             LeftWaiting = leftWaiting,

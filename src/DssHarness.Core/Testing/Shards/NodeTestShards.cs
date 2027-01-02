@@ -42,7 +42,7 @@ namespace DssHarness.Core.Testing.Shards;
 /// whole run. A shard's files that one command line cannot hold are given over as many runs as hold them, each
 /// with its own report. What chooses tests among a file's (<c>--test-only</c>, <c>--test-name-pattern</c>,
 /// <c>--test-skip-pattern</c>, <c>--test-shard</c>), what does not end (<c>--watch</c>), what runs every file in one process
-/// (<c>--experimental-test-isolation=none</c>) and the reporter options are refused before anything is built. A file Node
+/// (<c>--test-isolation=none</c>, by its older name too) and the reporter options are refused before anything is built. A file Node
 /// cannot find ends 1, so a unit the listing named and the run lost is red, never a pass.
 /// </para>
 /// </remarks>
@@ -89,11 +89,11 @@ public sealed class NodeTestShards : ITestShardStrategy
     /// <summary>What Node's runner takes beside <see cref="Endings"/> where Node strips TypeScript's types.</summary>
     private static readonly string[] TypeScriptEndings = [".ts", ".mts", ".cts"];
 
-    /// <summary>What has Node strip TypeScript's types, and so take its files as tests too: the second implies the first.</summary>
-    private static readonly string[] TypeScript = ["--experimental-strip-types", "--experimental-transform-types"];
+    /// <summary>What has Node strip TypeScript's types, and so take its files as tests too: one flag by its two names, of which 26 has both, and one that implies it, which 26 has no more.</summary>
+    private static readonly string[] TypeScript = ["--strip-types", "--experimental-strip-types", "--experimental-transform-types"];
 
     /// <summary>What has Node strip no types, and so take no TypeScript file as a test.</summary>
-    private const string NoTypeScript = "--no-experimental-strip-types";
+    private static readonly string[] NoTypeScript = ["--no-strip-types", "--no-experimental-strip-types"];
 
     /// <summary>What <c>node --version</c> says.</summary>
     private static readonly Regex VersionLine = LinearRegex.Compile(@"^v(?<version>\d+\.\d+\.\d+)$");
@@ -105,7 +105,7 @@ public sealed class NodeTestShards : ITestShardStrategy
     private static readonly System.Buffers.SearchValues<char> Globbed = System.Buffers.SearchValues.Create("*?[(");
 
     private static readonly IReadOnlySet<string> NodeFlags = RunnerOptions.Set(
-        "--test --no-warnings --warnings --enable-source-maps --source-maps --experimental-vm-modules --experimental-strip-types "
+        "--test --no-warnings --warnings --enable-source-maps --source-maps --experimental-vm-modules --strip-types --no-strip-types --experimental-strip-types "
         + "--no-experimental-strip-types --experimental-transform-types --experimental-json-modules --trace-warnings --trace-uncaught "
         + "--abort-on-uncaught-exception --disallow-code-generation-from-strings --test-force-exit --test-only --watch "
         + "--watch-preserve-output --test-update-snapshots --inspect-brk --no-deprecation");
@@ -117,7 +117,7 @@ public sealed class NodeTestShards : ITestShardStrategy
         Valued = RunnerOptions.Set(
             "-r --require --import --loader --experimental-loader -C --conditions --env-file --env-file-if-exists --title --icu-data-dir "
             + "--unhandled-rejections --experimental-default-type --disable-warning --inspect --test-concurrency --test-name-pattern "
-            + "--test-skip-pattern --test-shard --test-timeout --test-reporter --test-reporter-destination --experimental-test-isolation "
+            + "--test-skip-pattern --test-shard --test-timeout --test-reporter --test-reporter-destination --test-isolation --experimental-test-isolation "
             + "--watch-path --test-coverage-branches --test-coverage-exclude --test-coverage-functions --test-coverage-include "
             + "--test-coverage-lines"),
         Place = TargetPlace.Path,
@@ -131,7 +131,6 @@ public sealed class NodeTestShards : ITestShardStrategy
         ["--test-shard"] = "which splits its tests again in each shard",
         ["--watch"] = "with which it does not end",
         ["--watch-path"] = "with which it does not end",
-        ["--experimental-test-isolation"] = "with which it runs every file in one process, and the report names no file",
         ["--test-reporter"] = "with which it names a reporter of its own, and each shard is given the one that writes its report",
         ["--test-reporter-destination"] = "with which it names where its reporter writes, and each shard is given its own",
         ["--test-update-snapshots"] = "with which it writes the snapshots the tests compare with",
@@ -139,6 +138,9 @@ public sealed class NodeTestShards : ITestShardStrategy
 
     /// <inheritdoc/>
     public string Runner => "node --test";
+
+    /// <inheritdoc/>
+    public string? TakesWhole => "node --test is given files here, never one test of them";
 
     /// <inheritdoc/>
     /// <remarks>Read of Node.js 26.15.1's own code (<c>test_runner/runner</c>, <c>test_runner/test</c>): the process of a test file that ends otherwise than 0 fails the file, as its tests' failure where one of them failed, whatever else ended it so.</remarks>
@@ -201,8 +203,12 @@ public sealed class NodeTestShards : ITestShardStrategy
 
         var pattern = words.Targets.FirstOrDefault(target => target.IndexOfAny("*?".ToCharArray()) >= 0);
 
+        // The last of either name decides, and a process for each file, its default, is how a shard runs them.
+        var isolation = words.Options.LastOrDefault(option => option.Name is "--test-isolation" or "--experimental-test-isolation");
+
         return words.UnclearProblem
             ?? words.Refused(Refused)
+            ?? (isolation is null or { Values: ["process"] } ? null : $"its args give '{isolation.Name}', with which it runs every file in one process, and the report names no file")
             ?? (pattern is null ? null : $"its args name the pattern '{pattern}', and the files are found here by name as Node finds them: give the files, or none");
     }
 
@@ -229,7 +235,7 @@ public sealed class NodeTestShards : ITestShardStrategy
                 $"node --test would be given '{unnamed.File}', and Node reads each file it is given as a pattern, {unnamed.Why}: no argument names that file alone. No test was run.");
         }
 
-        return new TestListing(new SourceFiles(tests.Files, tests.Start).Units(files), ConsoleReporterOf(version));
+        return new TestListing(new SourceFiles(tests.Files, tests.Start).Units(files), ConsoleReporterOf(version)) { OneAtATime = OneWorker.Of(words, ["--test-concurrency"]) };
 
         // The files the command names, each as it is given, where it is a file.
         static IReadOnlyList<string> Named(SplitTests tests, IReadOnlyList<string> targets)
@@ -450,7 +456,7 @@ public sealed class NodeTestShards : ITestShardStrategy
     /// (<c>lib/internal/test_runner/utils.js</c>, read in 22.12.0: <c>.ts</c>, <c>.mts</c> and <c>.cts</c> beside the others,
     /// where <c>--experimental-strip-types</c> holds). The last of <see cref="TypeScript"/> and <see cref="NoTypeScript"/>
     /// given says - in <c>NODE_OPTIONS</c>, which Node reads before its command line, then on the line; where none is, it
-    /// does, as every Node from <see cref="Oldest"/> on does of itself, read from Node's releases, not measured.
+    /// does, as every Node from <see cref="Oldest"/> on does of itself: read from Node's releases, and measured with 26.15.1.
     /// </summary>
     /// <param name="tests">The leg's tests.</param>
     /// <param name="words">Its command, read as Node's.</param>
@@ -460,7 +466,7 @@ public sealed class NodeTestShards : ITestShardStrategy
 
         foreach (var option in EnvironmentOptions(tests.Variable("NODE_OPTIONS")).Concat(words.Options.Select(option => option.Name)))
         {
-            said = TypeScript.Contains(option, StringComparer.Ordinal) ? true : option == NoTypeScript ? false : said;
+            said = TypeScript.Contains(option, StringComparer.Ordinal) ? true : NoTypeScript.Contains(option, StringComparer.Ordinal) ? false : said;
         }
 
         return said ?? true;

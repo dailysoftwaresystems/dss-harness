@@ -45,6 +45,12 @@ public sealed class ProcessView : IProcessView
     /// <inheritdoc/>
     public string? Own => This.Value;
 
+    /// <summary>Whether this process runs inside a container of Windows', by its own token.</summary>
+    internal static bool InAContainer => Container is not null;
+
+    /// <summary>The identifier of Windows' container this process runs in; <see langword="null"/> where it runs in none.</summary>
+    internal static string? Container => OperatingSystem.IsWindows() ? This.Value : null;
+
     /// <summary>What stands in a view of Linux's between the number of the process table and the user whose isolation it is.</summary>
     private const char OfUser = '-';
 

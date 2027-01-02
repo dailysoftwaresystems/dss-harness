@@ -35,7 +35,7 @@ internal static class LegTestRun
             Labels = asked.Labels,
             Split = asked.Split,
             Affected = asked.AskOn(leg),
-            Together = asked.Together?.Invoke(leg),
+            Together = asked.TogetherOn(leg),
             Again = asked.Again?.Invoke(leg),
             Tests = asked.Tests,
             ListTests = asked.ListTests,
@@ -168,6 +168,7 @@ internal static class LegTestRun
                     Detail = held.Detail,
                     Named = held.Named,
                     Lacks = held.Lacks,
+                    Mend = held.Mend,
                     Duration = Stopwatch.GetElapsedTime(started),
                     Emulated = leg.Emulated,
                     Compilers = compilers,
@@ -185,6 +186,13 @@ internal static class LegTestRun
         if (leg.Variant.CanBuild(leg.Name, leg.Project, leg.Os, out _) && builds.NotKept(work.BuildRequest()) is { } notKept)
         {
             request = request with { Unproved = request.Unproved is { } unproved ? ReportText.Clauses([unproved, notKept]) : notKept };
+        }
+
+        // Whose generator CMake or the machine chose, which config.json could not be held to: known only of the directory it configured.
+        if (leg.Project is { } cmake && BuildAdapters.Find(cmake.Type) is CMakeAdapter && TestInvocationResolver.SettingsFor(config, leg.Leg, cmake) is { } settings && TestInvocationResolver.InvocationFor(settings, leg.Host.Os ?? string.Empty) is var invocation
+            && Ctest.Is(invocation.Runner) && Ctest.ConfigurationIn(invocation.Args) is { } tested && toolchains.TestsOfAnother(leg.BuildDirectory, tested) is { } another)
+        {
+            request = request with { Unproved = request.Unproved is { } said ? ReportText.Clauses([said, another]) : another };
         }
 
         var result = await tests.RunAsync(config, request, cancellationToken).ConfigureAwait(false);

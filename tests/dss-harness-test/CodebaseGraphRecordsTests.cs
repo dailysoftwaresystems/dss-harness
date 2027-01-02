@@ -63,13 +63,33 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal(true, property.GetValue(type switch { nameof(ExtractNode) => back.Nodes[0], nameof(ExtractReference) => back.References[0], _ => back.Nodes[0].Listed! }));
     }
 
-    /// <summary>What a group does as its file is loaded comes back from the stored extract, each statement and each call.</summary>
+    /// <summary>What a group does as its file is loaded comes back from the stored extract, each statement and each call, with the ways what it names has a say in a variable by.</summary>
     [Fact]
     public void WhatLoadingAFileDoes_IsReadBackFromTheStoredExtract()
     {
-        IReadOnlyList<ExtractLoaded> loaded = [new ExtractLoaded("mode", "mode = 'b'"), new ExtractLoaded("set")];
+        IReadOnlyList<ExtractLoaded> loaded = [new ExtractLoaded("mode") { Of = "0f" }, new ExtractLoaded("set")];
+        var reference = new ExtractReference(Node.Id, CodeEdgeKinds.Calls, "Go", 2) { Way = 0 };
+        var back = JsonSerializer.Deserialize<FileExtract>(Json(new FileExtract([Node with { AtLoad = loaded }]) { References = [reference], Ways = [new ExtractWay { To = [1] }, new ExtractWay { Variables = [Node.Id] }] }), JsonStateFile.LineOptions)!;
 
-        Assert.Equal(loaded, JsonSerializer.Deserialize<FileExtract>(Json(new FileExtract([Node with { AtLoad = loaded }])), JsonStateFile.LineOptions)!.Nodes[0].AtLoad!);
+        Assert.Equal(loaded, back.Nodes[0].AtLoad!);
+        Assert.Equal(0, back.References[0].Way);
+        Assert.Equal([1], back.Ways![0].To!);
+        Assert.Null(back.Ways[0].Variables);
+        Assert.Null(back.Ways[1].To);
+        Assert.Equal([Node.Id], back.Ways[1].Variables!);
+    }
+
+    /// <summary>An extract that names a way it does not hold, or whose way comes to a variable it does not, is refused with what is wrong.</summary>
+    [Fact]
+    public void AWayAnExtractDoesNotHold_IsRefused()
+    {
+        var sound = new FileExtract([Node]) { References = [new ExtractReference(Node.Id, CodeEdgeKinds.Calls, "Go", Node.Start) { Way = 0 }], Ways = [new ExtractWay { Variables = [Node.Id] }] };
+
+        Assert.Null(sound.Problem("toy", Node.End));
+        Assert.Equal("a reference to 'Go' has a way it does not hold", (sound with { Ways = null }).Problem("toy", Node.End));
+        Assert.Equal("one of its ways is null, goes on by one it does not hold, or comes to a variable it holds no node of", (sound with { Ways = [new ExtractWay { To = [1] }] }).Problem("toy", Node.End));
+        Assert.Equal("one of its ways is null, goes on by one it does not hold, or comes to a variable it holds no node of", (sound with { Ways = [new ExtractWay { Variables = ["toy:Gone"] }] }).Problem("toy", Node.End));
+        Assert.Equal("it lists no way: where there is none, the list is absent", (sound with { Ways = [], References = [] }).Problem("toy", Node.End));
     }
 
     /// <summary>What a value is said to be where a test proves its class, beside the one it is declared of.</summary>
@@ -2120,6 +2140,10 @@ public sealed class CodebaseGraphRecordsTests
         Assert.Equal("it says what a check looked at and what a sync by paths took, which no one sync does", (line with { Checked = ["a.toy"], Took = ["b.toy"] }).Problem());
         Assert.Equal("a file a check looked at, '../a.toy', is not a path relative to the tree, spelt with forward slashes", (line with { Checked = ["a.toy", "../a.toy"] }).Problem());
         Assert.Null((line with { Checked = ["a.toy", "lib/b.toy"] }).Problem());
+        Assert.Null((line with { Lent = ["csharp"], NotLent = ["dart: a reason"] }).Problem());
+        Assert.Equal("it says no language is lent, or kept from it, which it says by leaving it out", (line with { Lent = [] }).Problem());
+        Assert.Equal("it says no language is lent, or kept from it, which it says by leaving it out", (line with { NotLent = [] }).Problem());
+        Assert.Equal("it names no language that is lent, or kept from it", (line with { NotLent = [" "] }).Problem());
 
         using var directory = new TempDirectory();
         var (store, layout) = Store(directory);

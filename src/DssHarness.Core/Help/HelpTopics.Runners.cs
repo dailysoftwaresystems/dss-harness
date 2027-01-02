@@ -600,9 +600,17 @@ public static partial class HelpTopics
             builder,
             "A file of any size crosses, whichever way it goes. One larger than "
             + $"{SyncServe.LargestBatch.ToString(CultureInfo.InvariantCulture)} bytes crosses a piece of that many at a time, "
-            + "a request each, and is never held whole on either side: each piece is checked against the hash the side that read "
-            + "it took, and the file is put in place only once every piece has arrived and what they hold together is what the "
-            + "whole file was read as.");
+            + "every piece over one connection, and is never held whole on either side: each piece is checked against the hash the "
+            + "side that read it took, and the file is put in place only once every piece has arrived and what they hold together "
+            + "is what the whole file was read as. How much has crossed is said every 30 seconds.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A connection to a host that is lost is made again after 5, 10 and 30 seconds, by a sync, a pull and a carry as by a "
+            + "leg's run, and a file goes on where it stood: the pieces that arrived are kept, each is read again and compared "
+            + "by its hash, and the first that is not the file's is where the sending begins. They are kept as well where all "
+            + "the tries failed or the command was stopped, and the next command goes on from them; the next sync that ends "
+            + "removes any that no file needs. A file the host has no room for is refused before any of it crosses.");
 
         builder.AppendLine();
         builder.AppendLine("A step may ask for the guards the build and test verbs carry. Both are off unless");

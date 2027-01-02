@@ -397,15 +397,15 @@ public sealed class FlowPauseTests
     /// ends the step whatever its runner answers.
     /// </summary>
     [Fact]
-    public async Task AReasonStepThatAnswersItsWorkAsTheBudgetsPauseAsksItsHandoff_EndsByItsAnswer_AndIsNeverPaidTwice()
+    public async Task AReasonStepThatAnswersItsWorkAsAPauseAsksItsHandoff_EndsByItsAnswer_AndIsNeverPaidTwice()
     {
         FlowSnapshot? last = null;
         var (runner, coordinator) = SpendsToThePause(new RecordsWatch((_, snapshot, _, _) => last = snapshot), FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "done"}""")));
 
-        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+        var end = await PausedAtWorkAsync(runner, coordinator);
         var think = coordinator.Instances["think"];
 
-        Assert.Equal((FlowRunStatus.Paused, "budget"), (end.Status, end.Pause!.Cause));
+        Assert.Equal((FlowRunStatus.Paused, "command"), (end.Status, end.Pause!.Cause));
         Assert.NotNull(end.Pause.CompletedAt);
         Assert.Empty(end.Pause.Handoffs);
         Assert.Equal<(FlowInstanceState, string?, string?)>((FlowInstanceState.Done, null, """{"plan":"done"}"""), (think.State, think.Handoff?.By, think.Output?.ToJsonString()));
@@ -429,10 +429,10 @@ public sealed class FlowPauseTests
             new RecordsWatch((_, snapshot, _, _) => last = snapshot),
             FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, "handed off", Output("""{"plan": "half"}""")) with { AnswersTheStop = true });
 
-        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
+        var end = await PausedAtWorkAsync(runner, coordinator);
         var think = coordinator.Instances["think"];
 
-        Assert.Equal((FlowRunStatus.Paused, "budget"), (end.Status, end.Pause!.Cause));
+        Assert.Equal((FlowRunStatus.Paused, "command"), (end.Status, end.Pause!.Cause));
         Assert.NotNull(end.Pause.CompletedAt);
         Assert.Equal([think.Id], end.Pause.Handoffs);
         Assert.Equal((FlowInstanceState.Stopped, new FlowHandoff("what I did", "agent")), (think.State, think.Handoff));
@@ -442,6 +442,15 @@ public sealed class FlowPauseTests
         Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "yes", out var problem), problem);
         Assert.Equal(FlowRunStatus.Done, (await coordinator.EndsAsync(TestContext.Current.CancellationToken)).Status);
         Assert.Equal(["think", "think"], runner.Started);
+    }
+
+    /// <summary>Has a person pause the run of <see cref="SpendsToThePause"/> while its step works.</summary>
+    private static async Task<FlowSessionEnd> PausedAtWorkAsync(FakeRunner runner, FlowCoordinator coordinator)
+    {
+        var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
+        await runner.StartedAsync("think");
+        coordinator.RequestPause("command");
+        return await coordinator.Ends(session);
     }
 
     /// <summary>A run of one reason step whose turn spends the budget past its reserve, its runner answering <paramref name="made"/> once the pause asks for its handoff.</summary>
@@ -2048,16 +2057,29 @@ public sealed class FlowPauseTests
                 type: reason
                 prompt: work.md
                 outputs: work.json
+              - name: more
+                type: reason
+                prompt: work.md
+                outputs: work.json
+                dependsOn: [think]
+              - name: last
+                type: reason
+                prompt: work.md
+                outputs: work.json
+                dependsOn: [more]
             """);
-        var at = 0;
-        var runner = new FakeRunner().Works("think", run =>
+        var runner = new FakeRunner();
+
+        // Each step reaches a reserve and ends by its answer: none is cut for what it costs, and the next waits for a person.
+        foreach (var name in new[] { "think", "more" })
         {
-            // Each attempt reports what the whole conversation has spent so far, and goes on: one that had answered would
-            // end by its answer, and leave the run nothing to ask more for.
-            at++;
-            run.Events.Used(new FlowTurnSpend(new AgentUsage(1_000, 0, 0, 0, 0, 0), 45.10 * at));
-            return null;
-        });
+            _ = runner.On(name, run =>
+            {
+                run.Events.Used(new FlowTurnSpend(new AgentUsage(1_000, 0, 0, 0, 0, 0), 45.10));
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "short"}"""));
+            });
+        }
+
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
 
         var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
@@ -2065,13 +2087,14 @@ public sealed class FlowPauseTests
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.True(coordinator.TryAnswer(coordinator.OpenQuestions.Single().Id, "yes", out _));
 
-        // The amounts allowed once again: the run goes on, and the re-run spends past the doubled reserve, which
+        // The amounts allowed once again: the run goes on, and the next step spends past the doubled reserve, which
         // pauses and asks a second time.
         end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal("runBudget", coordinator.OpenQuestions.Single().Kind);
         Assert.Contains("of 100.00 USD", coordinator.OpenQuestions.Single().Problem);
+        Assert.Equal(["think", "more"], runner.Started);
     }
 
     /// <summary>Several reason steps hand off at once, and the pause's record names them in the order they were declared.</summary>
@@ -2204,9 +2227,13 @@ public sealed class FlowPauseTests
             new[] { "first", "second" }.Select(step => (resumed.Instances[step].Handoff!.By, resumed.Instances[step].Handoff!.Text!)));
     }
 
-    /// <summary>A run's budget at its reserve pauses the run before it is spent, hands off what is reasoning, leaves the machine steps, and asks.</summary>
+    /// <summary>
+    /// A reason step under way is never cut for what it costs: past the reserve it works on and is asked for no handoff,
+    /// nothing starts beside it, and the run pauses and asks as it ends, naming the step that is next. Red where it is
+    /// handed off, or where a step starts meanwhile.
+    /// </summary>
     [Fact]
-    public async Task ABudgetAtItsReserve_PausesTheRunAndAsks()
+    public async Task ABudgetAtItsReserve_WaitsForTheReasonStepUnderWay_StartsNothingBesideIt_ThenPausesTheRunAndAsks()
     {
         var definition = Parse("""
             name: flow
@@ -2218,48 +2245,232 @@ public sealed class FlowPauseTests
                 type: reason
                 prompt: work.md
                 outputs: work.json
-                dependsOn: [gate]
               - name: gate
                 type: build
+              - name: beside
+                type: orient
+                dependsOn: [gate]
+              - name: after
+                type: reason
+                prompt: work.md
+                outputs: work.json
+                dependsOn: [think]
             """);
-        var runner = new FakeRunner()
-            .Works("think", run =>
-            {
-                run.Events.Used(new FlowTurnSpend(new AgentUsage(1_000, 0, 0, 0, 0, 0), 45.10));
-                return null;
-            })
-            .HandsOff("think", "half way through");
+        var spent = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var runner = new FakeRunner();
+        var think = runner.Hold("think");
         var gate = runner.Hold("gate");
-        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), runName: "r7");
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: new RecordsWatch((kind, snapshot, _, _) =>
+        {
+            if (kind == FlowChangeKind.Step && snapshot.Spent.Usd > 45)
+            {
+                spent.TrySetResult();
+            }
+        }), runName: "r7");
 
         var session = coordinator.RunAsync(TestContext.Current.CancellationToken);
+        await runner.StartedAsync("think");
         await runner.StartedAsync("gate");
+
+        lock (runner.Runs)
+        {
+            runner.Runs.Single(run => run.Spelling == "think").Events.Used(new FlowTurnSpend(new AgentUsage(1_000, 0, 0, 0, 0, 0), 45.10));
+        }
+
         gate.Done();
+        await spent.Task.WaitAsync(TestBound.Hang, TestContext.Current.CancellationToken);
+
+        Assert.Equal(["gate", "think"], runner.Started.Order(StringComparer.Ordinal));
+        think.Done(output: Output("""{"plan": "short"}"""));
 
         var end = await coordinator.Ends(session);
 
-        // The reserve was reached while the reason step ran: the run paused before its budget was spent, the step
-        // handed off, the build was left to finish and recorded, and the run holds its question.
-        Assert.Equal(FlowRunStatus.Paused, end.Status);
-        Assert.Equal("budget", end.Pause!.Cause);
-        Assert.Equal(["think"], end.Pause.Handoffs.Select(coordinator.Said));
-        var think = coordinator.Instances["think"];
-        Assert.Equal(FlowInstanceState.Stopped, think.State);
-        Assert.Equal("half way through", think.Handoff!.Text);
-        Assert.Equal(FlowInstanceState.Done, coordinator.Instances["gate"].State);
+        Assert.Equal((FlowRunStatus.Paused, "budget"), (end.Status, end.Pause!.Cause));
+        Assert.Empty(end.Pause.Handoffs);
+        Assert.Equal((FlowInstanceState.Done, null), (coordinator.Instances["think"].State, coordinator.Instances["think"].Handoff));
+        Assert.Equal(["gate", "think"], runner.Started.Order(StringComparer.Ordinal));
 
         var question = coordinator.OpenQuestions.Single();
-        Assert.Equal("runBudget", question.Kind);
+        Assert.Equal(("runBudget", coordinator.Instances["after"].Id), (question.Kind, question.Before));
         Assert.Equal(["yes", "no"], question.Options);
-        Assert.Equal("run 'r7' has spent 45.10 of 50.00 USD (its reserve of 10% was reached)", question.Problem);
-        Assert.Equal("paused; 1 handoff written, waiting on q1", end.Summary);
+        Assert.Equal("run 'r7' has spent 45.10 of 50.00 USD (its reserve of 10% was reached). 'after' is next: no like step was measured in this run, so what it will come to is not known; 4.90 USD is left.", question.Problem);
+    }
+
+    /// <summary>
+    /// What each turn of a step at work spends is on the disk as it is charged, by one line of its own, with the run's state
+    /// left as it was; whoever reads how the run stands reads both, and each turn once - meanwhile, and once the step's end
+    /// is written, and after the session. Red where a turn waits for the step's end, or is counted twice.
+    /// </summary>
+    [Fact]
+    public async Task ATurnOfAStepAtWork_IsOnTheDiskAsItIsCharged_ByOneLine_AndCountedOnce()
+    {
+        using var temp = new TempDirectory();
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+            """);
+        var (harness, layout, records) = Kept(temp.Path, definition, TimeProvider.System);
+        var cancel = TestContext.Current.CancellationToken;
+        var runner = new FakeRunner();
+        var think = runner.Hold("think");
+        FlowSessionEnd end;
+
+        using (records)
+        {
+            var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records, runName: "r1");
+            var session = coordinator.RunAsync(cancel);
+            await runner.StartedAsync("think");
+            var state = harness.FileSystem.ReadAllText(layout.FlowFile);
+            Use(1.25);
+            Use(0.5);
+            TestWaits.Until(() => harness.FileSystem.KindOf(layout.SpendFile) == PathKind.File && LinesOf() == 2);
+
+            Assert.Equal(state, harness.FileSystem.ReadAllText(layout.FlowFile));
+            Assert.Equal((1.75, 2_000L, 1.75), Spent());
+            Assert.Equal(0, harness.OrchestrationStore.ReadFlow(layout)!.Spent.Usd);
+
+            think.Done(output: Output("""{"plan": "short"}"""));
+            end = await coordinator.Ends(session);
+        }
+
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+        Assert.Equal((1.75, 2_000L, 1.75), Spent());
+        Assert.Equal(1.75, harness.OrchestrationStore.ReadFlow(layout)!.Spent.Usd);
+        Assert.Equal(2, LinesOf());
+
+        void Use(double usd)
+        {
+            lock (runner.Runs)
+            {
+                runner.Runs.Single().Events.Used(new FlowTurnSpend(new AgentUsage(1_000, 0, 0, 0, 0, 0), usd));
+            }
+        }
+
+        // Read as the file system shares a log under way, its writer holding it open.
+        int LinesOf() => JsonStateFile.EachOfLog<JsonObject>(harness.FileSystem, layout.SpendFile, (line, why) => new InvalidOperationException($"{line}: {why}")).Count(line => line.Record is not null);
+
+        (double Run, long Tokens, double Step) Spent()
+        {
+            var flow = harness.OrchestrationStore.ReadFlowAsSpent(layout)!;
+            return (flow.Spent.Usd, flow.Spent.Tokens, flow.Steps.Single().Measure!.Spent.Dollars.Counted);
+        }
+    }
+
+    /// <summary>
+    /// A reason step what is left of the budget cannot carry, by what the dearest like it came to in this run, is asked about
+    /// before it begins, though the reserve is not reached: the question names it, what that one came to and what is left;
+    /// a yes starts it. Red where it begins and the budget is asked for in the middle of it.
+    /// </summary>
+    [Fact]
+    public async Task AStepWhatIsLeftCannotCarry_IsAskedAboutBeforeItBegins_NamingWhatTheDearestLikeItCameTo()
+    {
+        var definition = Parse("""
+            name: flow
+            budget:
+              usd: 50
+              reservePercent: 10
+            steps:
+              - name: round
+                repeat:
+                  until: 'think.done ?? false'
+                  maxIterations: 3
+                steps:
+                  - name: think
+                    type: reason
+                    prompt: work.md
+                    outputs: work.json
+            """);
+        var rounds = 0;
+        var runner = new FakeRunner().On("think", run =>
+        {
+            run.Events.Used(new FlowTurnSpend(new AgentUsage(1_000, 0, 0, 0, 0, 0), ++rounds == 1 ? 20.0 : 15.0));
+            return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output(rounds == 3 ? """{"done": true}""" : """{"done": false}"""));
+        });
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), runName: "r7");
+        var cancel = TestContext.Current.CancellationToken;
+
+        // The second round's fits what is left; the third's would not, by the dearest of the two before it.
+        var end = await coordinator.EndsAsync(cancel);
+
+        Assert.Equal((FlowRunStatus.Paused, "budget"), (end.Status, end.Pause!.Cause));
+        Assert.Equal(2, rounds);
+        var question = coordinator.OpenQuestions.Single();
+        var next = coordinator.Instances.Values.Single(instance => instance.Id == question.Before);
+        Assert.Equal(FlowInstanceState.NotStarted, next.State);
+        Assert.Equal($"run 'r7' has spent 35.00 of 50.00 USD. '{next.Spelling}' is next: the dearest like step of this run came to 20.00 USD, and 15.00 USD is left.", question.Problem);
+    }
+
+    /// <summary>
+    /// The minutes a reason step under way has run so far are counted once as another is about to start beside it: in what the
+    /// run spent, and not again in what the step may still come to. Red where its time so far is taken off what is left twice,
+    /// so that a step that fits is never started and a person is asked for nothing.
+    /// </summary>
+    [Fact]
+    public async Task TheMinutesOfAStepUnderWay_AreCountedOnce_AsAnotherIsToStartBesideIt()
+    {
+        var definition = Parse("""
+            name: flow
+            budget:
+              minutes: 105
+              reservePercent: 10
+            steps:
+              - name: round
+                repeat:
+                  until: 'b.done ?? false'
+                  maxIterations: 2
+                steps:
+                  - name: a
+                    type: reason
+                    prompt: work.md
+                    outputs: work.json
+                  - name: gate
+                    type: build
+                  - name: b
+                    type: reason
+                    prompt: work.md
+                    outputs: work.json
+                    dependsOn: [gate]
+            """);
+        var cancel = TestContext.Current.CancellationToken;
+        var runner = new FakeRunner();
+        var clock = new TimerClock();
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, runName: "r7");
+        var (a, gate) = (runner.Hold("a"), runner.Hold("gate"));
+        var session = coordinator.RunAsync(cancel);
+
+        // The first round: a runs 20 minutes and then b 25, so 60 of the 105 are left.
+        await runner.StartedAsync("round#1.a");
+        await runner.StartedAsync("round#1.gate");
+        clock.Advance(TimeSpan.FromMinutes(20));
+        var b = runner.Hold("b");
+        a.Done(output: Output("""{"done": false}"""));
+        gate.Done();
+        await runner.StartedAsync("round#1.b");
+        clock.Advance(TimeSpan.FromMinutes(25));
+        var (again, gateAgain) = (runner.Hold("a"), runner.Hold("gate"));
+        b.Done(output: Output("""{"done": false}"""));
+
+        // The second: a has run 19 as b is next, so a may still take 1 and 40 are left for the 25 b may take.
+        await runner.StartedAsync("round#2.a");
+        await runner.StartedAsync("round#2.gate");
+        clock.Advance(TimeSpan.FromMinutes(19));
+        var last = runner.Hold("b");
+        gateAgain.Done();
+        await runner.StartedAsync("round#2.b");
+        last.Done(output: Output("""{"done": true}"""));
+        again.Done(output: Output("""{"done": false}"""));
+
+        Assert.Equal(FlowRunStatus.Done, (await coordinator.Ends(session)).Status);
     }
 
     /// <summary>
     /// A part whose cost could not be counted, in a run budgeted in dollars, reaches the reserve for the grant that
     /// stands: dollars not all counted are not known to be short of it, so the run pauses and asks, saying at least what
-    /// was counted and why the rest is not known. A grant of more lets the run go on - each agent held to what is left as
-    /// far as the dollars were counted - and is not asked again until another such part comes.
+    /// was counted and why the rest is not known. A grant of more lets the run go on and is not asked again until another such part comes.
     /// </summary>
     [Fact]
     public async Task APartNotCounted_InARunBudgetedInDollars_AsksOnce_AndAGrantGoesOn()
@@ -2282,17 +2493,10 @@ public sealed class FlowPauseTests
                 dependsOn: [think]
             """);
         var runner = new FakeRunner()
-            .Works("think", run =>
+            .On("think", run =>
             {
-                // Only the first attempt reports this spend, and is at work as it does: the re-run goes on with the same
-                // conversation.
-                if (run.Attempt == 1)
-                {
-                    run.Events.Used(new FlowTurnSpend(new AgentUsage(1_000, 0, 0, 0, 0, 0), 2.0));
-                    run.Events.Used(new FlowTurnSpend(new AgentUsage(500, 0, 0, 0, 0, 0), null, Uncounted: Why));
-                    return null;
-                }
-
+                run.Events.Used(new FlowTurnSpend(new AgentUsage(1_000, 0, 0, 0, 0, 0), 2.0));
+                run.Events.Used(new FlowTurnSpend(new AgentUsage(500, 0, 0, 0, 0, 0), null, Uncounted: Why));
                 return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "short"}"""));
             })
             .On("after", run =>
@@ -2309,7 +2513,7 @@ public sealed class FlowPauseTests
         Assert.Equal("budget", end.Pause!.Cause);
         var asked = Assert.Single(coordinator.OpenQuestions);
         Assert.Equal(
-            "run 'r7' has spent at least 2.00 of 50.00 USD (the rest is not known: no price for 'glm-5.3' (providers 'z', model 'glm-5.3': priceOutput)) (its reserve of 10% was reached)",
+            "run 'r7' has spent at least 2.00 of 50.00 USD (the rest is not known: no price for 'glm-5.3' (providers 'z', model 'glm-5.3': priceOutput)) (its reserve of 10% was reached). 'after' is next: no like step was measured in this run, so what it will come to is not known; 48.00 USD is left.",
             asked.Problem);
 
         Assert.True(coordinator.TryAnswer(asked.Id, "yes", out var problem), problem);
@@ -2317,13 +2521,8 @@ public sealed class FlowPauseTests
         end = await coordinator.EndsAsync(cancel);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
-        Assert.Equal(["think", "think", "after"], runner.Started);
+        Assert.Equal(["think", "after"], runner.Started);
         Assert.Single(coordinator.Questions);
-
-        lock (runner.Runs)
-        {
-            Assert.Equal(new double?[] { 45.0, 88.0, 88.0 }, runner.Runs.Select(run => run.BudgetLeftUsd));
-        }
     }
 
     /// <summary>
@@ -2365,69 +2564,12 @@ public sealed class FlowPauseTests
     }
 
     /// <summary>
-    /// What is left of the run's dollars before its reserve, each grant of more allowing budget.usd once again, may pass the
-    /// largest number a cost is counted in though budget.usd is within it: the reason step that share would hold is refused
-    /// (12) naming budget.usd, asked of no runner, and the bound it would be held to is refused so too, never cast past a
-    /// decimal's range as a defect. A part not counted reaches the reserve with nothing spent, so the grant doubles the
-    /// share past it. Red where the share is handed on past that range (FlowCoordinator's start of a reason step,
-    /// FlowRunBudget.ShareProblem) or cast so (FlowRunBudget.Bound).
+    /// The minutes a reason step runs count while it runs, and reach the reserve on a tick of the clock: the step works on to
+    /// its end all the same, and the run asks then. Red where the tick ends it, or where the clock is asked again and again
+    /// once the reserve is reached.
     /// </summary>
     [Fact]
-    public async Task AShareTheGrantsMovePastTheLargestNumberACostIsCountedIn_RefusesTheStepItWouldHold_NamingTheKey()
-    {
-        const string Why = "no price for 'glm-5.3' (providers 'z', model 'glm-5.3': priceOutput)";
-        const string Past = "what is left of budget.usd before its reserve, the amount allowed once again by each grant of more, is past the largest number a cost is counted in (about 7.9e28), found 1.26E+29; a reason step is held to no share no cost can be counted against: start the run again with a smaller budget.usd; where it still stands, stop it or answer its open question with abort first";
-        var definition = Parse("""
-            name: flow
-            budget:
-              usd: 7e28
-              reservePercent: 10
-            steps:
-              - name: think
-                type: reason
-                prompt: work.md
-                outputs: work.json
-              - name: after
-                type: reason
-                prompt: work.md
-                outputs: work.json
-                dependsOn: [think]
-            """);
-        var runner = new FakeRunner()
-            .On("think", run =>
-            {
-                run.Events.Used(new FlowTurnSpend(new AgentUsage(500, 0, 0, 0, 0, 0), null, Uncounted: Why));
-                return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "short"}"""));
-            })
-            .On("after", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "short"}""")));
-        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), runName: "r7");
-        var cancel = TestContext.Current.CancellationToken;
-
-        var end = await coordinator.EndsAsync(cancel);
-
-        Assert.Equal((FlowRunStatus.Paused, "budget"), (end.Status, end.Pause!.Cause));
-        var asked = Assert.Single(coordinator.OpenQuestions);
-        Assert.True(coordinator.TryAnswer(asked.Id, "yes", out var problem), problem);
-
-        _ = await coordinator.EndsAsync(cancel);
-
-        Assert.Equal(["think"], runner.Started);
-        Assert.Equal(
-            (FlowInstanceState.Failed, HarnessExit.ConfigInvalid, Past),
-            (coordinator.Instances["after"].State, coordinator.Instances["after"].Exit, coordinator.Instances["after"].Error));
-
-        var bound = Assert.Throws<HarnessException>(() => FlowRunBudget.Bound(own: null, left: 1.26e29));
-        Assert.Equal((HarnessExit.ConfigInvalid, Past), (bound.ExitCode, bound.Message));
-        Assert.Equal(7.9e28m, FlowRunBudget.Bound(own: null, left: 7.9e28));
-        Assert.Equal(2.1m, FlowRunBudget.Bound(own: null, left: 2.1));
-    }
-
-    /// <summary>
-    /// The minutes a reason step runs count while it runs: a step that runs past the reserve pauses the run on a tick of
-    /// the clock, before its budget is spent, rather than only when its attempt ends.
-    /// </summary>
-    [Fact]
-    public async Task AReasonStepRunningPastTheReserve_PausesTheRunOnATickOfTheClock()
+    public async Task AReasonStepRunningPastTheReserve_WorksToItsEnd_AndTheRunAsksThen()
     {
         var definition = Parse("""
             name: flow
@@ -2441,8 +2583,8 @@ public sealed class FlowPauseTests
                 outputs: work.json
             """);
         var cancel = TestContext.Current.CancellationToken;
-        var runner = new FakeRunner().HandsOff("think", "half way through");
-        _ = runner.Hold("think");
+        var runner = new FakeRunner();
+        var think = runner.Hold("think");
         var clock = new TimerClock();
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), clock, runName: "r7");
 
@@ -2450,13 +2592,16 @@ public sealed class FlowPauseTests
         await runner.StartedAsync("think");
         await clock.WaitingAsync().WaitAsync(TestBound.Hang, cancel);
         clock.Advance(TimeSpan.FromMinutes(27));
+        clock.Advance(TimeSpan.FromMinutes(5));
+
+        Assert.Equal(FlowInstanceState.Running, coordinator.Instances["think"].State);
+        think.Done(output: Output("""{"plan": "short"}"""));
 
         var end = await coordinator.Ends(session);
 
-        Assert.Equal(FlowRunStatus.Paused, end.Status);
-        Assert.Equal("budget", end.Pause!.Cause);
-        Assert.Equal("half way through", coordinator.Instances["think"].Handoff!.Text);
-        Assert.Equal("run 'r7' has spent 27.0 of 30.0 minutes (its reserve of 10% was reached)", coordinator.OpenQuestions.Single().Problem);
+        Assert.Equal((FlowRunStatus.Paused, "budget"), (end.Status, end.Pause!.Cause));
+        Assert.Equal((FlowInstanceState.Done, null), (coordinator.Instances["think"].State, coordinator.Instances["think"].Handoff));
+        Assert.Equal("run 'r7' has spent 32.0 of 30.0 minutes (its reserve of 10% was reached). Which step is next is not known yet; 0.0 minutes is left.", coordinator.OpenQuestions.Single().Problem);
     }
 
     /// <summary>
@@ -2485,12 +2630,7 @@ public sealed class FlowPauseTests
             """);
         var runner = new FakeRunner().On("think", run =>
         {
-            // Only the first attempt reports this spend: the re-run goes on with the same conversation.
-            if (run.Attempt == 1)
-            {
-                run.Events.Used(new FlowTurnSpend(new AgentUsage(1_000, 0, 0, 0, 0, 0), 45.10));
-            }
-
+            run.Events.Used(new FlowTurnSpend(new AgentUsage(1_000, 0, 0, 0, 0, 0), 45.10));
             return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"plan": "short"}"""));
         });
         var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), runName: "r7");
@@ -2507,7 +2647,9 @@ public sealed class FlowPauseTests
         Assert.Equal("configuration", given.By);
         Assert.Equal("the orchestrator's answers", given.Where);
         Assert.Equal("the run ends stopped", given.Did);
-        Assert.Equal(FlowInstanceState.Stopped, coordinator.Instances["think"].State);
+
+        // The step that reached the reserve ended by its own answer first: what it cost is not thrown away.
+        Assert.Equal(FlowInstanceState.Done, coordinator.Instances["think"].State);
         Assert.Equal(["think"], runner.Started);
 
         // The next session is held by the question: nothing starts, and it is not asked a second time.
@@ -2526,7 +2668,7 @@ public sealed class FlowPauseTests
         end = await coordinator.EndsAsync(cancel);
 
         Assert.Equal(FlowRunStatus.Done, end.Status);
-        Assert.Equal(["think", "think", "after"], runner.Started);
+        Assert.Equal(["think", "after"], runner.Started);
     }
 
     /// <summary>
@@ -2571,7 +2713,7 @@ public sealed class FlowPauseTests
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         Assert.Equal("budget", end.Pause!.Cause);
-        Assert.Equal("the run has spent 9000 of 10000 tokens (its reserve of 10% was reached)", Assert.Single(coordinator.OpenQuestions).Problem);
+        Assert.StartsWith("the run has spent 9000 of 10000 tokens (its reserve of 10% was reached). ", Assert.Single(coordinator.OpenQuestions).Problem);
     }
 
     /// <summary>The tokens a reason step reports count against the run's budget as its dollars do, and an amount exactly at its reserve has reached it.</summary>
@@ -2602,7 +2744,7 @@ public sealed class FlowPauseTests
         var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
-        Assert.Equal("the run has spent 9000 of 10000 tokens (its reserve of 10% was reached)", Assert.Single(coordinator.OpenQuestions).Problem);
+        Assert.StartsWith("the run has spent 9000 of 10000 tokens (its reserve of 10% was reached). ", Assert.Single(coordinator.OpenQuestions).Problem);
         Assert.Equal(["think"], runner.Started);
     }
 
@@ -2760,7 +2902,7 @@ public sealed class FlowPauseTests
 
         Assert.Equal(FlowRunStatus.Paused, end.Status);
         var question = coordinator.OpenQuestions.Single();
-        Assert.Equal("the run has spent 45.10 of 50.00 USD (its reserve of 10% was reached)", question.Problem);
+        Assert.StartsWith("the run has spent 45.10 of 50.00 USD (its reserve of 10% was reached). ", question.Problem);
         coordinator.Takes(question.Id, "yes");
 
         // Each amount is allowed once again: the same spend no longer reaches the reserve, and the run goes on.
@@ -3121,172 +3263,6 @@ public sealed class FlowPauseTests
         Assert.Equal(FlowRunStatus.Done, end.Status);
         Assert.Equal((FlowInstanceState.Done, null), (coordinator.Instances["think"].State, coordinator.Instances["think"].Error));
         Assert.Equal(2, runner.Runs.Count);
-    }
-
-    /// <summary>
-    /// Each attempt is handed what is left of the run's dollars before its reserve as it starts - what was spent by the
-    /// steps before it taken off - so its agent's launch is held to it; a run that budgets no dollars hands none.
-    /// </summary>
-    [Fact]
-    public async Task EachAttempt_IsHandedWhatIsLeftOfTheRunsDollarsBeforeItsReserve()
-    {
-        var definition = Parse("""
-            name: flow
-            budget:
-              usd: 50
-              reservePercent: 10
-            steps:
-              - name: first
-                type: reason
-                prompt: work.md
-                outputs: work.json
-              - name: second
-                type: reason
-                prompt: work.md
-                outputs: work.json
-                dependsOn: [first]
-            """);
-        var runner = new FakeRunner().On("first", run =>
-        {
-            run.Events.Used(new FlowTurnSpend(new AgentUsage(1_000, 0, 0, 0, 0, 0), 5.0));
-            return FlowStepResult.Ended(passed: true, HarnessExit.Success);
-        });
-
-        var end = await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).EndsAsync(TestContext.Current.CancellationToken);
-
-        Assert.Equal(FlowRunStatus.Done, end.Status);
-        Assert.Equal(new double?[] { 45.0, 40.0 }, runner.Runs.Select(run => run.BudgetLeftUsd));
-
-        var unbudgeted = new FakeRunner();
-        _ = await TestAdvice.Coordinator(Parse("name: flow\nsteps:\n  - name: think\n    type: reason\n    prompt: work.md\n    outputs: work.json\n"), unbudgeted, new RunnerFacts(), new JumpingClock()).EndsAsync(TestContext.Current.CancellationToken);
-
-        Assert.Null(unbudgeted.Runs.Single().BudgetLeftUsd);
-    }
-
-    /// <summary>
-    /// An attempt whose launch the run's share ended - the client stopped at what was left before the reserve, at its own
-    /// reckoning - reaches the run's reserve, never the step's own budget: the step stops where it stands with the
-    /// engine's handoff, the run pauses for its budget, and its question is asked once the pause has ended.
-    /// </summary>
-    [Fact]
-    public async Task ALaunchTheRunsShareEnded_PausesTheRunForItsBudget()
-    {
-        var definition = Parse("""
-            name: flow
-            budget:
-              usd: 50
-              reservePercent: 10
-            steps:
-              - name: think
-                type: reason
-                prompt: work.md
-                outputs: work.json
-            """);
-        var runner = new FakeRunner().On("think", run =>
-        {
-            run.Events.Used(new FlowTurnSpend(new AgentUsage(1_000, 0, 0, 0, 0, 0), 44.0));
-            return FlowStepResult.AtTheRunsReserve("'think' spent what was left of the run's budget before its reserve");
-        });
-        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), runName: "r7");
-
-        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
-        var think = coordinator.Instances["think"];
-
-        Assert.Equal(FlowRunStatus.Paused, end.Status);
-        Assert.Equal("budget", end.Pause!.Cause);
-        Assert.Equal((FlowInstanceState.Stopped, HarnessExit.Incomplete), (think.State, think.Exit));
-        Assert.Equal("Written by the engine: 'think' spent what was left of the run's budget before its reserve.", think.Handoff!.Text);
-        var question = coordinator.OpenQuestions.Single();
-        Assert.Equal(("runBudget", "run 'r7' has spent 44.00 of 50.00 USD (its reserve of 10% was reached)"), (question.Kind, question.Problem));
-    }
-
-    /// <summary>
-    /// Where the workflow's own answers allow the budget once again, an attempt the run's share ended runs again at once,
-    /// given its handoff - the run is not paused - and the question is recorded answered by the configuration.
-    /// </summary>
-    [Fact]
-    public async Task ALaunchTheRunsShareEnded_RunsAgainAtOnce_WhereTheWorkflowAllowsMore()
-    {
-        var definition = Parse("""
-            name: flow
-            budget:
-              usd: 50
-              reservePercent: 10
-            answers:
-              runBudget:
-                answer: 'yes'
-                times: 1
-            steps:
-              - name: think
-                type: reason
-                prompt: work.md
-                outputs: work.json
-            """);
-        var runner = new FakeRunner().On("think", run => run.Attempt == 1
-            ? FlowStepResult.AtTheRunsReserve("'think' spent what was left of the run's budget before its reserve")
-            : FlowStepResult.Ended(passed: true, HarnessExit.Success));
-        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
-
-        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
-
-        Assert.Equal(FlowRunStatus.Done, end.Status);
-        Assert.Null(end.Pause);
-        Assert.Equal(("yes", "configuration"), (coordinator.Questions.Single().Given.Single().Answer, coordinator.Questions.Single().Given.Single().By));
-        Assert.Equal(
-            "Written by the engine: 'think' spent what was left of the run's budget before its reserve.",
-            runner.Runs.Single(run => run.Attempt == 2).Handoff);
-    }
-
-    /// <summary>
-    /// Two launches whose shares were reckoned under one grant both end at the run's reserve: the first reaches it and the
-    /// workflow allows more; the second's share was reckoned before that grant, so it reaches no reserve of the grant that
-    /// stands - it runs again at once, given its handoff, and neither a second <c>more</c> nor a question is spent on it.
-    /// </summary>
-    [Fact]
-    public async Task ALaunchWhoseShareWasReckonedBeforeMoreWasGranted_RunsAgain_AndReachesNoReserveOfTheNewGrant()
-    {
-        var definition = Parse("""
-            name: flow
-            budget:
-              usd: 100
-              reservePercent: 10
-            answers:
-              runBudget:
-                answer: 'yes'
-                times: 1
-            steps:
-              - name: one
-                type: reason
-                prompt: work.md
-                outputs: work.json
-              - name: two
-                type: reason
-                prompt: work.md
-                outputs: work.json
-            """);
-        var runner = new FakeRunner()
-            .On("one", run => run.Attempt == 1
-                ? FlowStepResult.AtTheRunsReserve("'one' spent what was left of the run's budget before its reserve")
-                : FlowStepResult.Ended(passed: true, HarnessExit.Success))
-            .On("two", run => run.Attempt == 1
-                ? FlowStepResult.AtTheRunsReserve("'two' spent what was left of the run's budget before its reserve")
-                : FlowStepResult.Ended(passed: true, HarnessExit.Success));
-        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
-
-        var end = await coordinator.EndsAsync(TestContext.Current.CancellationToken);
-
-        // Both launched under the first grant, before either ended.
-        Assert.Equal(new double?[] { 90.0, 90.0 }, runner.Runs.Where(run => run.Attempt == 1).Select(run => run.BudgetLeftUsd));
-        Assert.Equal(FlowRunStatus.Done, end.Status);
-        Assert.Null(end.Pause);
-        var asked = Assert.Single(coordinator.Questions);
-        Assert.Equal(("runBudget", "yes", "configuration"), (asked.Kind, asked.Given.Single().Answer, asked.Given.Single().By));
-        Assert.Equal(
-            [
-                ("one", "Written by the engine: 'one' spent what was left of the run's budget before its reserve."),
-                ("two", "Written by the engine: 'two' spent what was left of the run's budget before its reserve."),
-            ],
-            runner.Runs.Where(run => run.Attempt == 2).Select(run => (run.Spelling, run.Handoff)).OrderBy(run => run.Spelling, StringComparer.Ordinal));
     }
 
     /// <summary>

@@ -229,11 +229,18 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
     /// What admission says of every step that waits: the visit a plan update raised first, then by the pass that freed it,
     /// then in declared order, then in the order they were made. One that starts runs, with all it claims, for those after
     /// it; one that meets a claim keeps all it claims from them; one that meets a full limit keeps nothing; and one that is
-    /// to run alone lets none after it start until nothing runs.
+    /// to run alone lets none after it start until nothing runs - save while it waits for an agent's seat, which a quiet run
+    /// never frees.
     /// </summary>
     /// <param name="barrier">The step that was found waiting to run alone before, and lets nothing start until it has; null where none was.</param>
-    public IReadOnlyList<FlowWalked> Walk(FlowInstance? barrier)
+    public IReadOnlyList<FlowWalked> Walk(FlowInstance? barrier) => Walk(barrier, out _);
+
+    /// <summary>As <see cref="Walk(FlowInstance?)"/>, naming the step it leaves waiting to run alone.</summary>
+    /// <param name="barrier">The step that was found waiting to run alone before.</param>
+    /// <param name="next">The first that waits to run alone as this walk ends; null where none does.</param>
+    public IReadOnlyList<FlowWalked> Walk(FlowInstance? barrier, out FlowInstance? next)
     {
+        var before = run.Kept.Running.ToList();
         var running = run.Kept.Running.ToList();
         var taken = new Dictionary<FlowInstance, int>(ReferenceEqualityComparer.Instance);
         var held = running.SelectMany(step => step.HeldClaims)
@@ -241,11 +248,11 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
             .Concat(Advising.Where(asked => !asked.Ended && !asked.LetsFoldsGoOn).SelectMany(asked => FlowClaims.OfAdvice(run.AdvisedTreeOf(asked.Instance), asked.Instance?.Step.Type)))
             .ToList();
         var said = new List<FlowWalked>();
-        var alone = barrier is { State: FlowInstanceState.NotStarted } && HoldOf(barrier).Count == 0 ? barrier : null;
+        var alone = barrier is { State: FlowInstanceState.NotStarted } && HoldOf(barrier).Count == 0 && !WaitsForASeat(barrier) ? barrier : null;
 
         foreach (var step in run.Kept.NotStarted
             .Where(step => !step.Step.IsGroup)
-            .OrderBy(step => step.RaisedByUpdate is null)
+            .OrderBy(step => step.RaisedByUpdate is null && step.Issue is not { Blocks: true } && !step.MendsABlocker)
             .ThenBy(step => step.DrawnIn == 0 ? long.MaxValue : step.DrawnIn)
             .ThenBy(step => step.Place.Turn))
         {
@@ -255,7 +262,7 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
                 continue;
             }
 
-            alone ??= step.Step.Alone == true && running.Count > 0 ? step : null;
+            alone ??= step.Step.Alone == true && running.Count > 0 && !WaitsForASeat(step) ? step : null;
 
             if (running.Any(other => other.Step.Alone == true) || (alone is not null && (!ReferenceEquals(step, alone) || running.Count > 0)))
             {
@@ -284,7 +291,10 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
             said.Add(new(step, [], taken[step]));
         }
 
+        next = said.FirstOrDefault(one => one.Instance.Step.Alone == true && one.WaitsOn is [FlowWaits.Quiet] && !WaitsForASeat(one.Instance)).Instance;
         return said;
+
+        bool WaitsForASeat(FlowInstance step) => LimitMet(step, before, other => other.Processes, out _) is FlowWaits.OpenAgents;
     }
 
     /// <summary>
@@ -765,7 +775,7 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
             && group.Children.All(ScopeEnded);
 
     /// <summary>
-    /// The redirect made next: the first the run owes, once nothing it resets runs and what its source did in the main tree
+    /// The redirect made next: the first the run owes, once nothing it resets runs, nor what was raised for the ending of one of those, and what its source did in the main tree
     /// is taken in. One that asks holds all behind it, as one that waits does; one that resets anything outside the scope a plan update is
     /// planned in waits for the update and holds none.
     /// </summary>
@@ -787,6 +797,7 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
             var quiet = redirect.SentBack is { PlansFor: not null } || redirect.Set
                 .Select(entry => entry.Scope.Members.GetValueOrDefault(entry.Declaration.Name))
                 .OfType<FlowInstance>()
+                .Concat(redirect.Left)
                 .SelectMany(instance => instance.Step.IsGroup ? ScopesOf(instance).SelectMany(StepsWithin) : [instance])
                 .All(step => step.Step.IsGroup || step.State is not FlowInstanceState.Running);
 
@@ -867,9 +878,11 @@ internal sealed class PlainSchedule(FlowCoordinator.ScheduleView run)
         return WaitsOf(wired, scope, step.IsAlways) is { Count: > 0 } waits ? waits
             : run.WaitsForTheIssues(step) && run.IssuesUndecidedAnew ? [FlowWaits.IssuesDecided]
             : step is { CheckedIn: { } by, Verdict: null } && run.At(by) is { Left: true, Verdicts: null } visit ? [FlowWaits.CheckedIn(visit.Spelling)]
+            : run.StillToJoin(step) is { } joining ? [FlowWaits.MendedTogether(joining.Spelling)]
             : run.WaitsForTheDisagreements(step) && run.DisagreementsOpenAnew is { Count: > 0 } asked ? [.. asked.Select(FlowWaits.Answer)]
             : HeldByAFix(scope) is { Count: > 0 } fixes ? fixes
             : HeldByAFoldPartWay(step) is { } fold ? [FlowWaits.RestOfFold(fold.Spelling)]
+            : run.MenderWaitedForAnew(step) is { } mended ? [mended]
             : run.WaitsForTheDisk(step) is { } shortOf ? [shortOf]
             : run.NeedsASeat(step) ? [FlowWaits.OpenAgents]
             : [];

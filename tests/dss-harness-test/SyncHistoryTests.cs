@@ -454,7 +454,7 @@ public sealed class SyncHistoryTests
         var token = TestContext.Current.CancellationToken;
         var (harness, service) = await PrepareAsync(temp, token);
         var copy = SyncKit.CopyPath(temp);
-        var transport = new RecordingTransport(SyncKit.AgentHere(harness));
+        await using var transport = new RecordingTransport(SyncKit.AgentHere(harness));
 
         try
         {
@@ -521,6 +521,43 @@ public sealed class SyncHistoryTests
 
             // Nothing of the pack is left aside once it is taken.
             Assert.False(Directory.Exists(Path.Combine(copy, ".git", "dssharness-incoming")));
+        }
+        finally
+        {
+            SyncKit.DeleteIfPresent(copy);
+        }
+    }
+
+    /// <summary>
+    /// A pack whose carrying ended between two pieces goes on, at the next sync, at the first the copy does not hold as it was
+    /// sent. Red where it was sent again from its start.
+    /// </summary>
+    [Fact]
+    public async Task APackThatStoppedBetweenItsPieces_GoesOnFromTheFirstNotHeld()
+    {
+        using var temp = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (harness, service) = await PrepareAsync(temp, token);
+        var copy = SyncKit.CopyPath(temp);
+        var transport = new RecordingTransport(SyncKit.Transport(harness)) { FailsPiece = 2 };
+
+        try
+        {
+            var noise = new byte[SyncServe.LargestBatch + (1024 * 1024)];
+            new Random(7).NextBytes(noise);
+            await File.WriteAllBytesAsync(Path.Combine(temp.Path, "src", "noise.bin"), noise, token);
+            await harness.CommitAllAsync(temp.Path, "noise", token);
+
+            await Assert.ThrowsAsync<HarnessException>(() => service.SyncAsync(temp.Path, transport, copy, new SyncOptions(), token));
+
+            transport.FailsPiece = 0;
+            transport.HistorySent.Clear();
+            await service.SyncAsync(temp.Path, transport, copy, new SyncOptions(), token);
+
+            Assert.Equal([SyncServe.LargestBatch], transport.HistorySent.Select(sent => sent.Offset));
+            Assert.Equal(2, transport.HistoryBegun);
+            Assert.Equal(await HeadAsync(harness, temp.Path, token), await HeadAsync(harness, copy, token));
+            Assert.Equal(noise, await File.ReadAllBytesAsync(Path.Combine(copy, "src", "noise.bin"), token));
         }
         finally
         {
@@ -638,7 +675,7 @@ public sealed class SyncHistoryTests
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => of == "history"
             ? harness.GitClient.ReceiveHistoryAsync(temp.Path, pack, 0, [], token)
-            : SyncKit.Transport(harness).WritePieceAsync(copy, "big.bin", 0, ReadOnlyMemory<byte>.Empty, token));
+            : SyncKit.Transport(harness).WritePieceAsync(copy, "big.bin", SyncKit.AnyContent, 0, ReadOnlyMemory<byte>.Empty, token));
         var said = of == "history"
             ? $"A piece of the history sent to '{temp.Path}' holds nothing, and every piece of a pack holds some of it. The two ends are different builds."
             : $"A piece of 'big.bin' sent to '{copy}' holds nothing, and every piece of a file holds some of it. The two ends are different builds.";
@@ -780,6 +817,267 @@ public sealed class SyncHistoryTests
         Assert.Equal((HarnessExit.Refused, false, said), (refused.ExitCode, refused.Unmeasured, refused.Message));
         Assert.Same(refused, KnownCauses.RefusalOfTheRun(refused));
         Assert.Equal(objects, Directory.GetFileSystemEntries(Path.Combine(theirs.Path, ".git", "objects"), "*", SearchOption.AllDirectories).Length);
+    }
+
+    /// <summary>
+    /// A copy whose '.git' directory leads git out of it - by a link at any depth, or by a configuration naming another work tree, in either of its two files - is refused at the
+    /// copy's door to git (13), naming what does, and nothing is written where it leads. One whose hooks are linked, its own or those of a submodule it keeps, which git only reads, and one whose configuration names the
+    /// copy itself pass. Red where the door looked only at what the '.git' itself is and at its <c>commondir</c>.
+    /// </summary>
+    [Theory]
+    [InlineData("objects")]
+    [InlineData("logs")]
+    [InlineData("refs/heads")]
+    [InlineData("hooks/sample")]
+    [InlineData("hooks")]
+    [InlineData("modules/one/hooks/sample")]
+    [InlineData("config")]
+    [InlineData("config.worktree")]
+    [InlineData("itself")]
+    public async Task ACopyWhoseGitDirectoryLeadsOutOfIt_IsRefusedAtItsDoorToGit_AndNothingIsWrittenThere(string way)
+    {
+        using var temp = new TempDirectory();
+        using var theirs = new TempDirectory();
+        using var place = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (harness, _) = await PrepareAsync(temp, token);
+        var copy = Directory.CreateDirectory(place.Combine("copy")).FullName;
+        var wanted = await harness.GitClient.DescribeHistoryAsync(temp.Path, whole: false, token);
+        await harness.RunGitAsync(copy, ["init", "--quiet", "."], token);
+        var at = Path.Combine(copy, ".git", way.StartsWith("config", StringComparison.Ordinal) ? way : way == "itself" ? "config" : way);
+        var elsewhere = theirs.Path.Replace('\\', '/');
+        string? why = null;
+
+        if (way.StartsWith("config", StringComparison.Ordinal) || way == "itself")
+        {
+            await File.AppendAllTextAsync(at, $"\n[core]\n\tworktree = {(way == "itself" ? ".." : elsewhere)}\n", token);
+            why = way == "itself" ? null : $"'{at}' names '{elsewhere}' as the work tree (core.worktree), outside the copy. Take that setting out, then run again.";
+        }
+        else
+        {
+            if (Directory.Exists(at))
+            {
+                Directory.Delete(at, recursive: true);
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(at)!);
+
+            if (!UnfollowedFilesTests.TryLink(at, theirs.Path))
+            {
+                Assert.Skip("Creating a link needs a privilege this machine did not grant.");
+            }
+
+            why = way.Contains("hooks", StringComparison.Ordinal) ? null : $"'{at}' is reached through the link '{at}', which the tool never follows in a place an isolated process writes.";
+        }
+
+        // git's own HEAD there names no commit yet: a history of nothing sent ends as a take does, past the door.
+        var raised = await Record.ExceptionAsync(() => SyncKit.Transport(harness).TakeHistoryAsync(copy, new GitHistoryTaken(wanted, null, null), token));
+
+        if (why is null)
+        {
+            Assert.DoesNotContain("git was not run in", raised?.Message ?? string.Empty, StringComparison.Ordinal);
+        }
+        else
+        {
+            var refused = Assert.IsType<HarnessException>(raised);
+            Assert.Equal(
+                (HarnessExit.Refused, false, $"git was not run in '{copy}', whose repository is its '.git': {why}"),
+                (refused.ExitCode, refused.Unmeasured, refused.Message.Replace(at.Replace('/', Path.DirectorySeparatorChar), at, StringComparison.Ordinal)));
+            Assert.Same(refused, KnownCauses.RefusalOfTheRun(refused));
+        }
+
+        Assert.Empty(Directory.GetFileSystemEntries(theirs.Path));
+    }
+
+    /// <summary>
+    /// A copy in whose git directory this tool's own mirror stands, as an isolated leg leaves it - with the mirror's own <c>.git</c>, a link on Linux and macOS, a link the tree tracks and the mirrors of
+    /// a repository of its own below it and of a linked worktree of it -, passes its door to git, again and again. A link put there in the place of one of them, leading elsewhere, or anywhere else in the mirror's
+    /// place, or the place itself a link, is refused as one beside it is - and so is one that stays there by its letters alone, through another link - and nothing is written where it leads. Red where the door took every link there for one that leads out.
+    /// </summary>
+    /// <param name="planted">The link put there, from the mirror's place; empty for none, "." for the place itself.</param>
+    /// <param name="says">What it says; null for a folder elsewhere.</param>
+    [Theory]
+    [InlineData("", null)]
+    [InlineData("tree/.git", null)]
+    [InlineData("tree/.git", "../../objects")]
+    [InlineData("tree/away", null)]
+    [InlineData("tree/away", "../git")]
+    [InlineData("tree/away", ".git/objects")]
+    [InlineData("tree/sub/.git", "../dir")]
+    [InlineData("git/objects/away", null)]
+    [InlineData("git", null)]
+    [InlineData("below/own/tree/.git", null)]
+    [InlineData("tree/out", "dir/deep/far/l/../../../../out")]
+    [InlineData("tree/a", "dir/deep/far/l/../../../../out")]
+    [InlineData("away", null)]
+    [InlineData(".", null)]
+    public async Task ACopyThatHoldsThisToolsOwnMirror_PassesItsDoorToGit_AndALinkPutIntoIt_DoesNot(string planted, string? says)
+    {
+        using var temp = new TempDirectory();
+        using var theirs = new TempDirectory();
+        using var place = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (harness, _) = await PrepareAsync(temp, token);
+        var copy = Directory.CreateDirectory(place.Combine("copy")).FullName;
+        var wanted = await harness.GitClient.DescribeHistoryAsync(temp.Path, whole: false, token);
+        await harness.RunGitAsync(copy, ["init", "--quiet", "."], token);
+        Directory.CreateDirectory(Path.Combine(copy, "dir", "deep", "far"));
+        Directory.CreateDirectory(Path.Combine(copy, "sub"));
+        await File.WriteAllTextAsync(Path.Combine(copy, "dir", "a.txt"), "a\n", token);
+
+        // No mirror on Windows holds a link of the tree.
+        var tracked = !OperatingSystem.IsWindows();
+
+        if (tracked)
+        {
+            Assert.True(UnfollowedFilesTests.TryLink(Path.Combine(copy, "dir", "tracked"), "a.txt", file: true));
+            Assert.True(UnfollowedFilesTests.TryLink(Path.Combine(copy, "dir", "deep", "up"), ".."));
+        }
+
+        var git = harness.FileSystem.ResolveLinks(Path.Combine(copy, ".git"));
+        var mirrored = Path.Combine(git, GitMirrors.PlaceName);
+
+        // Each stands for as long as the process that made it keeps it: let go, it clears its place. None is made below where the whole place gives way to a link, which takes that one's place from under it.
+        using var ofTheTree = Mirrored(mirrored);
+        using var ofOneBelow = planted == "." ? null : Mirrored(Path.Combine(mirrored, "below", "own"));
+        using var ofAWorktree = Mirrored(Path.Combine(git, "worktrees", "one", GitMirrors.PlaceName));
+
+        Assert.Equal(tracked, new FileInfo(Path.Combine(mirrored, "tree", "dir", "tracked")).LinkTarget is not null);
+        Assert.Equal(!OperatingSystem.IsWindows(), new DirectoryInfo(Path.Combine(mirrored, "tree", ".git")).LinkTarget is not null);
+
+        var spelt = Path.Combine(copy, ".git", GitMirrors.PlaceName);
+        string? through = null;
+        var link = planted switch { "" => null, "." => spelt, _ => Path.Combine(spelt, planted.Replace('/', Path.DirectorySeparatorChar)) };
+
+        if (link is not null)
+        {
+            if (new FileInfo(link).LinkTarget is not null)
+            {
+                File.Delete(link);
+            }
+            else if (Directory.Exists(link))
+            {
+                Directory.Delete(link, recursive: true);
+            }
+
+            Directory.CreateDirectory(Path.GetDirectoryName(link)!);
+
+            // The one the other leads through stays in the mirror by itself, to the mirror's tree: made before it or after it, it is the other that leads out.
+            through = says?.Contains("/l/", StringComparison.Ordinal) == true ? Path.Combine(spelt, "tree", "dir", "deep", "far", "l") : null;
+
+            if (through is not null && planted == "tree/out")
+            {
+                Assert.True(UnfollowedFilesTests.TryLink(through, "../../.."));
+            }
+
+            Assert.True(UnfollowedFilesTests.TryLink(link, says ?? theirs.Path));
+
+            if (through is not null && planted != "tree/out")
+            {
+                Assert.True(UnfollowedFilesTests.TryLink(through, "../../.."));
+            }
+        }
+
+        for (var time = 0; time < 2; time++)
+        {
+            var raised = await Record.ExceptionAsync(() => SyncKit.Transport(harness).TakeHistoryAsync(copy, new GitHistoryTaken(wanted, null, null), token));
+
+            if (link is null)
+            {
+                Assert.DoesNotContain("git was not run in", raised?.Message ?? string.Empty, StringComparison.Ordinal);
+            }
+            else
+            {
+                var refused = Assert.IsType<HarnessException>(raised);
+                Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+
+                // A junction says a whole path, so on Windows the one led through is refused itself, where it is met first.
+                Assert.Contains(
+                    new[] { link, OperatingSystem.IsWindows() ? through ?? link : link },
+                    met => refused.Message.Contains($"'{met}' is reached through the link '{met}'", StringComparison.Ordinal));
+            }
+        }
+
+        Assert.Empty(Directory.GetFileSystemEntries(theirs.Path));
+
+        TreeMirror Mirrored(string at)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(at)!);
+            var mirror = TreeMirror.Hold(HeldDirectory.SystemNative, new HiddenPlaces(harness.FileSystem, WindowsDouble.Disks(), []), Path.GetDirectoryName(git)!, git, at);
+            mirror.Sync(token);
+            return mirror;
+        }
+    }
+
+    /// <summary>
+    /// On Windows, whose mirrors hold no link, a symbolic link in the mirror's place is refused whatever it says: one that says a path in Windows' own separator, out of the copy, is no
+    /// name of one part. Red where what it says was judged as Linux and macOS say a path.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_ASymbolicLinkInTheMirrorsPlace_IsRefused_InItsOwnSeparatorToo()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Another system's link says a path with no such separator.");
+        using var temp = new TempDirectory();
+        using var place = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (harness, _) = await PrepareAsync(temp, token);
+        var copy = Directory.CreateDirectory(place.Combine("copy")).FullName;
+        var outside = Directory.CreateDirectory(place.Combine("outside")).FullName;
+        var wanted = await harness.GitClient.DescribeHistoryAsync(temp.Path, whole: false, token);
+        await harness.RunGitAsync(copy, ["init", "--quiet", "."], token);
+        var link = Path.Combine(Directory.CreateDirectory(Path.Combine(copy, ".git", GitMirrors.PlaceName, "tree")).FullName, "away");
+
+        try
+        {
+            Directory.CreateSymbolicLink(link, @"..\..\..\..\outside");
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            Assert.Skip($"Not run: this machine makes no symbolic link for this user ({ex.Message}).");
+        }
+
+        await File.WriteAllTextAsync(Path.Combine(link, "through"), "x", token);
+        Assert.True(File.Exists(Path.Combine(outside, "through")));
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => SyncKit.Transport(harness).TakeHistoryAsync(copy, new GitHistoryTaken(wanted, null, null), token));
+
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.Contains($"'{link}' is reached through the link '{link}'", refused.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A command started in a checkout whose own configuration names another place as its work tree is refused, naming the file: git tells that place as the top, and all the
+    /// command builds and cleans would be there. Red where the place git told was taken.
+    /// </summary>
+    /// <param name="above">Whether the place is a directory above the checkout, which holds the start as the checkout does.</param>
+    /// <param name="linked">Whether the configuration is a link, which git reads through.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    public async Task ACommandStartedInACheckoutWhoseWorkTreeIsElsewhere_IsRefused(bool above, bool linked)
+    {
+        using var temp = new TempDirectory();
+        using var theirs = new TempDirectory();
+        var token = TestContext.Current.CancellationToken;
+        var (harness, _) = await PrepareAsync(temp, token);
+        var below = Directory.CreateDirectory(temp.Combine("below")).FullName;
+        Assert.NotNull(await harness.RepositoryLocator.LocateAsync(below, token));
+        await File.AppendAllTextAsync(temp.Combine(".git", "config"), $"\n[core]\n\tworktree = {(above ? "../.." : theirs.Path.Replace('\\', '/'))}\n", token);
+
+        if (linked)
+        {
+            File.Move(temp.Combine(".git", "config"), temp.Combine(".git", "config.own"));
+            TestLinks.FileLink(temp.Combine(".git", "config"), temp.Combine(".git", "config.own"));
+        }
+
+        foreach (var start in new[] { temp.Path, below })
+        {
+            var refused = await Assert.ThrowsAsync<HarnessException>(() => harness.RepositoryLocator.LocateAsync(start, token));
+
+            Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+            Assert.Contains($"'{temp.Combine(".git", "config")}' names", refused.Message, StringComparison.Ordinal);
+        }
     }
 
     /// <summary>
@@ -2427,7 +2725,7 @@ public sealed class SyncHistoryTests
         var whole = SyncKit.CopyPath(origin);
         var shallow = SyncKit.CopyPath(temp);
         var made = SyncKit.CopyPath(longer);
-        var transport = new RecordingTransport(SyncKit.AgentHere(harness));
+        await using var transport = new RecordingTransport(SyncKit.AgentHere(harness));
 
         try
         {

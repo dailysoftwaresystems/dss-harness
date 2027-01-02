@@ -52,7 +52,7 @@ public sealed class AffectedKeptRunnersTests : IDisposable
         Assert.Equal([row.Unit.Name], dealt.Select(unit => unit.Name));
         
         // How many tests they hold is said only of a runner whose listing names every unit's.
-        var holding = row.Unit.Tests.Count == 0 || row.Other.Tests.Count == 0 ? string.Empty : $", holding {row.Unit.Tests.Count} of its {row.Unit.Tests.Count + row.Other.Tests.Count} test(s)";
+        var holding = row.Unit.Tests.Count == 0 || row.Other.Tests.Count == 0 ? string.Empty : $", running {row.Unit.Tests.Count} of its {row.Unit.Tests.Count + row.Other.Tests.Count} test(s)";
 
         Assert.Equal($"the run's work items kept 1 of its 2 unit(s){holding}", leg.Describe());
         Assert.Equal(

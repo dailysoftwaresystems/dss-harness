@@ -51,12 +51,75 @@ public sealed class GraphFileDeclarations
     /// </summary>
     /// <param name="line">A line of the file, from 1.</param>
     public GraphCard? Holding(long line)
-        => line is >= 1 and <= int.MaxValue
-            && View.AtLine(Path, (int)line) is { } card
-            && CodeNodeKinds.Declarations.Contains(card.Kind, StringComparer.Ordinal)
-            && _held.TryGetValue(card.Id, out var held)
-                ? held
-                : null;
+        => line is < 1 or > int.MaxValue ? null
+            : ReadAlone ? Cards.Where(card => CodeNodeKinds.Declarations.Contains(card.Kind, StringComparer.Ordinal) && card.Start <= line && line <= card.End)
+                .OrderByDescending(card => card.Start).ThenBy(card => card.End).FirstOrDefault()
+            : View.AtLine(Path, (int)line) is { } card
+                && CodeNodeKinds.Declarations.Contains(card.Kind, StringComparer.Ordinal)
+                && _held.TryGetValue(card.Id, out var held)
+                    ? held
+                    : null;
+
+    /// <summary>Whether the declarations are the file's read alone (<see cref="CodebaseGraphCheckAgain.Alone"/>), which the view does not hold as they are.</summary>
+    internal bool ReadAlone { get; init; }
+
+    /// <summary>
+    /// The declaration that holds <paramref name="line"/> (<see cref="Holding"/>), as an answer names it beside its file: by its
+    /// name after its type's and its lines (<see cref="GraphLines.NameAndLines"/>) - or, of a lambda or a function inside a
+    /// member, that member, which is what a reader looks for by its name; null where none holds the line.
+    /// </summary>
+    /// <param name="line">A line of the file, from 1.</param>
+    public string? NameHolding(long line)
+        => Holding(line) is { } card && Standing.TryGetValue(card.Id, out var stands) ? GraphLines.NameAndLines(stands.Name, stands.Card) : null;
+
+    /// <summary>
+    /// The declarations that begin by line <paramref name="last"/> and end from line <paramref name="first"/> on, in the file's
+    /// order, each with the words an answer names it by; none inside a member, which that member's name tells.
+    /// </summary>
+    /// <param name="first">The first line, from 1.</param>
+    /// <param name="last">The last line, inclusive.</param>
+    public IReadOnlyList<(GraphCard Card, string Name)> Named(long first, long last)
+        => [.. Meeting(first, last).Select(card => Standing[card.Id]).Where(stands => stands.Own).Select(stands => (stands.Card, GraphLines.NameAndLines(stands.Name, stands.Card)))];
+
+    /// <summary>What each of the file's declarations is named by, made once, as it is first asked: by the lines alone, so that of a file read alone is named as any is.</summary>
+    private Dictionary<string, (GraphCard Card, string Name, bool Own)> Standing => _standing ??= Stands();
+
+    private Dictionary<string, (GraphCard Card, string Name, bool Own)>? _standing;
+
+    /// <summary>
+    /// One pass over the declarations in the file's order, those around the one passed held: the member a declaration stands
+    /// inside names it, else the type nearest around it leads its own name. A type holds what begins and ends on its own lines, and a
+    /// member only what is less than all of them, for several members of one line are none inside another.
+    /// </summary>
+    private Dictionary<string, (GraphCard Card, string Name, bool Own)> Stands()
+    {
+        var stands = new Dictionary<string, (GraphCard Card, string Name, bool Own)>(StringComparer.Ordinal);
+        var around = new Stack<(GraphCard Card, string Name)>();
+
+        foreach (var card in Cards.Where(card => CodeNodeKinds.Declarations.Contains(card.Kind, StringComparer.Ordinal)).OrderBy(card => card.Start).ThenByDescending(card => card.End).ThenByDescending(IsType))
+        {
+            while (around.TryPeek(out var top) && !(card.End <= top.Card.End && (IsType(top.Card) || card.Start > top.Card.Start || card.End < top.Card.End)))
+            {
+                around.Pop();
+            }
+
+            var inside = around.TryPeek(out var holder);
+
+            if (inside && card.Kind == CodeNodeKinds.Member && holder.Card.Kind == CodeNodeKinds.Member)
+            {
+                stands[card.Id] = (holder.Card, holder.Name, false);
+                continue;
+            }
+
+            var name = inside && IsType(holder.Card) ? $"{holder.Card.Name}.{card.Name}" : card.Name;
+            stands[card.Id] = (card, name, true);
+            around.Push((card, name));
+        }
+
+        return stands;
+
+        static bool IsType(GraphCard card) => card.Kind == CodeNodeKinds.Type;
+    }
 
     /// <summary>
     /// The declarations - types, members, sections - whose lines meet the lines <paramref name="first"/> to
@@ -107,7 +170,7 @@ public sealed partial class CodebaseGraphTool
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        var view = _queries;
+        var view = Queries;
 
         if (Held(view, path) is not { } held || !view.Parsed(held) || !MayRead(held))
         {
@@ -121,16 +184,20 @@ public sealed partial class CodebaseGraphTool
             return null;
         }
 
-        var cards = view.OutlineFile(held) ?? [];
+        var cards = LaidOf(held) ?? view.OutlineFile(held) ?? [];
         var confirmed = cards.Where(card => Confirmed(lines, card)).ToList();
-        return new GraphFileDeclarations(view, held, confirmed, cards.Count - confirmed.Count);
+
+        // One written since the view was made, and not read since, may declare what no line of the view's tells: it is read again as one that moved.
+        var moved = Math.Max(cards.Count - confirmed.Count, ChecksAgain && Unlaid(held) ? 1 : 0);
+        return new GraphFileDeclarations(view, held, confirmed, moved) { ReadAlone = LaidOf(held) is { } laid && ReferenceEquals(laid, cards) };
     }
 
     /// <summary>Whether the tool may have the graph check a file again (<see cref="ReadAgainAsync"/>): false where nothing may be synced (the verb).</summary>
     public bool ChecksAgain => checkAgain is not null;
 
     /// <summary>
-    /// The files at <paramref name="paths"/> - relative to the tree as the view holds them - checked again by the graph,
+    /// The files at <paramref name="paths"/> - relative to the tree as the view holds them - read alone as they stand now
+    /// (<see cref="CodebaseGraphCheckAgain.Alone"/>), waiting for no sync, where the tool may read them so; else checked again by the graph,
     /// every one in one check (<see cref="ExtractedAgainAsync"/>), and the tool answering from the view that leaves from
     /// then on: what a call that met files whose declarations moved makes once, whatever it met, so a call pays for those
     /// files and one view. False where the tool may not check a file again, none is given, or the check could not be made -
@@ -149,7 +216,17 @@ public sealed partial class CodebaseGraphTool
 
         try
         {
-            _ = await ExtractedAgainAsync([.. paths.Distinct(StringComparer.Ordinal)], cancellationToken).ConfigureAwait(false);
+            IReadOnlyList<string> asked = [.. paths.Distinct(StringComparer.Ordinal)];
+
+            if (checkAgain.Alone is { } alone)
+            {
+                await LayAsync(alone, asked, cancellationToken).ConfigureAwait(false);
+            }
+            else
+            {
+                _ = await ExtractedAgainAsync(asked, cancellationToken).ConfigureAwait(false);
+            }
+
             return true;
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex))
@@ -180,7 +257,7 @@ public sealed partial class CodebaseGraphTool
 
         var held = whole.Path!;
         var declarations = await DeclarationsAsync(held, cancellationToken).ConfigureAwait(false);
-        var view = declarations?.View ?? _queries;
+        var view = declarations?.View ?? Queries;
         var outline = OutlineOf(view, held, declarations?.Cards ?? view.OutlineFile(held) ?? []);
         var moved = declarations is { Moved: > 0 and var count }
             ? [$"{ReportText.Counted(count, "declaration")} left out: their lines changed since the graph read the file, and it could not read it again"]

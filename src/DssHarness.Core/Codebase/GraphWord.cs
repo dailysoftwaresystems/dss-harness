@@ -46,14 +46,8 @@ public sealed class GraphWord
         ArgumentNullException.ThrowIfNull(words);
         ArgumentNullException.ThrowIfNull(text);
 
-        var held = new bool[words.Count];
-
-        foreach (var (run, _, _) in words.Count == 0 ? [] : new EdgedRuns(HeldAmong.Word, words).In(new SpanText(text)))
-        {
-            held[run] = true;
-        }
-
-        return held;
+        var held = new GraphWords(words).In(text);
+        return [.. words.Select(held.Contains)];
     }
 
     /// <summary>
@@ -63,4 +57,22 @@ public sealed class GraphWord
     /// </summary>
     /// <param name="text">A line, or a value.</param>
     public bool In(ReadOnlySpan<char> text) => _runs.In(new SpanText(text)).Count > 0;
+}
+
+/// <summary>Several words a search looks for at once, each held whole as <see cref="GraphWord.Whole"/> says: every one of them found in one pass over a text, however many they are, the search made once for all the texts asked.</summary>
+internal sealed class GraphWords
+{
+    private readonly IReadOnlyList<string> _words;
+    private readonly EdgedRuns? _runs;
+
+    /// <summary>A search for <paramref name="words"/>, each one character at least; one written twice is one.</summary>
+    public GraphWords(IEnumerable<string> words)
+    {
+        _words = [.. words.Distinct(StringComparer.Ordinal)];
+        _runs = _words.Count == 0 ? null : new EdgedRuns(HeldAmong.Word, _words);
+    }
+
+    /// <summary>Those of the words <paramref name="text"/> holds.</summary>
+    public IReadOnlySet<string> In(string text)
+        => _runs is null ? new HashSet<string>() : _runs.In(new SpanText(text)).Select(one => _words[one.Run]).ToHashSet(StringComparer.Ordinal);
 }

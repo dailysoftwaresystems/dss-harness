@@ -74,6 +74,14 @@ public sealed class HostExecService(
                 $"'{arguments[0]}' runs on the machine that reaches the hosts, not on a host");
         }
 
+        // Served there it is taken for this machine's person's, who its own command judges here, and this one does not.
+        if (string.Equals(arguments[0], Space.FreeDiskService.CommandName, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new HarnessException(
+                HarnessExit.UsageError,
+                $"'{Space.FreeDiskService.CommandName}' reaches the hosts itself: '{ToolPackage.Command} {Space.FreeDiskService.CommandName} --machines <host>'");
+        }
+
         var context = await _contextLoader.LoadAsync(directory, cancellationToken).ConfigureAwait(false);
         var hosts = context.Config.Hosts;
 
@@ -140,6 +148,11 @@ public sealed class HostExecService(
         if (ended.ExitCode is not { } exitCode)
         {
             return CommandOutcome.Failed(HarnessExit.HostUnavailable, ended.Unfinished!);
+        }
+
+        if (ended.Cut is { } cut)
+        {
+            _output.Warn(CommandName, cut);
         }
 
         return exitCode == HarnessExit.Success

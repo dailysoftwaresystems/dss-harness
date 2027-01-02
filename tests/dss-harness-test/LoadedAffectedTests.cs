@@ -27,15 +27,15 @@ public sealed class LoadedAffectedTests
     [InlineData("test.describe('g', () => { ++count; test('one', () => {}); });", "", "'counts'")]
     [InlineData("test.describe('g', () => { count >>>= 2; test('one', () => {}); });", "", "'counts'")]
     [InlineData("test.describe('g', () => { count ??= 2; test('one', () => {}); });", "", "'counts'")]
-    [InlineData("test.describe('g', () => { if (count <= 2 || count >= 3) { String(1 + +count); } test('one', () => {}); });", "", "")]
+    [InlineData("test.describe('g', () => { if (count <= 2 || count >= 3) { String(1 + +count); } test('one', () => {}); });", "", "'reads'")]
     [InlineData("test.describe('g', () => { mode.at = 'b'; test('one', () => {}); });", "", "'reads'")]
     [InlineData("test.describe('g', () => { mode = 'b'\n  test('one', () => {})\n});", "test.describe('g', () => { mode = 'b'\n  test('one', () => { String(1) })\n});", "'one'")]
     [InlineData("test.describe('g', () => { mode = 'b'; test('one', () => {}); });", "test.describe('g', () => { mode = 'b'; test('one', () => { String(1); }); });", "'one'")]
     [InlineData("test.describe('g', () => { mode = 'b'; test.beforeAll(() => {}); test('one', () => {}); });", "test.describe('g', () => { mode = 'b'; test.beforeAll(() => { String(1); }); test('one', () => {}); });", "'one'")]
-    [InlineData("test.describe('g', () => { test.beforeAll(() => { mode = 'b'; }); test('one', () => {}); });", "", "")]
+    [InlineData("test.describe('g', () => { test.beforeAll(() => { mode = 'b'; }); test('one', () => {}); });", "", "'reads'")]
     [InlineData("test('writes', () => { mode = 'b'; });", "", "")]
-    [InlineData("test.describe('g', () => { let mode = 'x'; mode = 'b'; test('one', () => {}); });", "", "")]
-    [InlineData("test.describe('g', () => { if (mode === 'b') { String(1); } test('one', () => {}); });", "", "")]
+    [InlineData("test.describe('g', () => { let mode = 'x'; mode = 'b'; test('one', () => {}); });", "", "'reads'")]
+    [InlineData("test.describe('g', () => { if (mode === 'b') { String(1); } test('one', () => {}); });", "", "'reads'")]
     public void WhatAGroupGivesAVariableAtLoad_RunsWhatReadsIt_AndNothingElse(string was, string now, string runs)
     {
         var before = AffectedTree.Of(("e2e/a.spec.ts", $"{Head}{was}\n{Rest}"));
@@ -56,9 +56,9 @@ public sealed class LoadedAffectedTests
     [InlineData("class TestG:\n    set_mode()\n\n    def test_one(self):\n        assert True", "", "test_reads, test_gives")]
     [InlineData("class TestG:\n    set_count()\n\n    def test_one(self):\n        assert True", "", "test_counts")]
     [InlineData("class TestG:\n    mode['at'] = 'b'\n\n    def test_one(self):\n        assert True", "class TestG:\n    mode['at'] = 'b'\n\n    def test_one(self):\n        assert 1", "test_one")]
-    [InlineData("class TestG:\n    def test_one(self):\n        mode['at'] = 'b'", "", "")]
-    [InlineData("class TestG:\n    mode = {}\n    mode['at'] = 'b'\n\n    def test_one(self):\n        assert True", "", "")]
-    [InlineData("class TestG:\n    kept = dict(mode=1)\n\n    def test_one(self):\n        assert True", "", "")]
+    [InlineData("class TestG:\n    def test_one(self):\n        mode['at'] = 'b'", "", "test_reads")]
+    [InlineData("class TestG:\n    mode = {}\n    mode['at'] = 'b'\n\n    def test_one(self):\n        assert True", "", "test_reads")]
+    [InlineData("class TestG:\n    kept = dict(mode=1)\n\n    def test_one(self):\n        assert True", "", "test_reads")]
     public void WhatAPythonClassGivesAVariableAtLoad_RunsWhatReadsIt_AndNothingElse(string was, string now, string runs)
     {
         const string Above = "mode = {'at': 'a'}\ncount = 0\n\n\ndef set_mode():\n    mode['at'] = 'b'\n\n\ndef set_count():\n    global count\n    count = 1\n\n\n";
@@ -76,9 +76,9 @@ public sealed class LoadedAffectedTests
     [InlineData("describe('g', function () {\n  Mode::$at = 'b';\n  it('one', function () {});\n});", "describe('g', function () {\n  Mode::$at = 'd';\n  it('one', function () {});\n});", "it one, it reads")]
     [InlineData("describe('g', function () {\n  set_mode();\n  it('one', function () {});\n});", "", "it reads")]
     [InlineData("describe('g', function () {\n  Mode::$count++;\n  it('one', function () {});\n});", "", "it counts")]
-    [InlineData("describe('g', function () {\n  beforeEach(function () { Mode::$at = 'b'; });\n  it('one', function () {});\n});", "", "")]
-    [InlineData("describe('g', function () {\n  it('one', function () { Mode::$at = 'b'; });\n});", "", "")]
-    [InlineData("describe('g', function () {\n  Other::$at = 'b';\n  it('one', function () {});\n});", "", "")]
+    [InlineData("describe('g', function () {\n  beforeEach(function () { Mode::$at = 'b'; });\n  it('one', function () {});\n});", "", "it reads")]
+    [InlineData("describe('g', function () {\n  it('one', function () { Mode::$at = 'b'; });\n});", "", "it reads")]
+    [InlineData("describe('g', function () {\n  Other::$at = 'b';\n  it('one', function () {});\n});", "", "it reads")]
     public void WhatADescribeOfPestsGivesAStaticAtLoad_RunsWhatReadsIt_AndNothingElse(string was, string now, string runs)
     {
         const string Above = "<?php\n\nclass Mode { public static string $at = 'a'; public static int $count = 0; }\nclass Other { public static string $at = 'a'; }\nfunction set_mode() { Mode::$at = 'b'; }\n\n";
@@ -95,9 +95,9 @@ public sealed class LoadedAffectedTests
     [InlineData("group('g', () {\n    mode = 'b';\n    test('one', () {});\n  });", "", "reads")]
     [InlineData("group('g', () {\n    setMode();\n    test('one', () {});\n  });", "", "reads")]
     [InlineData("group('g', () {\n    count += 1;\n    test('one', () {});\n  });", "", "counts")]
-    [InlineData("group('g', () {\n    setUp(() { mode = 'b'; });\n    test('one', () {});\n  });", "", "")]
-    [InlineData("group('g', () {\n    test('one', () { mode = 'b'; });\n  });", "", "")]
-    [InlineData("group('g', () {\n    if (mode == 'b') { print(1); }\n    test('one', () {});\n  });", "", "")]
+    [InlineData("group('g', () {\n    setUp(() { mode = 'b'; });\n    test('one', () {});\n  });", "", "reads")]
+    [InlineData("group('g', () {\n    test('one', () { mode = 'b'; });\n  });", "", "reads")]
+    [InlineData("group('g', () {\n    if (mode == 'b') { print(1); }\n    test('one', () {});\n  });", "", "reads")]
     public void WhatAGroupOfDartsGivesAVariableAtLoad_RunsWhatReadsIt_AndNothingElse(string was, string now, string runs)
     {
         const string Above = "import 'package:test/test.dart';\n\nString mode = 'a';\nint count = 0;\nvoid setMode() { mode = 'b'; }\n\nvoid main() {\n  ";
@@ -137,7 +137,7 @@ public sealed class LoadedAffectedTests
     [InlineData("test.describe('g', () => { give('b'); test('one', () => {}); });", "give('b')", "give('d')", "one, reads")]
     [InlineData("test.describe('g', () => { cases.push('x'); test('one', () => {}); });", "push('x')", "push('y')", "one, lists")]
     [InlineData("test.describe('g', () => { Object.assign(state, { at: 'x' }); test('one', () => {}); });", "at: 'x'", "at: 'y'", "one, reads state")]
-    [InlineData("test.describe('g', () => { [mode, count] = ['b', 2]; test('one', () => {}); });", "['b', 2]", "['b', 3]", "one, reads, gives, counts")]
+    [InlineData("test.describe('g', () => { [mode, count] = ['b', 2]; test('one', () => {}); });", "['b', 2]", "['b', 3]", "one, reads, counts")]
     [InlineData("test.describe('g', () => { for (const at of ['b']) { mode = at; } test('one', () => {}); });", "of ['b']", "of ['d']", "one, reads")]
     [InlineData("test.describe('g', () => { ['b'].forEach((at) => { mode = at; }); test('one', () => {}); });", "['b']", "['d']", "one, reads")]
     [InlineData("test.describe.each([['b']])('%s', (at) => { mode = at; test('one', () => {}); });", "[['b']]", "[['d']]", "one, reads")]
@@ -156,7 +156,7 @@ public sealed class LoadedAffectedTests
     [InlineData("test.describe('g', () => { let held = 1; ++held; mode = held; test('one', () => {}); });", "held = 1", "held = 2", "one, reads")]
     [InlineData("test.describe('g', () => { cases.push({ name: 'x' }); test('one', () => {}); });", "'x'", "'y'", "one, lists")]
     [InlineData("test.describe('g', () => { if (on) cases.push('x'); test('one', () => {}); });", "'x'", "'y'", "one, lists")]
-    [InlineData("test.describe('g', () => { for (const at of cases) { mode = at; if (1 > 0) break; } test('one', () => {}); });", "1 > 0", "1 > 2", "one, reads, gives, lists")]
+    [InlineData("test.describe('g', () => { for (const at of cases) { mode = at; if (1 > 0) break; } test('one', () => {}); });", "1 > 0", "1 > 2", "one, reads, lists")]
     [InlineData("test.describe('g', () => { for (const at of cases) { if (1 > 0) break; } mode = 'b'; test('one', () => {}); });", "1 > 0", "1 > 2", "one")]
     [InlineData("test.describe('g', () => { const held = 'z'; mode = 'b'; cases.map((held) => held); test('one', () => {}); });", "held = 'z'", "held = 'y'", "one, lists")]
     [InlineData("test.describe('g', () => { switch (1) { case 1: mode = 'b'; } test('one', () => {}); });", "mode = 'b'; }", "mode = 'd'; }", "one, reads")]
@@ -198,12 +198,12 @@ public sealed class LoadedAffectedTests
     [InlineData("test.describe('g', () => { beforeEach(() => { state.at = 'b2'; }); test('one', () => {}); });", "'b2'", "'d'", "one")]
     [InlineData("test.describe('g', () => { state << 'b2'; test('one', () => {}); });", "'b2'", "'d'", "one, reads state")]
     [InlineData("test.describe('g', () => { while (count < 3 && mode > 'b2') { count = 1; } test('one', () => {}); });", "'b2'", "'d'", "one, counts")]
-    [InlineData("test.describe('g', () => { if (on) [mode, count] = ['b2', 1]; test('one', () => {}); });", "'b2'", "'d'", "one, reads, gives, counts")]
+    [InlineData("test.describe('g', () => { if (on) [mode, count] = ['b2', 1]; test('one', () => {}); });", "'b2'", "'d'", "one, reads, counts")]
     [InlineData("test.describe('g', () => { let held; held = on ? state : 0; held.at = 'b2'; test('one', () => {}); });", "'b2'", "'d'", "one, reads state")]
     [InlineData("test.describe('g', () => { Kept.put('b2'); test('one', () => {}); });\nclass Kept { static at = 'a'; static put(to) { this.at = to; } static read() { return this.at; } }\nclass More extends Kept { constructor(to) { super(); mode = to; } own(to) { mode = to; } }\ntest('kept', () => { expect(Kept.read()).toBe('a'); });", "'b2'", "'d'", "one, kept")]
     [InlineData("test.describe('g', () => { More.at = 'b2'; test('one', () => {}); });\nclass Kept { static at = 'a'; static put(to) { this.at = to; } static read() { return this.at; } }\nclass More extends Kept { constructor(to) { super(); mode = to; } own(to) { mode = to; } }\ntest('kept', () => { expect(Kept.read()).toBe('a'); });", "'b2'", "'d'", "one, kept")]
     [InlineData("test.describe('g', () => { new More('b2'); test('one', () => {}); });\nclass Kept { static at = 'a'; static put(to) { this.at = to; } static read() { return this.at; } }\nclass More extends Kept { constructor(to) { super(); mode = to; } own(to) { mode = to; } }\ntest('kept', () => { expect(Kept.read()).toBe('a'); });", "'b2'", "'d'", "one, reads")]
-    [InlineData("test.describe('g', () => { more.own('b2'); test('one', () => {}); });\nclass Kept { static at = 'a'; static put(to) { this.at = to; } static read() { return this.at; } }\nclass More extends Kept { constructor(to) { super(); mode = to; } own(to) { mode = to; } }\ntest('kept', () => { expect(Kept.read()).toBe('a'); });\nconst more = new More('a');", "'b2'", "'d'", "one, reads, gives")]
+    [InlineData("test.describe('g', () => { more.own('b2'); test('one', () => {}); });\nclass Kept { static at = 'a'; static put(to) { this.at = to; } static read() { return this.at; } }\nclass More extends Kept { constructor(to) { super(); mode = to; } own(to) { mode = to; } }\ntest('kept', () => { expect(Kept.read()).toBe('a'); });\nconst more = new More('a');", "'b2'", "'d'", "one, reads")]
     [InlineData("test.describe('g', () => { helper.set('b2'); test('one', () => {}); });\nconst helper = { set(to) { mode = to; } };", "'b2'", "'d'", "one, reads")]
     [InlineData("test.describe('g', () => { set2('b2'); test('one', () => {}); });\nconst set2 = (to) => { mode = to; };", "'b2'", "'d'", "one, reads")]
     [InlineData("test.describe('g', () => {\n  const kind = on ? 'a' : 'c'\n  cases.push('b2')\n  mode = 'x'\n  test('one', () => {})\n})", "'b2'", "'d'", "one, lists")]
@@ -225,6 +225,9 @@ public sealed class LoadedAffectedTests
     [InlineData("test.describe('g', () => { beforeEach(set2); test('one', () => {}); });\nfunction set2() { mode = 'b2'; }", "'b2'", "'d'", "one")]
     [InlineData("test.describe('g', () => { let held = 'b2'; switch (count) { case 1: held = 'x'; break; default: mode = held; } test('one', () => {}); });", "'b2'", "'d'", "one, reads")]
     [InlineData("test.describe('g', () => { get().push('b2'); test('one', () => {}); });\nfunction get() { if (on) return count && cases; return []; }", "'b2'", "'d'", "one, lists")]
+    [InlineData("test.describe('g', () => { set2 = () => {}; set2(); test('one', () => {}); });\nlet set2 = () => { mode = 'b2'; };", "set2 = () => {};", "", "one, reads")]
+    [InlineData("test.describe('g', () => { set2 = far; set2(); test('one', () => {}); });\nlet set2 = () => { mode = 'b2'; };", "'far'", "'further'", "one, reads, gives")]
+    [InlineData("test.describe('g', () => { let a = 'x'; let b = 'y'; while (on) { a = b; b = a; } /**/ mode = a + 1; test('one', () => {}); });", "/**/", "count = b + 1;", "one, counts")]
     public void WhatAValueGivenAtLoadIsMadeOf_RunsWhatReadsIt_AndNothingElse(string group, string from, string to, string runs)
     {
         var file = $$"""
@@ -277,7 +280,7 @@ public sealed class LoadedAffectedTests
     [InlineData("class TestG:\n    held = 'b'\n    mode['at'] = held\n", "held = 'b'", "held = 'd'", "test_reads, test_gives")]
     [InlineData("class TestG:\n    give(1)\n", "give(1)", "give(2)", "test_counts")]
     [InlineData("class TestG:\n    cases.append('x')\n", "append('x')", "append('y')", "test_lists")]
-    [InlineData("class TestG:\n    label = 'x'\n    mode['at'] = 'b'\n", "label = 'x'", "label = 'y'", "")]
+    [InlineData("class TestG:\n    label = 'x'\n    mode['at'] = 'b'\n", "label = 'x'", "label = 'y'", "test_reads")]
     [InlineData("class TestG:\n    held = 'b'\n    mode['at'] = f'x-{held}'\n", "held = 'b'", "held = 'd'", "test_reads, test_gives")]
     [InlineData("class TestG:\n    def own():\n        return 'b2'\n\n    mode['at'] = own()\n", "'b2'", "'d'", "test_reads, test_gives")]
     [InlineData("class TestG:\n    held: str = 'b'\n    mode['at'] = held\n", "held: str = 'b'", "held: str = 'd'", "test_reads, test_gives")]
@@ -300,10 +303,10 @@ public sealed class LoadedAffectedTests
     [InlineData("class TestG:\n    for at in cases + []:\n        at['kind'] = 'b2'\n", "'b2'", "'d'", "test_lists")]
     [InlineData("class TestG:\n    held = mode | {}\n    held['inner']['at'] = 'b2'\n", "'b2'", "'d'", "test_reads, test_gives")]
     [InlineData("class TestG:\n    held = 'b2'\n    match on:\n        case True: held = 'x'\n        case _: mode['at'] = held\n", "'b2'", "'d'", "test_reads, test_gives")]
-    [InlineData("class TestG:\n    label = mode['at'] + 'b2'\n", "'b2'", "'d'", "")]
-    [InlineData("class TestG:\n    if cases == ['b2']:\n        pass\n", "'b2'", "'d'", "")]
-    [InlineData("class TestG:\n    assert (count := 'b2')\n", "'b2'", "'d'", "")]
-    [InlineData("class TestG:\n    assert (mode := make2('b2'))\n", "'b2'", "'d'", "")]
+    [InlineData("class TestG:\n    label = mode['at'] + 'b2'\n", "'b2'", "'d'", "test_reads")]
+    [InlineData("class TestG:\n    if cases == ['b2']:\n        pass\n", "'b2'", "'d'", "test_reads")]
+    [InlineData("class TestG:\n    assert (count := 'b2')\n", "'b2'", "'d'", "test_reads")]
+    [InlineData("class TestG:\n    assert (mode := make2('b2'))\n", "'b2'", "'d'", "test_reads")]
     [InlineData("def get():\n    if on: return count or cases\n    return []\n\n\nclass TestG:\n    get().append('b2')\n", "'b2'", "'d'", "test_lists, test_counts")]
     public void WhatAValueAPythonClassGivesIsMadeOf_RunsWhatReadsIt_AndNothingElse(string group, string from, string to, string runs)
     {
@@ -447,6 +450,124 @@ public sealed class LoadedAffectedTests
         Assert.EndsWith("reads", Assert.Single(Chosen([(path, text)], "= 'b'", "= 'd'")), StringComparison.Ordinal);
     }
 
+    /// <summary>
+    /// What a name of a group's code binds to has a say in what the group makes, whichever file changes it: a member taken out of a type that has its base's then, a file that passes
+    /// another file's function on, or another package's. A variable made of none of it is read by nothing chosen, and where the group says otherwise too it is the same.
+    /// </summary>
+    /// <param name="from">What changes, in one of the files.</param>
+    /// <param name="to">What it changes to.</param>
+    /// <param name="runs">The names of the tests chosen.</param>
+    /// <param name="also">Whether the group's own code changes as well.</param>
+    [Theory]
+    [InlineData("size() { return 2; }", "", "one, reads, gives", false)]
+    [InlineData("far } from './a'", "far } from './b'", "one, reads far, gives far", false)]
+    [InlineData("out } from 'one'", "out } from 'two'", "one, reads out, gives out", false)]
+    [InlineData("far } from './a'", "far } from './b'", "one, reads far, gives far, counts", true)]
+    [InlineData("size() { return 2; }", "", "one, reads, gives, counts", true)]
+    public void WhatANameOfAGroupBindsToOtherwise_RunsWhatReadsWhatItMakes(string from, string to, string runs, bool also)
+    {
+        const string Test = """
+            import { test, expect } from '@playwright/test';
+            import { Sub } from './lib';
+            import { far, near, out } from './barrel';
+
+            let held = 0;
+            let heldFar = 0;
+            let heldNear = 0;
+            let heldOut = 0;
+            let count = 0;
+
+            test.describe('g', () => {
+              held = new Sub().size();
+              heldFar = far(1);
+              heldNear = near(1);
+              heldOut = out(1);
+              count = 1;
+              test('one', () => {});
+            });
+
+            test('reads', () => { expect(held).toBe(0); });
+            test('gives', () => { held = 3; });
+            test('reads far', () => { expect(heldFar).toBe(0); });
+            test('gives far', () => { heldFar = 3; });
+            test('reads near', () => { expect(heldNear).toBe(0); });
+            test('reads out', () => { expect(heldOut).toBe(0); });
+            test('gives out', () => { heldOut = 3; });
+            test('counts', () => { expect(count).toBe(0); });
+            test('reads none', () => {});
+
+            """;
+        (string Path, string Text)[] files =
+        [
+            ("e2e/a.spec.ts", Test),
+            ("e2e/lib.ts", "export class Base { size() { return 1; } }\nexport class Sub extends Base { size() { return 2; } }\n"),
+            ("e2e/barrel.ts", "export { far } from './a';\nexport { near } from './a';\nexport { out } from 'one';\n"),
+            ("e2e/a.ts", "export function far(at) { return at; }\nexport function near(at) { return at; }\n"),
+            ("e2e/b.ts", "export function far(at) { return at; }\n"),
+        ];
+        var before = AffectedTree.Of(files);
+        var (path, text) = files.Single(file => file.Text.Contains(from, StringComparison.Ordinal));
+        var after = before.With([(path, text.Replace(from, to, StringComparison.Ordinal)), .. also ? new[] { ("e2e/a.spec.ts", Test.Replace("count = 1;", "count = 2;", StringComparison.Ordinal)) } : []]);
+
+        Assert.Equal(Names(runs), after.AffectedSince(before, [.. after.ChangesSince(before)]).Tests.Select(test => test.Listed.Name ?? test.Id).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// What a file runs as it is loaded may stop it from being loaded, which each of its tests meets alike: one of them runs where nothing else of the change chooses any, whatever
+    /// a group of no test, a value nothing reads or a type's body does there, wherever what it calls is declared; and one that runs by the change already is enough.
+    /// </summary>
+    /// <param name="path">The file with the tests.</param>
+    /// <param name="text">Its text.</param>
+    /// <param name="from">What changes, in it or in the file beside it.</param>
+    /// <param name="to">What it changes to.</param>
+    /// <param name="runs">The names of the tests chosen.</param>
+    [Theory]
+    [InlineData("src/a.test.js", "import { far } from './far';\nlet kept;\ndescribe('g', () => { kept = 1; });\nit('one', () => {});\nit('two', () => {});\n", "kept = 1", "kept = 2", "one")]
+    [InlineData("src/a.test.js", "import { far } from './far';\ndescribe('g', () => { far(); });\nit('one', () => {});\nit('two', () => {});\n", "'far'", "'further'", "one")]
+    [InlineData("src/a.test.js", "import { far } from './far';\ndescribe('g', () => { far(); });\nit('one', () => {});\nit('two', () => {});\n", "describe('g', () => { far(); });", "", "one")]
+    [InlineData("src/a.test.js", "import { far } from './far';\nconst kept = far();\nit('one', () => {});\nit('two', () => {});\n", "'far'", "'further'", "one")]
+    [InlineData("src/a.test.js", "import { far } from './far';\nclass Kept { static at = far(); }\nit('one', () => {});\nit('two', () => {});\n", "'far'", "'further'", "one")]
+    [InlineData("src/a.test.js", "import { far } from './far';\ndescribe('g', () => { far(); it('three', () => {}); });\nit('one', () => {});\nit('two', () => {});\n", "'far'", "'further'", "three")]
+    [InlineData("src/a.test.js", "import { far } from './far';\nconst kept = () => far();\nit('one', () => {});\nit('two', () => {});\n", "'far'", "'further'", "")]
+    [InlineData("src/a.test.js", "import { far } from './far';\ndescribe('g', () => { far(); });\nit.skip('one', () => {});\nit('two', () => {});\n", "'far'", "'further'", "two")]
+    [InlineData("src/a.test.js", "import { far } from './far';\ndescribe('g', () => { far(); });\nit('one', () => { test.skip(on, 'why'); });\ndescribe.skip('h', () => { it('three', () => {}); });\nit('two', () => {});\n", "'far'", "'further'", "two")]
+    [InlineData("src/a.test.js", "import { far } from './far';\ndescribe('g', () => { far(); });\nit.todo('one');\nit.skip('two', () => {});\n", "'far'", "'further'", "one")]
+    [InlineData("tests/test_a.py", "import pytest\nfrom far import far\n\n\nclass Kept:\n    at = far()\n\n\n@pytest.mark.skipif(True, reason='x')\ndef test_one():\n    pass\n\n\n@pytest.mark.skip\nclass TestH:\n    def test_three(self):\n        pass\n\n\ndef test_two():\n    pass\n", "'far'", "'further'", "test_two")]
+    [InlineData("test/a_test.dart", "import 'package:test/test.dart';\nimport 'far.dart';\n\nvoid main() {\n  group('g', () { far(); });\n  test('one', () {}, skip: true);\n  group('h', () { test('three', () {}); }, skip: 'why');\n  test('two', () {});\n}\n", "'far'", "'further'", "two")]
+    [InlineData("tests/ATest.php", "<?php\n\ndescribe('g', function () { far(); });\nit('one', function () {})->skip();\ndescribe('h', function () { it('three', function () {}); })->skip();\nit('two', function () {});\n", "'far'", "'further'", "it two")]
+    [InlineData("tests/test_a.py", "from far import far\n\n\nclass Kept:\n    at = far()\n\n\ndef test_one():\n    pass\n\n\ndef test_two():\n    pass\n", "'far'", "'further'", "test_one")]
+    [InlineData("tests/test_a.py", "from far import far\n\n\nclass TestG:\n    far()\n\n\nclass TestH:\n    def test_one(self):\n        pass\n\n    def test_two(self):\n        pass\n", "'far'", "'further'", "test_one")]
+    [InlineData("test/a_test.dart", "import 'package:test/test.dart';\nimport 'far.dart';\n\nvoid main() {\n  group('g', () { far(); });\n  test('one', () {});\n  test('two', () {});\n}\n", "'far'", "'further'", "one")]
+    [InlineData("tests/ATest.php", "<?php\n\ndescribe('g', function () { far(); });\nit('one', function () {});\nit('two', function () {});\n", "'far'", "'further'", "it one")]
+    public void WhatAFileRunsAsItIsLoaded_RunsOneOfItsTestsAtLeast(string path, string text, string from, string to, string runs)
+    {
+        (string Path, string Text) far = System.IO.Path.GetExtension(path) switch
+        {
+            ".py" => ("tests/far.py", "def far():\n    return 'far'\n"),
+            ".dart" => ("test/far.dart", "String far() => 'far';\n"),
+            ".php" => ("tests/far.php", "<?php\n\nfunction far() { return 'far'; }\n"),
+            _ => ("src/far.js", "export function far() { return 'far'; }\n"),
+        };
+
+        Assert.Equal(Names(runs), Chosen([(path, text), far], from, to));
+    }
+
+    /// <summary>
+    /// A test that only gives a variable a value runs by what a group gave it where giving it one may meet the one it had: in PHP and Python any, whose own code runs as nothing holds it any
+    /// more, and of Dart's one that may be given one but once.
+    /// </summary>
+    /// <param name="path">The file with the tests.</param>
+    /// <param name="text">Its text.</param>
+    /// <param name="runs">The names of the tests chosen.</param>
+    [Theory]
+    [InlineData("src/a.test.js", "let mode = 1;\ndescribe('g', () => { mode = 5; it('one', () => {}); });\nit('gives', () => { mode = 3; });\n", "one")]
+    [InlineData("test/a_test.dart", "import 'package:test/test.dart';\n\nint mode = 1;\n\nvoid main() {\n  group('g', () { mode = 5; test('one', () {}); });\n  test('gives', () { mode = 3; });\n}\n", "one")]
+    [InlineData("test/a_test.dart", "import 'package:test/test.dart';\n\nlate final int mode;\n\nvoid main() {\n  group('g', () { mode = 5; test('one', () {}); });\n  test('gives', () { mode = 3; });\n}\n", "gives, one")]
+    [InlineData("tests/test_a.py", "mode = 1\n\n\ndef give(to):\n    global mode\n    mode = to\n\n\nclass TestG:\n    give(5)\n\n    def test_one(self):\n        pass\n\n\ndef test_gives():\n    global mode\n    mode = 3\n", "test_gives, test_one")]
+    [InlineData("tests/ATest.php", "<?php\n\nclass Mode { public static $at = 1; }\n\ndescribe('g', function () { Mode::$at = 5; it('one', function () {}); });\nit('gives', function () { Mode::$at = 3; });\n", "it gives, it one")]
+    public void WhatOnlyGivesAVariableAValue_RunsWhereThatMeetsTheOneItHad(string path, string text, string runs)
+        => Assert.Equal(Names(runs), Chosen(path, text, text.Replace("5", "6", StringComparison.Ordinal)));
+
     /// <summary>What a file's variables are made of is told by work that grows as the file does: many statements that give one a value, many that each read what the one before gave, many objects of one, many that may leave.</summary>
     /// <param name="line">One of the lines, with its number.</param>
     [Theory]
@@ -471,6 +592,47 @@ public sealed class LoadedAffectedTests
 
             Assert.Contains(extract!.Nodes, node => node.AtLoad is not null);
             return steps;
+        }
+    }
+
+    /// <summary>
+    /// Many variables made of the same code share the ways of it: twice as many of them, over twice as many statements, are twice the work
+    /// and twice what the extract keeps, never four times - each made of the one before, all of the same conditions, all of the calls of one
+    /// function, all given by one statement, each deeper than the one before.
+    /// </summary>
+    /// <param name="line">One of the group's lines, with its number, and that of the one before.</param>
+    /// <param name="first">The line before them.</param>
+    /// <param name="last">What ends each, after them all.</param>
+    [Theory]
+    [InlineData("v# = far(v@);", "", "")]
+    [InlineData("if (far(#)) return; v# = 1;", "", "")]
+    [InlineData("give(far(#), () => { v# = 1; });", "", "")]
+    [InlineData("v# = far(#); all(v#);", "", "")]
+    [InlineData("v#,", "[", "] = far(1);")]
+    [InlineData("far(() => { v# = far(#);", "", "});")]
+    [InlineData("{ at: far(#), of:", "v1 = far(1); v2 = ", "2 };")]
+    [InlineData("give(far(#), () => {}),", "all([", "]);")]
+    [InlineData("give#(far(#)),", "all([", "]);")]
+    [InlineData("if (far(#)) { v# = held;", "let held = far(1);", "}")]
+    public void WhatManyVariablesAreMadeOf_IsKeptOnce(string line, string first, string last)
+    {
+        var (few, many) = (Of(100), Of(200));
+
+        Assert.InRange(many.Steps, 1, 5 * few.Steps / 2);
+        Assert.InRange(many.Kept, 1, 5 * few.Kept / 2);
+
+        (long Steps, int Kept) Of(int count)
+        {
+            var numbers = Enumerable.Range(1, count).ToList();
+            var body = string.Join('\n', numbers.Select(at => line.Replace("#", $"{at}", StringComparison.Ordinal).Replace("@", $"{at - 1}", StringComparison.Ordinal)));
+            var ends = last.StartsWith(']') ? last : string.Concat(numbers.Select(_ => last.Length == 0 ? "" : last + "\n"));
+            ends = last.StartsWith('2') ? "2" + string.Concat(numbers.Select(_ => " }")) + ";" : ends;
+            var file = $"import {{ test }} from '@playwright/test';\nimport {{ far }} from './far';\n\nlet v0 = 0;\n{string.Join('\n', numbers.Select(at => $"let v{at} = 0;"))}\nfunction all(to) {{ {string.Join(' ', numbers.Select(at => $"v{at} = to;"))} }}\nfunction give(to, run) {{ run(to); v1 = to; }}\n{string.Join('\n', numbers.Select(at => $"function give{at}(to) {{ v{at} = to; }}"))}\ntest.describe('g', () => {{\n{first}{body}\n{ends}\n}});\ntest('reads', () => {{ String(v1); }});\n";
+            FileExtract? extract = null;
+            var steps = DssHarness.Core.Work.Counted(() => extract = new DssHarness.Core.Codebase.Languages.TypeScriptExtractor().Extract(new CodeFileInput("e2e/a.spec.ts", file)));
+
+            Assert.NotNull(extract!.Ways);
+            return (steps, extract.References.Count + extract.Ways!.Sum(way => 1 + (way.To?.Count ?? 0) + (way.Variables?.Count ?? 0)) + extract.Nodes.Sum(node => node.AtLoad?.Count ?? 0));
         }
     }
 
@@ -515,6 +677,43 @@ public sealed class LoadedAffectedTests
         Assert.Empty(answer.Lacking);
         var chosen = answer.Tests.Where(reached => reached.Test.Path == path).Select(reached => reached.Test.Qualified[(reached.Test.Qualified.LastIndexOf('.') + 1)..].Trim('\'')).Order(StringComparer.Ordinal);
         Assert.Equal(name == "python" ? "test_one test_reads" : made ? "gives one reads" : "one reads", string.Join(' ', chosen));
+    }
+
+    /// <summary>What a name of a group's code binds to by another file moves what the group makes where the language's own tool binds it too, and the file with the tests stands as it was.</summary>
+    /// <param name="name">The language, by its side (<see cref="OlderSide"/>).</param>
+    [Theory]
+    [InlineData("typescript")]
+    [InlineData("javascript")]
+    [InlineData("python")]
+    public async Task WhereTheLanguagesToolBindsANameOtherwise_WhatReadsWhatItMakesRuns(string name)
+    {
+        var side = OlderSide.All.Single(side => side.Name == name);
+        await side.NeedAsync();
+        var extension = name == "typescript" ? "ts" : "js";
+        (string Path, string Text)[] files = name switch
+        {
+            "python" =>
+            [
+                ("one.py", "def far(at: int) -> int:\n    return at\n"), ("two.py", "def far(at: int) -> int:\n    return at\n"), ("barrel.py", "from one import far as far\n"),
+                ("test_load.py", "import barrel\n\nmode = {'at': 0}\n\n\nclass TestG:\n    mode['at'] = barrel.far(1)\n\n    def test_one(self):\n        assert True\n\n\ndef test_reads():\n    assert mode['at'] == 0\n\n\ndef test_none():\n    assert True\n"),
+            ],
+            _ =>
+            [
+                ($"src/one.{extension}", $"export function far(at{(extension == "ts" ? ": number" : "")}) {{ return at; }}\n"), ($"src/two.{extension}", $"export function far(at{(extension == "ts" ? ": number" : "")}) {{ return at; }}\n"),
+                ($"src/barrel.{extension}", "export { far } from './one.js';\n"),
+                ($"src/load.test.{extension}", "import { far } from './barrel.js';\nlet mode = 0;\ndescribe('g', () => { mode = far(1); it('one', () => {}); });\nit('reads', () => { String(mode); });\nit('none', () => {});\n"),
+                ("src/groups.d.ts", "declare function describe(name: string, run: () => void): void;\n"),
+            ],
+        };
+        using var tree = await side.TreeAsync([.. side.Files, .. files]);
+        var (barrel, was) = files[2];
+        tree.Write(barrel, was.Replace("one", "two", StringComparison.Ordinal));
+
+        var answer = (await OlderSideTests.AskAsync(tree, barrel)).Answer;
+
+        Assert.Empty(answer.Lacking);
+        var chosen = answer.Tests.Where(reached => reached.Test.Path == files[3].Path).Select(reached => reached.Test.Qualified[(reached.Test.Qualified.LastIndexOf('.') + 1)..].Trim('\'')).Order(StringComparer.Ordinal);
+        Assert.Equal(name == "python" ? "test_one test_reads" : "one reads", string.Join(' ', chosen));
     }
 
     /// <summary>The names of the tests chosen in <paramref name="files"/>, where the one place that says <paramref name="from"/> comes to say <paramref name="to"/>.</summary>

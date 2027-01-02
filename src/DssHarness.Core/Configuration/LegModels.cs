@@ -126,7 +126,8 @@ public sealed class TestInvocation
     /// the tests: the build directory is derived per leg from the processor, the toolchain and the
     /// configuration, so no tracked file can spell it. May name the leg's own compilers too —
     /// <c>{compiler_C}</c>, <c>{compiler_CXX}</c> — which only its build can say: filled in once the
-    /// leg is built, and refused there where its build identified none.
+    /// leg is built, and refused there where its build identified none. And <c>{buildType}</c>, the leg's
+    /// configuration as its build system names it.
     /// </remarks>
     public List<string>? Args { get; init; }
 
@@ -234,6 +235,20 @@ public sealed class TestInvocation
     /// beside them.
     /// </remarks>
     public List<string>? RemoteExcludes { get; init; }
+
+    /// <summary>
+    /// Exclusions, in the words <see cref="ExcludeArg"/> takes, for the tests that start an isolation of the operating
+    /// system's own - a tool that contains what it runs, tested by containing something. A leg that itself runs inside one -
+    /// an agent's work does (<c>agentPolicy.isolation</c>) - is given them beside those <c>--exclude</c> gives, for the
+    /// system makes no isolation inside another: each is said on the leg's line and kept in its entry as not run
+    /// (<see cref="Execution.LegEntry.NotRunIsolated"/>), never as passed. A leg that runs in none is given none of them and runs those
+    /// tests as every other.
+    /// </summary>
+    /// <remarks>
+    /// Held when the configuration is read to every rule <see cref="RemoteExcludes"/> are. One that names no test leaves out
+    /// none: where it was to name one, that test runs, and fails as the isolation it asks for is refused.
+    /// </remarks>
+    public List<string>? OwnIsolation { get; init; }
 
     /// <summary>
     /// The set-ups a leg running this invocation brings up before its work and down after it, where the run is asked

@@ -23,6 +23,9 @@ internal enum ClangLinkKind
 
     /// <summary>It uses the macro.</summary>
     Macro = 5,
+
+    /// <summary>It goes by how a value of the type lies in memory (<see cref="CodeEdgeKinds.Measures"/>).</summary>
+    Layout = 6,
 }
 
 /// <summary>What a symbol is, as far as what names it means different things.</summary>
@@ -125,7 +128,8 @@ internal readonly record struct ClangUnbound(int File, int Line, int Column, Cla
 /// <param name="Runs">What its body runs of the tree's code, among the unit's symbols, but what its template is linked to.</param>
 /// <param name="Next">The instances it leads to, among the unit's.</param>
 /// <param name="Open">The name of each thing of the tree's its body means and nothing here says which it is.</param>
-internal sealed record ClangInstance(string Id, string Shown, string Name, IReadOnlyList<int> Runs, IReadOnlyList<int> Next, IReadOnlyList<string> Open);
+/// <param name="Measures">The types of the tree's whose layout its body goes by, among the unit's symbols.</param>
+internal sealed record ClangInstance(string Id, string Shown, string Name, IReadOnlyList<int> Runs, IReadOnlyList<int> Next, IReadOnlyList<string> Open, IReadOnlyList<int> Measures);
 
 /// <summary>A place of the tree's that uses an instance.</summary>
 /// <param name="File">Its file, among the unit's.</param>
@@ -187,15 +191,16 @@ internal sealed record ClangUnit(
                 contents,
                 symbols,
                 [.. Rows(answer, "declarations", 6).Select(row => new ClangDeclaration(Within(row[0], symbols.Count), Within(row[1], files.Count), Counted(row[2]), Counted(row[3]), Counted(row[4]), Within(row[5], 2) == 1))],
-                [.. Rows(answer, "links", 6).Select(row => new ClangLink(Within(row[0], files.Count), Counted(row[1]), Counted(row[2]), (ClangLinkKind)Within(row[3], (int)ClangLinkKind.Macro + 1), Within(row[4], symbols.Count), OrNone(row[5], symbols.Count)))],
+                [.. Rows(answer, "links", 6).Select(row => new ClangLink(Within(row[0], files.Count), Counted(row[1]), Counted(row[2]), (ClangLinkKind)Within(row[3], (int)ClangLinkKind.Layout + 1), Within(row[4], symbols.Count), OrNone(row[5], symbols.Count)))],
                 [.. Rows(answer, "unbound", 4).Zip(TextsOf(answer, "words"), (row, word) => new ClangUnbound(Within(row[0], files.Count), Counted(row[1]), Counted(row[2]), (ClangUnboundKind)Within(row[3], (int)ClangUnboundKind.Charset + 1), word))],
-                [.. Rows(answer, "instances", 6).Select(row => new ClangInstance(
+                [.. Rows(answer, "instances", 7).Select(row => new ClangInstance(
                     row[0].GetString() is { Length: > 0 } id ? id : throw new FormatException(),
                     row[1].GetString() is { Length: > 0 } shown ? shown : throw new FormatException(),
                     row[2].GetString() ?? throw new FormatException(),
                     [.. row[3].EnumerateArray().Select(symbol => Within(symbol, symbols.Count))],
                     [.. row[4].EnumerateArray().Select(next => Within(next, instances))],
-                    [.. row[5].EnumerateArray().Select(name => name.GetString() ?? throw new FormatException())]))],
+                    [.. row[5].EnumerateArray().Select(name => name.GetString() ?? throw new FormatException())],
+                    [.. row[6].EnumerateArray().Select(symbol => Within(symbol, symbols.Count))]))],
                 [.. Rows(answer, "uses", 4).Select(row => new ClangInstanceUse(Within(row[0], files.Count), Counted(row[1]), OrNone(row[2], symbols.Count), Within(row[3], instances)))]);
         }
         catch (Exception ex) when (ex is FormatException or KeyNotFoundException or InvalidOperationException or IndexOutOfRangeException)
@@ -266,6 +271,7 @@ internal sealed record ClangUnit(
             Numbers(instance.Runs);
             Numbers(instance.Next);
             ClangShare.WriteTexts(writer, instance.Open);
+            Numbers(instance.Measures);
             writer.WriteEndArray();
         }
 
@@ -350,6 +356,20 @@ internal sealed record ClangAnswer(ClangUnit? Unit, string? Problem)
 /// <param name="Options">The options let through (<see cref="ClangOptions"/>), and the tool's own.</param>
 internal sealed record ClangQuestion(string File, string Directory, bool Cl, IReadOnlyList<string> Options)
 {
+    /// <summary>The file made of each module it takes in, at any remove, by the module's name (<see cref="ClangModules"/>); null of none.</summary>
+    public IReadOnlyDictionary<string, string>? Modules { get; init; }
+
+    /// <summary>Whether it is the interface of a module or a part of one, which clang reads as such whatever its name ends with.</summary>
+    public bool GivesModule { get; init; }
+
+    /// <summary>
+    /// The command line clang is given for it, the file and what is done with it left out: the one of the reader and of what makes a module's file, for clang takes a module in only as the options it was made by are those of who does.
+    /// </summary>
+    /// <param name="program">What clang is named as.</param>
+    /// <param name="resources">The folder of its own headers.</param>
+    internal IReadOnlyList<string> Words(string program, string resources)
+        => [program, "-resource-dir", resources, "-fno-delayed-template-parsing", .. Options, .. (Modules ?? new Dictionary<string, string>()).Select(module => $"-fmodule-file={module.Key}={module.Value}"), .. GivesModule ? (string[])["-x", "c++-module"] : [], "-Wno-everything"];
+
     /// <summary>The word of its compile that is not let through (<see cref="ClangOptions.Refused"/>), for which the file is never read; null where every one is.</summary>
     public string? Refused { get; init; }
 

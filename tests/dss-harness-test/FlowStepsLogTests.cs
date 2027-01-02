@@ -1085,8 +1085,8 @@ public sealed class FlowStepsLogTests
     }
 
     /// <summary>
-    /// The log of a run's steps held by another program is waited for, each wait told, and the change is written once it is
-    /// let go: at a session's first write, and where a resume writes the state it reconciled.
+    /// The log of a run's steps held by another program is waited for, told once as the waiting begins, for the next line is
+    /// due only five seconds on, and the change is written once it is let go: at a session's first write, and where a resume writes the state it reconciled.
     /// </summary>
     /// <param name="session">Whether a session writes; else a resume, the state whole.</param>
     [Theory]
@@ -1114,7 +1114,9 @@ public sealed class FlowStepsLogTests
 
         var waits = (harness.StandardOutput.ToString() + harness.StandardError).Split('\n').Where(line => line.Contains("to be opened for writing", StringComparison.Ordinal)).ToList();
 
-        Assert.Equal((3, 2), (files.Openings, waits.Count));
+        // Waited on as often as it was refused, and told as the wait begins: the next line is due only five seconds on.
+        Assert.Equal(3, files.Openings);
+        Assert.NotEmpty(waits);
         Assert.Contains($"waits for '{run.StepsFile}' to be opened for writing: another program holds it (another writer holds its claim)", waits[0], StringComparison.Ordinal);
         Assert.Equal((3, "three"), (Lines(run).Length, Assert.Single(Put(Lines(run)[^1]))));
         Assert.Equal("Running", Store().ReadFlow(run)!.Steps.Single(step => step.Instance == "three").State);

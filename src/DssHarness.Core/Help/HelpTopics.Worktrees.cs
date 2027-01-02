@@ -62,17 +62,31 @@ public static partial class HelpTopics
         builder.AppendLine("long a name would still fit. Both sides of the budget are in config.json:");
         builder.AppendLine("  worktrees.pathBudgetReserve   the longest path your build generates below its");
         builder.AppendLine("                                own build directory, relative to it; the check adds");
-        builder.AppendLine("                                build/<variant> and every separator itself, and");
-        builder.AppendLine("                                every build warns when it went deeper");
+        builder.AppendLine("                                build/<variant> and every separator itself. Leave it");
+        builder.AppendLine("                                out and each variant's own builds say it; set, every");
+        builder.AppendLine("                                build warns when it went deeper");
         builder.AppendLine("  worktrees.pathLimit           replaces the platform limit; set it only when");
         builder.AppendLine("                                every tool in the build handles long paths");
         builder.AppendLine();
         AppendWrapped(
             builder,
-            "A refusal says what the path needs and, where a shorter reserve would let it fit, the reserve counted and the longest one "
+            "What counts for a variant is the longer of that key and the longest path the last build of the variant left, in whichever tree of the "
+            + "repository on this machine went the deepest: each build that runs through records it. Before the first build, where the key is not set, it is "
+            + $"a guess: for .NET from the names of the repository's projects and packages, for CMake {CMakeAdapter.MeasuredOfOneProject} characters. A leg that builds nothing needs none. A CMake build is counted as no less than "
+            + $"{BuildAdapters.For("cmake").LongestRemoved} characters, whatever is set or was left: its first configure makes a path as long to check the compiler, and removes it.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A refusal says what the path needs, what of it is the build's and where that number is from - declared, measured and in which tree, or a "
+            + "guess - and, where a shorter reserve would let it fit, the longest one "
             + "that fits: set that one only where no build of yours makes a longer path below its build directory. Every refusal the budget "
             + "makes for a build says it so - a worktree's, a run's start, a copy a leg works in, a mutation worker - and init says it of "
-            + "a repository whose own path leaves too little room.");
+            + "a repository whose own path leaves too little room. A run's start is asked only for the trees its workflow can make: its agents' worktrees, "
+            + "and the copies and mutation workers its leg steps keep in the main checkout. A run under way whose builds went deeper since, so a later agent's worktree "
+            + "or a leg's own copy no longer fits, does not fail there: it asks you (pathTooLong), naming the path, by how much it is too long and what puts it right, and goes on once you answer retry. "
+            + "An agent's worktree borrows the main checkout's objects, and git on "
+            + $"Windows follows such a store only up to {HostPlatform.WindowsMaxPath - 1} characters, and takes a git directory it is given only up to {HostPlatform.WindowsMaxPath - 40}, whatever pathLimit says: one that would be longer "
+            + "refuses the run as it starts, or create-agent, naming it and how much shorter the repository's path must be.");
         builder.AppendLine();
         builder.AppendLine("A Ninja build leaves out of that warning the outputs ninja says no target of it");
         builder.AppendLine("produces any more, where any are there as the build ends. What a phase of a");
@@ -167,7 +181,10 @@ public static partial class HelpTopics
             + "is asked once more what changed in it and what was committed in it, and a file changed or added since, beyond "
             + $"the changes being discarded, or a commit made since, refuses it ({HarnessExit.Refused}) with nothing removed; "
             + "then everything in it but its own .git directory is deleted, and that last, its read-only object files with "
-            + "it, so one stopped part way is still a repository holding every commit made in it; and then the records of "
+            + "it. That it began is noted first, on the disk, in the account's isolation directory, so one cut off, by a loss of power too, is finished by the same delete-worktree or delete-agent "
+            + "again, never forced and with nothing asked of git, which reads nothing of what is left; list-worktree passes such a tree over, saying so, and a command started in it is refused "
+            + $"({HarnessExit.Refused}). Before that it waits for a git of the tool's in another command that is at work over the tree - one that wrote it, as a commit does, has it looked at once more - and, as it "
+            + "deletes, for another program that has a file in it open, and says what it waits for; and then the records of "
             + "the commit it stood on, "
             + "refs/harness/worktree-base/<address> and refs/harness/worktree-moving/<address>, which are forgotten too "
             + "whenever its directory is already gone.");

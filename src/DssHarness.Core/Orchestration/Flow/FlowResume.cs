@@ -124,7 +124,9 @@ public sealed class FlowResume(OrchestrationStore store, OrchestratorLayout layo
 
     /// <summary>
     /// The refusal of a run whose definition the repository's entry no longer says, in its one wording; null where the two
-    /// say the same (<see cref="RefuseAChangedDefinition"/>).
+    /// say the same (<see cref="RefuseAChangedDefinition"/>), or were read from the same files as they were written
+    /// (<see cref="WorkflowFilesRead.SameDefinition"/>): then nobody changed the workflow, this version of the tool only
+    /// reads it in another way than the one that began the run, and the run goes on by the definition it began with.
     /// </summary>
     /// <param name="workflow">The workflow the run runs, as its records name it.</param>
     /// <param name="layout">The run's layout.</param>
@@ -137,7 +139,7 @@ public sealed class FlowResume(OrchestrationStore store, OrchestratorLayout layo
         ArgumentNullException.ThrowIfNull(frozen);
         ArgumentNullException.ThrowIfNull(entry);
 
-        return string.Equals(Said(entry), Said(frozen), StringComparison.Ordinal)
+        return string.Equals(Said(entry), Said(frozen), StringComparison.Ordinal) || WorkflowFilesRead.SameDefinition(frozen, entry)
             ? null
             : $"workflow '{workflow}', as the repository's config declares it now, has changed since run '{layout.Name}' began, and a run goes on only under the definition it began with; "
                 + $"{FlowService.RunCommand} {workflow} starts a new run of it. Nothing of run '{layout.Name}' was changed.";
@@ -156,10 +158,17 @@ public sealed class FlowResume(OrchestrationStore store, OrchestratorLayout layo
     {
         ArgumentNullException.ThrowIfNull(definition);
 
-        // Every step an entry of its own (FrozenSteps), so each use is met once, with no nesting recursed through however deep.
-        var frozen = FrozenSteps.Of(definition);
+        return FlowRunContext.DigestOf(Compared(definition).Whole());
+    }
 
-        return FlowRunContext.DigestOf((frozen with { Steps = [.. frozen.Steps.Select(entry => entry with { Step = Compared(entry.Step) })] }).Whole());
+    /// <summary><paramref name="definition"/> step by step, each as <see cref="Said"/> compares it, and without where and from which files it was read.</summary>
+    /// <param name="definition">The definition, as this build reads it.</param>
+    internal static FrozenSteps Compared(WorkflowDefinition definition)
+    {
+        // Every step an entry of its own (FrozenSteps), so each use is met once, with no nesting recursed through however deep.
+        var frozen = FrozenSteps.Of(definition with { Path = string.Empty, FilesRead = null });
+
+        return frozen with { Steps = [.. frozen.Steps.Select(entry => entry with { Step = Compared(entry.Step) })] };
     }
 
     /// <summary><paramref name="step"/>, on its own, as <see cref="Said"/> compares it: its use's fingerprint and how long it took left out.</summary>

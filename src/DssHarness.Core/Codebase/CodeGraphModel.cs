@@ -113,6 +113,12 @@ public static class CodeEdgeKinds
     public const string Uses = "uses";
 
     /// <summary>
+    /// A declaration to a type whose layout its code goes by: it asks the size, the alignment or a field's offset of a value, gives its fields by their order, or reads its bytes as
+    /// another's. What only names the type, points to one or names its fields does none of it, so a field put into the type is nothing to that. Said by the compilers of C and C++.
+    /// </summary>
+    public const string Measures = "measures";
+
+    /// <summary>
     /// A declaration to what a <c>nameof</c> of its code names: a text the compiler writes there, so an answer shows it and it
     /// is no use of what it names - it runs none of it, and no test is chosen by it.
     /// </summary>
@@ -147,7 +153,7 @@ public static class CodeEdgeKinds
     public const string Includes = "includes";
 
     /// <summary>The kinds an implementation's references may ask for: what a reference to resolve can be, before linking makes it an edge.</summary>
-    public static IReadOnlyList<string> Referenced { get; } = [Inherits, Implements, MixesIn, Overrides, Calls, Instantiates, References, Uses, Spells, ProjectReference];
+    public static IReadOnlyList<string> Referenced { get; } = [Inherits, Implements, MixesIn, Overrides, Calls, Instantiates, References, Uses, Measures, Spells, ProjectReference];
 
     /// <summary>Every kind an edge of a graph may be, with what it means as help says it: the one list of both.</summary>
     public static IReadOnlyList<(string Kind, string Meaning)> Described { get; } =
@@ -163,6 +169,7 @@ public static class CodeEdgeKinds
         (Instantiates, "a member to a type it makes"),
         (References, "a member or a type to a type it names"),
         (Uses, "a declaration to what it reads, writes or names without calling it: a member, a style rule its markup names, a configuration key its code names"),
+        (Measures, "a declaration to a type of C or C++ whose size, alignment, bytes or fields' order it goes by"),
         (Spells, "a declaration to what a nameof of its code names, which runs none of it"),
         (PartOf, "one part of a declaration to another: a view and the type its x:Class names"),
         (Declares, "a declaration with no body to the one with a body"),

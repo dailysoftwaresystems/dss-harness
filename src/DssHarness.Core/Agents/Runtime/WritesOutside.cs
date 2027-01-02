@@ -440,15 +440,11 @@ public sealed class WritesOutside
             return;
         }
 
-        UnfollowedFiles.CreateDirectory(_fileSystem, _tree, Path.GetDirectoryName(place)!);
-
-        if (_fileSystem.IsLink(place))
-        {
-            UnfollowedFiles.Delete(_fileSystem, _tree, place);
-        }
-
-        // A copy takes the file's mode along, as the one that kept it did.
-        _fileSystem.CopyFile(Path.Combine(_directory, file.Bytes!), place, overwrite: true);
+        // Written anew and put in its place, never over it: a program that runs may have the file that stands there mapped, and would end where it is cut. A copy takes the file's mode and its time along, as the one that kept it did; one a
+        // program holds is not waited for: it is said, and put back before the next program.
+        var kept = Path.Combine(_directory, file.Bytes!);
+        using var read = UnfollowedFiles.OpenRead(_fileSystem, _directory, kept);
+        UnfollowedFiles.Written(_fileSystem, _tree, place, read.CopyTo, UnfollowedFiles.ModeOf(read), written: _fileSystem.LastWriteTimeUtc(kept), waits: false);
     }
 
     /// <summary><paramref name="file"/> with its bytes kept in the look's directory, by its object and mode, so a file no program changes is kept once for the step.</summary>

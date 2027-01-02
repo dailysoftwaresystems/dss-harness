@@ -82,6 +82,18 @@ public sealed class RazorExtractor : ICodeGraphExtractor
     /// <inheritdoc/>
     public string? CompiledTo => CSharpExtractor.Name;
 
+    /// <summary>What a view's C# lies by, C#'s reader says: its nodes are of C#'s kinds, and read by it.</summary>
+    private static readonly CSharpExtractor Written = new();
+
+    /// <inheritdoc/>
+    public bool LaysOut(ExtractNode named) => Written.LaysOut(named);
+
+    /// <inheritdoc/>
+    public bool LiesBy(ExtractNode field, ExtractNode named, bool isBound = false) => Written.LiesBy(field, named, isBound);
+
+    /// <inheritdoc/>
+    public bool IsLaidOut(ExtractNode type, FileExtract file) => Written.IsLaidOut(type, file);
+
     /// <inheritdoc/>
     /// <remarks>Its unit, as C#'s (<see cref="CSharpExtractor.UnitOf(string)"/>).</remarks>
     public string? UnitOf(string id) => CSharpIds.AssemblyOf(id);
@@ -250,8 +262,9 @@ public sealed class RazorExtractor : ICodeGraphExtractor
         }
 
         references = [.. references.OrderBy(reference => reference.Line)];
+        var merged = EmbeddedCode.Merged(new FileExtract(nodes) { References = references, Paths = paths.Count > 0 ? paths : null }, embedded);
         return new RazorRead(
-            EmbeddedCode.Merged(new FileExtract(nodes) { References = references, Paths = paths.Count > 0 ? paths : null }, embedded),
+            input.Compared ? merged with { CodeOrders = [.. merged.CodeOrders ?? [], .. OrdersOf(merged)] } : merged,
             from,
             references,
             paths,
@@ -259,6 +272,12 @@ public sealed class RazorExtractor : ICodeGraphExtractor
 
         CodeRegion Region(long at, string code) => new(from, at, code);
     }
+
+    /// <summary>Of each type its code declares whose values lie as their fields do, those in the order they are written in, as of a C# file (<see cref="CodeOrder.Layout"/>): what is read of a view is told by its tokens, which say nothing of it.</summary>
+    private static IEnumerable<CodeOrder> OrdersOf(FileExtract read)
+        => read.Nodes.Where(node => node is { Kind: CodeNodeKinds.Member, Parent: not null, SubKind: "field" or "property" } && !node.Modifiers.Contains(CodeModifiers.Static, StringComparer.Ordinal) && !node.Modifiers.Contains(CodeModifiers.Constant, StringComparer.Ordinal))
+            .GroupBy(node => node.Parent!)
+            .Join(read.Nodes.Where(node => node.Kind == CodeNodeKinds.Type && Written.IsLaidOut(node, read)), fields => fields.Key, type => type.Id, (fields, type) => new CodeOrder(type.Id, string.Empty, CodeOrder.Layout, [.. fields.Select(field => (field.Id.Whole(), true)).Distinct()]));
 
     /// <summary>The whole name of the class a build compiles the file of <paramref name="extract"/> into; null where the extract says none.</summary>
     /// <param name="extract">The extract of a Razor file.</param>

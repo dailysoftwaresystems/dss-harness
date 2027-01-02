@@ -55,12 +55,12 @@ Where a line says that a step left no output, that thing was not read or did not
    - **fix**: work items that put it right this time - at most four, each sized to one builder's cycle, with the
      paths it owns, the tests that show the failure is gone - or, where no test can, why in noTests - and its
      definition of done, by the rule for a definition of done below, the run's base commit being
-     `{orient.startCommit}`, of which the first statement is that `{source.step}` would now pass; no file under two
-     items;
+     `{orient.startCommit}`, of which the first statement is that `{source.step}` would now pass; of several items, each red test
+     and each leg whose build or whole run failed in the mends of the one that turns it green; no file under two items;
    - **retry**: only where you can say what is different now, so that running the step again will pass;
    - **person**: where only a person can give what is needed, or every remedy the evidence supports was tried and
      failed. Give the choices, at least two, each with what it leads to; recommend none: the run's advisor does.
-4. Never weaken what found the failure to make it pass.
+4. Never weaken what found the failure to make it pass: leave no leg out, switch no setting off, skip no test.
 
 ## What to return
 
@@ -70,6 +70,10 @@ work items where the course is fix, empty otherwise; the choices where the cours
 ## A definition of done
 
 {text.done}
+
+## A test that cannot run
+
+{text.testsKept}
 
 ## Issues that were there before
 

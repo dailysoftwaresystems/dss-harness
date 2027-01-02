@@ -16,6 +16,9 @@ namespace DssHarness.Core.Application;
 /// </remarks>
 public sealed class DssHarnessHost
 {
+    /// <summary>What the program does last, whatever its command came to: what this process told every other of its launches is taken back (<see cref="Git.GitWorkRecords.LeaveAll"/>).</summary>
+    public static void ProcessEnds() => Git.GitWorkRecords.LeaveAll();
+
     private readonly Func<SessionOptions, OperationId, IServiceProvider> _services;
     private readonly Lock _gate = new();
 

@@ -564,9 +564,35 @@ public static class SyncServe
     /// <summary>
     /// Keeps one piece of a file aside in the copy until the whole of it has arrived and is put in place
     /// (<see cref="PlacePieces"/>): <c>write-piece &lt;root&gt; &lt;path&gt; &lt;bytes before it&gt; &lt;its hash&gt;
-    /// &lt;content&gt;</c>. A piece at the start begins the file again; any other follows what arrived before it.
+    /// &lt;content&gt; &lt;the whole file's hash&gt;</c>. A piece at the start begins the file again; any other follows what arrived before it.
     /// </summary>
     public const string WritePiece = "write-piece";
+
+    /// <summary>
+    /// Answers what is kept of a file whose carrying a lost connection left part way (<see cref="ISyncTransport.BeginPiecesAsync"/>):
+    /// <c>begin-pieces &lt;root&gt; &lt;path&gt; &lt;length&gt; &lt;hash&gt; &lt;bytes of a piece&gt;</c>, answered with a <see cref="PiecesHeld"/>.
+    /// </summary>
+    public const string BeginPieces = "begin-pieces";
+
+    /// <summary>
+    /// Answers the hashes of a file's first pieces (<see cref="ISyncTransport.HashPiecesAsync"/>): <c>hash-pieces &lt;root&gt; &lt;path&gt;
+    /// &lt;bytes of a piece&gt; &lt;how many&gt;</c>, then <see cref="Hiding"/>'s words where a pull asks, answered with a <see cref="PiecesHeld"/>.
+    /// </summary>
+    public const string HashPieces = "hash-pieces";
+
+    /// <summary>
+    /// Reads the first pieces of several files for a pull, one after another (<see cref="ISyncTransport.PullFilesAsync"/>):
+    /// <c>pull-many &lt;root&gt; &lt;bytes of a piece&gt; &lt;how many files&gt; &lt;paths&gt;</c>, then <see cref="Hiding"/>'s words, each
+    /// answered with a <see cref="SyncFileAnswer"/> and its content's lines, until a piece's bytes are answered.
+    /// </summary>
+    public const string PullMany = "pull-many";
+
+    /// <summary>
+    /// Answers what is kept of a pack of history whose carrying a lost connection left part way
+    /// (<see cref="ISyncTransport.BeginHistoryAsync"/>): <c>begin-history &lt;root&gt; &lt;submodule or none&gt; &lt;pack&gt; &lt;length&gt;
+    /// &lt;bytes of a piece&gt;</c>, answered with a <see cref="PiecesHeld"/>.
+    /// </summary>
+    public const string BeginHistory = "begin-history";
 
     /// <summary>
     /// Puts a file whose pieces have all arrived in place, once what they hold together is what the file is said to hold:
@@ -654,8 +680,8 @@ public static class SyncServe
 
     /// <summary>
     /// The piece of a file a <see cref="WritePiece"/> request carries, checked against the hash its sender took of it: after
-    /// the copy's root, the file's path, how many bytes of it come before the piece, the piece's hash, and its content's
-    /// base64.
+    /// the copy's root, the file's path, how many bytes of it come before the piece, the piece's hash, its content's
+    /// base64, and the hash of the whole file.
     /// </summary>
     /// <param name="arguments">The request's arguments, the copy's root first.</param>
     /// <exception cref="HarnessException">
@@ -663,7 +689,15 @@ public static class SyncServe
     /// otherwise than it was sent, said naming the piece (<see cref="PieceChanged"/>, <see cref="ArrivedOtherwise"/>).
     /// </exception>
     public static SyncPieceWrite PieceIn(IReadOnlyList<string> arguments)
-        => PieceOf(arguments, "The piece of a file to write", "its file's path", PieceStartsAt);
+    {
+        ArgumentNullException.ThrowIfNull(arguments);
+
+        // Read as a pack's piece is, and beside it what the pieces are kept under.
+        return arguments.Count == 6
+            ? PieceOf([.. arguments.Take(5)], "The piece of a file to write", "its file's path", PieceStartsAt) with { Whole = arguments[5] }
+            : throw DifferentBuilds($"The piece of a file to write arrived in a shape this build cannot read: {ReportText.Counted(arguments.Count - 1, "argument")} "
+                + "after the copy's root, where a piece is its file's path, the bytes before it, its hash, its content and the hash of the whole file. The two ends are different builds.");
+    }
 
     /// <summary>
     /// The piece of a pack of history a <see cref="HistoryPiece"/> request carries, checked as a piece of a file is
@@ -1802,11 +1836,12 @@ public sealed record SyncMountsAnswer(string? Table, string? Why)
 /// words, words without their code or left empty, or success (<see cref="UnreadMarker.Of"/>) - as made, or as a host's
 /// answer is read (<see cref="SyncServe.ReadAnswer{T}"/>).
 /// </exception>
+/// <param name="Bytes">What its removal freed, added up as it went; null where it was not removed.</param>
 /// <remarks>
 /// A copy whose marker could not be read, or which a run keeps, is answered so, since protocol 29, rather than as the host's
 /// failure: its exit code alone, which other refusals share, could not tell the machine asking why the copy was left.
 /// </remarks>
-public sealed record SyncRemoveAnswer(CopyRemoval? Removal, int? ProblemCode = null, string? Problem = null, WorkerLeft? Kept = null)
+public sealed record SyncRemoveAnswer(CopyRemoval? Removal, int? ProblemCode = null, string? Problem = null, WorkerLeft? Kept = null, long? Bytes = null)
 {
     /// <inheritdoc cref="SyncRemoveAnswer" path="/param[@name='Removal']"/>
     public CopyRemoval? Removal { get; } = (Removal, UnreadMarker.Of(ProblemCode, Problem), Kept) switch
@@ -1873,6 +1908,16 @@ public static class UnreadMarker
         _ => throw new ArgumentException(
             "Why a copy's marker could not be read is given in the code of what kept it from being read and in words of why, both, the code never success and the words never empty."),
     };
+}
+
+/// <summary>What became of a copy that was to be removed.</summary>
+/// <param name="As">What was found at its path, and so done.</param>
+/// <param name="Bytes">What the removal freed, added up as each file went, one another name holds still counting nothing; null where none was made, or nobody counted.</param>
+public readonly record struct CopyRemoved(CopyRemoval As, long? Bytes = null)
+{
+    /// <summary>What was found, with nothing counted.</summary>
+    /// <param name="removal">What was found at its path.</param>
+    public static implicit operator CopyRemoved(CopyRemoval removal) => new(removal);
 }
 
 /// <summary>What removing a copy found at its path, and so did.</summary>
@@ -2901,7 +2946,8 @@ public sealed record SyncFileAnswer(long Length, string? ContentHash, string Pie
 /// <param name="Path">The file, relative to the copy's root.</param>
 /// <param name="Offset">How many bytes of the file come before the piece.</param>
 /// <param name="Bytes">The piece, decoded and checked against the hash its sender took of it.</param>
-public sealed record SyncPieceWrite(string Path, long Offset, byte[] Bytes);
+/// <param name="Whole">The hash of the whole file; empty for a pack of history, which its name says.</param>
+public sealed record SyncPieceWrite(string Path, long Offset, byte[] Bytes, string Whole = "");
 
 /// <summary>What one directory of a copy holds, as a pull that names it brings it back.</summary>
 /// <remarks>

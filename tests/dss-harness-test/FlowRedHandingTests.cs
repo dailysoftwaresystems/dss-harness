@@ -1302,45 +1302,6 @@ public sealed class FlowRedHandingTests
     }
 
     /// <summary>
-    /// The share of the run's dollars an attempt is asked with is the one of the grant it is marked with: the first
-    /// attempt's of the first amount, and - more granted as its share ended it - the next one's of both. Red where the share
-    /// and its grant are read apart (FlowCoordinator's DollarShareOf), or either is left as it was.
-    /// </summary>
-    [Fact]
-    public async Task AnAttemptsShareOfTheBudget_IsMarkedWithTheGrantItWasReckonedUnder()
-    {
-        var definition = WorkflowFileParser.Parse("workflows/flow/flow.yml", """
-            name: flow
-            budget:
-              usd: 100
-              reservePercent: 10
-            answers:
-              runBudget:
-                answer: yes
-                times: 1
-            steps:
-              - name: think
-                type: reason
-                prompt: think.md
-                outputs: out.json
-            """);
-        var shares = new List<(double?, int)>();
-        FlowCoordinator? coordinator = null;
-        var runner = new HandingRunner().On("think", run =>
-        {
-            shares.Add((run.BudgetLeftUsd, coordinator!.Instances["think"].ShareGrant));
-            return run.Attempt == 1
-                ? FlowStepResult.AtTheRunsReserve("'think' spent what was left of the run's budget before its reserve")
-                : FlowStepResult.Ended(passed: true, HarnessExit.Success);
-        });
-        coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), workflowFile: (_, _) => "Do it.");
-        var cancel = TestContext.Current.CancellationToken;
-
-        Assert.Equal(FlowRunStatus.Done, (await coordinator.EndsAsync(cancel)).Status);
-        Assert.Equal([(90.0, 0), (180.0, 1)], shares);
-    }
-
-    /// <summary>
     /// What is red, as a prompt reads it of the run, says a red leg's first error read from its typed digest though its
     /// entry hands the whole log alone. Red where the engine does not keep what the digests of the output say first
     /// (FlowCoordinator's Red, CheckOf).

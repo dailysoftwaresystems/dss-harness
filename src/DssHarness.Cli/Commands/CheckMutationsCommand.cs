@@ -98,6 +98,7 @@ internal static class CheckMutationsCommand
                     : null,
                 ForceLock = LockForces.Of(arguments.GetValue(ForceLockOption)),
                 Json = context.Json,
+                BringsLeftBack = true,
                 UseStaged = arguments.GetValue(UseStagedOption),
                 Here = arguments.GetValue(DispatchOptions.Here),
                 SelfTest = arguments.GetValue(SelfTestOption),

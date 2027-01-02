@@ -660,6 +660,30 @@ public sealed class FoldStepTests : AsTheEngineRuns
     }
 
     /// <summary>
+    /// A fold refused names each path it was refused for in what its step says: from its dry run, and - where its dry run
+    /// stood and its apply was refused - from the apply, each beneath the summary. Red where the step keeps the summary alone.
+    /// </summary>
+    [Fact]
+    public async Task ARefusedFold_SaysTheLinesTheFoldSaid_FromItsDryRunAndFromItsApply()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync(Agent);
+        OrchestrationKit.Write(worktree, "b.txt", "two\nagent edit\n");
+        OrchestrationKit.Write(kit.Main, "b.txt", "two\nmain edit\n");
+
+        var refused = await Runner(kit).RunAsync(Run(kit, Fold()), Token);
+
+        Assert.StartsWith($"{refused.DryRun!.Summary}\n", refused.DryRun.Said, StringComparison.Ordinal);
+        Assert.Contains("\n  'b.txt': ", refused.DryRun.Said, StringComparison.Ordinal);
+
+        var held = UseCaseResult<AgentVerbFacts>.From(CommandOutcome.Failed(HarnessExit.Refused, "held") with { Cause = OutcomeCause.LockHeld, Details = ["  run 'r' holds it"] });
+        var applied = await Folding(kit, Scripted(Sound("b.txt"), held)).RunAsync(Run(kit, Fold()), Token);
+
+        Assert.Equal((HarnessExit.Refused, OutcomeCause.LockHeld, "held\n  run 'r' holds it"), (applied.Exit, applied.Cause, applied.Error));
+    }
+
+    /// <summary>
     /// An apply refused under its hold for what its dry run never named - its trees moved between the two - is weighed
     /// again, and the apply is held to exactly what the dry run named; one a run holds the tree of, or whose files another
     /// program holds, is waited out by the retry table, never weighed again here.
@@ -1694,6 +1718,38 @@ public sealed class FoldStepTests : AsTheEngineRuns
         Assert.Equal(head, await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token));
     }
 
+    /// <summary>
+    /// The step that deletes an agent keeps what the builds in its tree came to, those of the copies its legs worked in among them, as
+    /// each build recorded it - so the end of the run says what its slices freed, and no file was counted for it.
+    /// </summary>
+    [Fact]
+    public async Task ADeletedAgent_LeavesWhatItsBuildsCameTo_ForTheRunsEndToSay()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync(Agent);
+
+        foreach (var (place, bytes) in new[] { ("build/x86_64-gcc-debug", 4000L), (".legs/0a1b2c3/build/x86_64-gcc-debug", 500L) })
+        {
+            var build = Path.Combine(worktree, place.Replace('/', Path.DirectorySeparatorChar));
+
+            Directory.CreateDirectory(build);
+            await File.WriteAllTextAsync(
+                Path.Combine(build, DssHarness.Core.Build.BuildRecord.FileName),
+                (DssHarness.Core.Build.BuildRecord.Parse("clean\nx86_64-gcc-debug\n") with { Bytes = bytes }).Write(),
+                Token);
+        }
+
+        var runner = new DeleteAgentStepRunner(
+            kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges, kit.Harness.RerunTree, kit.Harness.FileSystem);
+
+        var ended = await runner.RunAsync(Run(kit, Delete() with { DiscardUncommitted = true }), Token);
+
+        Assert.True(ended.Exit is HarnessExit.Success, ended.Error);
+        Assert.False(Directory.Exists(worktree));
+        Assert.Equal(new DssHarness.Core.Space.AgentsFreed(1, 4500), DssHarness.Core.Space.AgentsFreed.Of(kit.Harness.FileSystem, kit.Layout));
+    }
+
     /// <summary>The <c>waited</c> member of a step's output: what it waited out for the main tree's lock, and how long.</summary>
     private static JsonObject WaitedOf(FlowStepResult ended) => ended.Output![MainTreeWriteLock.WaitedMember]!.AsObject();
 
@@ -1722,7 +1778,8 @@ public sealed class FoldStepTests : AsTheEngineRuns
             kit.Harness.GitClient,
             kit.Harness.GitPublisher,
             kit.Harness.FileSystem,
-            new TestIsolation());
+            new TestIsolation(),
+            new DssHarness.Core.Git.SshHostNames(kit.Harness.ProcessRunner, kit.Harness.Platform));
 
     private static FoldStepRunner Runner(OrchestrationKit kit)
         => new(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService, Ledger(kit), kit.Harness.GraphSyncs, kit.Harness.ItemChanges);

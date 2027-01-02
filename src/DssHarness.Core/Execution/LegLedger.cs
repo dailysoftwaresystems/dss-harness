@@ -222,6 +222,12 @@ public sealed record LegEntry
     /// <summary>What the leg's build lacks, where it ended unwitnessed for it (<see cref="ReachedVerdict.Lacks"/>); null on every other leg.</summary>
     public BuildLacks? Lacks { get; init; }
 
+    /// <summary>Who can mend what the leg ended on, where its verdict does not tell (<see cref="ReachedVerdict.Mend"/>); null on every other leg.</summary>
+    public EndMend? Mend { get; init; }
+
+    /// <summary>Whether nothing of the leg ran for a copy a path in which would be too long for its machine (<see cref="ReachedVerdict.PathTooLong"/>).</summary>
+    public bool PathTooLong { get; init; }
+
     /// <summary>
     /// The compilers CMake configured the leg's build with, as it reported them: named on its line
     /// with whatever verdict it reached, so every verdict says which compiler produced what it judged.
@@ -330,6 +336,14 @@ public sealed record LegEntry
     public Testing.LegReported? Reported { get; init; }
 
     /// <summary>
+    /// Of a leg whose tests ran inside the operating system's isolation, the exclusions its test invocation's
+    /// <c>ownIsolation</c> gave its runner, as declared: the tests they name were not run, for each starts an isolation of its
+    /// own, which the system makes none of inside another. Owed to a run outside every isolation, whatever this leg came to.
+    /// Empty on every other leg.
+    /// </summary>
+    public IReadOnlyList<string> NotRunIsolated { get; init; } = [];
+
+    /// <summary>
     /// Where a call asked for the leg's listing (<see cref="Testing.TestRequest.ListTests"/>), each unit its runner listed on
     /// the leg's own build, in its order, with the names its tests are listed by (<see cref="Testing.Affected.LegListedUnit"/>):
     /// what a call may name to run. <see langword="null"/> on every other leg, and where it could not be listed.
@@ -428,6 +442,20 @@ public sealed record LegEntry
     /// where no host was lost.
     /// </summary>
     public IReadOnlyList<Hosts.HostOutage> Outages { get; init; } = [];
+
+    /// <summary>
+    /// Why the machine that placed the leg placed it where it ran, where that is not simply the first host that takes it;
+    /// <see langword="null"/> otherwise, and on the line of a host another machine sent it to.
+    /// </summary>
+    public LegChosen? Chosen { get; init; }
+
+    /// <summary>
+    /// Whether its work ran to its end, so the memory it took is what such work takes: it passed, or its tests ended and are what failed - every red one is
+    /// known, or, where its runner writes no report, its last lines counted them. One stopped, not built or cut short may have taken less.
+    /// </summary>
+    internal bool RanToItsEnd
+        => Verdict == LegVerdict.Passed
+            || (Verdict == LegVerdict.Failed && !CutShort && Red is { } red && (red.Named || (red.Unknown == LegRed.NoReport && TestCount > 0)));
 
     /// <summary>
     /// Where this machine kept <see cref="Outages"/> as each was made (<see cref="LegRecords.Outages"/>); <see langword="null"/>
@@ -553,6 +581,10 @@ public sealed class LegLedger(IHarnessOutput output, string commandName, bool di
     /// whatever made that line - a sync spent ends the leg with a line the executor makes.
     /// </summary>
     private readonly Dictionary<string, List<Hosts.HostOutage>> _outages = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, RunId> _begunThere = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Why each leg was placed where it was, by its name, where that is said (<see cref="Placed"/>).</summary>
+    private readonly Dictionary<string, LegChosen> _placed = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Each leg whose tries of a lost host were kept, and where, in the order the first of each was kept: told on every exit,
@@ -692,6 +724,20 @@ public sealed class LegLedger(IHarnessOutput output, string commandName, bool di
         }
     }
 
+    /// <summary>Keeps why <paramref name="leg"/> was placed where it runs, for its line, whatever makes that line.</summary>
+    /// <param name="leg">The leg.</param>
+    /// <param name="chosen">Why.</param>
+    public void Placed(string leg, LegChosen chosen)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(leg);
+        ArgumentNullException.ThrowIfNull(chosen);
+
+        lock (_gate)
+        {
+            _placed[leg] = chosen;
+        }
+    }
+
     /// <summary>
     /// Keeps a try <paramref name="leg"/>'s work made of a host lost under it, as it is made (<see cref="Hosts.HostOutages"/>):
     /// in the leg's records at once, where the ledger keeps them (<see cref="OutageRecords"/>), and on its line as it is
@@ -727,6 +773,33 @@ public sealed class LegLedger(IHarnessOutput output, string commandName, bool di
     }
 
     /// <summary>
+    /// Keeps that a host began a run of <paramref name="leg"/> under this machine's <paramref name="run"/>: where that host then never
+    /// hands back the leg's line, the line made here names the command that asks it how far the run there had come.
+    /// </summary>
+    /// <param name="leg">The leg.</param>
+    /// <param name="run">This run.</param>
+    public void BegunThere(string leg, RunId run)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(leg);
+        ArgumentNullException.ThrowIfNull(run);
+
+        lock (_gate)
+        {
+            _begunThere[leg] = run;
+        }
+    }
+
+    /// <summary>Whether the host <paramref name="leg"/> ran on was lost under it and not reached again (<see cref="Hosts.HostOutages.LeftLost"/>).</summary>
+    /// <param name="leg">The leg.</param>
+    public bool LeftLost(string leg)
+    {
+        lock (_gate)
+        {
+            return _outages.GetValueOrDefault(leg) is { } tries && Hosts.HostOutages.LeftLost(tries);
+        }
+    }
+
+    /// <summary>
     /// Records a leg's verdict, and says it - unless the machine that dispatched it here says so itself. A leg is
     /// recorded exactly once; recording it twice is a defect, because the second entry would give one leg two verdicts
     /// in a table that promises one. What it did with its set-ups (<see cref="SetUpsEnded"/>), what a work item's
@@ -757,9 +830,19 @@ public sealed class LegLedger(IHarnessOutput output, string commandName, bool di
                 entry = entry with { Affected = chosen };
             }
 
+            if (_placed.GetValueOrDefault(entry.Leg) is { } placed)
+            {
+                entry = entry with { Chosen = placed };
+            }
+
             if (_outages.GetValueOrDefault(entry.Leg) is { Count: > 0 } tries)
             {
                 entry = entry with { Outages = [.. entry.Outages, .. tries], OutagesRecord = _outageRecords.Of(entry.Leg) };
+            }
+
+            if (entry is { Verdict: LegVerdict.SkippedUnavailable, HostRunId: null } && _begunThere.GetValueOrDefault(entry.Leg) is { } run)
+            {
+                entry = entry with { Detail = $"{entry.Detail.TrimEnd('.')}; how far its run there had come, '{Hosts.ToolPackage.Command} {Runs.RunStateService.CommandName} {run.Value} --hosts' tells once the host answers" };
             }
 
             _entries.Add(entry);

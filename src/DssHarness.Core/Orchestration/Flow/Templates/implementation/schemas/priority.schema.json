@@ -141,7 +141,8 @@
           "where",
           "evidence",
           "blocks",
-          "reaches"
+          "reaches",
+          "belongsTo"
         ],
         "properties": {
           "title": {
@@ -186,6 +187,10 @@
               "more"
             ],
             "description": "What it reaches today: nothing, where nothing meets it; rare, where only a rare case does; more for every other, and wherever you do not know."
+          },
+          "belongsTo": {
+            "type": "string",
+            "description": "The id of the open problem of this run that yours is part of: the same code decides both, or one cause makes both. none where there is none. The run's answer lists the open ones with their titles and places; search_issues finds them too."
           }
         }
       }

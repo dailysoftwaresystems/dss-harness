@@ -59,6 +59,11 @@ internal static class TestHost
     /// <summary>The dotnet host running this suite, so children use the same runtime.</summary>
     internal static string DotnetExecutable { get; } = ResolveDotnet();
 
+    /// <summary>The words that start this suite again as it was started: its own executable, or the dotnet host with the suite's assembly.</summary>
+    internal static (string Program, string[] First) Itself { get; } = Path.GetFileNameWithoutExtension(Environment.ProcessPath!).Equals("dotnet", StringComparison.OrdinalIgnoreCase)
+        ? (Environment.ProcessPath!, [AssemblyPath])
+        : (Environment.ProcessPath!, []);
+
     /// <summary>
     /// Takes the terminal's interruption back for the children a test starts, where the runner of this process had it
     /// ignored: a script's background job - a shard run of the suite among them - is started with the interruption

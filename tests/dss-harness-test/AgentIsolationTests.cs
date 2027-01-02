@@ -422,13 +422,13 @@ public sealed class AgentIsolationTests
         // layer writes - of which the mirror of its tree holds nothing, and the places its work writes - its caches among
         // them - which no alternate a sealed git directory's mirror keeps may name; the worktree's own git directory, which
         // its work writes, mirrored as one the work writes, its configuration the tool's, and the main checkout's sealed, its
-        // configuration the person's. A pin is compared by what it holds, its hidden places and the places written as
+        // configuration the person's; and of both, the file that names the stores they borrow from kept from the work. A pin is compared by what it holds, its hidden places and the places written as
         // sequences.
         IReadOnlyList<string> written = [worktree, work, own, caches];
         Assert.Equal(
             (
-                new GitDirectoryPin(worktree, own, own) { Hidden = hidden, Written = written, GitMirrored = true },
-                new GitDirectoryPin(kit.Main, git, git) { Hidden = hidden, Written = written }),
+                new GitDirectoryPin(worktree, own, own) { Hidden = hidden, Written = written, GitMirrored = true, AlternatesSealed = true },
+                new GitDirectoryPin(kit.Main, git, git) { Hidden = hidden, Written = written, AlternatesSealed = true }),
             (pins.Of(worktree), pins.Of(kit.Main)));
 
         // What every process reads of the launch, recorded before its work starts: this process's record, the main checkout's
@@ -549,7 +549,7 @@ public sealed class AgentIsolationTests
         var claude = Directory.CreateDirectory(Path.Combine(home.Path, ".claude")).FullName;
         var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null);
 
-        var hidden = isolation.Hidden(new HarnessConfig { Worktrees = OrchestrationKit.Settings }, kit.Main);
+        var hidden = await isolation.HiddenAsync(new HarnessConfig { Worktrees = OrchestrationKit.Settings }, kit.Main, Token);
 
         Assert.Equal(
             [
@@ -585,7 +585,7 @@ public sealed class AgentIsolationTests
             new HomedPlatform(home.Path),
             name => name == "AWS_SHARED_CREDENTIALS_FILE" ? Path.Combine(linked, "credentials") : null);
 
-        var hidden = isolation.Hidden(new HarnessConfig { Worktrees = OrchestrationKit.Settings }, kit.Main);
+        var hidden = await isolation.HiddenAsync(new HarnessConfig { Worktrees = OrchestrationKit.Settings }, kit.Main, Token);
 
         Assert.Equal(
             [new IsolatedPath(Path.Combine(real, "credentials"), Directory: false)],
@@ -685,6 +685,7 @@ public sealed class AgentIsolationTests
         Assert.Contains(new IsolatedWrite(Path.Combine(kit.Main, HarnessLayout.DirectoryName), Directory: true, Writable: false), writes);
         Assert.Contains(new IsolatedWrite(Path.Combine(kit.Main, HarnessLayout.SideTasksDirectoryName), Directory: true, Writable: false), writes);
         Assert.Contains(new IsolatedWrite(Path.Combine(kit.Main, HarnessLayout.DownloadsDirectoryName), Directory: true, Writable: false), writes);
+        Assert.Contains(new IsolatedWrite(Path.Combine(kit.Main, HarnessLayout.PackagesDirectoryName), Directory: true, Writable: false), writes);
         Assert.DoesNotContain(writes, write => write.Path == records || Path.GetFileName(write.Path) == HarnessLayout.SyncedCopyMarkerName);
         Assert.False(Directory.Exists(records), records);
         Assert.False(File.Exists(Path.Combine(kit.Main, HarnessLayout.DirectoryName, HarnessLayout.SyncedCopyMarkerName)));
@@ -1236,7 +1237,7 @@ public sealed class AgentIsolationTests
         Assert.Equal(
             (true, $"'step' is refused: {OwnWhy}, and under either mode of agentPolicy.isolation nothing the agents wrote is built, tested or run here; {Remedy}"),
             (legs.Refused, legs.Refusal("'step'")));
-        var pulled = Assert.Throws<HarnessException>(() => isolation.Hidden(config, kit.Main));
+        var pulled = await Assert.ThrowsAsync<HarnessException>(() => isolation.HiddenAsync(config, kit.Main, Token));
         Assert.Equal(
             (HarnessExit.Refused, $"Nothing is read out of what isolated work wrote: {OwnWhy}, and no read may reach a place the isolation hides; {Remedy}."),
             (pulled.ExitCode, pulled.Message));
@@ -1362,7 +1363,7 @@ public sealed class AgentIsolationTests
             (true, $"'step' is refused: {OwnWhy}, and under either mode of agentPolicy.isolation nothing the agents wrote is built, tested or run here; {remedy}"),
             (legs.Refused, legs.Refusal("'step'")));
         Assert.Equal((true, OwnWhy, remedy, (string?)null), (launched.Mechanism is null, launched.Record.None, launched.Remedy, launched.Notice));
-        var pulled = Assert.Throws<HarnessException>(() => isolation.Hidden(config, kit.Main));
+        var pulled = await Assert.ThrowsAsync<HarnessException>(() => isolation.HiddenAsync(config, kit.Main, Token));
         Assert.Equal(
             (HarnessExit.Refused, $"Nothing is read out of what isolated work wrote: {OwnWhy}, and no read may reach a place the isolation hides; {remedy}."),
             (pulled.ExitCode, pulled.Message));
@@ -1964,7 +1965,7 @@ public sealed class AgentIsolationTests
                 "Tree: $\"'{target}', a configuration git reads or one",
                 "Tree: $\"'{pointer}' is there, and the repository kee",
                 "Machine: $\"'{pointer}' cannot be held, for the reposito",
-                "Machine: $\"'{credential.Path}' is hidden as a place the",
+                "Machine: $\"'{credential.Path}' is hidden as {credential",
                 "Tree: $\"git's configuration includes '{target}', whi",
                 "Tree: $\"'{link}' is a link inside a place the agent",
                 "Machine: $\"{(link is null ? $\"'{path}'\" : $\"'{link}' le",
@@ -3144,7 +3145,7 @@ public sealed class AgentIsolationTests
 
         using var leg = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
 
-        Assert.Equal([Path.Combine(kept.Path, "GitHub CLI"), .. gnupg, Path.Combine(kept.Path, "gcloud")], InKept(isolation.Hidden(config, kit.Main).Places.Select(place => place.Path)));
+        Assert.Equal([Path.Combine(kept.Path, "GitHub CLI"), .. gnupg, Path.Combine(kept.Path, "gcloud")], InKept((await isolation.HiddenAsync(config, kit.Main, Token)).Places.Select(place => place.Path)));
         Assert.Contains(new IsolatedPath(keys, Directory: true), leg.Profile!.Hidden);
         Assert.Equal([Path.Combine(kept.Path, "GitHub CLI"), .. gnupg, Path.Combine(kept.Path, "gcloud")], InKept((await launch.HiddenAsync(config, new HarnessLayout(kit.Main, kit.Main), Token)).CredentialPlaces.Select(place => place.Path)));
     }
@@ -3304,7 +3305,7 @@ public sealed class AgentIsolationTests
         if (submodule)
         {
             await kit.Harness.InitializeGitRepositoryAsync(elsewhere.Path, Token);
-            await kit.GitAsync(kit.Main, "-c", "protocol.file.allow=always", "submodule", "--quiet", "add", elsewhere.Path, "lib");
+            await kit.Harness.AddSubmoduleAsync(kit.Main, elsewhere.Path, "lib", Token);
             await kit.Harness.CommitAllAsync(kit.Main, "a submodule", Token);
         }
 
@@ -3979,7 +3980,7 @@ public sealed class AgentIsolationTests
         Assert.Equal(
             (true, $"'step' is refused: {Why}, and under either mode of agentPolicy.isolation no hook of the repository's runs over the agents' work here; {Remedy}", (string?)null),
             (hooks.Refused, hooks.Refusal("'step'"), hooks.Notice));
-        var pulled = Assert.Throws<HarnessException>(() => isolation.Hidden(config, kit.Main));
+        var pulled = await Assert.ThrowsAsync<HarnessException>(() => isolation.HiddenAsync(config, kit.Main, Token));
         Assert.Equal(
             (HarnessExit.Refused, $"Nothing is read out of what isolated work wrote: {Why}, and no read may reach a place the isolation hides; {Remedy}."),
             (pulled.ExitCode, pulled.Message));
@@ -4024,7 +4025,7 @@ public sealed class AgentIsolationTests
 
         using var isolated = await isolation.ForLaunchAsync(config, ground, kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
         using var legs = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
-        var pulled = Assert.Throws<HarnessException>(() => isolation.Hidden(config, kit.Main));
+        var pulled = await Assert.ThrowsAsync<HarnessException>(() => isolation.HiddenAsync(config, kit.Main, Token));
 
         Assert.Equal((true, unplaced, (string?)null), (isolated.Mechanism is null, isolated.Unplaced, isolated.Notice));
         Assert.Equal(

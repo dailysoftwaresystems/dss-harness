@@ -11,7 +11,7 @@ namespace DssHarness.Core.Platform;
 public sealed record WindowsContainerHost(Func<WindowsContainerSupport> Support)
 {
     /// <summary>This machine's own answer, from MXC's library.</summary>
-    public static WindowsContainerHost ThisMachine { get; } = new(Asked);
+    public static WindowsContainerHost ThisMachine { get; } = new(Asked) { InsideAContainer = static () => new ProcessView().Own is not null };
 
     /// <summary>
     /// Whether this process's session has a desktop a user sees: a session of a service, or of a connection over ssh, has none,
@@ -19,6 +19,13 @@ public sealed record WindowsContainerHost(Func<WindowsContainerSupport> Support)
     /// others - each ending <see cref="LibraryNotStarted"/> before its first line, while cmd.exe runs.
     /// </summary>
     public Func<bool> HasDesktop { get; init; } = () => Environment.UserInteractive;
+
+    /// <summary>
+    /// Whether this process already runs inside a container of Windows' (<see cref="IProcessView.Own"/>), which has none made inside another: what makes one
+    /// does not answer there (<c>CreateProcessSecurityEnvironment</c> fails with 0x800706D9, asked of MXC 1.3.0 on 2026-12-29). MXC's library says the machine
+    /// has its container all the same, so it is asked apart. Outside one where nothing is given.
+    /// </summary>
+    public Func<bool> InsideAContainer { get; init; } = static () => false;
 
     /// <summary>
     /// Whether this Windows is a Windows Server, as it says itself: its builds are numbered as Windows 11's and are none of

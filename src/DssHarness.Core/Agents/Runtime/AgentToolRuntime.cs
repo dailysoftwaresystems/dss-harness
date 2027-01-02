@@ -38,7 +38,14 @@ public sealed record AgentToolCallRequest(string Id, string Name, string Input);
 /// refusal, recorded as every denial is, and for an input that did not read.
 /// </param>
 /// <param name="GraphPage">The page past the first of an answer of the graph's it gave, as the graph tool kept it; null for any other answer.</param>
-public sealed record AgentToolCallResult(string Id, bool Ok, string Text, string? File, bool Ran, GraphPageAsk? GraphPage = null);
+public sealed record AgentToolCallResult(string Id, bool Ok, string Text, string? File, bool Ran, GraphPageAsk? GraphPage = null)
+{
+    /// <summary>Whether the call's program goes on past this answer, which says how far it is: its own answer comes by <c>wait_call</c>.</summary>
+    public bool GoesOn { get; init; }
+
+    /// <summary>The call whose own answer a <c>wait_call</c> gave; null for every other answer.</summary>
+    public CallAnswered? AnswerOf { get; init; }
+}
 
 /// <summary>
 /// What may cut a turn's calls short - the run pausing, the step past its time, its budget spent before they began - and
@@ -143,7 +150,7 @@ public sealed class AgentToolTally
 /// A replace or an insert needs its file viewed first, by its content: a view records the file's hash, the runtime's own
 /// write records the new one, and an edit of a file whose hash moved since is refused, nothing written. In a turn, calls
 /// that read run together, as many at once as <see cref="MostTogether"/> says; a call that writes or runs stands alone
-/// between them; answers are given in the order the calls were made, every one of them.
+/// between them, but for the reads of files that run beside a build or a test (<see cref="AgentTools.LetsReadsBy"/>); answers are given in the order the calls were made, every one of them.
 /// </remarks>
 public sealed partial class AgentToolRuntime : IServedTools, IDisposable
 {
@@ -189,8 +196,8 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
     private readonly AgentNativeAsk? _native;
 
     /// <summary>
-    /// What a call met that ends the run once the call's own answer is kept (<see cref="RaiseMet"/>): the first place a write's
-    /// graph sync met that the walk could not see past (<see cref="FollowedAsync"/>), or a disk with no room for a file
+    /// What a call met that ends the run once the call's own answer is kept (<see cref="RaiseMet"/>): the first place a sync of the
+    /// graph behind the run's writes met that the walk could not see past (<see cref="ToldBehindAsync"/>), or a disk with no room for a file
     /// downloaded (<see cref="DownloadAsync"/>).
     /// </summary>
     private Exception? _met;
@@ -297,7 +304,8 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
 
     /// <summary>
     /// Runs the calls of one turn: those that read together, at most <see cref="MostTogether"/> at once, each that writes
-    /// or runs alone, after every call before it and before every call after; the answers in the order of the calls.
+    /// or runs alone, after every call before it and before every call after - but that the reads of files asked right after a
+    /// build or a test run beside it (<see cref="AgentTools.LetsReadsBy"/>); the answers in the order of the calls.
     /// </summary>
     /// <remarks>
     /// A turn <paramref name="cut"/> cuts - the run pausing, the step past its time - still answers every call, so the
@@ -360,7 +368,16 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
             if (Alone(calls[at]))
             {
                 await ReadsAsync().ConfigureAwait(false);
-                results[at] = await OneAsync(calls[at]).ConfigureAwait(false);
+                var alone = at;
+
+                while (AgentTools.LetsReadsBy(calls[alone].Name) && at + 1 < calls.Count && AgentTools.ReadsBeside(calls[at + 1].Name))
+                {
+                    reads.Add(++at);
+                }
+
+                var running = OneAsync(calls[alone]);
+                await Task.WhenAll(running, ReadsAsync()).ConfigureAwait(false);
+                results[alone] = await running.ConfigureAwait(false);
             }
             else
             {
@@ -385,7 +402,7 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
         ArgumentNullException.ThrowIfNull(call);
 
         var started = _host.Clock.GetTimestamp();
-        var ended = await EndedAsync(call, await KeptCallAsync(call, cancellationToken).ConfigureAwait(false), started).ConfigureAwait(false);
+        var ended = await EndedAsync(call, await CallAsync(call, cancellationToken).ConfigureAwait(false), started).ConfigureAwait(false);
         RaiseMet();
 
         return ended;
@@ -396,7 +413,9 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
     /// own stream tells the call's end: Claude Code's, whose calls of the engine's tool server end in its stream. A stop that
     /// ended the call having left something is raised as it came, what it left kept for that client to say
     /// (<see cref="TakeStopLeft"/>), for no reply to a stopped call is read. Calls asked together stand as a turn's do: one that
-    /// stands alone (<see cref="Alone"/>) after each asked before it and before each asked after, so no edit lands under a leg's run.
+    /// stands alone (<see cref="Alone"/>) after each asked before it and before each asked after, so no edit lands under a leg's run -
+    /// and a read of files asked after a build or a test began waits for none of it (<see cref="AgentTools.LetsReadsBy"/>).
+    /// Of those that run together at most <see cref="MostTogether"/> do at once, but a wait for a call under way, which does no work.
     /// </summary>
     /// <param name="call">The call.</param>
     /// <param name="cancellationToken">The hard stop.</param>
@@ -416,12 +435,15 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
             if (Alone(call))
             {
                 before = Task.WhenAll(_lastAlone, _lastTogether);
+
+                // What the reads beside a build or a test wait for: what it waits for that may write.
+                _lastWriting = AgentTools.LetsReadsBy(call.Name) ? _lastWriting : ended.Task;
                 _lastAlone = ended.Task;
-                _lastTogether = Task.CompletedTask;
+                _lastTogether = _lastWriting == ended.Task ? Task.CompletedTask : _lastTogether;
             }
             else
             {
-                before = _lastAlone;
+                before = AgentTools.ReadsBeside(call.Name) ? _lastWriting : _lastAlone;
                 _lastTogether = _lastTogether.IsCompleted ? ended.Task : Task.WhenAll(_lastTogether, ended.Task);
             }
         }
@@ -431,7 +453,21 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
             // Its place is taken as it is asked; the call itself never runs on its asker's thread.
             await before.WaitAsync(cancellationToken).ConfigureAwait(ConfigureAwaitOptions.ForceYielding);
 
-            return await ServedAsync(call, cancellationToken).ConfigureAwait(false);
+            if (Alone(call) || call.Name == AgentTools.WaitCall)
+            {
+                return await ServedAsync(call, cancellationToken).ConfigureAwait(false);
+            }
+
+            await _together.WaitAsync(cancellationToken).ConfigureAwait(false);
+
+            try
+            {
+                return await ServedAsync(call, cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                _ = _together.Release();
+            }
         }
         finally
         {
@@ -440,8 +476,12 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
         }
     }
 
-    // The served calls' order: the last that stands alone, and those asked together since.
+    // The served calls' order: the last that stands alone, the last of those that no read runs beside, and the calls asked together since that one.
     private readonly Lock _turns = new();
+
+    // How many served calls that run together do at once.
+    private readonly SemaphoreSlim _together = new(MostTogether, MostTogether);
+    private Task _lastWriting = Task.CompletedTask;
     private Task _lastAlone = Task.CompletedTask;
     private Task _lastTogether = Task.CompletedTask;
 
@@ -451,20 +491,12 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
 
         try
         {
-            kept = await KeptCallAsync(call, cancellationToken).ConfigureAwait(false);
+            kept = await CallAsync(call, cancellationToken).ConfigureAwait(false);
         }
-        catch (OperationCanceledException stopped) when (KnownCauses.Stop(stopped) && StoppedLeavingException.SaidOf(stopped) is { } left)
+        catch (OperationCanceledException stopped) when (KnownCauses.Stop(stopped))
         {
             // What the stop left of the call is kept for the client to say, and the stop goes on as it came.
-            lock (_stopLeft)
-            {
-                if (!_stopLeftOf.TryGetValue(call.Id, out var ends))
-                {
-                    _stopLeftOf.Add(call.Id, ends = []);
-                }
-
-                ends.Add(_stopLeft.AddLast(left));
-            }
+            KeepLeft(call.Id, stopped);
 
             throw;
         }
@@ -472,6 +504,25 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
         RaiseMet();
 
         return kept;
+    }
+
+    /// <summary>Keeps what <paramref name="stopped"/>, the stop of the call <paramref name="call"/>, left, where it left something (<see cref="TakeStopLeft"/>).</summary>
+    private void KeepLeft(string call, OperationCanceledException stopped)
+    {
+        if (StoppedLeavingException.SaidOf(stopped) is not { } left)
+        {
+            return;
+        }
+
+        lock (_stopLeft)
+        {
+            if (!_stopLeftOf.TryGetValue(call, out var ends))
+            {
+                _stopLeftOf.Add(call, ends = []);
+            }
+
+            ends.Add(_stopLeft.AddLast(left));
+        }
     }
 
     /// <summary>
@@ -513,8 +564,8 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
     }
 
     /// <summary>
-    /// Raises what a call met that ends the run, where one did, once the call is kept as answered: the place a write's graph
-    /// sync met that the walk could not see past (<see cref="FollowedAsync"/>), the write standing, as every untold path is
+    /// Raises what a call met that ends the run, where one did, once the call is kept as answered: the place a sync of the graph behind the
+    /// run's writes met that the walk could not see past (<see cref="ToldBehindAsync"/>), the write standing, as every untold path is
     /// (13, naming the place) - never turned into the write's failure, nor a failed answer the run goes on past; and a disk
     /// with no room for a file downloaded (16, naming where), which no other call of the run would find room on.
     /// </summary>
@@ -543,6 +594,9 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
         // Every read of the graph's view the call makes - its tool's, a narrowed read's - waits on this call's stop, never
         // the stop of the call that made the view, ended by now (CodebaseGraphRead.AskedBy).
         using var asked = CodebaseGraphRead.AskedBy(cancellationToken);
+
+        // What works in the tree never waits for the graph: its sync gives way, and goes on once the call ended.
+        using var aside = WorksInTheTree(call) && _run.Graph?.Behind is { } behind ? await behind.StandAsideAsync().ConfigureAwait(false) : null;
 
         // A side-task's write - a file tool that writes, the graph's edit - holds the main tree's
         // lock for its duration (Locks): the engine's folds and commits wait it out, as it waits out theirs, and its chat
@@ -597,6 +651,7 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
             }
         }
 
+        await ToldBehindAsync().ConfigureAwait(false);
         return await FittedAsync(call, await KeptAsync(call, answer, cancellationToken).ConfigureAwait(false), viewing).ConfigureAwait(false);
     }
 
@@ -659,7 +714,8 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
     /// <summary>
     /// Whether <paramref name="call"/> stands alone in its turn - after every call before it and before every call after: a
     /// call of a tool that writes or runs, a leg tool among them, and of the graph tool its <c>edit</c>, the one operation
-    /// of it that writes, and its <c>wholeFile</c>, which changes what the narrowed reads beside it would be answered. A
+    /// of it that writes, and its <c>wholeFile</c>, which changes what the narrowed reads beside it would be answered. The reads
+    /// of files alone run beside some of them (<see cref="AgentTools.LetsReadsBy"/>). A
     /// call of a tool not given, or whose input does not read, runs nothing, and reads with the rest.
     /// </summary>
     /// <param name="call">The call.</param>
@@ -792,11 +848,14 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
     }
 
     /// <summary>The id a <c>read_result</c> asked for; null where its input names none.</summary>
-    private static string? IdAsked(string input)
+    private static string? IdAsked(string input) => InputOf(input)?["id"] is JsonValue id && id.TryGetValue<string>(out var asked) ? asked : null;
+
+    /// <summary>A call's input as the object it is; null where it does not read as one.</summary>
+    private static JsonObject? InputOf(string input)
     {
         try
         {
-            return (JsonDepth.ParseNode(input) as JsonObject)?["id"] is JsonValue id && id.TryGetValue<string>(out var asked) ? asked : null;
+            return JsonDepth.ParseNode(input) as JsonObject;
         }
         catch (JsonException)
         {
@@ -861,7 +920,7 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
             result.Text,
             result.File,
             result.Ran,
-            result.GraphPage)).ConfigureAwait(false);
+            result.GraphPage) { GoesOn = result.GoesOn, AnswerOf = result.AnswerOf }).ConfigureAwait(false);
 
         return result;
     }
@@ -876,6 +935,12 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
         var progress = new CallProgress(call.Id, call.Name, _run.Mask, _host.Clock, (newest, ending) =>
         {
             shown = true;
+
+            if (_goingOn.TryGetValue(call.Id, out var going))
+            {
+                going.Newest = newest;
+            }
+
             CallProgressFile.Write(_host.FileSystem, _run.StepDirectory, newest, ending);
             return Task.CompletedTask;
         });
@@ -1002,6 +1067,12 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
             return Answer.Failed(support.Gone ?? "no codebase graph was built for this run, and the graph tool answers nothing");
         }
 
+        // An edit is answered by its own file, read alone; whatever else is asked of the graph is asked of everything written before.
+        if (input["op"]?.GetValue<string>() is { } named && CodebaseGraphTool.OpOf(named) is { } op && CodebaseGraphTool.Read.Contains(op))
+        {
+            await GraphUpToDateAsync(cancellationToken).ConfigureAwait(false);
+        }
+
         var operations = support.Operations ?? CodebaseGraphTool.Operations(write: true, narrow: false);
         var answer = await tool.RunAsync(input, operations, cancellationToken).ConfigureAwait(false);
 
@@ -1010,7 +1081,7 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
         // The files an answer names are its view's, relative to the tree it is of: each is that tree's, by the tool's own rule.
         if (answer.Outcome == GraphToolOutcome.Wrote && answer.Path is { } wrote)
         {
-            // The graph is synced after each of the run's writes, an edit of its own among them.
+            // The graph is told of each of the run's writes, an edit of its own among them.
             await WroteAsync(AgentGraphSupport.ToolName, tool.FullOf(wrote)).ConfigureAwait(false);
         }
 

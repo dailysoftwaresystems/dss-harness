@@ -449,10 +449,20 @@ public sealed record FlowStepMeasure(
     public FlowStepMeasure GoingOn(int attempt)
         => With(attempt, entry => entry with { Again = FlowStepAttempt.GoesOn });
 
-    /// <summary>This measure with attempt <paramref name="attempt"/> going on itself no more, for it failed.</summary>
-    /// <param name="attempt">The attempt.</param>
-    public FlowStepMeasure GoingOnNoMore(int attempt)
-        => With(attempt, entry => entry.Launched());
+    /// <summary>
+    /// This measure with attempt <paramref name="next"/> going on in the place of attempt <paramref name="ended"/>, which ended
+    /// with no launch begun since the answer that let it go on (<see cref="FlowStepAttempt.GoesOn"/>): the answer and the
+    /// conversation it goes on with, paid for, are the next one's (<see cref="FlowStepAttempt.GoesOnFrom"/>), and how often the
+    /// machine did not answer is counted anew.
+    /// </summary>
+    /// <param name="ended">The attempt that ended.</param>
+    /// <param name="next">The step's next attempt.</param>
+    public FlowStepMeasure TakesUp(int ended, int next)
+    {
+        var from = EntryOf(ended)?.GoesOnFrom ?? ended;
+
+        return With(ended, entry => entry.Launched()).With(next, entry => entry with { Again = FlowStepAttempt.GoesOn, GoesOnFrom = from });
+    }
 
     /// <summary>
     /// This measure with attempt <paramref name="attempt"/> going on itself once <paramref name="seconds"/> have passed
@@ -1209,6 +1219,10 @@ public sealed record FlowStepConversation(long? Tokens = null, long? Context = n
 /// The conversations a reasoning step's attempt held, in order, each begun from the compaction of the one before; null where
 /// no launch of it began.
 /// </param>
+/// <param name="GoesOnFrom">
+/// Of a reasoning step's attempt that took over the answer the one before it ended without a launch on
+/// (<see cref="FlowStepMeasure.TakesUp"/>): the attempt that answer's conversation began in. Null for one whose conversation is its own.
+/// </param>
 public sealed record FlowStepAttempt(
     int N,
     [property: JsonConverter(typeof(FlowTimeConverter)), JsonIgnore(Condition = JsonIgnoreCondition.Never)] DateTimeOffset? StartedAt = null,
@@ -1243,7 +1257,8 @@ public sealed record FlowStepAttempt(
     double? Ran = null,
     string? Again = null,
     int? Unanswered = null,
-    IReadOnlyList<FlowStepConversation>? Conversations = null)
+    IReadOnlyList<FlowStepConversation>? Conversations = null,
+    int? GoesOnFrom = null)
 {
     /// <summary>What <see cref="Again"/> says where the next attempt works as any does.</summary>
     internal const string RunsAgain = "runs";
@@ -1566,6 +1581,10 @@ public sealed record FlowStepPart(
 /// Each shard its tests ran in, in order, with its time: its test phase took as long as at least one of them ran. Null
 /// where they were not split.
 /// </param>
+/// <param name="NotRunIsolated">
+/// What its runner was given to leave out as it ran inside the operating system's isolation, for each test it names starts one of its own
+/// (<see cref="Execution.LegEntry.NotRunIsolated"/>): not run, whatever the leg came to. Null where nothing was left out for it.
+/// </param>
 public sealed record FlowStepLeg(
     string Leg,
     string Verdict,
@@ -1576,7 +1595,8 @@ public sealed record FlowStepLeg(
     int? Warnings = null,
     int? FailedTests = null,
     int? Unparsed = null,
-    IReadOnlyList<FlowStepShard>? Shards = null)
+    IReadOnlyList<FlowStepShard>? Shards = null,
+    IReadOnlyList<string>? NotRunIsolated = null)
 {
     /// <summary>What <paramref name="line"/>, a leg's line of its ledger, says the leg did - the one reading of it, live or read back.</summary>
     /// <param name="line">The leg's line.</param>
@@ -1596,7 +1616,8 @@ public sealed record FlowStepLeg(
             digest?.Warnings,
             digest is null ? null : digest.Failed + digest.Errored + digest.TimedOut + digest.Crashed,
             digest?.UnparsedCount,
-            line.Shards is { } shards ? [.. shards.Ran.Select(shard => new FlowStepShard(shard.Index, shard.Count, shard.Seconds, shard.Verdict, shard.Units))] : null);
+            line.Shards is { } shards ? [.. shards.Ran.Select(shard => new FlowStepShard(shard.Index, shard.Count, shard.Seconds, shard.Verdict, shard.Units))] : null,
+            line.NotRunIsolated.Count > 0 ? line.NotRunIsolated : null);
     }
 
     /// <summary>Whether <paramref name="other"/> is the same leg's record: every member, its phases and its shards in order.</summary>
@@ -1612,7 +1633,8 @@ public sealed record FlowStepLeg(
             && Warnings == other.Warnings
             && FailedTests == other.FailedTests
             && Unparsed == other.Unparsed
-            && (Shards is null ? other.Shards is null : other.Shards is not null && Shards.SequenceEqual(other.Shards));
+            && (Shards is null ? other.Shards is null : other.Shards is not null && Shards.SequenceEqual(other.Shards))
+            && (NotRunIsolated is null ? other.NotRunIsolated is null : other.NotRunIsolated is not null && NotRunIsolated.SequenceEqual(other.NotRunIsolated, StringComparer.Ordinal));
 
     /// <summary>The record's hash, over every member, its phases and its shards in order.</summary>
     public override int GetHashCode()
@@ -1636,6 +1658,11 @@ public sealed record FlowStepLeg(
         foreach (var shard in Shards ?? [])
         {
             hash.Add(shard);
+        }
+
+        foreach (var left in NotRunIsolated ?? [])
+        {
+            hash.Add(left, StringComparer.Ordinal);
         }
 
         return hash.ToHashCode();

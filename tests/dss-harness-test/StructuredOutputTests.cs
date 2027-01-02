@@ -347,23 +347,23 @@ public sealed class StructuredOutputTests
 
     /// <summary>
     /// An output that reads, which a step that judges it finds wrong - a plan its check refuses - is handed back to be put
-    /// right in the same conversation, said by an <see cref="OutputCorrection"/>, and counted with no repair: an output with
-    /// no repair left to it is corrected all the same, and a corrected one completes the run. One the schema refuses is repaired
+    /// right in the same conversation, said by an <see cref="OutputCorrection"/>, and counted with the repairs, one try for each that is no
+    /// better than the best before it: a corrected one completes the run. One the schema refuses is repaired
     /// as ever, the step asked of the members that read (<see cref="AnOutputThatDoesNotReadWhole_IsJudgedByTheMembersThatDo"/>).
     /// </summary>
     [Fact]
-    public async Task AnOutputAStepThatJudgesItFindsWrong_IsHandedBackToBePutRight_AndCountsNoRepair()
+    public async Task AnOutputAStepThatJudgesItFindsWrong_IsHandedBackToBePutRight_InTheOneCountOfItsRepairs()
     {
         var asked = new List<JsonNode>();
         var gate = new StructuredOutputGate(
-            new AgentOutput("o", Step, MaxRepairs: 1) { Corrections = given => { if (given.Unread.Count > 0) { return Task.FromResult<IReadOnlyList<string>>([]); } asked.Add(given.Output.DeepClone()); return Task.FromResult<IReadOnlyList<string>>(given.Output["findings"]![1]!["at"]!.GetValue<string>() == "b.cs" ? ["work item 'one' owns 'b.cs' and must not touch it"] : []); } },
+            new AgentOutput("o", Step, MaxRepairs: 2) { Corrections = given => { if (given.Unread.Count > 0) { return Task.FromResult<IReadOnlyList<string>>([]); } asked.Add(given.Output.DeepClone()); return Task.FromResult<IReadOnlyList<string>>(given.Output["findings"]![1]!["at"]!.GetValue<string>() == "b.cs" ? ["work item 'one' owns 'b.cs' and must not touch it"] : []); } },
             new Masking());
 
-        // The schema refuses the first answer: repaired, its one repair spent, and the check asked of none of its findings.
+        // The schema refuses the first answer: repaired, one of its two tries taken, and the check asked of none of its findings.
         Assert.Null(await Checked(gate, Envelopes.Of(JsonNode.Parse("""{"severity":"high","findings":[{"at":"b.cs"}]}""")), "t"));
         Assert.Empty(asked);
 
-        // The second reads and the check finds it wrong: handed back though no repair is left, said as a correction.
+        // The second reads and the check finds it wrong: handed back by the last of them, said as a correction.
         Assert.Null(await Checked(gate, Envelopes.Of(Output), "t"));
         Assert.Equal(
             [
@@ -457,6 +457,43 @@ public sealed class StructuredOutputTests
         Assert.Equal(2, asked);
         Assert.Equal([1, 2], _events.OfType<OutputCorrection>().Select(correction => correction.Round));
         Assert.Equal([StructuredOutputGate.Correction(["two items own 'a.cs'"]), StructuredOutputGate.Correction(["two items own 'a.cs'"])], _sentBack);
+    }
+
+    /// <summary>
+    /// An agent whose every new output is found wrong for something else is not asked without end: each with no fewer problems than the
+    /// best before it takes one of the model's tries, and once none is left the next ends the run as given, for the step that reads it to say what is
+    /// wrong. One with fewer each time is asked for as long as that lasts. Red where only an output given again ends it.
+    /// </summary>
+    /// <param name="fewer">Whether each output has one problem fewer than the last.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AnOutputWrongForSomethingElseEachTime_IsHandedBackWhileItGetsBetter_AndAsOftenAsItsTriesSay(bool fewer)
+    {
+        const int Outputs = 12;
+        const int Retries = 3;
+        var asked = 0;
+        var gate = new StructuredOutputGate(
+            new AgentOutput("o", Step, MaxRepairs: Retries)
+            {
+                Corrections = _ =>
+                {
+                    asked++;
+                    return Task.FromResult<IReadOnlyList<string>>([.. Enumerable.Range(0, fewer ? Outputs - asked : 1).Select(at => $"problem {at} of answer {asked}")]);
+                },
+            },
+            new Masking());
+        AgentRunResult? ended = null;
+
+        while (ended is null)
+        {
+            Assert.True(asked < Outputs, "the agent is asked without end");
+            ended = await Checked(gate, Envelopes.Of(JsonNode.Parse($$"""{"severity":"high","findings":[{"at":"a.cs"},{"at":"{{asked}}.cs"}]}""")), "t");
+        }
+
+        Assert.Equal((AgentRunStatus.Completed, fewer ? Outputs : 1 + Retries), (ended.Status, asked));
+        Assert.Contains($"{asked - 1}.cs", ended.StructuredOutput, StringComparison.Ordinal);
+        Assert.Equal(asked - 1, _sentBack.Count);
     }
 
     /// <summary>

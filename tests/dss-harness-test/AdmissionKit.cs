@@ -253,7 +253,7 @@ internal static class AdmissionKit
     /// its tenant, unless <paramref name="repository"/> names another, and its run's priority <paramref name="priority"/>.
     /// </summary>
     public static AdmissionRequest Request(AdmissionRule rule, List<string> said, string leg = "mine", RoomNeed? room = null, string? repository = null, int priority = 1)
-        => new(rule, $"run-{leg}", "build", leg, "local", $"/src/{leg}", "x86_64-gcc-debug", said.Add, room, priority, repository ?? $"/src/{leg}");
+        => new(rule, $"run-{leg}", "build", leg, "local", $"/src/{leg}", "x86_64-gcc-debug", said.Add, room, priority, repository ?? $"/src/{leg}") { MemoryCounted = true };
 
     /// <summary>What a test's leg's build needs: <paramref name="gibibytes"/> on the filesystem of its build directory.</summary>
     public static RoomNeed Room(double gibibytes, string leg = "mine")

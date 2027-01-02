@@ -92,11 +92,10 @@ public sealed class AgentsWork(IFileSystem fileSystem, IGitClient git, Orchestra
         ArgumentNullException.ThrowIfNull(layout);
 
         var file = FileOf(layout, SideTask, task);
-        var changed = await ChangedAsync(layout, cancellationToken).ConfigureAwait(false);
-        var held = await HeldAsync(layout, changed, cancellationToken).ConfigureAwait(false);
+        var (entries, since) = await git.ReadStatusAtHeadAsync(layout.MainCheckoutRoot, cancellationToken).ConfigureAwait(false);
+        var held = await HeldAsync(layout, Changed(entries), cancellationToken).ConfigureAwait(false);
         var before = fileSystem.IsFileOrUnlooked(file) ? Read(file) ?? Nothing : null;
         var its = before is null ? [] : Its(before, held);
-        var since = await git.ResolveCommitAsync(layout.MainCheckoutRoot, "HEAD", cancellationToken).ConfigureAwait(false);
 
         Write(layout, file, new AgentsWorkRecord(AgentsWorkRecord.Newest, $"side-task '{task}'", since, Open: true, [.. held.Where(one => !its.Contains(one.Key)).Select(one => new AgentsWorkFound(one.Key, one.Value))], []), cancellationToken);
     }
@@ -283,7 +282,10 @@ public sealed class AgentsWork(IFileSystem fileSystem, IGitClient git, Orchestra
 
     /// <summary>Each path the checkout holds otherwise than its last commit, as git spells it: both of a rename's, and one whose name is no UTF-8 as git quotes it.</summary>
     private async Task<IReadOnlyList<string>> ChangedAsync(HarnessLayout layout, CancellationToken cancellationToken)
-        => [.. (await git.ReadStatusAsync(layout.MainCheckoutRoot, cancellationToken).ConfigureAwait(false)).SelectMany(entry => entry.Paths).Select(name => name.IsUtf8 ? name.Text : name.Quoted).Distinct(StringComparer.Ordinal)];
+        => Changed(await git.ReadStatusAsync(layout.MainCheckoutRoot, cancellationToken).ConfigureAwait(false));
+
+    private static IReadOnlyList<string> Changed(IReadOnlyList<GitStatusEntry> entries)
+        => [.. entries.SelectMany(entry => entry.Paths).Select(name => name.IsUtf8 ? name.Text : name.Quoted).Distinct(StringComparer.Ordinal)];
 
     private async Task<IReadOnlyDictionary<string, string?>> HeldAsync(HarnessLayout layout, IReadOnlyList<string> paths, CancellationToken cancellationToken)
     {

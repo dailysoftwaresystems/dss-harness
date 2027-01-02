@@ -233,31 +233,14 @@ public sealed class PackageManagersRealTests
         listener.Start();
         var asked = 0;
 
-        async Task Refuse()
-        {
-            try
+        var refusing = AnswerEachAsync(
+            listener,
+            _ =>
             {
-                while (true)
-                {
-                    using var client = await listener.AcceptTcpClientAsync(stop.Token);
-                    asked++;
-                    await using var stream = client.GetStream();
-                    using var reader = new StreamReader(stream, Encoding.Latin1, leaveOpen: true);
-
-                    while (await reader.ReadLineAsync(stop.Token) is { Length: > 0 })
-                    {
-                    }
-
-                    await stream.WriteAsync("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(), stop.Token);
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                // The program is over.
-            }
-        }
-
-        var refusing = Refuse();
+                Interlocked.Increment(ref asked);
+                return "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray();
+            },
+            stop.Token);
         var result = await RealIsolation.Runner().RunAsync(
             new ProcessRequest { FileName = program, Arguments = [.. words], WorkingDirectory = directory, Environment = environment($"http://127.0.0.1:{((IPEndPoint)listener.LocalEndpoint).Port}/") }, Token);
         await stop.CancelAsync();
@@ -413,28 +396,108 @@ public sealed class PackageManagersRealTests
     {
         var listing = Encoding.UTF8.GetBytes($$$"""{"name":"far","dist-tags":{"latest":"1.0.0"},"versions":{"1.0.0":{"name":"far","version":"1.0.0","hasInstallScript":true,"dist":{"tarball":"{{{address}}}far/-/far-1.0.0.tgz"} } } }""");
 
+        await AnswerEachAsync(
+            listener,
+            asked =>
+            {
+                var body = asked.Contains(".tgz", StringComparison.Ordinal) ? packed : listing;
+                return [.. Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/{(body == packed ? "octet-stream" : "json")}\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n"), .. body];
+            },
+            stop);
+    }
+
+    /// <summary>
+    /// Answers each request that comes to <paramref name="listener"/>, until <paramref name="stop"/>, by what
+    /// <paramref name="answer"/> gives for its first line. Each connection is its own: one a client breaks off, or opens and
+    /// says nothing on, as a package manager does with those it no longer needs, keeps no other from its answer.
+    /// </summary>
+    private static async Task AnswerEachAsync(TcpListener listener, Func<string, byte[]> answer, CancellationToken stop)
+    {
+        var connections = new List<Task>();
+
         try
         {
             while (true)
             {
-                using var client = await listener.AcceptTcpClientAsync(stop);
-                await using var stream = client.GetStream();
-                using var reader = new StreamReader(stream, Encoding.Latin1, leaveOpen: true);
-                var asked = await reader.ReadLineAsync(stop) ?? string.Empty;
-
-                while (await reader.ReadLineAsync(stop) is { Length: > 0 })
-                {
-                }
-
-                var body = asked.Contains(".tgz", StringComparison.Ordinal) ? packed : listing;
-                await stream.WriteAsync(Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: application/{(body == packed ? "octet-stream" : "json")}\r\nContent-Length: {body.Length}\r\nConnection: close\r\n\r\n"), stop);
-                await stream.WriteAsync(body, stop);
+                connections.Add(AnsweredAsync(await listener.AcceptTcpClientAsync(stop)));
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (stop.IsCancellationRequested)
         {
-            // The install is over.
+            // The program is over.
         }
+        finally
+        {
+            // Whatever ended it, one that connects from here on is refused at once, never left waiting.
+            listener.Stop();
+        }
+
+        await Task.WhenAll(connections);
+
+        async Task AnsweredAsync(TcpClient client)
+        {
+            try
+            {
+                using (client)
+                {
+                    await using var stream = client.GetStream();
+                    using var reader = new StreamReader(stream, Encoding.Latin1, leaveOpen: true);
+                    var asked = await reader.ReadLineAsync(stop);
+
+                    while (await reader.ReadLineAsync(stop) is { Length: > 0 })
+                    {
+                    }
+
+                    if (asked is not null)
+                    {
+                        await stream.WriteAsync(answer(asked), stop);
+                    }
+                }
+            }
+            catch (IOException)
+            {
+                // Its client broke it off.
+            }
+            catch (OperationCanceledException) when (stop.IsCancellationRequested)
+            {
+                // The program is over.
+            }
+        }
+    }
+
+    /// <summary>The test's own registry answers a client whatever the ones before it did: broke their connection off part way through the request, or hold one open and say nothing.</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheTestsOwnRegistry_AnswersTheNextClient_WhateverTheOneBeforeItDid(bool breaksOff)
+    {
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var place = (IPEndPoint)listener.LocalEndpoint;
+        var serving = ServeAsync(listener, $"http://127.0.0.1:{place.Port}/", [1, 2, 3], stop.Token);
+        using var before = new TcpClient();
+        await before.ConnectAsync(place, Token);
+
+        if (breaksOff)
+        {
+            await before.GetStream().WriteAsync("GET /far HTTP/1.1\r\nHost:"u8.ToArray(), Token);
+            // Closed with a reset, as a client ended part way leaves it.
+            before.LingerState = new LingerOption(enable: true, seconds: 0);
+            before.Close();
+        }
+
+        using var next = new TcpClient();
+        await next.ConnectAsync(place, Token);
+        await using var stream = next.GetStream();
+        await stream.WriteAsync("GET /far/-/far-1.0.0.tgz HTTP/1.1\r\nHost: here\r\n\r\n"u8.ToArray(), Token);
+        using var answered = new MemoryStream();
+        await stream.CopyToAsync(answered, Token).WaitAsync(TestBound.Hang, Token, "the answer to the client after it");
+        await stop.CancelAsync();
+        await serving;
+
+        Assert.StartsWith("HTTP/1.1 200 OK\r\n", Encoding.Latin1.GetString(answered.ToArray()), StringComparison.Ordinal);
+        Assert.Equal([1, 2, 3], answered.ToArray()[^3..]);
     }
 
     /// <summary>This machine's npm is the one npm.cmd starts for its user, whatever prefix the <c>.npmrc</c> names of a project the tool is started in.</summary>

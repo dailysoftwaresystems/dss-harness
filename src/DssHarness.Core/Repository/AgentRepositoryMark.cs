@@ -98,7 +98,19 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
             return null;
         }
 
-        return new AgentRepositoryMark(Last(entries, MainCheckoutKey), Last(entries, AgentKey));
+        // Where the work writes the file, a checkout it names on another machine is none the tool wrote there: no reader so much as looks for it.
+        var checkout = Last(entries, MainCheckoutKey);
+
+        try
+        {
+            checkout = Path.IsPathFullyQualified(checkout) && workWrites(configuration) && GitPointers.IsAway(fileSystem, Path.GetFullPath(checkout), Path.GetFullPath(tree)) ? string.Empty : checkout;
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            throw KnownCauses.OfADirectory(ex, why => UnreadWords(tree, why));
+        }
+
+        return new AgentRepositoryMark(checkout, Last(entries, AgentKey));
     }
 
     /// <summary>
@@ -246,7 +258,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
         return answer.Succeeded && answer.OutputLines is [var common]
             ? GitClient.Placed(common, $"for the common directory of '{tree}'", GitPlaceRemedy.Moving("that git directory"))
             : throw GitFailure.Of(
-                $"Where the repository of '{ReportText.Printable(tree)}' {asked} could not be read: {answer.FailureSentence}");
+                $"Where the repository of '{ReportText.Printable(tree)}' {asked} could not be read: {answer.FailureSentence}", met: answer);
     }
 
     /// <summary>
@@ -273,7 +285,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
         if (!counted.Succeeded)
         {
             throw GitFailure.Of(
-                $"Which objects the repository at '{ReportText.Printable(tree)}' borrows could not be read: {counted.FailureSentence}");
+                $"Which objects the repository at '{ReportText.Printable(tree)}' borrows could not be read: {counted.FailureSentence}", met: counted);
         }
 
         const string Alternate = "alternate: ";

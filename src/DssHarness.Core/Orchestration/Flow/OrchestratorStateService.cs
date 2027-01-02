@@ -156,7 +156,10 @@ public sealed class OrchestratorStateService(
             asOf,
             ids,
             store.ReadWorkflowPlan(layout),
-            states.Of(layout, flow, engine, step => asked is not null ? asked.Held.Contains(step.Instance) : all || FlowStatus.IsUnderWay(step), asOf));
+            states.Of(layout, flow, engine, step => asked is not null ? asked.Held.Contains(step.Instance) : all || FlowStatus.IsUnderWay(step), asOf))
+        {
+            Freed = Freed(layout, flow),
+        };
         var summary = $"the state of run '{flow.Run}'";
 
         return CommandOutcome.Ok(summary) with
@@ -164,6 +167,21 @@ public sealed class OrchestratorStateService(
             Data = json ? [OrchestratorStateReports.Document(summary, state, output.Shown)] : [.. OrchestratorStateReports.Lines(state, output.Shown).Select(ReportText.Visible)],
             Quiet = true,
         };
+    }
+
+    /// <summary>What the end of the run freed, where it ended and kept it: one that does not read, or that this process may not read, is only not told.</summary>
+    private JsonObject? Freed(OrchestratorLayout layout, FlowFile flow)
+    {
+        try
+        {
+            return flow.Status is nameof(FlowRunStatus.Done) or nameof(FlowRunStatus.Failed) && fileSystem.IsFileOrUnlooked(layout.FreedFile)
+                ? JsonDepth.ParseNode(fileSystem.ReadAllText(layout.FreedFile)) as JsonObject
+                : null;
+        }
+        catch (Exception ex) when (ex is JsonException || KnownCauses.FileFailure(ex))
+        {
+            return null;
+        }
     }
 
     /// <summary>The record <paramref name="raw"/> names, as written: a log by the one reading on of a log (<see cref="LogReadOn"/>), any other whole.</summary>

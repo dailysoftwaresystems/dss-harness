@@ -18,6 +18,7 @@ using DssHarness.Core.Mutations;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
+using DssHarness.Core.Packages;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Projects;
@@ -26,6 +27,7 @@ using DssHarness.Core.Runners;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Secrets;
 using DssHarness.Core.SetUps;
+using DssHarness.Core.Space;
 using DssHarness.Core.Sync;
 using DssHarness.Core.Testing;
 using DssHarness.Core.Tools;
@@ -157,10 +159,23 @@ public static class ServiceRegistration
         // git of this tool's own in that tree is given them; and what every process's launches seal and let their work write,
         // which says whether a pinned git directory is the work's - kept, with every place's lock, by the account's home as
         // the system keeps it, so every process of the account meets the same records and locks whatever its environment.
-        services.AddSingleton(provider => new GitDirectoryPins(new GitWorkRecords(
-            provider.GetRequiredService<IFileSystem>(),
-            provider.GetRequiredService<IProcessIdentity>(),
-            GitWorkRecords.FileIn(provider.GetRequiredService<IHostPlatform>()))));
+        services.AddSingleton(provider =>
+        {
+            var records = new GitWorkRecords(
+                provider.GetRequiredService<IFileSystem>(),
+                provider.GetRequiredService<IProcessIdentity>(),
+                GitWorkRecords.FileIn(provider.GetRequiredService<IHostPlatform>(), UserState.Own),
+                account: UserState.AccountIsolationDirectory(provider.GetRequiredService<IHostPlatform>()),
+                clock: provider.GetService<TimeProvider>());
+
+            // The command's name alone, which another process waiting for this one says of it: its values are the person's.
+            if (Environment.GetCommandLineArgs().Skip(1).FirstOrDefault(static word => !word.StartsWith('-')) is { Length: > 0 } command)
+            {
+                records.Works($"'dssharness {command}'");
+            }
+
+            return new GitDirectoryPins(records);
+        });
 
         // The mirrors of the pinned trees, one set for the process, whichever client asks over them.
         services.AddSingleton(provider => new GitMirrors(provider.GetRequiredService<IFileSystem>(), provider.GetRequiredService<IWindowsPlaces>(), platform: provider.GetRequiredService<IHostPlatform>()));
@@ -214,6 +229,8 @@ public static class ServiceRegistration
         // refused, saying so: a run that says what it cannot do, never one that passes a step over.
         services.AddSingleton<FlowSessions>();
         services.AddSingleton(_ => new FlowRunReached { LeavesLogs = options.OutputLogs is not null });
+        services.AddSingleton<RunReadiness>();
+        services.AddSingleton<CheckService>();
         services.AddSingleton<IFlowService, FlowService>();
         services.AddSingleton<FlowStepStates>();
         services.AddSingleton<IOrchestratorStateService, OrchestratorStateService>();
@@ -292,7 +309,10 @@ public static class ServiceRegistration
         // language's resolver, which binds it by its own toolchain, is added in the one list of them (CodeGraphResolvers'
         // Registered) and built here from it.
         services.AddSingleton(_ => new Codebase.CodeGraphExtractors(CoreImplementations<Codebase.ICodeGraphExtractor>.Made()));
-        services.AddSingleton(provider => Codebase.CodeGraphResolvers.OfThisBuild(provider.GetRequiredService<IProcessRunner>(), provider.GetRequiredService<IFileSystem>(), provider.GetRequiredService<OrchestrationStore>(), provider.GetRequiredService<IHostPlatform>().Current));
+        services.AddSingleton(provider => Codebase.CodeGraphResolvers.OfThisBuild(provider.GetRequiredService<IProcessRunner>(), provider.GetRequiredService<IFileSystem>(), provider.GetRequiredService<OrchestrationStore>(), provider.GetRequiredService<IHostPlatform>().Current, provider.GetRequiredService<Codebase.CodeGraphHeavyWork>()));
+        services.AddSingleton(provider => new Codebase.CodeGraphHeavyWork(
+            (tree, asked, token) => provider.GetRequiredService<CommandSlots>().TakeAsync(RunId.New().Value, "graph", asked.Unit, tree, tree, asked.Waits, asked.Why, line => provider.GetRequiredService<IHarnessOutput>().Info("graph", line), token),
+            line => provider.GetRequiredService<IHarnessOutput>().Info("graph", line)));
         services.AddSingleton<Orchestration.AgentsWork>();
         services.AddSingleton<Codebase.GraphToolchains>();
         services.AddSingleton<Codebase.ICodebaseGraphService, Codebase.CodebaseGraphService>();
@@ -335,6 +355,7 @@ public static class ServiceRegistration
             clock: provider.GetRequiredService<TimeProvider>(),
             output: provider.GetRequiredService<IHarnessOutput>(),
             isExecutable: provider.GetRequiredService<IFilePermissions>().IsExecutable));
+        services.AddSingleton(provider => new Agents.Isolation.KeptSignIns(provider.GetRequiredService<IFileSystem>(), provider.GetRequiredService<IHostPlatform>()));
         services.AddSingleton<Agents.Isolation.IAgentIsolation>(provider => new Agents.Isolation.AgentIsolation(
             provider.GetRequiredService<IIsolationPlatform>(),
             provider.GetRequiredService<Git.IGitClient>(),
@@ -349,7 +370,13 @@ public static class ServiceRegistration
                 windowsUser: new Agents.Isolation.WindowsUserPlaces(
                     provider.GetRequiredService<IFileSystem>(),
                     provider.GetRequiredService<IHostPlatform>(),
-                    provider.GetRequiredService<IWindowsHost>())),
+                    provider.GetRequiredService<IWindowsHost>(),
+                    provider.GetRequiredService<Agents.Isolation.KeptSignIns>()),
+                signIns: provider.GetRequiredService<Agents.Isolation.KeptSignIns>(),
+                logins: new Agents.Isolation.KeptLogins(
+                    provider.GetRequiredService<IFileSystem>(),
+                    provider.GetRequiredService<IHostPlatform>(),
+                    () => Agents.Isolation.KeptLogins.PathFor(provider.GetRequiredService<IHostPlatform>(), provider.GetRequiredService<IHarnessOutput>()))),
             clock: provider.GetRequiredService<TimeProvider>(),
             dotnet: new DotnetFirstCommand(
                 provider.GetRequiredService<IProcessRunner>(),
@@ -446,6 +473,12 @@ public static class ServiceRegistration
             provider.GetRequiredService<TimeProvider>()));
 
         services.AddSingleton<IToolIdentityProvider, EntryAssemblyToolIdentityProvider>();
+        services.AddSingleton<IRunningPackage>(provider => new RunningPackageReader(provider.GetRequiredService<IFileSystem>(), provider.GetRequiredService<IToolIdentityProvider>()));
+        services.AddSingleton(provider => new OwnBuildUses(
+            provider.GetRequiredService<IFileSystem>(),
+            provider.GetRequiredService<IProcessIdentity>(),
+            () => UserState.File(UserState.MachineFileName(OwnBuildUses.FileName, provider.GetRequiredService<IHostPlatform>().MachineId.Id)),
+            directory => FlowSessions.GoesOn(provider.GetRequiredService<OrchestrationStore>(), provider.GetRequiredService<IFileSystem>(), directory)));
         services.AddSingleton<IHostCommandRunner, HostCommandRunner>();
         services.AddSingleton<EmulatorProbe>();
         services.AddSingleton<IHostAgentLastResort>(provider => new HostAgentLastResort(provider.GetRequiredService<IProcessTable>(), provider.GetRequiredService<IHostPlatform>()));
@@ -512,7 +545,12 @@ public static class ServiceRegistration
         services.AddSingleton<ISuperuserPrompt>(prompt ?? (_ => new NobodyToAsk()));
 
         services.AddSingleton<IToolProvisionService, ToolProvisionService>();
+        services.AddSingleton<IPackageLook, PackageLook>();
         services.AddSingleton<IRepositoryTrees, RepositoryTrees>();
+        services.AddSingleton(provider => new LegMachines(
+            provider.GetRequiredService<IFileSystem>(),
+            provider.GetRequiredService<IHarnessOutput>(),
+            () => LegMachines.PathFor(MachineDispatchQueue.PathFor(provider.GetRequiredService<IHostPlatform>(), provider.GetRequiredService<IHarnessOutput>()))));
         services.AddSingleton<LegsService>();
         services.AddSingleton<HostExecService>();
         services.AddSingleton<IBuildLegs, BuildLegs>();
@@ -586,11 +624,53 @@ public static class ServiceRegistration
             provider.GetRequiredService<IProcessIdentity>(),
             TimeProvider.System));
         services.AddSingleton<HostRunStates>();
+        services.AddSingleton(provider => new LeftOnHosts(
+            provider.GetRequiredService<HostRunStates>(),
+            provider.GetRequiredService<ISyncTransportFactory>(),
+            provider.GetRequiredService<ISyncService>(),
+            provider.GetRequiredService<IFileSystem>(),
+            provider.GetRequiredService<IHarnessOutput>(),
+            TimeProvider.System));
         services.AddSingleton<RunStateService>();
         services.AddSingleton<Codebase.CodebaseGraphQueryService>();
         services.AddSingleton<Codebase.CodebaseGraphServer>();
         services.AddSingleton<LegRunService>();
         services.AddSingleton<CleanService>();
+        services.AddSingleton(provider => new MachineRepositories(
+            provider.GetRequiredService<IFileSystem>(),
+            provider.GetRequiredService<IHostPlatform>(),
+            provider.GetRequiredService<TimeProvider>(),
+            () => MachineRepositories.PathFor(provider.GetRequiredService<IHostPlatform>(), provider.GetRequiredService<IHarnessOutput>())));
+        services.AddSingleton<RunRecordsSpace>();
+        services.AddSingleton<BuildsSpace>();
+        services.AddSingleton<KeptCopiesSpace>();
+        services.AddSingleton<SyncedCopiesSpace>();
+        services.AddSingleton<RepositoryLoss>();
+        services.AddSingleton<CheckoutsSpace>();
+        services.AddSingleton<WorktreesSpace>();
+        services.AddSingleton<OrchestratorsSpace>();
+        services.AddSingleton<BuildOutputsSpace>();
+        services.AddSingleton<SharedSpace>();
+        services.AddSingleton<SpaceMachines>();
+        services.AddSingleton<UnusedVariants>();
+        services.AddSingleton<RunLeftovers>();
+        services.AddSingleton(provider => ActivatorUtilities.CreateInstance<FreeDiskService>(
+            provider,
+            (Func<string>)(() => FreeDiskService.ListingsFor(provider.GetRequiredService<IHostPlatform>()))));
+        services.AddSingleton<IFreeDiskService>(provider => provider.GetRequiredService<FreeDiskService>());
+        services.AddSingleton(provider => new FreeDiskTools(
+            provider.GetRequiredService<FreeDiskService>(),
+            provider.GetRequiredService<AgentAncestry>(),
+            Environment.GetEnvironmentVariable));
+        services.AddSingleton(provider => new FreeDiskCommand(
+            provider.GetRequiredService<FreeDiskService>(),
+            provider.GetRequiredService<MachineRepositories>(),
+            provider.GetRequiredService<SpaceMachines>(),
+            provider.GetRequiredService<UnusedVariants>(),
+            provider.GetRequiredService<AgentAncestry>(),
+            provider.GetRequiredService<CommandOrigin>(),
+            provider.GetRequiredService<IHarnessOutput>(),
+            Environment.GetEnvironmentVariable));
 
         services.AddSingleton<BuildDirectoryGuard>();
         services.AddSingleton<CMakeToolchainReader>();
@@ -625,6 +705,7 @@ public static class ServiceRegistration
             provider.GetRequiredService<IFileSystem>(),
             provider.GetRequiredService<IHostPlatform>().PathComparison,
             provider.GetRequiredService<TreeMachines>().ByItsLetter));
+        services.AddSingleton<HostVariantRecord>();
         services.AddSingleton<ISyncService, SyncService>();
         services.AddSingleton<IHostCopyRemover, HostCopyRemover>();
         services.AddSingleton<IHostCopyLister, HostCopyLister>();

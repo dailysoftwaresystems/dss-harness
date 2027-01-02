@@ -44,6 +44,12 @@
   </ItemGroup>
 
   <ItemGroup>
+    <!-- The sample projects of the .NET test frameworks, one each, which ShardsEndToEndTests restores, builds and runs
+         in repositories it makes: carried here as written, so they are there wherever the suite runs. -->
+    <EmbeddedResource Include="../side-by-side/**/*.cs;../side-by-side/**/*.csproj;../side-by-side/**/*.props;../side-by-side/**/*.js;../side-by-side/**/*.cjs;../side-by-side/**/*.mjs;../side-by-side/**/*.json" Exclude="../side-by-side/**/node_modules/**" LogicalName="side-by-side/%(RecursiveDir)%(Filename)%(Extension)" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- The workflow that runs this suite, as written: a test holds it to setting the variable the suite reads to
          fail, rather than skip, a real build on a runner lacking a tool (see BuildTools). With it the actions its jobs
          take a runner's build and each artifact by. The one that promotes a

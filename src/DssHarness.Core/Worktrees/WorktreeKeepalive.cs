@@ -139,7 +139,7 @@ internal static class WorktreeKeepalive
             .RunAsync(mainCheckoutRoot, ["update-ref", reference, commit], cancellationToken: cancellationToken)
             .ConfigureAwait(false);
 
-        return written.Succeeded ? null : written.FailureMessage;
+        return written.Succeeded ? null : GitFailure.Said(written.FailureMessage, written);
     }
 
     /// <summary>Deletes <paramref name="reference"/>; one that is not there is deleted already, as git takes it.</summary>

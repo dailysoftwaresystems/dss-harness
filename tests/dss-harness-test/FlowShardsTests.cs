@@ -53,6 +53,15 @@ public sealed class FlowShardsTests : IDisposable
                     """),
                 Config).Select(asked => $"{asked.Leg} in {asked.Shards}"));
 
+    /// <summary>A step of automatic shards asks for as many as the run's parallel processes, and for nothing where the run lets one run.</summary>
+    [Theory]
+    [InlineData("maxParallelProcesses: 4", "debug in 4")]
+    [InlineData("maxParallelProcesses: 1", null)]
+    public void A_step_of_automatic_shards_asks_for_the_processes_of_its_run(string limit, string? asked)
+        => Assert.Equal(
+            asked is null ? [] : [asked],
+            FlowShards.Asked(Parse($"name: flow\n{limit}\nsteps:\n  - name: named\n    type: test\n    legs: [debug]\n    shards: auto\n"), Config).Select(each => $"{each.Leg} in {each.Shards}"));
+
     /// <summary>
     /// The legs a way for one leg is for are those it is alike with, in the most shards that was asked for it or the
     /// workflow asks of any of them. A name that is no leg, and a leg that runs no tests, have none.

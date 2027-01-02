@@ -81,7 +81,17 @@ public static class TestResults
             UnfollowedFiles.CreateDirectory(fileSystem, root, directory);
         }
 
-        return PhaseIsolation.Writing(Path.Combine(fileSystem.ResolveLinks(root), Path.GetRelativePath(root, directory)), Led);
+        var writing = PhaseIsolation.Writing(Path.Combine(fileSystem.ResolveLinks(root), Path.GetRelativePath(root, directory)), Led);
+
+        return PhaseIsolation.Current is null ? writing : new Closing(writing, Close);
+
+        // What the phase left is evidence once it ended: no later work writes it, whatever access list the phase's own work gave what it made there.
+        void Close()
+        {
+            using var whole = PhaseIsolation.Leave();
+
+            UnfollowedFiles.CloseToContainers(fileSystem, root, directory, below: true, CancellationToken.None);
+        }
 
         // Asked outside the work's own view of the machine, as every root it writes is (IsolationProfile.LedAway).
         string? Led()
@@ -91,6 +101,19 @@ public static class TestResults
             return UnfollowedFiles.LinkOnTheWay(fileSystem, root, directory, itself: true) is { } link
                 ? $"'{link}' is a link where the leg's tests write their results, and what a link there leads to is not theirs to write"
                 : null;
+        }
+    }
+
+    /// <summary>Ends what lets the phase's work write its results, and then closes them.</summary>
+    private sealed class Closing(IDisposable writing, Action close) : IDisposable
+    {
+        private Action? _close = close;
+
+        /// <inheritdoc/>
+        public void Dispose()
+        {
+            writing.Dispose();
+            Interlocked.Exchange(ref _close, null)?.Invoke();
         }
     }
 

@@ -44,13 +44,12 @@ internal static class VisualStudioSteps
             throw new IOException($"'{targets}' is not there, by which CMake says what the build makes.");
         }
 
-        // CMake names each target's own directory, <where it is built>/CMakeFiles/<target>.dir; its project stands where it is built.
         var edges = new List<NinjaEdge>();
         string? notRead = null;
 
         foreach (var target in Work.Each(MakeCompiles.TargetsIn(fileSystem, directory)))
         {
-            var project = SpeltPath.WholeOrThrow($"../../{Path.GetFileNameWithoutExtension(target)}.vcxproj", target);
+            var project = ProjectOf(target);
 
             if (fileSystem.IsFileOrUnlooked(project))
             {
@@ -68,13 +67,14 @@ internal static class VisualStudioSteps
     /// <summary>Each project of C or C++ the build in <paramref name="directory"/> has, with its own commands apart from what its link names (<see cref="VisualStudioRecords"/>): of any other nothing is said here (<see cref="EdgesIn"/>).</summary>
     /// <param name="fileSystem">Reads what CMake generated.</param>
     /// <param name="directory">A directory CMake generated Visual Studio's projects in, whole.</param>
+    /// <param name="configuration">The configuration that is built there, whose places alone are said, so what another left says nothing; null, or one a project has none of, for each.</param>
     /// <exception cref="IOException">What CMake generated could not be read, or is not as it is known to be.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
-    internal static IEnumerable<VisualStudioProject> ProjectsIn(IFileSystem fileSystem, string directory)
+    internal static IEnumerable<VisualStudioProject> ProjectsIn(IFileSystem fileSystem, string directory, string? configuration)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
 
-        foreach (var project in Work.Each(MakeCompiles.TargetsIn(fileSystem, directory)).Select(target => SpeltPath.WholeOrThrow($"../../{Path.GetFileNameWithoutExtension(target)}.vcxproj", target)).Where(fileSystem.IsFileOrUnlooked))
+        foreach (var project in Work.Each(MakeCompiles.TargetsIn(fileSystem, directory)).Select(ProjectOf).Where(fileSystem.IsFileOrUnlooked))
         {
             var text = fileSystem.ReadAllText(project);
             var document = Read(project, text);
@@ -85,13 +85,27 @@ internal static class VisualStudioSteps
                 Path.GetFileNameWithoutExtension(project),
                 from,
                 [.. StepsOf(project, text, isLinkSaid: true).Select(step => step with { Outputs = Whole(step.Outputs), Inputs = Whole(step.Inputs) })],
-                MadeBy(document),
-                [.. document.Descendants().Where(element => element.Name.LocalName == "IntDir").Select(element => element.Value.Trim()).Where(value => value.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase)],
+                MadeBy(document, configuration),
+                [.. Of(document.Descendants().Where(element => element.Name.LocalName == "IntDir"), configuration).Select(element => element.Value.Trim()).Where(value => value.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase)],
                 document.Descendants().Any(element => element.Name.LocalName == "ConfigurationType" && element.Value.Trim() == "Application"));
 
             IReadOnlyList<string> Whole(IReadOnlyList<string> paths) => [.. paths.Select(path => SpeltPath.Whole(path, from) ?? path)];
         }
     }
+
+    /// <summary>What the commands of the project's own make in a build of <paramref name="configuration"/>, whole, by each project of C or C++ the build in <paramref name="directory"/> has.</summary>
+    /// <param name="fileSystem">Reads what CMake generated.</param>
+    /// <param name="directory">A directory CMake generated Visual Studio's projects in, whole.</param>
+    /// <param name="configuration">The configuration.</param>
+    /// <exception cref="IOException">What CMake generated could not be read, or is not as it is known to be.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
+    internal static IEnumerable<string> OutputsOf(IFileSystem fileSystem, string directory, string configuration)
+        => Work.Each(MakeCompiles.TargetsIn(fileSystem, directory)).Select(ProjectOf).Where(fileSystem.IsFileOrUnlooked)
+            .SelectMany(project => Read(project, fileSystem.ReadAllText(project)).Descendants().Where(element => element.Name.LocalName == "CustomBuild")
+                .SelectMany(step => Listed(step, "Outputs", configuration)).Select(output => SpeltPath.Whole(output, Path.GetDirectoryName(project)!)).OfType<string>());
+
+    /// <summary>The project of a target, which stands where the target is built: CMake names its own directory there, <c>CMakeFiles/&lt;target&gt;.dir</c>.</summary>
+    private static string ProjectOf(string target) => SpeltPath.WholeOrThrow($"../../{Path.GetFileNameWithoutExtension(target)}.vcxproj", target);
 
     private static XDocument Read(string project, string text)
     {
@@ -106,9 +120,20 @@ internal static class VisualStudioSteps
         }
     }
 
-    /// <summary>What a project makes, by each configuration.</summary>
-    private static List<string> MadeBy(XDocument document)
-        => [.. document.Descendants().Where(element => element.Name.LocalName is "OutDir" or "TargetName" or "TargetExt")
+    /// <summary>Those of <paramref name="elements"/> that are of <paramref name="configuration"/>, by the condition CMake writes, <c>'$(Configuration)|$(Platform)'=='Release|x64'</c>; each where that is null or none is.</summary>
+    private static IEnumerable<XElement> Of(IEnumerable<XElement> elements, string? configuration)
+    {
+        List<XElement> all = [.. elements];
+
+        return configuration is not null && all.Exists(element => IsOf(element, configuration)) ? all.Where(element => element.Attribute("Condition") is null || IsOf(element, configuration)) : all;
+    }
+
+    /// <summary>Whether the condition of <paramref name="element"/> names <paramref name="configuration"/>.</summary>
+    private static bool IsOf(XElement element, string configuration) => element.Attribute("Condition")?.Value.Contains($"=='{configuration}|", StringComparison.OrdinalIgnoreCase) == true;
+
+    /// <summary>What a project makes, by each configuration, or by <paramref name="configuration"/> alone.</summary>
+    private static List<string> MadeBy(XDocument document, string? configuration = null)
+        => [.. Of(document.Descendants().Where(element => element.Name.LocalName is "OutDir" or "TargetName" or "TargetExt"), configuration)
             .GroupBy(element => element.Attribute("Condition")?.Value ?? string.Empty, StringComparer.Ordinal)
             .Select(one => one.ToLookup(element => element.Name.LocalName, element => element.Value.Trim(), StringComparer.Ordinal))
             .Select(one => one["OutDir"].LastOrDefault() is { Length: > 0 } directory && one["TargetName"].LastOrDefault() is { Length: > 0 } name ? directory + name + one["TargetExt"].LastOrDefault() : null)
@@ -154,9 +179,9 @@ internal static class VisualStudioSteps
     private static string CommandOf(XElement step)
         => string.Join('\n', step.Elements().Where(element => element.Name.LocalName == "Command").Select(element => element.Value).Distinct(StringComparer.Ordinal));
 
-    /// <summary>What every configuration's <paramref name="name"/> of <paramref name="step"/> lists, each once; what it takes over from elsewhere, <c>%(...)</c>, is no path.</summary>
-    private static List<string> Listed(XElement step, string name)
-        => [.. step.Elements().Where(element => element.Name.LocalName == name)
+    /// <summary>What every configuration's <paramref name="name"/> of <paramref name="step"/> lists, or that of <paramref name="configuration"/> alone, which is nothing where it is another's, each once; what it takes over from elsewhere, <c>%(...)</c>, is no path.</summary>
+    private static List<string> Listed(XElement step, string name, string? configuration = null)
+        => [.. step.Elements().Where(element => element.Name.LocalName == name && (configuration is null || element.Attribute("Condition") is null || IsOf(element, configuration)))
             .SelectMany(element => element.Value.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
             .Where(path => !path.StartsWith("%(", StringComparison.Ordinal))
             .Distinct(StringComparer.Ordinal)];

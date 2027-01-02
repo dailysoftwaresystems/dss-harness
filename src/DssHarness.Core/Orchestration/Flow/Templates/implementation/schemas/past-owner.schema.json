@@ -1,0 +1,155 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "places",
+    "breaks",
+    "beyond",
+    "preExisting"
+  ],
+  "properties": {
+    "places": {
+      "type": "array",
+      "description": "Each place that decides the same and that the item does not name, whether or not it goes through the owner; empty where your own search met none.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "symbol",
+          "decides",
+          "throughOwner",
+          "search"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file of the place."
+          },
+          "symbol": {
+            "type": "string",
+            "description": "The symbol there, as the source writes it."
+          },
+          "decides": {
+            "type": "string",
+            "description": "What it decides of the same, and what goes wrong there today, in a sentence."
+          },
+          "throughOwner": {
+            "type": "boolean",
+            "description": "Whether mending the owner mends it, with nothing changed at the place itself but that it reads the owner."
+          },
+          "search": {
+            "type": "integer",
+            "cites": "search",
+            "description": "The number of the search that found it, 7 for the answer that begins 'call 7'."
+          }
+        }
+      }
+    },
+    "breaks": {
+      "type": "array",
+      "description": "Each thing that works today and that the mend, as the item says it, could take away; empty where you found none.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "symbol",
+          "works",
+          "how"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "description": "The file of what works today."
+          },
+          "symbol": {
+            "type": "string",
+            "description": "The symbol there."
+          },
+          "works": {
+            "type": "string",
+            "description": "What works today, and for whom."
+          },
+          "how": {
+            "type": "string",
+            "description": "How the mend could take it away, by the code."
+          }
+        }
+      }
+    },
+    "beyond": {
+      "type": "array",
+      "description": "What keeps the work from being one mend at the one owner, one sentence each: a place that needs a change of its own, a second cause, a second owner, a public shape that changes. Empty lets it be built now; anything has it planned.",
+      "items": {
+        "type": "string"
+      }
+    },
+    "preExisting": {
+      "type": "array",
+      "description": "Issues you met that were there before this run - outside what it changed - each reported and never fixed by you. Empty where you met none.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "title",
+          "description",
+          "where",
+          "evidence",
+          "blocks",
+          "reaches",
+          "belongsTo"
+        ],
+        "properties": {
+          "title": {
+            "type": "string",
+            "description": "One line: what is wrong, and where."
+          },
+          "description": {
+            "type": "string",
+            "description": "What is wrong and what it causes, as you saw it."
+          },
+          "where": {
+            "type": "array",
+            "description": "The paths, from the repository's root, or the command.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "evidence": {
+            "type": "array",
+            "description": "The number of each call that showed it, as its answer says it: 7 for the answer that begins 'call 7' - the engine keeps what it asked and found. A string only for what no call of yours showed: the line of your task's own text that does.",
+            "items": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "cites": "call"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            }
+          },
+          "blocks": {
+            "type": "boolean",
+            "description": "True only where it stops your own work."
+          },
+          "reaches": {
+            "type": "string",
+            "enum": [
+              "nothing",
+              "rare",
+              "more"
+            ],
+            "description": "What it reaches today: nothing, where nothing meets it; rare, where only a rare case does; more for every other, and wherever you do not know."
+          },
+          "belongsTo": {
+            "type": "string",
+            "description": "The id of the open problem of this run that yours is part of: the same code decides both, or one cause makes both. none where there is none. The run's answer lists the open ones with their titles and places; search_issues finds them too."
+          }
+        }
+      }
+    }
+  }
+}

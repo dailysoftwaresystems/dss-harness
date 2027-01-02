@@ -255,7 +255,7 @@ internal sealed class TestingPlatformFixture : IListsItsFixture<TestingPlatformS
             .. new[] { "T", "U" }.SelectMany(application => TestApplications.ReadPlatform(ShardFixtures.Text("testing-platform", $"{application}.json"), $"{application}.dll").Listed!),
         ];
 
-        return Task.FromResult(new TestListing(TestApplications.UnitsOf(tests, TestApplications.ById)));
+        return Task.FromResult(new TestListing(TestApplications.UnitsOf(tests, TestApplications.ById, TestApplications.ById)));
     }
 }
 
@@ -270,6 +270,6 @@ internal sealed class XunitFixture : IListsItsFixture<XunitShards>
     {
         var (tests, _) = TestApplications.ReadXunit(ShardFixtures.Text("xunit-v3", "list-4.0.2.json"), "T.dll", explicitly: null);
 
-        return Task.FromResult(new TestListing(TestApplications.UnitsOf(tests!, TestApplications.ById)));
+        return Task.FromResult(new TestListing(TestApplications.UnitsOf(tests!, TestApplications.ById, TestApplications.ById)));
     }
 }

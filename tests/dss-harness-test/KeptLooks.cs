@@ -510,10 +510,11 @@ internal sealed class KeptLooks
         // visit's scopes, for every scope and place a visit is bound in.
         var walked = new Dictionary<(Scope Loop, FlowScope.Placed Place), int>();
 
-        // A handler's visit an issue stopped counts with the one that went on with it, which its ending raised after it.
+        // A handler's visit an issue stopped counts with the one that went on with it, which its ending raised after it; one the engine
+        // answered itself, no agent asked, counts for none.
         var answers = made.Where(one => one is { Step.On: not null, RaisedBy: not null }).ToLookup(one => (Source: one.RaisedBy!, one.RaisedByAttempt, one.Step.Name));
 
-        foreach (var one in made.Where(one => (one.RaisedBy is not null || one.RaisedByRecord is not null) && one.DeclaredScope is not null)
+        foreach (var one in made.Where(one => (one.RaisedBy is not null || one.RaisedByRecord is not null) && one is { DeclaredScope: not null, AnsweredFor: null })
             .Where(one => one is not { Step.On: not null, RaisedBy: { } source, State: FlowInstanceState.Done }
                 || (one.RaisedByAttempt == source.Attempt && one.EndedIn < source.EndedIn)
                 || !answers[(source, one.RaisedByAttempt, one.Step.Name)].Any(later => later.MadeAt > one.MadeAt)))
@@ -595,13 +596,13 @@ internal sealed class KeptLooks
 
     /// <summary>Whether <paramref name="one"/> is a triage whose issue stops the step that raised it: what the run keeps by that step.</summary>
     private static bool Stops(FlowInstance one) => one is { Step.Raised: WorkflowStep.RaisedByPreExisting, Issue.Blocks: true, RaisedBy: not null }
-        && one.Output?["decidedFor"] is null && !FlowCoordinator.WaitIsCut(one);
+        && one.Output?["decidedFor"] is null && !FlowCoordinator.WaitIsCut(one) && !one.ItsWaitIsLetGo;
 
     /// <summary>Whether <paramref name="one"/> is a visit of a recovery at work: what the run keeps whole, and by what raised it.</summary>
     private static bool Fixes(FlowInstance one) => one.Place.IsRecovery && FlowInstance.IsAtWork(one.State, one.EndedFor, one.WaitingQuestion);
 
     /// <summary>Whether <paramref name="one"/> is a visit of a recovery that ended done: what the run keeps by the issue of what raised it.</summary>
-    private static bool Fixed(FlowInstance one) => one is { State: FlowInstanceState.Done, Place.IsRecovery: true };
+    private static bool Fixed(FlowInstance one) => one is { State: FlowInstanceState.Done, Place.IsRecovery: true } && (one.RaisedBy is not { } source || !FlowCoordinator.IsHandedBack(source));
 
     /// <summary>The id of the nearest item of a <c>forEach</c> <paramref name="one"/> stands in, read up its scopes as they stand; null where it stands in none.</summary>
     private static string? ItemOf(FlowInstance one)

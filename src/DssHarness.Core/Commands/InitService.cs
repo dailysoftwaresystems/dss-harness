@@ -72,10 +72,11 @@ public sealed class InitService(
     /// the harness's directory (<see cref="HarnessLayout.SecretSlots"/>) - <c>sshItems</c>, <c>wslDistros</c>,
     /// <c>runner/.env</c>, <c>runner/.secrets</c> and the agent clients' <c>workflows/.env</c> - are small
     /// directories a person fills by hand, and keeping each one in the repository tells that person where
-    /// the file goes. The five at the root of the tree (<see cref="HarnessLayout.RootSlots"/>) - the
+    /// the file goes. Those at the root of the tree (<see cref="HarnessLayout.RootSlots"/>) - the
     /// worktrees root, the directory orchestrators keep what they hold in, the one side-tasks keep their
-    /// records in, and the two a tree keeps its own copies in - are kept so a clone arrives with each in
-    /// place, and the commands that make worktrees, records and copies make them there.
+    /// records in, the one what agents download is kept in, the one for the packages a project needs, and the
+    /// two a tree keeps its own copies in - are kept so a clone arrives with each in place, and what is made in
+    /// each is made there.
     /// </para>
     /// <para>
     /// The worktrees root was excluded whole, with no placeholder, and the costs of this shape are
@@ -330,6 +331,12 @@ public sealed class InitService(
             EnsurePlaceholderDirectory(root, Path.Combine(layout.HarnessDirectory, directory), actions);
         }
 
+        // Some repositories' own builds restore into a directory of this name, which git often ignores: looked at before the
+        // placeholder makes it the tool's.
+        var packages = Path.Combine(root, HarnessLayout.PackagesDirectoryName);
+        var packagesHeld = !_fileSystem.IsLink(packages) && _fileSystem.IsDirectoryOrUnlooked(packages)
+            && !_fileSystem.IsFileOrRaise(Path.Combine(packages, HarnessLayout.GitKeepFileName)) && _fileSystem.EnumerateNames(packages).Any();
+
         // The worktrees root and the orchestrators directory too, at the top of the tree. One kept on another disk
         // through a link is named and left: git keeps nothing behind a link, and a placeholder written through one
         // would be written to that disk, where no clone would find it.
@@ -345,6 +352,15 @@ public sealed class InitService(
 
             EnsurePlaceholderDirectory(root, directory, actions);
         }
+
+        if (packagesHeld)
+        {
+            actions.Add(
+                $"note    '{HarnessLayout.PackagesDirectoryName}' held files before: left as they are, but the tool keeps the packages a project needs there now, and "
+                + "no agent writes there, so a build of this repository's own that restores into it is refused in an agent's worktree; have it restore into another directory");
+        }
+
+        await SayOwnFilesAsync(root, actions, cancellationToken).ConfigureAwait(false);
 
         // The own files of each shipped workflow the configuration declares - one init creates declares the implementation
         // workflow: the whole set where the repository has no definition of it yet, and where it has one, only the missing
@@ -427,7 +443,7 @@ public sealed class InitService(
             actions.Add($"note    {unkept}");
         }
 
-        if (await TooDeepAsync(new HarnessContext(layout, config), cancellationToken).ConfigureAwait(false) is { } tooDeep)
+        if (await TooDeepAsync(new HarnessContext(layout, config), actions, cancellationToken).ConfigureAwait(false) is { } tooDeep)
         {
             actions.Add($"note    {tooDeep}");
         }
@@ -511,6 +527,9 @@ public sealed class InitService(
 
         var detection = _projectDetector.Detect(root, _platform.PlatformKey);
         var detected = detection.Projects;
+
+        // Looked at before anything is written: a look that fails ends init with no configuration of its own left behind, which the next one would keep.
+        var above = detected.Any(project => project.TestSettings is not null) && !_fileSystem.IsFileOrRaise(Path.Combine(root, UpwardLookups.GlobalJson));
         _configStore.Save(configFile, DefaultConfigFactory.Create(detected, _platform.PlatformKey, _platform.Processor));
 
         actions.Add(detected.Count == 0
@@ -524,8 +543,6 @@ public sealed class InitService(
         // and a machine that has no such file there chooses otherwise.
         foreach (var project in detected.Where(project => project.TestSettings is not null))
         {
-            var above = !_fileSystem.IsFileOrUnlooked(Path.Combine(root, UpwardLookups.GlobalJson));
-
             actions.Add(
                 $"note    dotnet test is seeded for {(project.TestingPlatform ? "Microsoft.Testing.Platform, which" : "VSTest, for no test.runner of Microsoft.Testing.Platform is in")} '{project.TestSettings}'"
                 + (project.TestingPlatform ? " names as test.runner" : string.Empty)
@@ -542,7 +559,7 @@ public sealed class InitService(
     /// init never warns of what would run, and what it says is what the refusal will. A workflow whose definition does not
     /// read, or that uses one init would have to fetch, is passed over: <c>validate-workflow</c> says what is wrong with it.
     /// </remarks>
-    private async Task<string?> TooDeepAsync(HarnessContext context, CancellationToken cancellationToken)
+    private async Task<string?> TooDeepAsync(HarnessContext context, List<string> actions, CancellationToken cancellationToken)
     {
         var settings = context.Config.Worktrees;
 
@@ -554,31 +571,23 @@ public sealed class InitService(
         var checkout = context.Layout.MainCheckoutRoot;
         var files = await _gitClient.ResolveCommitAsync(checkout, "HEAD", cancellationToken).ConfigureAwait(false) is { } head
             ? await WorktreeRoom.ForFilesAsync(_gitClient, _fileSystem, checkout, head, cancellationToken).ConfigureAwait(false)
-            : 0;
+            : TreePathLengths.None;
+        var reserves = await PathReserves.ReadAsync(context, _gitClient, _fileSystem, _platform, line => actions.Add($"note    {line}"), cancellationToken).ConfigureAwait(false);
 
         foreach (var name in context.Config.Workflows ?? [])
         {
             if (DefinitionOf(context.Layout, name) is { } definition
-                && FlowRunPaths.TooLongAtStart(_pathBudget, context, "r1", definition, _platform.PlatformKey, files) is { } why)
+                && FlowRunPaths.TooLongAtStart(_pathBudget, context, "r1", definition, _platform.PlatformKey, reserves, files.Longest, files.Submodule) is { } over)
             {
-                return $"the repository's path leaves a run of '{name}' too little room on this machine, and its start is refused: {why}";
+                return $"the repository's path leaves a run of '{name}' too little room on this machine, and its start is refused: {over.Why}";
             }
         }
 
         var shortest = WorktreeAddress.Plain("a").PathUnder(context.Layout.WorktreesDirectoryUnder(settings.Root));
 
-        PathBudgetResult Budget(int reserve) => _pathBudget.Check(
-            shortest,
-            Math.Max(files, WorktreeRoom.ForBuilds(context.Config, _platform.PlatformKey, reserve)),
-            settings.PathBudgetMargin,
-            settings.PathLimit);
-
-        var budget = Budget(settings.PathBudgetReserve);
-
-        return budget.IsWithinBudget
-            ? null
-            : "the repository's path leaves a worktree too little room on this machine, whatever its name, and create-worktree refuses: "
-                + budget.Describe(shortest) + PathReserve.Mend(settings, budget, Budget);
+        return WorktreeRoom.TooLong(_pathBudget, context.Config, _platform.PlatformKey, shortest, files.Longest, reserves) is { } tooLong
+            ? $"the repository's path leaves a worktree too little room on this machine, whatever its name, and create-worktree refuses: {tooLong}"
+            : null;
     }
 
     /// <summary>The definition of the workflow <paramref name="name"/> as the repository's files hold it, its local uses resolved; null where they do not say.</summary>
@@ -804,6 +813,39 @@ public sealed class InitService(
 
         _fileSystem.CreateDirectory(path);
         actions.Add($"created {Describe(root, path)}/");
+    }
+
+    /// <summary>
+    /// Says each root slot the layout names (<see cref="HarnessLayout.NamedRootSlots"/>) that held files of the repository's own before the tool took its name:
+    /// git goes on keeping each, but no sync carries it to a host's copy and no change an agent makes to it is folded, so a build
+    /// that reads one finds it here alone. Every one of them is left as it is.
+    /// </summary>
+    private async Task SayOwnFilesAsync(string root, List<string> actions, CancellationToken cancellationToken)
+    {
+        ILookup<string, string> own;
+
+        try
+        {
+            own = (await _gitClient.ListNamesAsync(root, ["ls-files", "-z", "--cached", "--", .. HarnessLayout.NamedRootSlots], cancellationToken).ConfigureAwait(false))
+                .Select(name => (name.Text, Slot: name.Text.Split('/')[0]))
+                .Where(file => file.Text != $"{file.Slot}/{HarnessLayout.GitKeepFileName}")
+                .ToLookup(file => file.Slot, file => file.Text, StringComparer.Ordinal);
+        }
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex))
+        {
+            actions.Add($"note    could not ask git which files of the repository's own the tool's directories hold: {ex.Message}");
+            return;
+        }
+
+        foreach (var held in own)
+        {
+            var files = held.Order(StringComparer.Ordinal).ToList();
+
+            actions.Add(
+                $"note    '{held.Key}' holds {ReportText.Counted(files.Count, "file")} git keeps, '{files[0]}' the first: left as "
+                + $"{(files.Count == 1 ? "it is" : "they are")}, but the tool keeps its own there, so no sync carries what it holds to a host and no change "
+                + "an agent makes there is folded; move what a build reads to another directory");
+        }
     }
 
     /// <summary>

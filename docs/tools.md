@@ -15,17 +15,23 @@ and every member of its input.
 - **Capability.** An agent definition says what the agent may do: `read`, `write`, `run`, `web`. A definition that
   names none gets all four. `run` gives the leg tools, `run_program` and
   `run_programs`: no tool runs a command line. A tool is offered only where its
-  capability is given - five excepted: `read_result`, offered to every step, for it reads the step's own
+  capability is given - six excepted: `read_result`, offered to every step, for it reads the step's own
   conversation's records alone; `graph`, offered wherever the run gives it, its operations chosen by the capabilities
-  already; `search_issues`, offered wherever the run gives the step a look at its issues; `keep_standing`, which touches nothing; and `request_test_tree`, an advisor's, with which it is given `measure` and `list_tests` too. The run's reporter and its report analyst get `read` alone, held to the run's records: never `git_history`
+  already; `search_issues`, offered wherever the run gives the step a look at its issues; `wait_call`, offered with any leg tool, `run_program` or `run_programs`; `keep_standing`, which touches nothing; and `request_test_tree`, an advisor's, with which it is given `measure` and `list_tests` too. The run's reporter and its report analyst get `read` alone, held to the run's records: never `git_history`
   or `harness_read`, which read past them.
-- **The run's tools.** `graph`, `request_test_tree`, the leg tools - `measure`, `list_tests`, `build_leg` and `run_runner` - `run_program`, `run_programs`, `search_issues`, `list_slices`, `note_slice`,
+- **The run's tools.** `graph`, `request_test_tree`, the leg tools - `measure`, `list_tests`, `build_leg` and `run_runner` - `run_program`, `run_programs`, `wait_call`, `search_issues`, `list_slices`, `note_slice`,
   `file_issue`, `amend_issue` and `close_issue`, and `keep_standing` are the run's: offered only where the run gives them - a step whose graph is `tools`; a repository that declares legs,
   and for `run_runner` runners; a reason step or a side-task, for `run_program` and `run_programs`; a reason step that reports issues, and a triage, for `search_issues`; a reason step that stands in a work item, for `list_slices`; one that writes its work item's code, for `note_slice`; a reason step that says `filesIssues`, where the
   repository keeps issues for later, for `file_issue`, `amend_issue`, `close_issue` and `search_issues`; a reason step or a side-task, for `keep_standing` - and never by a
   capability alone. A reason step and a side-task are given the leg tools alike.
 - **Alone in its turn.** Calls that read run side by side. A tool that writes or runs waits for the calls before it,
-  and the calls after it wait for it. Answers come back in the order the calls were made.
+  and the calls after it wait for it. Answers come back in the order the calls were made. `measure`, `list_tests` and
+  `build_leg` hold back less: `view_file`, `find_files`, `search_files`, `read_result` and `git_history` asked after one run
+  beside it, and wait only for a call before it that may write.
+- **Four minutes at most.** A call of a leg tool, `run_program` or `run_programs` whose program still runs after four
+  minutes is answered then with how far it is, and its own answer comes by [`wait_call`](#wait_call): a provider keeps what a
+  conversation sent it for five minutes, so an answer later than that has all of it written to its cache again. The program runs on, alone as
+  before: until it ends a call that reads runs, and one that writes or runs is answered at once that it did not.
 - **Whole numbers.** Every whole number a tool takes says its bounds in its schema - its `minimum`, and its `maximum`:
   the most an int holds where what the value goes on to reach holds no more (a page of `web_search`, `harness_read`'s `top` and `lines`, a commit's
   `ancestor` and `parent`, the graph's `page` and `depth`), the one its action declares for a `run_runner` integer
@@ -49,8 +55,8 @@ and every member of its input.
 - **Refuses:** a path outside the roots; a pipe, or anything else a read would wait on; a place a `Read(...)`
   restriction refuses; a file that does not read as text, naming it as its path is said and why, a reader's refusal in
   words of its own said as refused by its reader, never in its words.
-- Viewing a file is what lets the agent edit it. In a step whose graph was built, a range is headed by the declarations
-  it meets, and where the step's reads are narrowed a whole read of a long parsed file is answered with its outline.
+- Viewing a file is what lets the agent edit it. In a step whose graph was built, a range says first which
+  declarations it is a part of (`[part of Cart 4-60, Cart.Add 12-20]`), and where the step's reads are narrowed a whole read of a long parsed file is answered with its outline.
 
 ### `find_files`
 
@@ -70,11 +76,13 @@ and every member of its input.
 - **Names:** `search_files`; Claude Code: `mcp__dssharness__search_files`. **Capability:** read.
 - **For:** searching the text of files for a .NET regular expression, a line at a time.
 - **Input:** `pattern` (required); `path` (a directory or one file; the working directory where it is left out); `glob`; `case_insensitive`; `context` (lines given around each hit).
-- **Answers:** each matching line as `path:line: text`, context as `path-line- text`, every hit, a page at a time.
+- **Answers:** each file's path once and beneath it its matching lines as `line: text`, context as `line- text`, each line once, every hit, a page at a time.
+  In a step whose graph was built, a hit inside a declaration stands beneath that one's name and lines (`Cart.Add 12-20`).
   Binary files and files that are no text are passed over; a file that could not be read is counted with why. With no
   hit, that no file's path matches the `glob`, where it takes none; else that no line matches, in how many files read. A repository of its own in the directory is named as `find_files` names it. The harness's own files below the directory are left out
   and said as `find_files` says them; a `path` inside `.harness-config` searches them. A file given as `path` is searched
-  though git ignores it.
+  though git ignores it. In a step with the codebase graph its description sends who uses a declared name to `graph`'s `uses`
+  and a declaration's text to its `body`: measured on recorded runs they took a quarter of a search's characters.
 - **Touches:** reads every file under the directory, each decided as its own read; writes nothing.
 - **Refuses:** a pattern that needs backtracking (a backreference, a lookaround, an atomic group), naming what it
   holds, for the match takes time linear in each line.
@@ -242,6 +250,7 @@ and every member of its input.
   - `fix-line-endings`: it writes the tree, which the file tools do;
   - `export-workflow`: it writes a file;
   - `query-codebase-graph`: the graph tool answers it;
+  - `check`: it asks a remote and GitHub with the person's own credential, for a run a person starts;
   - `follow-submodules`: it commits and pushes, with the person's own credential;
   - `check-ci-legs`: it reaches GitHub with the person's own credential, and a run's ci-read and ci-wait steps read CI;
   - `read-ci-failures`: it reaches GitHub with the person's own credential, and a run's ci-read and ci-wait steps read CI;
@@ -278,7 +287,7 @@ and every member of its input.
   `.temp/`, the scratch of the tree it works in: made with a `.gitignore` of its own as it is first written, so git ignores all it
   holds and no fold takes any.
 - **How:** written relative to its directory, held from the writable root it was decided in, so a link put in the way
-  between the check and the write reaches nothing. The codebase graph is synced after it. A side-task's call holds the
+  between the check and the write reaches nothing. The codebase graph is synced behind it: the write waits for no sync. A side-task's call holds the
   main tree's write lock.
 - **Refuses:** a file that is there, unless `overwrite` is true; a path outside the writable roots or through a link; a
   place a `Write(...)` restriction refuses; git's own files; the protected paths, those Claude Code
@@ -402,26 +411,35 @@ and every member of its input.
 - **Names:** `graph`; Claude Code: `mcp__dssharness__graph`. **Capability:** read; its `edit` needs write. The run's:
   offered where the step's graph is `tools`, whatever the step's capabilities.
 - **For:** asking the codebase graph instead of reading files whole.
-- **Input:** `op` (required) and the operation's members: `query`, `kind`, `path`, `symbol`, `symbols`, `relation`,
-  `depth`, `full`, `data`, `hash`, `text`, `reason`, `page`. Operations: `find`, `node`, `related`, `outline`,
+- **Input:** `op` (required) and the operation's members: `query`, `kind`, `path`, `symbol`, `symbols`, `also`, `relation`,
+  `depth`, `full`, `data`, `hash`, `text`, `reason`, `page`. Operations: `uses`, `find`, `node`, `related`, `outline`,
   `around`, `impact`, `body`, `sites`; `edit` where the agent writes; `wholeFile` where the step's reads are narrowed;
   `pack`, `changes` and `map` where the step has them.
-- **Answers:** nodes as handle, kind, signature and `path:start-end #hash`, a page at a time; what names a node,
-  by `node` and by `related` one hop off, as its references: how many, by project, then each line with its code, by
-  file and by the declaration that makes it, of a declaration outside the repository too, and of `path` alone where it
+- **Answers:** `uses` every use of all the names given - declarations, a type with its members and its extension methods, what
+  stands for one through an interface or an override, what stands outside the repository, quoted texts -: each file once, each
+  declaration in it that uses one with its own lines, and each line that does, with its text and what it does there (makes, inherits, implements, overrides, calls, reads,
+  includes, names, tests); then how many lines hold a name in a comment or a text, and which code bound to nothing writes it.
+  With `also`, only the members that use one of `symbols` and each name of `also`, a line each with its uses in the order of its lines; then those that reach some of them only through the members they call, however far, each with
+  the nearest way after `>`, the nearest first; how many calls of an interface's member one of these answers were not gone through; and how many use some of them alone.
+  `related`, `outline` and `sites` list places in the same form, with no code, no
+  signature and no summary. `find`, `node`, `around`, `impact` and `body` name a node by its handle, kind, signature and
+  `path:start-end #hash`. All a page at a time. What names a node, by `node` and by `related` one hop off, is its references:
+  how many, by project, then its lines by
+  file and by the declaration that makes them, of a declaration outside the repository too, and of `path` alone where it
   is given; a declaration only
   generated code declares - a C# type or member a generator wrote - that something names, or that runs code of the
   repository's, is a node of the kind `generated`, in no file, named by its assembly and its compiler's
   id of it: between each reference to it and what its own code names, said once by its own project, and between each call of
   one and each member that answers or overrides it. What calls, reads or
   writes, names or tests a member it overrides, or an interface's member it answers for its type, is listed with the
-  member's own callers, users, references and tests, its line ending `| through` and that member, by the edges the
+  member's own callers, users, references and tests, its lines after `through` and that member, by the edges the
   graph holds, never by a name; `node`'s answer says what the node's resolver could not bind of it, with why -
   of a declaration only generated code declares too, by the file it is in.
 - **Touches:** reads the step's view of the graph and the files it parsed; `edit` replaces one node's lines where its
   hash is unchanged.
 - **How:** reads run with other reads; `edit` and `wholeFile` stand alone in their turns by their operation, and an
-  `edit` holds a side-task's lock and is synced after. Each call, escape and outlined read is a line of the step's
+  `edit` holds a side-task's lock, answers from its own file read alone and is synced behind, as every write is; an operation
+  that reads the graph first takes in what was written before it. Each call, escape and outlined read is a line of the step's
   `graph.jsonl`.
 - **Refuses:** an operation the step was not given; an edit whose hash moved; a path the policy refuses.
 - **Outside a run:** a person asks the read operations of a checkout's own graph by `query-codebase-graph`, and gives them
@@ -450,14 +468,16 @@ and every member of its input.
 - **For:** building and testing the agent's work on one leg the configuration declares, through the same test service
   the engine's own test steps use.
 - **Input:** `leg` (required: one of the legs the configuration declares, the schema listing them; built as its own
-  configuration declares), `tests` (each exactly as `list_tests` gives it - a unit's name runs the unit, a test's the
-  unit that holds it - never a runner's filter; absent or empty for every test of the leg), `cell` (required: what is
+  configuration declares), `tests` (each exactly as `list_tests` gives it - a unit's name runs the unit, a test's
+  that test alone where the leg's runner can be given one, else the unit that holds it - never a runner's filter; absent or empty for every test of the leg), `cell` (required: what is
   measured, as the agent's record names it).
 - **Answers:** JSON: `leg`, `tests`, `cell`, `result` (`passed`, `failed` or `unmeasured`), and where they
   apply `verdict`, `detail`, `reason`, `red`, `unpassed`, `waited`, `runDirectory`, `records`. `waited` is how long the leg was
   held back by its machine before its work was let start, read from the run's own record: `leg`, `for` (`queue`, `memory` or
   `room`) and `seconds` of each cause - time of the call no build or test took - left out where it did not wait; `waitedUntold`
-  says why where that record does not read. A failed leg's `red` is the entry a
+  says why where that record does not read. `mend` says who puts right what ended the leg where that is nothing the code is at
+  fault for: `person` - the harness refused, or the machine or the configuration did not let it run, `file` naming the one
+  refused where one was - or `time`, another run or process being in the way; left out for every other end. A failed leg's `red` is the entry a
   leg step hands of it: the phase that did not pass, the digest of what it printed with the lines the digest does not
   hold, and its log by its path where the agent may open it, else by the id `read_result` gives it by - a log its roots
   do not hold among them - or by nothing where its policy keeps it from the log, its last lines told beside the digest
@@ -536,8 +556,9 @@ and every member of its input.
 - **Names:** `list_tests`; Claude Code: `mcp__dssharness__list_tests`. **Capability:** run. **Alone in its turn.** The
   run's: offered where the repository declares legs.
 - **For:** listing the tests of one leg the configuration declares, on the leg's own build, running none of them.
-- **Input:** `leg` (required: one of the legs the configuration declares, the schema listing them).
-- **Answers:** JSON, a member and a name to a line: `leg`, `listed`, and where the leg listed its tests `units` - each
+- **Input:** `leg` (required: one of the legs the configuration declares, the schema listing them); `name` (a unit's or a
+  test's name, or part of one, in any case: only the units and tests that hold it are answered).
+- **Answers:** JSON, a member and a name to a line: `leg`, `listed`, `name` and `holding` where the call gave a name - how many of the leg's units hold it -, and where the leg listed its tests `units` - each
   unit its runner lists, `unit` its own name and `tests` the names its tests are listed by, each exactly as the listing
   names it, and `off`, where any, those its runner runs none of - skipped or disabled, or run only where that is asked
   for - which a `measure` naming one runs nothing of; a unit's own name runs the unit whole. Where it listed none: `verdict`, `detail`, `reason` and the leg's
@@ -547,7 +568,9 @@ and every member of its input.
 - **Touches:** the agent's tree, as a build does; its records in `listings/<call id>/` of the step's directory,
   `call.json` holding the answer; and what a red entry keeps in `tool-results/`, as `measure`.
 - **How:** as `measure`: the leg built and its runner asked for its listing through the test service (a host's leg by
-  the host), by the one shard strategy that serves its runner.
+  the host), by the one shard strategy that serves its runner. A leg the run listed on a tree that held the same - the
+  same commit, with the same changes - is answered from that listing, kept in the run's `listed/`, and nothing is built, as `detail` says;
+  two calls at once make it once.
 - **Lists nothing, with why:** a leg whose runner no shard strategy of the harness lists, or whose runner cannot be
   given a choice of its tests - refused before the build where its test command is known then, nothing run, with the
   `reason` alone (no `verdict`, no `red` entry), and failed with its `red` entry where it is met only after the build -
@@ -568,7 +591,7 @@ and every member of its input.
   lists); `keep_going` (each leg's build goes on past its first failing units, so every one is named).
 - **Answers:** JSON: `legs` and `keepGoing` said back, then what a build step answers - `passed`, `exitCode`, each leg's
   verdict, `red` (each failed leg's entry, as `measure` gives it, with the units that failed to build), `runDirectory`
-  - with `summary` (the run's own line), `isolation`, `waited` (each leg's, as `measure` gives it) and `records`; or `passed`
+  - with `summary` (the run's own line), `isolation`, `waited` (each leg's, as `measure` gives it), `mend` (as `measure` gives it) and `records`; or `passed`
   false and `refused` with why nothing ran.
 - **Touches:** the agent's tree, as a build does; its records in `builds/<call id>/` of the step's directory,
   `call.json` holding the answer; and what a red entry keeps in `tool-results/`, as `measure`.
@@ -628,9 +651,9 @@ and every member of its input.
   the isolation leaves it: the isolation holds where the runner's work writes, not where it connects.
 - **Touches:** the agent's tree, as a run does; a runner that writes the tree (`writesTree`, its own or a run check's, as
   the configuration the legs run with declares it - the one reading the runner service decides by) runs in the tree
-  itself, and the codebase graph is synced by what it wrote as its last leg in the tree ends, however it ended, still
-  inside what the legs hold of the tree - a side-task's call the main tree's write lock - so the sync reads the tree as
-  the runner left it, never once a fold that waited for the lock has begun to write it. Its records in
+  itself, and the codebase graph is told as its last leg in the tree ends, however it ended, that anything may have been
+  written: its next sync, which no run waits for, compares the whole tree - a side-task's under the main tree's write lock, so never once a fold that
+  waited for the lock has begun to write it. Its records in
   `runner-runs/<call id>/` of the step's directory,
   `call.json` holding the answer; and what a red entry keeps in `tool-results/`, as `measure`.
 - **How:** as `measure`, a side-task's call's legs holding the main tree's write lock as every leg tool's do.
@@ -663,6 +686,13 @@ and every member of its input.
   alone. A program that builds or runs tests takes one of the machine's process slots; a side-task's holds the main
   tree's lock from its start to its end. **The `web` capability and the `Web(...)` rules do not hold what a program does:**
   it has the network those builds have.
+- **What it writes is said beforehand,** in the tool's own description: the tree, or `.temp/` of it alone, and that temporary
+  files go there or where the program's language puts them by itself. On Windows a program that takes a refused write for a
+  name already taken - Python's `tempfile`, given another folder of the tree - tries the next name without end.
+- **One that does not end** is ended by what bounds its step alone: [`wait_call`](#wait_call) says how long it runs, when it last wrote a line
+  and the processor's time it used, and ends it where it is asked. The answer of a program that did not end by itself - ended as the agent
+  asked, stopped for its silence where `stallSeconds` bounds that, or ended by something outside - says which, how long it ran and the
+  processor's time it used.
 - **Refuses:**
   - a shell, by its name and by the file a link leads to; a script a shell runs that lies where an agent's work can write
     (`gradlew`), naming `run_runner`; on Windows every `.cmd` and `.bat`, wherever it lies, for `cmd.exe` reads their
@@ -743,6 +773,20 @@ and every member of its input.
 - **Answers:** how each came out - its exit code, or why it was refused - and which were not run, for the first that exits
   other than 0 or is refused stops the list; then what each that ran printed, under its number, a page at a time.
 - **Touches** and **refuses** what `run_program` does, each program judged as its turn comes.
+
+### `wait_call`
+
+- **Names:** `wait_call`; Claude Code: `mcp__dssharness__wait_call`. **Capability:** run; offered whatever the
+  capabilities. The run's: offered beside a leg tool, `run_program` or `run_programs`.
+- **For:** the answer of a call that was answered that its program still runs.
+- **Input:** `id` (required: the call's id, as its answer gave it), `end` (optional: `true` ends the program now).
+- **Answers:** what that call answers, as its program ends, in the call's own records and under its own number; or, after four
+  minutes, how far the program is, to be asked again: for `run_program` and `run_programs` when it last wrote a line, and how
+  much of the processor it and all it started used since the agent was told last, so one that waits for something is told from
+  one that works. With `end`, what the program wrote until it was ended; any other call is said to have been ended.
+- **Touches:** nothing.
+- **Refuses:** nothing. An id no such call has is answered with those that go on.
+- The agent's work over - its answer given, a handoff, a stop -, a program that goes on still is stopped.
 
 ### `search_issues`
 

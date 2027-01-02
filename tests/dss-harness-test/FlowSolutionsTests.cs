@@ -309,7 +309,7 @@ public sealed class FlowSolutionsTests
         }
 
         var runner = new Runner()
-            .As("check", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: System.Text.Json.Nodes.JsonNode.Parse("""{"submodules":[{"path":"lib","repository":"forge.example/team/lib"}]}""")))
+            .As("check", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, output: System.Text.Json.Nodes.JsonNode.Parse("""{"submodules":[{"path":"lib","repository":"forge.example/team/lib","ssh":"its push is said"}]}""")))
             .As("first", Changes)
             .As("second", Changes);
         FlowCoordinator coordinator;
@@ -319,7 +319,7 @@ public sealed class FlowSolutionsTests
             coordinator = Coordinator(definition, runner, records: records);
             var approval = await AskedAsync(coordinator);
             Assert.Equal(
-                "Build it?\nBeside this repository it changes a submodule, which gets a branch and a pull request of its own: 'lib', which is forge.example/team/lib. "
+                "Build it?\nBeside this repository it changes a submodule, which gets a branch and a pull request of its own: 'lib', which is forge.example/team/lib, and its push is said. "
                     + "The title and the commit messages go there as they are written; nothing else there names this repository.",
                 approval.Problem);
             Assert.True(coordinator.TryAnswer(approval.Id, "approve", null, out var problem), problem);
@@ -891,6 +891,166 @@ public sealed class FlowSolutionsTests
                 break;
             }
         }
+    }
+
+    /// <summary>
+    /// A triage whose answer the run refused is decided by the solution a person gives: its issue is fixed by it, its agent is not asked
+    /// again, and the person is asked once - whole or cut at any write after the answer, the write never landing. Red where the agent
+    /// starts over told the solution: one that answers as before has the same question asked again, without end.
+    /// </summary>
+    /// <param name="blocks">Whether the issue stops the step that met it, which then runs again once it is fixed.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ATriageWhoseAnswerWasRefused_IsDecidedByThePersonsSolution_AskedOnce_WhereverACrashCutsTheRunsWrites(bool blocks)
+    {
+        const string Solution = "pin the compiler";
+        var definition = Parse($"""
+            name: flow
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: mend
+                  type: orient
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+                onPreExisting: triage
+              - name: triage
+                type: reason
+                prompt: work.md
+                outputs: work.json
+                raised: preExisting
+            """);
+        string? whole = null;
+
+        for (var cut = 0; ; cut++)
+        {
+            using var stood = new Stood(definition);
+            var runner = new Runner()
+                .As("think", run => run.Visit == 1 ? FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [FlowPreExistingTests.Issue("a broken test", blocks: blocks)]) : Done)
+                .As("triage", run =>
+                {
+                    var answer = FlowPreExistingTests.Course("duplicate", run.Issue!.Title);
+                    (answer.Output!["duplicates"], answer.Output["blocks"]) = ("pe-9", blocks);
+                    return answer;
+                });
+            var (writes, counts) = (0, false);
+            CrashingRecords? crashing = null;
+            var coordinator = stood.Session(runner, over: records => crashing = new CrashingRecords(records, _ => false, lands: false, picksStep: (_, _) => counts && ++writes == cut));
+            var asked = await AskedAsync(coordinator);
+            Assert.Contains("which no issue of the run's has", asked.Problem, StringComparison.Ordinal);
+
+            // One that says no solution, where none was recommended, is refused and decides nothing.
+            Assert.False(coordinator.TryAnswer(asked.Id, "fix", null, out var problem));
+            Assert.NotNull(problem);
+            counts = true;
+            Assert.True(coordinator.TryAnswer(asked.Id, "fix", Solution, out problem), problem);
+
+            if (!crashing!.Ended)
+            {
+                _ = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+            }
+
+            var crashed = crashing.Ended;
+
+            if (crashed)
+            {
+                coordinator = stood.Session(runner);
+                _ = await coordinator.RunAsync(Token).WaitAsync(Bound, Token);
+            }
+
+            var stands = string.Join("; ", coordinator.Instances.Values.Select(step => $"{step.Spelling} {step.State} {step.Exit} {step.Error}").Order(StringComparer.Ordinal))
+                + " | " + string.Join("; ", coordinator.Questions.Select(question => $"{question.Kind} {question.State}: {string.Join(", ", question.Given.Select(given => given.Answer))}"));
+            var output = coordinator.Instances["triage"].Output!;
+
+            Assert.True(runner.Runs.Count(run => run.Step == "triage") == 1, $"cut at write {cut}: the triage's agent was asked again: {stands}");
+            Assert.Equal(("fix", Solution, "a person"), (output["course"]!.GetValue<string>(), output["solution"]!.GetValue<string>(), output["decidedBy"]!.GetValue<string>()));
+            Assert.Equal((FlowInstanceState.Done, (int?)HarnessExit.Success, null), (coordinator.Instances["triage"].State, coordinator.Instances["triage"].Exit, coordinator.Instances["triage"].Error));
+            Assert.Equal(FlowInstanceState.Done, coordinator.Instances["recover.mend"].State);
+            Assert.Equal(blocks, coordinator.Instances.ContainsKey("think+2"));
+            Assert.Single(coordinator.Questions);
+            Assert.True((whole ??= stands) == stands, $"cut at write {cut}:\n{stands}\nand not\n{whole}");
+
+            if (cut > 0 && !crashed)
+            {
+                Assert.True(cut > 2, $"only {cut - 1} writes were cut at");
+                break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// What a refused answer of a triage named as its issue says nothing of it once a person gives the solution: the issue it named is asked about still,
+    /// and is not fixed by that solution - in the session that took the answer, and in one that takes the run up after it. Red where the
+    /// name stays in what the triage ended with: the question of the other issue is withdrawn for a fix that was never told of it.
+    /// </summary>
+    /// <param name="course">The course, which cannot say that two issues are one.</param>
+    /// <param name="takenUp">Whether another session takes the run up before the other issue is answered.</param>
+    [Theory]
+    [InlineData("join", false)]
+    [InlineData("join", true)]
+    [InlineData("unproven", false)]
+    [InlineData("unproven", true)]
+    public async Task WhatARefusedAnswerNamed_SettlesNoOtherIssue_OnceAPersonGivesTheSolution(string course, bool takenUp)
+    {
+        var definition = Parse("""
+            name: flow
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: mend
+                  type: orient
+            steps:
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+                onPreExisting: triage
+              - name: triage
+                type: reason
+                prompt: work.md
+                outputs: work.json
+                raised: preExisting
+            """);
+        using var stood = new Stood(definition);
+        var runner = new Runner()
+            .As("think", _ => FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [FlowPreExistingTests.Issue("a broken test"), FlowPreExistingTests.Issue("a slow test")]))
+            .As("triage", run =>
+            {
+                if (run.Spelling == "triage")
+                {
+                    return FlowPreExistingTests.AsksAbout(run.Issue!.Title);
+                }
+
+                var answer = FlowPreExistingTests.Course(course, run.Issue!.Title);
+                (answer.Output!["joins"], answer.Output["duplicates"]) = (course == "join" ? "triage" : "", "triage");
+                return answer;
+            });
+        var coordinator = stood.Session(runner);
+        Assert.Equal(FlowRunStatus.Paused, (await coordinator.RunAsync(Token).WaitAsync(Bound, Token)).Status);
+        var failed = coordinator.OpenQuestions.Single(asked => asked.Kind == "failure");
+        Assert.Contains("its answer's duplicates names 'triage'", failed.Problem, StringComparison.Ordinal);
+        Assert.True(coordinator.TryAnswer(failed.Id, "fix", "pin the compiler", out var problem), problem);
+
+        if (takenUp)
+        {
+            coordinator = stood.Session(runner);
+        }
+
+        Assert.Equal(FlowRunStatus.Paused, (await coordinator.RunAsync(Token).WaitAsync(Bound, Token)).Status);
+        var open = Assert.Single(coordinator.OpenQuestions);
+        Assert.Equal((FlowQuestions.OlderIssue, coordinator.Instances["triage"].Id), (open.Kind, open.Instance));
+        Assert.Same(coordinator.Instances["triage+2"], coordinator.Instances["recover"].RaisedBy);
+        Assert.Equal(FlowInstanceState.Done, coordinator.Instances["recover.mend"].State);
+
+        Assert.True(coordinator.TryAnswer(open.Id, "ignore", null, out problem), problem);
+        Assert.Equal(FlowRunStatus.Done, (await coordinator.RunAsync(Token).WaitAsync(Bound, Token)).Status);
+        Assert.False(coordinator.Instances.ContainsKey("recover+2"));
     }
 
     /// <summary>

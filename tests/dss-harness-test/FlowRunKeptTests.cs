@@ -391,7 +391,7 @@ public sealed class FlowRunKeptTests
             var other = new Scope("items[0]", null, null, FlowValue.Missing, null, null, null);
             var fixOf = new WorkflowStep { Name = "triage", Type = "reason", Raised = WorkflowStep.RaisedByPreExisting };
             var reporter = new FlowInstance("build", DeclaredSteps.Alone("build"), Spelt) { DeclaredScope = scope, StartedAt = began };
-            var visit = new FlowInstance("build+2", reporter.Place, Spelt) { DeclaredScope = scope, State = FlowInstanceState.Done, StartedAt = began.AddSeconds(1), FinishedAt = began, LeftBy = "mend" };
+            var visit = new FlowInstance("build+2", reporter.Place, Spelt) { DeclaredScope = scope, State = FlowInstanceState.Done, StartedAt = began.AddSeconds(1), FinishedAt = began, LeftBy = "mend", AnsweredFor = other.Id };
             var triage = new FlowInstance("triage", DeclaredSteps.Alone(fixOf), Spelt) { DeclaredScope = scope, RaisedBy = reporter, Issue = IssueOf("the hole") };
 
             kept.Take(reporter);
@@ -401,7 +401,7 @@ public sealed class FlowRunKeptTests
             for (var at = 0; at < others; at++)
             {
                 var name = $"s{at.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
-                var raiser = new FlowInstance(name, DeclaredSteps.Alone(name), Spelt) { DeclaredScope = other, State = FlowInstanceState.Done, FinishedAt = began };
+                var raiser = new FlowInstance(name, DeclaredSteps.Alone(name), Spelt) { DeclaredScope = other, State = FlowInstanceState.Done, FinishedAt = began, AnsweredFor = other.Id };
                 kept.Take(raiser);
                 kept.Take(new FlowInstance($"{name}.t", DeclaredSteps.Alone(fixOf with { Name = name }), Spelt)
                 {
@@ -428,6 +428,8 @@ public sealed class FlowRunKeptTests
                 Assert.Equal([visit, reporter], kept.VisitsIn(scope, "build").Newest);
                 Assert.Equal([triage], kept.RaisedBy(reporter));
                 Assert.Equal([visit], kept.LeftBy("mend"));
+                Assert.Equal([visit], kept.AnsweredFor(scope, "build", other.Id));
+                Assert.Equal([], kept.AnsweredFor(scope, "build", "items[1]"));
                 Assert.Equal([triage], kept.HoldingIssue(IssueOf("the hole")));
                 Assert.Equal([triage], kept.HoldingIssue(IssueOf("the hole"), reporter));
                 Assert.Equal([visit], kept.DoneMade(reporter.Step));
@@ -552,7 +554,8 @@ public sealed class FlowRunKeptTests
     {
         // What a session holds in memory of an instance: its runner and how it is stopped, its claims, what it was told of its
         // legs while it ran, the scopes it holds and stands in, the
-        // group that took its failure, what its own record said last of its agent's pause, and what a resume reads once. Whether a launch of the run under way began is one of
+        // group that took its failure, what its own record said last of its agent's pause, which attempt was shown the open problems (a session that takes the run up shows them again),
+        // and what a resume reads once. Whether a launch of the run under way began is one of
         // them: what a record says of it is its measure's, which tells - the answer that lets the attempt go on sets it there
         // (FlowStepAttempt.GoesOn) and the ending of the run takes it from there, each in the change that is written - and a
         // crash between the two loses nothing, for the resume reads the launch of the step's own stream, never of this.
@@ -569,6 +572,7 @@ public sealed class FlowRunKeptTests
             nameof(FlowInstance.Runner),
             nameof(FlowInstance.RunnersAnswer),
             nameof(FlowInstance.AnswerKeeps),
+            nameof(FlowInstance.ToMend),
             nameof(FlowInstance.Draining),
             nameof(FlowInstance.HandedOff),
             nameof(FlowInstance.HandoffTakenIn),
@@ -580,14 +584,11 @@ public sealed class FlowRunKeptTests
             nameof(FlowInstance.PlannedBefore),
             nameof(FlowInstance.PausedAt),
             nameof(FlowInstance.PausedSaid),
-            nameof(FlowInstance.Legs),
-            nameof(FlowInstance.RedLegs),
             nameof(FlowInstance.DeclaredScope),
             nameof(FlowInstance.GroupOf),
             nameof(FlowInstance.Children),
             nameof(FlowInstance.ExtraIterations),
             nameof(FlowInstance.Telling),
-            nameof(FlowInstance.ShareGrant),
             nameof(FlowInstance.HeldClaims),
             nameof(FlowInstance.Lingering),
             nameof(FlowInstance.LegsInCopies),
@@ -598,6 +599,7 @@ public sealed class FlowRunKeptTests
             nameof(FlowInstance.BoundIn),
             nameof(FlowInstance.FailureSettled),
             nameof(FlowInstance.FailureTakenBy),
+            nameof(FlowInstance.ShownOpenIn),
         ];
 
         // An engine whose run never begins, which makes the record of an instance as it stands.

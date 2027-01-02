@@ -272,7 +272,7 @@ Every release stands on this check: neither Deploy nor Package Pipeline runs a s
 | Workflow | Fires on | Does |
 |---|---|---|
 | `pipeline-pr.yml` | pull request, push to `main` | Runs `test.yml`; packs, installs and runs the tool; uploads the package, kept for the repository's artifact retention period; posts the `Pipeline / ci-check result` status |
-| `test.yml` | called by `pipeline-pr.yml` | Builds and tests on Linux, Windows and macOS, each on x86_64 and arm64; the solution built once a runner by its `build` job (*How the suite is built* below); the suite split into shards, dealt once for the run by its `deal` job before any shard starts (*How the suite is dealt* below); its `times` job, after the shards, keeps what each class took for the next run's deal and fails where a test the suite lists was not reported once |
+| `test.yml` | called by `pipeline-pr.yml` | Builds and tests on Linux, Windows and macOS, each on x86_64 and arm64; the solution built once a runner by that runner's `build` job (*How the suite is built* below); the suite split into shards, dealt once for the run by its `deal` job before any shard starts (*How the suite is dealt* below); its `times` job, after the shards, keeps what each class took for the next run's deal and fails where a test the suite lists was not reported once |
 | `deploy.yml` | manual | Checks, bumps the version, promotes with the deploy app's token, starts `pipeline-pkg.yml`; runs no suite |
 | `pipeline-pkg.yml` | dispatched by `deploy.yml`, or manual | Checks, builds, packs, verifies and tags; publishes stable to nuget.org; releases on GitHub, as a prerelease for beta; resumes a run that stopped part way |
 | `cleanup-cache.yml` | pull request closed | Evicts that pull request's caches |
@@ -287,7 +287,7 @@ directory every build writes to and git ignores.
 
 ### How the suite is built
 
-- **Once a runner.** The `build` job restores and builds the solution on each of the six runners - a warning or a known
+- **Once a runner.** A `build` job a runner restores and builds the solution on each of the six runners - a warning or a known
   advisory fails it there - and hands on the suite, the CLI it runs and the solution as it is restored, as the artifact
   `test-build-<runner>`, of some 165 MB. The deal and every shard take it by one action,
   `.github/actions/take-test-build`, and build and restore nothing.
@@ -298,8 +298,12 @@ directory every build writes to and git ignores.
   where NuGet keeps the machine's. The tests of the codebase graph over this repository itself bind its own projects, which
   the graph restores from the machine's packages alone. A test that really builds another project of packages restores them itself, from
   nuget.org: `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS`, which every shard sets, says it may. A restore that fails there fails the test.
-- **Where a build fails nothing is dealt and no shard runs**; the other runners' builds end first, so each says whether it
-  builds. *Re-run failed jobs* then builds on that runner alone and goes on to the deal and the shards. A failed shard run
+- **A runner's shards wait for the deal and for their own runner's build**, and the deal for the Linux x86_64 build alone,
+  whose suite it lists: an Intel Mac builds some four times as long, and no other runner's shards wait for it. So each runner has a
+  build job and a test job of its own; the first of each holds the steps, and the others take them by a YAML anchor.
+- **Where a build fails, that runner's shards do not run and the run fails**; those of the other runners run and say what they
+  find - but where the Linux x86_64 build fails, for then nothing is dealt and no shard runs. *Re-run failed jobs* builds on that
+  runner alone and goes on to what waited for it. A failed shard run
   again takes the build and the deal of the attempt before it, while the repository keeps the run's artifacts (see
   *Artifact and log retention* in its settings); once they are gone, *Re-run all jobs* makes them again.
 
@@ -324,7 +328,10 @@ directory every build writes to and git ignores.
 - **A class too heavy for one shard is dealt by its methods.** A class runs its tests one after another, so one heavier than
   a fourth of an even shard would hold its shard back: its methods are packed into pieces no heavier, in the order the suite
   lists them, and each piece is dealt as a class is, no shard taking a second of one class while another has none. A method is never cut, whatever its cases: one that takes longer than a
-  shard is to take is made several methods, and tests that share a costly start are kept in one.
+  shard is to take is made several methods.
+- **A class whose tests share what the first of them makes is dealt whole**, however heavy: one with a class fixture, which each
+  shard that ran a piece of it would make anew. In December 2026 the graph of this repository was made in three shards of every
+  runner, for the three tests asked of it. `.github/tests-whole.txt` names those classes for the deal, and a test holds the file to the suite.
 - **A class nothing runs beside weighs three times its seconds**, for it holds its shard's other tests back as long as it runs, and some three run at once:
   one of a collection that does not run in parallel, as every class that takes gigabytes is made
   (`[Collection(MemoryMeasured.Name)]`), so no two such meet in the memory of one runner. `.github/tests-alone.txt` names them

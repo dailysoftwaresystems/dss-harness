@@ -9,11 +9,14 @@ namespace DssHarness.Core.Pages;
 /// A block of a text: a line that heads it and the lines after it that belong to it, as the writer of the text said them -
 /// a search's hits beneath the declaration they are in - each by the byte of the text's file it begins at, so a page of the
 /// text that begins inside one gives its head again first (<see cref="TextPages"/>), however the text's lines are counted.
+/// A block may stand inside another, one deep - a declaration's hits inside its file's: the outer block is then parted into
+/// the lines before each inner one, its head among them, and the lines after it, each a block of the outer's head.
 /// </summary>
 /// <param name="Head">The byte the line that heads the block begins at.</param>
-/// <param name="Body">The byte the line after its head begins at: the first of the lines that belong to it.</param>
+/// <param name="Body">The byte the first of the lines that belong to it begins at: the line after its head, or, of an outer block gone on with after an inner one, the line after that one's last.</param>
 /// <param name="Next">The byte past its last line: where the line after the block begins, or the text's end.</param>
-public readonly record struct TextBlock(long Head, long Body, long Next);
+/// <param name="Over">The byte the head of the block it stands inside begins at; null where it stands inside none.</param>
+public readonly record struct TextBlock(long Head, long Body, long Next, long? Over = null);
 
 /// <summary>
 /// The blocks of a text (<see cref="TextBlock"/>), kept in a file beside it (<see cref="FileOf"/>) by the writer that wrote
@@ -26,8 +29,8 @@ public readonly record struct TextBlock(long Head, long Body, long Next);
 /// </summary>
 public sealed class TextBlocks : IDisposable
 {
-    /// <summary>The schema this build writes and reads.</summary>
-    public const int CurrentSchema = 1;
+    /// <summary>The schema this build writes and reads: 2 since a block may stand inside another.</summary>
+    public const int CurrentSchema = 2;
 
     /// <summary>What the file of a text's blocks is named by: the text's own file's name, then this.</summary>
     public const string Extension = ".blocks.jsonl";
@@ -153,20 +156,21 @@ public sealed class TextBlocks : IDisposable
             return null;
         }
 
-        if (line is not { Head: { } head, Body: { } body, Next: { } next } || line != new TextBlocksLine(Head: head, Body: body, Next: next))
+        if (line is not { Head: { } head, Body: { } body, Next: { } next } || line != new TextBlocksLine(Head: head, Body: body, Next: next, Over: line.Over))
         {
             Refuse(line is null ? "they end before the digest of the text they are of" : "a line between their schema and their digest is a block");
             return null;
         }
 
-        if (head < _passed || body <= head || next <= body)
+        // A head before the block passed last is an outer block's, gone on with where the inner one ended.
+        if ((head < _passed && body != _passed) || body <= head || next <= body || line.Over >= head)
         {
             Refuse("their blocks follow one another in the text, each its head and then the lines of it");
             return null;
         }
 
         _passed = next;
-        return new TextBlock(head, body, next);
+        return new TextBlock(head, body, next, line.Over);
     }
 
     /// <summary>The blocks' next line, read; null where the file has ended, or it does not read - why being the blocks' <see cref="Problem"/>.</summary>
@@ -218,7 +222,7 @@ public sealed class TextBlocks : IDisposable
 
         /// <summary>Writes <paramref name="block"/>, the block after the one written last.</summary>
         /// <param name="block">The block.</param>
-        public void Add(TextBlock block) => _lines.Write(new TextBlocksLine(Head: block.Head, Body: block.Body, Next: block.Next));
+        public void Add(TextBlock block) => _lines.Write(new TextBlocksLine(Head: block.Head, Body: block.Body, Next: block.Next, Over: block.Over));
 
         /// <summary>Ends the blocks with <paramref name="digest"/>, of the bytes of the text they are of (<see cref="FileContentHash.Of(ReadOnlySpan{byte})"/>).</summary>
         /// <param name="digest">The text's digest.</param>
@@ -232,4 +236,5 @@ public sealed class TextBlocks : IDisposable
 /// <param name="Body">A block's <see cref="TextBlock.Body"/>.</param>
 /// <param name="Next">A block's <see cref="TextBlock.Next"/>.</param>
 /// <param name="Digest">The digest of the text's bytes, on their last line.</param>
-internal sealed record TextBlocksLine(int? Schema = null, long? Head = null, long? Body = null, long? Next = null, string? Digest = null);
+/// <param name="Over">A block's <see cref="TextBlock.Over"/>, where it stands inside another.</param>
+internal sealed record TextBlocksLine(int? Schema = null, long? Head = null, long? Body = null, long? Next = null, string? Digest = null, long? Over = null);

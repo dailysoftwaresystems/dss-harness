@@ -328,7 +328,10 @@ public sealed record ActionFile(
                 $"Runner '{runnerName}' runs no step on the operating system of "
                 + $"{string.Join(", ", idle.Select(leg => $"leg '{leg.Leg}' ({leg.Os})"))}, so it would run "
                 + "nothing and pass. Name that system in a step's runOn, or leave the leg out of the run: "
-                + "with --legs, or from the runner's own legs.");
+                + "with --legs, or from the runner's own legs.")
+            {
+                Mend = EndMend.OfFile(Path),
+            };
         }
     }
 

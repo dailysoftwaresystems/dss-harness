@@ -742,6 +742,30 @@ public sealed partial class TestTallyTests
     }
 
     /// <summary>
+    /// How many of its tests ended is told by Microsoft's testing platform's word of it as it goes, whatever each came to,
+    /// until it sums them: how many passed stays untold, and a failure printed since is counted beside it. Red where the word
+    /// is read as so many passed, or stands beside the sum.
+    /// </summary>
+    /// <param name="lines">What it printed.</param>
+    /// <param name="ended">Whether it has ended.</param>
+    /// <param name="many">How many ended by its word; <see langword="null"/> where the counts say it.</param>
+    /// <param name="passed">How many passed.</param>
+    /// <param name="failed">How many failed.</param>
+    [Theory]
+    [InlineData("running... 5 completed, 1 failed \u00a6 active: a", false, 5L, null, 1L)]
+    [InlineData("running... 5 completed, 0 failed \u00a6 active: a|running... 9 completed, 0 failed \u00a6 active: b", false, 9L, null, 0L)]
+    [InlineData("running... 5 completed, 0 failed \u00a6 active: a||Test run summary: Failed!|  total: 7|  failed: 1|  succeeded: 6|  skipped: 0|  duration: 2ms", true, null, 6L, 1L)]
+    public void WhatTheRunnerSaysAsItGoes_IsHowManyEnded_NeverHowManyPassed(string lines, bool ended, long? many, long? passed, long? failed)
+    {
+        var counts = PhaseParsers.CountsOf(
+            lines.Split('|').Select((line, at) => new NumberedLine(at + 1, at + 1, line.Replace('\u00a6', '|')) { At = at }),
+            PhaseParsers.ForTests(new HarnessConfig(), "dotnet", null),
+            ended);
+
+        Assert.Equal((many, passed, failed), (counts.EndedSoFar, counts.Passed, counts.Failed));
+    }
+
+    /// <summary>
     /// The one test dart names as running keeps the line that first named it, however often a count line names it again, and
     /// none runs once dart says its tests are over. Red where its time begins again at each count line.
     /// </summary>

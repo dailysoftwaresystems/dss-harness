@@ -34,13 +34,15 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="git">Reads the main checkout: its branch and its remotes.</param>
 /// <param name="publisher">Pushes.</param>
 /// <param name="isolation">Decides the isolation the push's hooks run inside.</param>
+/// <param name="sshHosts">Says where ssh takes a submodule's push, which goes nowhere a person was not shown.</param>
 public sealed class PushStepRunner(
     IHarnessContextLoader contextLoader,
     IHostPlatform platform,
     OrchestrationStore store,
     IGitClient git,
     IGitPublisher publisher,
-    IAgentIsolation isolation) : IFlowStepTypeRunner
+    IAgentIsolation isolation,
+    SshHostNames sshHosts) : IFlowStepTypeRunner
 {
     /// <inheritdoc/>
     public string Type => "push";
@@ -130,7 +132,7 @@ public sealed class PushStepRunner(
         var directory = Path.Combine(main, path);
         var untouched = $" Nothing of the main repository was pushed, which records what the run committed in submodule '{path}'.";
 
-        if (await SubmoduleBranches.NotApprovedAsync(run, git, main, path, platform, sshHosts: null, cancellationToken).ConfigureAwait(false) is { } unapproved)
+        if (await SubmoduleBranches.NotApprovedAsync(run, git, main, path, platform, sshHosts, cancellationToken).ConfigureAwait(false) is { } unapproved)
         {
             return (Refused($"{unapproved}.{untouched}"), null);
         }
@@ -139,7 +141,7 @@ public sealed class PushStepRunner(
 
         if (checkout.Remote is not { } remote)
         {
-            return (Refused($"'{run.Spelling}' pushes what the run committed in submodule '{path}' first, and {(checkout.HasRemote ? "none of its remotes is origin, or the only one" : "it has no remote")}: add it, then resume.{untouched}"), null);
+            return (Refused($"'{run.Spelling}' pushes what the run committed in submodule '{path}' first, and {(checkout.HasRemote ? "none of its remotes is origin, or the only one" : FlowCheckout.NoneShown)}: add it, then resume.{untouched}"), null);
         }
 
         try
@@ -258,6 +260,15 @@ public sealed class PullRequestStepRunner(
     IFileSystem fileSystem,
     SshHostNames sshHosts) : IFlowStepTypeRunner
 {
+    /// <summary>The characters GitHub takes in a pull request's text: it refuses a longer one whole.</summary>
+    internal const int BodyLimit = 65536;
+
+    /// <summary>The characters GitHub takes in a pull request's title: it refuses a longer one.</summary>
+    internal const int TitleLimit = 256;
+
+    /// <summary>What stands where a step's text was cut for what a pull request takes.</summary>
+    private const string Cut = "\n\nThe rest of this text was left out, for a pull request takes no longer one: the run's own records hold it.";
+
     /// <inheritdoc/>
     public string Type => "pull-request";
 
@@ -277,6 +288,15 @@ public sealed class PullRequestStepRunner(
         if (run.Step.Title?.Trim() is not { Length: > 0 } title)
         {
             return FlowStepResult.Ended(passed: false, HarnessExit.ConfigInvalid, $"'{run.Spelling}' has a title that is blank once filled, and a pull request takes one: give the step a title, or values that fill it. Nothing was opened.");
+        }
+
+        // A title is one line, and no longer than a forge takes: one that is says itself whole in the text.
+        var whole = string.Join(' ', title.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        title = Within(whole, TitleLimit - 1) is var fits && fits.Length == whole.Length ? whole : $"{fits}…";
+
+        if (title != whole)
+        {
+            body = $"{whole}\n\n{body}";
         }
 
         var checkout = await FlowCheckout.ReadAsync(git, tree, place.Definition, platform, cancellationToken).ConfigureAwait(false);
@@ -338,17 +358,89 @@ public sealed class PullRequestStepRunner(
             return Answered(open, created: false, parts);
         }
 
-        fileSystem.WriteAllTextAtomic(file, parts.Count == 0 ? body : $"{body.TrimEnd()}\n\n{Told(parts)}", cancellationToken);
+        var told = parts.Count == 0 ? string.Empty : $"\n\n{Told(parts)}";
+
+        // What the run did not run is said where the work is judged, whatever text the step was given: how many always, and which in the room that text leaves. The
+        // step's own text is cut where it takes more than the rest leaves it.
+        string? Unrun(int room) => store.ReadFlow(layout) is { } flow ? FlowReports.NotRunInPullRequest(flow, room) : null;
+
+        var least = Unrun(0) is { } counted ? counted.Length + 2 : 0;
+        body = Cropped(body, BodyLimit - told.Length - least);
+
+        if (Unrun(BodyLimit - body.TrimEnd().Length - 2 - told.Length) is { } unrun)
+        {
+            body = $"{body.TrimEnd()}\n\n{unrun}";
+        }
+
+        fileSystem.WriteAllTextAtomic(file, parts.Count == 0 ? body : $"{body.TrimEnd()}{told}", cancellationToken);
 
         return Answered(await publisher.OpenPullRequestAsync(own, where, title, file, run.Step.Draft == true, limit, cancellationToken, run.Write.Begins).ConfigureAwait(false), created: true, parts);
+    }
+
+    /// <summary>
+    /// <paramref name="text"/> in no more than <paramref name="room"/> characters: itself, or its lines up to there with what says that the rest was left out (<see cref="Cut"/>),
+    /// a block of code it was cut in closed, so what follows it is read as text.
+    /// </summary>
+    internal static string Cropped(string text, int room)
+    {
+        if (text.Length <= room)
+        {
+            return text;
+        }
+
+        // A fence is closed by as many marks as opened it, on a line of its own.
+        string? Open(string cut)
+        {
+            string? open = null;
+
+            foreach (var line in cut.Split('\n').Select(line => line.Trim()))
+            {
+                var mark = line.Length > 0 && line[0] is '`' or '~' ? line[0] : '\0';
+                var marks = mark == '\0' ? string.Empty : new string(mark, line.TakeWhile(each => each == mark).Count());
+
+                open = marks.Length < 3 ? open
+                    : open is null ? marks
+                    : mark == open[0] && marks.Length >= open.Length && marks.Length == line.Length ? null
+                    : open;
+            }
+
+            return open;
+        }
+
+        var kept = Within(text, Math.Max(room - Cut.Length, 0), '\n');
+
+        while (Open(kept) is { } fence)
+        {
+            if (kept.Length + fence.Length + 1 + Cut.Length <= room)
+            {
+                return $"{kept}\n{fence}{Cut}";
+            }
+
+            kept = Within(kept, kept.Length - fence.Length - 1, '\n');
+        }
+
+        return $"{kept}{Cut}";
+    }
+
+    /// <summary><paramref name="text"/> up to the last <paramref name="between"/> that leaves it no longer than <paramref name="most"/>, or, where it holds none there, up to there, no character of two halves parted.</summary>
+    private static string Within(string text, int most, char between = ' ')
+    {
+        if (text.Length <= most)
+        {
+            return text;
+        }
+
+        var at = most <= 0 ? -1 : text.LastIndexOf(between, most);
+
+        return at > 0 ? text[..at].TrimEnd() : text[..(most > 0 && char.IsHighSurrogate(text[most - 1]) ? most - 1 : Math.Max(most, 0))];
     }
 
     /// <summary>What the run published of one submodule: its branch there, and its pull request where its remote is on a forge.</summary>
     private sealed record Part(string Path, string Branch, string? Repository, GitPullRequest? Request, bool Created);
 
-    /// <summary>The repository on the forge, as its tool takes it: over ssh, on the host ssh's configuration dials - ssh asked where git's push starts it, the checkout; where it names none, the host as the address names it.</summary>
+    /// <summary>The repository on the forge, as its tool takes it (<see cref="SshHostNames.DialedAsync"/>).</summary>
     private async Task<string> RepositoryAsync(GitForgeAddress address, string checkout, CancellationToken cancellationToken)
-        => (address.OverSsh && await sshHosts.HostNameAsync(address.Host, checkout, cancellationToken).ConfigureAwait(false) is { } dialed ? address with { Host = dialed } : address).Repository;
+        => (await sshHosts.DialedAsync(address, checkout, cancellationToken).ConfigureAwait(false)).Repository;
 
     /// <summary>
     /// The pull request of each submodule the run committed in, found open or opened, against the branch its remote names its default; one whose remote is on no
@@ -427,7 +519,7 @@ public sealed class PullRequestStepRunner(
     private static string Told(IReadOnlyList<Part> parts)
         => "## Submodules\n\nThis change has a part in "
             + $"{(parts.Count == 1 ? "a submodule. Merge it" : $"{parts.Count} submodules. Merge them")} before this pull request{(parts.Count == 1 ? string.Empty : ", in this order")}:\n\n"
-            + string.Concat(parts.Select((part, at) => $"{at + 1}. `{part.Path}`: {(part.Request is { } request ? request.Url : $"the branch `{part.Branch}` on its remote, which has no pull requests")}\n"))
+            + string.Concat(parts.Select((part, at) => $"{at + 1}. {ReportText.AsCode(part.Path)}: {(part.Request is { } request ? request.Url : $"the branch {ReportText.AsCode(part.Branch)} on its remote, which has no pull requests")}\n"))
             + "\nThis branch records the commit each of those branches ends at. A merge commit keeps it; a squash or a rebase puts another in its place, so after one run "
             + $"`{ToolPackage.Command} {SubmoduleBranches.FollowCommand}` in a checkout of this branch before you merge this pull request: it records the commit that was merged, and pushes this branch.\n";
 

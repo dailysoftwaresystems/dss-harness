@@ -281,6 +281,7 @@ public sealed class OlderSideTests
             [
                 () => resolver.JudgeAsync(tree, Token),
                 () => resolver.BindAsync(null!, Token),
+                () => resolver.LentAsync(tree, Token),
                 () => resolver.BindVersionAsync(new CodeGraphVersion(tree, tree, new Dictionary<string, CodeGraphSideText>(StringComparer.Ordinal), _ => null), Token),
                 () => resolver.UnitsOfAsync(tree, _ => null, new HashSet<string>(), Token),
                 () => resolver.GeneratingAsync(null!, Token),

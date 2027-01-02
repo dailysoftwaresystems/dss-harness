@@ -722,6 +722,8 @@ public sealed class SyncPlanTests
     [InlineData(".side-tasks/fix-it.owner.json")]
     [InlineData(".downloads/r1-20261225-123005/0123456789abcdef0123456789abcdef-tool.zip")]
     [InlineData(".downloads/.gitkeep")]
+    [InlineData(".packages/nuget/a.package/1.0.0/a.package.nuspec")]
+    [InlineData(".packages/.gitkeep")]
     public void TheNeverTransferFloor_IsAlsoANeverDeleteFloor(string path)
     {
         // A path the harness will not write is one it cannot know the source lacks. Deleting it

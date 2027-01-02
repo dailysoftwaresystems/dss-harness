@@ -306,6 +306,15 @@ internal sealed class UnixHeld : IHeldNative
     public bool ListsStandings => false;
 
     /// <inheritdoc/>
+    public bool ListsLetContainersIn => false;
+
+    /// <inheritdoc/>
+    public void CloseToContainers(SafeFileHandle parent, string name, WalkedPath path)
+    {
+        // No container is let in by an entry's own list here.
+    }
+
+    /// <inheritdoc/>
     public void Link(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path)
     {
         if (Kept(parent, from => Kept(into, to => LinkEntry(from, name, to, newName, 0))) != 0)
@@ -486,6 +495,14 @@ internal sealed class UnixHeld : IHeldNative
         {
             throw Failed(Marshal.GetLastPInvokeError(), path);
         }
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>By <see cref="Synced"/> of the directory, opened: its file system writes its log up to that change, every one before it, wherever on the volume, among it.</remarks>
+    public void EntriesSynced(string directory)
+    {
+        using var opened = OpenAnchor(directory);
+        Synced(opened, directory);
     }
 
     /// <inheritdoc/>
@@ -923,7 +940,7 @@ internal sealed class UnixHeld : IHeldNative
     }
 
     /// <inheritdoc/>
-    public void KeepMode(SafeFileHandle parent, string name, SafeFileHandle written)
+    public void KeepMode(SafeFileHandle parent, string name, string temporary, SafeFileHandle written)
     {
         var descriptor = At(parent, name, ReadOnly | NoFollow | NonBlocking | NoControllingTerminal | CloseOnExec);
 
@@ -1010,6 +1027,56 @@ internal sealed class UnixHeld : IHeldNative
 
         throw NotRemoved(Marshal.GetLastPInvokeError(), directory, () => KindOf(parent, name, path.Text), path.Text);
     }
+
+    /// <inheritdoc/>
+    public long RemoveCounted(SafeFileHandle parent, string name, WalkedPath path)
+    {
+        var freed = AloneAt(parent, name, path);
+
+        Remove(parent, name, directory: false, path);
+        return freed;
+    }
+
+    /// <summary>
+    /// The length of the regular file <paramref name="name"/> where that is its one name, and nothing otherwise: on Linux by
+    /// <c>statx</c>, whose answer is laid out alike on every architecture, on macOS by its struct stat. A look that fails counts
+    /// nothing: the removal after it says what kept it.
+    /// </summary>
+    private static long AloneAt(SafeFileHandle parent, string name, WalkedPath path)
+    {
+        if (OnMac)
+        {
+            try
+            {
+                return UnixFiles.StandingAt(parent, name, path.Text) is { Regular: true, Marks.Links: 1 } standing ? standing.Length : 0;
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                return 0;
+            }
+        }
+
+        var status = new byte[StatxSize];
+
+        try
+        {
+            if (Statx(Descriptor(parent), name, NoFollowLinks, SizeModeAndLinks, status) != 0 || (BitConverter.ToUInt32(status, 0) & SizeModeAndLinks) != SizeModeAndLinks)
+            {
+                return 0;
+            }
+        }
+        catch (EntryPointNotFoundException)
+        {
+            // A C library with no statx.
+            return 0;
+        }
+
+        // struct statx: stx_mask at 0, stx_nlink at 16, stx_mode at 28, stx_size at 40, in the machine's order.
+        return BitConverter.ToUInt32(status, 16) == 1 && (BitConverter.ToUInt16(status, 28) & 0xF000) == 0x8000 ? BitConverter.ToInt64(status, 40) : 0;
+    }
+
+    /// <summary>STATX_TYPE, STATX_NLINK and STATX_SIZE: all that is asked of a file to be counted.</summary>
+    private const uint SizeModeAndLinks = 0x1 | 0x4 | 0x200;
 
     /// <inheritdoc/>
     public void Remove(SafeFileHandle parent, byte[] name, bool directory, string path)

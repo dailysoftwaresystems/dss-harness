@@ -156,6 +156,18 @@ public interface IFlowRecords
     }
 
     /// <summary>
+    /// Records what one turn of an attempt under way spent, as the engine charged it: one line of the run's log of them
+    /// (<see cref="FlowSpendLog"/>), on the disk before this returns, and nothing else of the run - its state and the step's
+    /// record say it with the next change of either. A run held in memory alone keeps none.
+    /// </summary>
+    /// <param name="instance">The visit that holds the attempt, by its instance id.</param>
+    /// <param name="attempt">The attempt.</param>
+    /// <param name="turn">What the turn spent.</param>
+    void Spent(string instance, int attempt, FlowTurnSpend turn)
+    {
+    }
+
+    /// <summary>
     /// Ends a pass of the run's records: its plan, <c>workflow-plan.jsonl</c>, and its status, <c>workflow.json</c>, written of
     /// the newest change where they differ from the ones last written, and every line of the run's events written since the last flush put on the disk
     /// (<see cref="FlowEventLog.Flush"/>). The engine asks it once per pass, as the pass ends - before it waits on anything - and as its session ends, however it
@@ -300,7 +312,8 @@ public sealed record FlowRunContext(
     /// The SHA-256 of <paramref name="definition"/> as this build freezes it: the digest a run begins with, and the one
     /// a resume compares what the repository's entry and the run's frozen definition say by, each digested by this build
     /// (<see cref="FlowResume.RefuseAChangedDefinition"/>). Where the file was read from is no part of what the definition
-    /// says: the same entry read at another path - the checkout moved - digests the same.
+    /// says: the same entry read at another path - the checkout moved - digests the same; nor are the files it was read from, as
+    /// they were written (<see cref="WorkflowDefinition.FilesRead"/>).
     /// </summary>
     /// <param name="definition">The definition.</param>
     public static string DigestOf(WorkflowDefinition definition)
@@ -309,7 +322,7 @@ public sealed record FlowRunContext(
 
         // Of the definition step by step, as definition.json holds it (FrozenSteps): each step at one depth, so the text
         // digested grows with the steps alone, streamed into the hash and never held whole.
-        return FileContentHash.Of(digesting => JsonSerializer.Serialize(digesting, FrozenSteps.Of(definition with { Path = string.Empty }), Frozen));
+        return FileContentHash.Of(digesting => JsonSerializer.Serialize(digesting, FrozenSteps.Of(definition with { Path = string.Empty, FilesRead = null }), Frozen));
     }
 
     /// <summary>
@@ -569,6 +582,9 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
     private readonly Action<string>? _warn;
     private readonly WorkflowStatusWriter _status;
     private readonly FlowEventLog _events;
+
+    /// <summary>What the turns of the attempts under way spend, a line for each as it is charged.</summary>
+    private readonly FlowSpendLog _spend;
 
     /// <summary>The newest change written whose status is not yet: written as the pass ends (<see cref="Flush"/>); null where none is owed.</summary>
     private FlowSnapshot? _owed;
@@ -857,6 +873,16 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
         // Its events read once for the session, through the store's door: as the take-up read them (FlowResumeState.EventsRead),
         // else read here - a log this process could not read failing (16) in the store's words.
         _events = FlowEventLog.Open(_fileSystem, _layout.EventsFile, events ?? _store.ReadEvents(_layout));
+
+        try
+        {
+            _spend = FlowSpendLog.Open(_fileSystem, _layout.SpendFile);
+        }
+        catch
+        {
+            _events.Dispose();
+            throw;
+        }
 
         if (_events.SetAside is { } setAside)
         {
@@ -2193,7 +2219,8 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
             _held.Handed,
             _held.Closed,
             _held.Acted,
-            _held.TakenBack);
+            _held.TakenBack,
+            Turns: _spend.Place);
 
     /// <summary>
     /// One step's own record, from the coordinator's snapshot of it: in a run this build began, whose instances are keys,
@@ -2255,6 +2282,7 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
             step.AttemptBegan,
             step.EndedIn,
             step.ReportedIn,
+            step.ReportedTreeIn,
             step.Inputs?.Copy().AsObject(),
             step.Decided,
             step.Measure,
@@ -2267,7 +2295,8 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
             step.CarriesOn,
             step.InPlaceOf,
             step.MayCarryOn,
-            step.MayCarryOnAlone)
+            step.MayCarryOnAlone,
+            step.AnsweredFor)
         {
             Place = step.Place.Index,
             Turn = step.Place.Turn == step.Place.Index ? null : step.Place.Turn,
@@ -2277,8 +2306,12 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
             AdmissionOwed = step.AdmissionOwed,
             SkippedOverItsFailure = step.SkippedOverItsFailure,
             LeavesItsIssue = step.LeavesItsIssue,
+            MendsABlocker = step.MendsABlocker,
             SolvedSince = step.SolvedSince,
             WaitsCut = step.WaitsCut,
+            WaitsLetGo = step.WaitsLetGo,
+            Behind = step.Behind,
+            ShownBefore = step.ShownBefore,
             ChecksToo = step.ChecksToo,
             Verdicts = (JsonObject?)step.Verdicts.Copy(),
             CheckedIn = step.CheckedIn,
@@ -2315,6 +2348,10 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
         return _layout.InstanceDirectory(_fileSystem, step.Instance, step.Agent);
     }
 
+    /// <inheritdoc/>
+    public void Spent(string instance, int attempt, FlowTurnSpend turn)
+        => _spend.Append(new FlowSpentLine(_clock.GetUtcNow(), instance, attempt, turn));
+
     /// <summary>
     /// Ends a pass: the run's plan and its status, <c>workflow-plan.jsonl</c> and <c>workflow.json</c>, written of the newest
     /// change where anything but its time differs from the ones last written (<see cref="WorkflowStatusWriter.Write"/>), then
@@ -2339,15 +2376,15 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
 
     /// <summary>
     /// Closes the run's records: its plan and status written where a change since the last pass owes them, the log of its
-    /// steps, whose every line is on the disk already, and its event log, every line
+    /// steps and the one of its turns' spend, whose every line is on the disk already, and its event log, every line
     /// put on the disk first and its last line whole. The close runs as
     /// a session leaves by a failure too, so it never throws what its plan, its status or its flush met over the one leaving - its
-    /// code and its trace are the session's answer - and whatever either meets, both logs are closed all the same: a failure
+    /// code and its trace are the session's answer - and whatever either meets, every log is closed all the same: a failure
     /// no place made (<see cref="KnownCauses.Unplaced"/>) - a file's, or a refusal of the plan's write, whose log could not be
     /// read or the run's section entered - is said as a warning, for the run's state holds every change and the lines are
     /// the system's still, only a power loss before they reach the disk losing them; a place the walk could not see past, or
     /// a refusal carrying one, a defect - a status the store refuses to write, for it would not read back - and memory that ran out are handed,
-    /// once both logs are closed, to whoever is told of the close, for the session's way out to say beside what leaves it,
+    /// once every log is closed, to whoever is told of the close, for the session's way out to say beside what leaves it,
     /// neither hiding the other (<see cref="FlowRunLeaving.Closing"/>), and raised by the close itself only where no one is
     /// told. The closing of each log is heard so too: a failure no place made said, anything else handed beside what the close met
     /// before it, in the order they were met, never thrown in the place of the failure the session leaves by. A session that
@@ -2401,7 +2438,14 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
                 }
                 finally
                 {
-                    _closing?.Invoke(_held, met);
+                    try
+                    {
+                        Closed(_spend.Dispose, $"the log of what the run's turns spent, {_layout.SpendFile},");
+                    }
+                    finally
+                    {
+                        _closing?.Invoke(_held, met);
+                    }
                 }
             }
         }

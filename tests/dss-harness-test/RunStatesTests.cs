@@ -63,7 +63,7 @@ public sealed partial class RunStatesTests
                 $"  test running for 35s, log '{test.Log}'",
                 "    last: 1/3 Test #2: io.Pipe ..........................   Passed    0.02 sec (line 4, 5s ago)",
                 $"arm  running on ssh pi: run {Run.Value} in '~/repo'",
-                "  untold: its phases are kept by ssh pi, which ran them: read-run-state --hosts reads them there",
+                $"  untold: its phases are kept by ssh pi, which ran them: 'dssharness read-run-state {Run.Value} --hosts' reads them there",
                 "queued  waiting for its machine",
                 "  waiting: in its machine's queue, behind local/them",
                 "win  skipped-unavailable in 0s: no host",
@@ -331,8 +331,91 @@ public sealed partial class RunStatesTests
         Assert.Equal((RunStanding.Abandoned, false, LegStanding.Unfinished, PhaseStanding.Unfinished), (state.State, state.Dispatcher!.Stands, leg.State, phase.State));
         Assert.Equal("its dispatcher ended without writing how the run ended", state.For.Untold);
         Assert.Equal(("what wrote its log ended before it wrote how the phase ended", null), (phase.For.Untold, phase.Last!.Ago.Seconds));
-        Assert.Empty(leg.Tests!.Current!);
+        Assert.Equal(["net.Retry"], leg.Tests!.Current!.Select(test => test.Test));
+        Assert.Equal((0L, 0L), (leg.Tests.Passed, leg.Tests.Failed));
         Assert.True(File.Exists(LogOwnership.OwnerFile(kept.Directory)));
+    }
+
+    /// <summary>
+    /// A leg a stop left with no line says how far it had come by then: how many of its tests had ended, which were red, named
+    /// once each, and which ran - which is no red one, for the stop ended it. What its runner does not say is untold, never 0,
+    /// and none is said to have passed. Red where the test that ran is counted among those that failed.
+    /// </summary>
+    /// <param name="parser">What the log is read by.</param>
+    /// <param name="printed">What the tests had printed, by line.</param>
+    /// <param name="said">What is said of the leg.</param>
+    [Theory]
+    [InlineData("ctest", "    Start 1: a|1/3 Test #1: a ....   Passed    0.02 sec|    Start 2: b", "1 test(s) had ended of 3; none red by then; running: b")]
+    [InlineData("ctest", "    Start 1: a|1/3 Test #1: a ....***Failed    0.02 sec|    Start 2: b", "1 test(s) had ended of 3; 1 red by then: a; running: b")]
+    [InlineData("gtest", "[ RUN      ] S.A|[       OK ] S.A (0 ms)|[ RUN      ] S.B", "1 test(s) had ended; none red by then; running: S.B")]
+    [InlineData("dotnet-test", "running... 412 completed, 0 failed | active: 2 tests running", "412 test(s) had ended; none red by then")]
+    [InlineData("dotnet-test", "failed A.B (2ms)|  no|running... 412 completed, 3 failed | active: 2 tests running", "412 test(s) had ended; 3 red by then: A.B")]
+    [InlineData("dotnet-test", "running... 1 completed, 0 failed | active: x|failed A.B (2ms)|  no|failed A.C (2ms)|  no", "2 test(s) had ended; 2 red by then: A.B, A.C")]
+    [InlineData("dotnet-test", "  A.dll", "how many of its tests had ended is untold: its output holds no test as dotnet test prints one, so far; none printed as red by then")]
+    public async Task ALegAStopLeft_SaysHowFarItHadCome_AndTheTestThatRanIsNoRedOne(string parser, string printed, string said)
+    {
+        using var kept = new Kept();
+
+        await kept.ClaimAsync();
+        kept.Log.Placed([new("native", false)]);
+
+        var test = kept.Begin("native", "test", LegTestsRun.Whole, parser);
+
+        foreach (var line in printed.Split('|', StringSplitOptions.None).Aggregate(new List<string>(), Joined))
+        {
+            test.Write(line);
+        }
+
+        kept.Clock.Advance(TimeSpan.FromSeconds(1203));
+        test.Cut();
+        kept.Log.End(HarnessExit.Cancelled, "the run was cancelled", unfinished: ["native"]);
+
+        var state = kept.States.Read(kept.Directory);
+        var leg = Assert.Single(state.Legs);
+
+        Assert.Equal((LegStanding.Unfinished, null), (leg.State, leg.Verdict));
+        Assert.Equal([$"native: stopped after 20m03s in test: {said}; log '{test.Log}'"], RunStateReports.LeftUnfinished(state, path => path));
+        Assert.Contains($"native  unfinished: stopped after 20m03s in test: {said}", RunStateReports.Lines(state, path => path));
+
+        // The bar a line of the runner's own holds before what is active is no end of a line.
+        static List<string> Joined(List<string> lines, string next)
+        {
+            if (next.StartsWith(" active: ", StringComparison.Ordinal))
+            {
+                lines[^1] = $"{lines[^1]}|{next}";
+            }
+            else
+            {
+                lines.Add(next);
+            }
+
+            return lines;
+        }
+    }
+
+    /// <summary>A leg stopped before anything of it began, between its phases, and as it built, says so.</summary>
+    [Fact]
+    public async Task ALegStoppedBeforeItsTests_SaysWhatItWasIn()
+    {
+        using var kept = new Kept();
+
+        await kept.ClaimAsync();
+        kept.Log.Placed([new("waited", false), new("between", false), new("built", false)]);
+        kept.Begin("between", "configure", null, "gcc").End(0);
+
+        var build = kept.Begin("built", "build", null, "gcc");
+
+        kept.Clock.Advance(TimeSpan.FromSeconds(5));
+        build.Cut();
+        kept.Log.End(HarnessExit.Cancelled, "the run was cancelled", unfinished: ["waited", "between", "built"]);
+
+        Assert.Equal(
+            [
+                "waited: stopped before any of its work began",
+                "between: stopped after its configure, with none of its phases open",
+                $"built: stopped after 5s in build; log '{build.Log}'",
+            ],
+            RunStateReports.LeftUnfinished(kept.States.Read(kept.Directory), path => path));
     }
 
     /// <summary>A run killed before it kept a line of its record, its owner file left standing for a process that has gone, is abandoned. Red where it is told ended.</summary>
@@ -391,7 +474,7 @@ public sealed partial class RunStatesTests
                 $"run {Run.Value}: test, ended passed, exit 0 after 1m20s: PASS",
                 "arm  passed on ssh pi in 1m15s: 12 tests",
                 "  tests: of 12; passed, failed and skipped untold: its results are kept by ssh pi, which ran them",
-                "  untold: its phases are kept by ssh pi, which ran them: read-run-state --hosts reads them there",
+                $"  untold: its phases are kept by ssh pi, which ran them: 'dssharness read-run-state {Run.Value} --hosts' reads them there",
                 $"records: {kept.Directory}",
             ],
             RunStateReports.Lines(kept.States.Read(kept.Directory), path => path));
@@ -574,8 +657,50 @@ public sealed partial class RunStatesTests
         else
         {
             Assert.Contains("  now: net.Retry for 9s", said.Data);
+
+            // Its host's run has not ended, so nothing says that the leg was stopped there.
+            Assert.Contains("arm  unfinished on ssh pi: this run ended with no line of it, and its host's run of it goes on there", outcome.Data);
             Assert.Equal([.. said.Data.Select(line => $"  {line}")], outcome.Data.SkipLast(1).TakeLast(said.Data.Count));
         }
+    }
+
+    /// <summary>
+    /// Of a run that was killed, <c>--hosts</c> tells how far the leg a host ran had come, and names the command that reads its
+    /// log there: the reading itself copies nothing here. Red where the log is left for whoever reads to look for.
+    /// </summary>
+    [Fact]
+    public async Task ARunKilledWhileAHostRanItsLeg_IsAskedOfTheHost_AndTheLogsCommandIsNamed()
+    {
+        using var theirs = new Kept();
+        using var kept = new Kept();
+
+        await theirs.ClaimAsync();
+        theirs.Log.Placed([new("arm", false)]);
+
+        var test = theirs.Begin("arm", "test", LegTestsRun.Whole, "dotnet-test");
+
+        test.Write("running... 412 completed, 0 failed | active: 2 tests running");
+        test.Cut();
+        theirs.Log.End(HarnessExit.Cancelled, "the run was cancelled", unfinished: ["arm"]);
+
+        var there = await theirs.Service.ReadAsync(new RunStateRequest(theirs.Tree, Run.Value) { Json = true }, Token);
+
+        await kept.ClaimAsync(gone: true);
+        kept.Log.Placed([new("arm", true) { Host = "ssh pi" }]);
+        kept.Log.HostRunNamed("arm", HostId.Ssh("pi"), Theirs, "~/repo");
+        kept.Answers = command =>
+        {
+            ScriptedHostCommands.Answer(command, Assert.Single(there.Data));
+
+            return HostResults.Finished(command, HarnessExit.Success);
+        };
+
+        var before = Directory.EnumerateFileSystemEntries(kept.Directory, "*", SearchOption.AllDirectories).Order().ToList();
+        var outcome = await kept.Service.ReadAsync(new RunStateRequest(kept.Tree, Run.Value) { Hosts = true }, Token);
+
+        Assert.Contains("arm  unfinished on ssh pi: stopped after 0s in test: 412 test(s) had ended; none red by then", outcome.Data);
+        Assert.Contains($"  read its log there: dssharness read-run-state {Run.Value} --raw log --phase \"arm/test\" --hosts", outcome.Data);
+        Assert.Equal(before, Directory.EnumerateFileSystemEntries(kept.Directory, "*", SearchOption.AllDirectories).Order());
     }
 
     /// <summary>The command's document as a host writes it where it stops, holding <paramref name="code"/> and <paramref name="summary"/>.</summary>
@@ -584,12 +709,15 @@ public sealed partial class RunStatesTests
     /// <summary>
     /// A host that is not reached, or whose build has no such command, leaves the rest told, that leg untold with why, in the
     /// code of a host that did not answer; one that answers why it tells nothing is told in its own words, and in its own code.
-    /// Another build is told by the shape of what it answers. Red where it is told by the code, or a host's failure is success.
+    /// Another build is told by the shape of what it answers, and never where the connection was lost as the command ended and its document arrived cut; one that
+    /// arrived whole is read all the same. Red where it is told by the code, or a host's failure is success.
     /// </summary>
     [Theory]
     [InlineData("unreached", 0, HarnessExit.HostUnavailable, "ssh pi cannot be asked: no route to it")]
     [InlineData("another document", HarnessExit.UsageError, HarnessExit.HostUnavailable, "ssh pi gave no answer this build reads (exit 10): its DssHarness is another build, which may not have 'read-run-state'")]
     [InlineData("words", 0, HarnessExit.HostUnavailable, "ssh pi gave no answer this build reads (exit 0): its DssHarness is another build, which may not have 'read-run-state'")]
+    [InlineData("cut", 0, HarnessExit.HostUnavailable, "ssh pi: the connection was lost as the command ended there, so the end of what it printed may be missing here, and what arrived of its answer is not the whole of it: ask again")]
+    [InlineData("whole, then lost", HarnessExit.Refused, HarnessExit.Refused, "ssh pi answered, exit 13: Run 'x' tells of no leg 'arm': it tells of none")]
     [InlineData("document", HarnessExit.UsageError, HarnessExit.UsageError, "ssh pi answered, exit 10: Run 'x' tells of no leg 'arm': it tells of none")]
     [InlineData("document", HarnessExit.Refused, HarnessExit.Refused, "ssh pi answered, exit 13: Run 'x' tells of no leg 'arm': it tells of none")]
     [InlineData("document", HarnessExit.FileFailed, HarnessExit.FileFailed, "ssh pi answered, exit 16: Run 'x' tells of no leg 'arm': it tells of none")]
@@ -612,13 +740,16 @@ public sealed partial class RunStatesTests
             {
                 ScriptedHostCommands.Answer(command, how switch
                 {
-                    "document" => StoppedThere(there, "Run 'x' tells of no leg 'arm': it tells of none."),
+                    "cut" => """{"exitCode":0,"summary":"1 line(s)","run":{"id":""",
+                    "document" or "whole, then lost" => StoppedThere(there, "Run 'x' tells of no leg 'arm': it tells of none."),
                     "another document" => """{"exitCode":10,"summary":"'read-run-state' was not matched.","legs":[]}""",
                     _ => "no document",
                 });
             }
 
-            return HostResults.Finished(command, there);
+            var finished = HostResults.Finished(command, there);
+
+            return how is "cut" or "whole, then lost" ? HostResults.Lost(command) : finished;
         };
 
         var request = new RunStateRequest(kept.Tree, Run.Value) { Hosts = true, Json = true };
@@ -873,6 +1004,13 @@ public sealed partial class RunStatesTests
                 Write(PhaseExitLine.Of(exitCode, took));
                 Close();
                 _watch.Ended(_request, exitCode, PhaseStop.None, took);
+            }
+
+            /// <summary>The phase is ended from outside: nothing more is printed, and no exit line.</summary>
+            public void Cut()
+            {
+                Close();
+                _watch.Cut(_request);
             }
 
             public void Close()

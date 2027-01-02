@@ -12,6 +12,11 @@ namespace DssHarness.Core.Git;
 /// <param name="Named">What the remote's own HEAD names, where it names a branch at all - here or not; null where it names none.</param>
 public sealed record GitDefaultBranch(string? Reference, string? Named);
 
+/// <summary>The remotes a repository names (<see cref="GitRemotes.RemotesAsync"/>).</summary>
+/// <param name="Names">Each remote's name, in order.</param>
+/// <param name="Tracked">The remote each branch tracks, by the branch's name; one that tracks none is not there. <c>.</c> is the repository itself.</param>
+public sealed record GitRemotesNamed(IReadOnlyList<string> Names, IReadOnlyDictionary<string, string> Tracked);
+
 /// <summary>The repository on a forge a remote's address names (<see cref="GitRemotes.ForgeAddress"/>).</summary>
 /// <param name="Host">The host, as the address names it - with the web address's port, where it gives one.</param>
 /// <param name="Owner">Who owns the repository on the forge.</param>
@@ -24,6 +29,9 @@ public sealed record GitForgeAddress(string Host, string Owner, string Name, boo
 {
     /// <summary>The repository as the forge's tool takes it: <c>host/owner/name</c>.</summary>
     public string Repository => $"{Host}/{Owner}/{Name}";
+
+    /// <summary>The port an address over ssh names, where it is not ssh's own; null for any other, a web address's among them, which stands in <see cref="Host"/>.</summary>
+    public string? SshPort { get; init; }
 }
 
 /// <summary>
@@ -80,7 +88,7 @@ public static partial class GitRemotes
 
         return read.Succeeded && read.StandardOutput.Trim() is { Length: > 0 } url
             ? url
-            : throw GitFailure.Of($"git could not read the address of remote '{remote}': {read.FailureSentence}");
+            : throw GitFailure.Of($"git could not read the address of remote '{remote}': {read.FailureSentence}", met: read);
     }
 
     /// <summary>
@@ -123,49 +131,58 @@ public static partial class GitRemotes
         var web = address.Transport is "https" or "http";
         var name = parts[1].EndsWith(".git", StringComparison.Ordinal) ? parts[1][..^4] : parts[1];
 
-        return name.Length == 0 ? null : new GitForgeAddress(web && address.Port is { Length: > 0 } port ? $"{host}:{port}" : host, parts[0], name, address.Transport == "ssh");
-    }
-
-    /// <summary>The names of the repository's remotes, as git lists them.</summary>
-    /// <param name="gitClient">Git.</param>
-    /// <param name="directory">A directory inside the repository.</param>
-    /// <param name="cancellationToken">Cancels the git process.</param>
-    /// <exception cref="HarnessException">Git could not list them (<see cref="GitFailure.Exit"/>).</exception>
-    public static async Task<IReadOnlyList<string>> ListRemotesAsync(this IGitClient gitClient, string directory, CancellationToken cancellationToken = default)
-    {
-        ArgumentNullException.ThrowIfNull(gitClient);
-
-        var listed = await gitClient.RunAsync(directory, ["remote"], cancellationToken: cancellationToken).ConfigureAwait(false);
-
-        return listed.Succeeded
-            ? listed.OutputLines
-            : throw GitFailure.Of($"git could not list the repository's remotes: {listed.StandardError.Trim()}");
+        return name.Length == 0 ? null : new GitForgeAddress(web && address.Port is { Length: > 0 } port ? $"{host}:{port}" : host, parts[0], name, address.Transport == "ssh")
+        {
+            SshPort = address.Transport == "ssh" && address.Port is { } dialed && dialed != SshHostNames.DefaultPort ? dialed : null,
+        };
     }
 
     /// <summary>
-    /// The remote <paramref name="branch"/> tracks, or <see langword="null"/> where it tracks none - where git says the
-    /// key is not set (its code 1), and only there: a configuration git could not read is never read as tracking none.
+    /// The repository's remotes as git lists them, and the one each branch tracks, told by one git of its configuration: a configuration
+    /// git could not read is never read as naming none.
     /// </summary>
     /// <param name="gitClient">Git.</param>
     /// <param name="directory">A directory inside the repository.</param>
-    /// <param name="branch">The local branch.</param>
     /// <param name="cancellationToken">Cancels the git process.</param>
     /// <exception cref="HarnessException">Git could not read the configuration (<see cref="GitFailure.Exit"/>).</exception>
-    public static async Task<string?> TrackedRemoteAsync(this IGitClient gitClient, string directory, string branch, CancellationToken cancellationToken = default)
+    public static async Task<GitRemotesNamed> RemotesAsync(this IGitClient gitClient, string directory, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(gitClient);
-        ArgumentException.ThrowIfNullOrWhiteSpace(branch);
 
-        var tracked = await gitClient.RunAsync(directory, ["config", "--get", $"branch.{branch}.remote"], cancellationToken: cancellationToken).ConfigureAwait(false);
+        var read = await gitClient.RunAsync(directory, ["config", "--null", "--get-regexp", @"^(remote\..*|branch\..*\.remote)$"], cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        if (!tracked.Succeeded && (tracked.TimedOut || tracked.ExitCode != 1))
+        // Git's own exit for a setting nobody made is 1.
+        if (!read.Succeeded && (read.TimedOut || read.ExitCode != 1))
         {
-            throw GitFailure.Of($"git could not read the remote branch '{branch}' tracks: {tracked.StandardError.Trim()}");
+            throw GitFailure.Of($"git could not read the repository's remotes, and which one a branch tracks: {read.StandardError.Trim()}", met: read);
         }
 
-        var remote = tracked.Succeeded ? tracked.StandardOutput.Trim() : string.Empty;
+        var names = new HashSet<string>(StringComparer.Ordinal);
+        var tracked = new Dictionary<string, string>(StringComparer.Ordinal);
 
-        return remote.Length > 0 ? remote : null;
+        foreach (var setting in (read.Succeeded ? read.StandardOutput : string.Empty).Split('\0', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var (key, value) = setting.IndexOf('\n', StringComparison.Ordinal) is >= 0 and var end ? (setting[..end], setting[(end + 1)..].Trim()) : (setting, string.Empty);
+            var (from, to) = (key.IndexOf('.', StringComparison.Ordinal) + 1, key.LastIndexOf('.'));
+
+            // A setting of no remote in particular, as remote.pushDefault, names none; and git passes one by whose name begins with a slash.
+            if (to <= from || (key[..from] == "remote." && key[from] == '/'))
+            {
+                continue;
+            }
+
+            if (key[..from] == "remote.")
+            {
+                names.Add(key[from..to]);
+            }
+            else
+            {
+                // Set more than once, the last is the one git takes.
+                tracked[key[from..to]] = value;
+            }
+        }
+
+        return new GitRemotesNamed([.. names.Order(StringComparer.Ordinal)], tracked.Where(branch => branch.Value.Length > 0).ToDictionary(StringComparer.Ordinal));
     }
 
     /// <summary>

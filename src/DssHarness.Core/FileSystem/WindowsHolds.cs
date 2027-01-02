@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Diagnostics;
+using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 
@@ -232,11 +234,15 @@ internal static class WindowsHolds
             || (folder is not null && Denies(folder, isDirectory ? AddDirectory : AddFile))
             || (source is not null && Unremovable(source))
             || Unremovable(destination);
-
-        static bool Unremovable(string path)
-            => Denies(path, DeleteAccess) && (Path.GetDirectoryName(path) is not { } folder || Denies(folder, DeleteChild));
-
     }
+
+    /// <summary>
+    /// Whether this user may not remove the entry at <paramref name="path"/>, by its own access nor by its folder's, which no wait changes. Where they may, a removal Windows denied (ERROR_ACCESS_DENIED) was denied for
+    /// what another program does: it deletes the file, which keeps its name and refuses every open until the last handle of it is closed, or runs it.
+    /// </summary>
+    /// <param name="path">The entry, fully qualified.</param>
+    internal static bool Unremovable(string path)
+        => Denies(path, DeleteAccess) && (Path.GetDirectoryName(path) is not { } folder || Denies(folder, DeleteChild));
 
     /// <summary>
     /// Whether this user may not read the file at <paramref name="path"/>, which no wait changes - never one another program
@@ -266,11 +272,33 @@ internal static class WindowsHolds
     /// <param name="path">The file, fully qualified.</param>
     public static bool BeingDeleted(string path) => WindowsHeld.Asked(path, ReadData) == WindowsHeld.DeletePending;
 
+    /// <summary>
+    /// The other processes that have the file at <paramref name="path"/> open, each as a line names it: <c>pid 4242 (MsMpEng)</c>, or
+    /// by its id alone where it ended meanwhile. This process is none of them, whichever thread of it holds the file.
+    /// </summary>
+    /// <param name="path">The file.</param>
+    public static IEnumerable<string> Others(string path)
+        => WindowsHeld.ProcessesAt(Path.GetFullPath(path)).Where(id => id != Environment.ProcessId).Select(id => $"pid {id.ToString(CultureInfo.InvariantCulture)}{NameOf(id)}");
+
+    /// <summary>The name of the process <paramref name="id"/>, in brackets after a space; empty where it has gone or is not told.</summary>
+    private static string NameOf(int id)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(id);
+            return $" ({process.ProcessName})";
+        }
+        catch (Exception untold) when (untold is ArgumentException or InvalidOperationException or Win32Exception)
+        {
+            return string.Empty;
+        }
+    }
+
     /// <summary>ERROR_FILE_NOT_FOUND.</summary>
     internal const int FileNotFound = 2;
 
     /// <summary>ERROR_PATH_NOT_FOUND.</summary>
-    private const int PathNotFound = 3;
+    internal const int PathNotFound = 3;
 
     /// <summary>Whether <paramref name="access"/> of <paramref name="path"/> is denied this user: a file being deleted, which refuses every open in the same words, denies nothing of a right (<see cref="WindowsHeld.DeletePending"/>).</summary>
     private static bool Denies(string path, uint access) => WindowsHeld.Asked(path, access) == AccessDenied;

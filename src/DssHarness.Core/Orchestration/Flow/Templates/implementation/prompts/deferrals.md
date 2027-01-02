@@ -13,7 +13,7 @@ What is known to be red:
 The gate of the last round, on the main tree: the tests the run's work affects, or every test where the run's input
 finalTests says all (it is `{input.finalTests}`). Passed: {rounds.gate.passed}. Red legs: {rounds.gate.red}
 
-The plan of this run: {planning.plan.latest.summary}
+The plan of this run: {planning.plan.latest.summary ?? intake.triage.summary}
 
 Where a line says that a step left no output, that thing was not read or did not run in this run: it is unknown, and never a pass.
 

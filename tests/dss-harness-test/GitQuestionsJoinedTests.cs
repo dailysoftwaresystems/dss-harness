@@ -4,9 +4,9 @@ namespace DssHarness.Tests;
 
 /// <summary>
 /// The questions one git answers together (<see cref="IGitClient.GetStatusAtHeadAsync"/>,
-/// <see cref="IGitClient.ReadStatusAtHeadAsync"/>, <see cref="IGitClient.ListWorkingFilesAtHeadAsync"/>,
+/// <see cref="IGitClient.ReadStatusAtHeadAsync(string, CancellationToken)"/>, <see cref="IGitClient.ListWorkingFilesAtHeadAsync"/>,
 /// <see cref="IGitClient.GetLocationAtHeadAsync"/>, <see cref="IGitClient.ResolveCommitsAsync"/>,
-/// <see cref="IGitClient.DeleteRefsAsync"/>): each answers what its parts answer asked one by one, over every kind of
+/// <see cref="IGitClient.DeleteRefsAsync"/>, <see cref="IGitClient.GetBranchAndMergeHeadsAsync"/>, <see cref="GitRemotes.RemotesAsync"/>): each answers what its parts answer asked one by one, over every kind of
 /// change, and starts git once.
 /// </summary>
 public sealed class GitQuestionsJoinedTests
@@ -86,6 +86,7 @@ public sealed class GitQuestionsJoinedTests
         var (normal, normalGits) = await AskedAsync(counted, () => git.GetStatusAtHeadAsync(temp.Path, [], Token));
         var (all, allGits) = await AskedAsync(counted, () => git.ReadStatusAtHeadAsync(temp.Path, Token));
         var (less, lessGits) = await AskedAsync(counted, () => git.GetStatusAtHeadAsync(temp.Path, [temp.Combine("made")], Token));
+        var (allLess, allLessGits) = await AskedAsync(counted, () => git.ReadStatusAtHeadAsync(temp.Path, [temp.Combine("made")], Token));
 
         Assert.Equal(head, normal.Head);
         Assert.Equal(once, normalGits);
@@ -96,6 +97,90 @@ public sealed class GitQuestionsJoinedTests
         Assert.Equal(head, less.Head);
         Assert.Equal(once, lessGits);
         Assert.Equal(whole.Where(entry => entry.Path.Text != "made/"), less.Entries);
+        Assert.Equal(head, allLess.Head);
+        Assert.Equal(once, allLessGits);
+        Assert.Equal(all.Entries.Where(entry => !entry.Path.Text.StartsWith("made/", StringComparison.Ordinal)), allLess.Entries);
+    }
+
+    /// <summary>
+    /// The branch and the commits a merge brings in are told together as each is told alone: on a branch, one a tag is named as, one named as the
+    /// words git writes for none, on none, with no commit yet, one named HEAD, and in a merge that stopped - by one git but where git does not answer both.
+    /// </summary>
+    [Theory]
+    [InlineData("work", true)]
+    [InlineData("tagged", true)]
+    [InlineData("(detached)", true)]
+    [InlineData("none", true)]
+    [InlineData("merging", true)]
+    [InlineData("HEAD", false)]
+    [InlineData("no commit", false)]
+    public async Task TheBranchAndTheMergeUnderWay_AreEachAsAskedAlone(string on, bool byOne)
+    {
+        using var temp = new TempDirectory();
+        var (harness, counted) = await PrepareAsync(temp);
+        var git = harness.GitClient;
+        string[][] made = on switch
+        {
+            "merging" => [],
+            "tagged" => [["checkout", "--quiet", "-b", "tagged"], ["tag", "tagged"]],
+            "none" => [["checkout", "--quiet", "--detach"]],
+            "HEAD" => [["update-ref", "refs/heads/HEAD", "HEAD"], ["symbolic-ref", "HEAD", "refs/heads/HEAD"]],
+            "no commit" => [["symbolic-ref", "HEAD", "refs/heads/unborn"]],
+            _ => [["checkout", "--quiet", "-b", on]],
+        };
+
+        foreach (var arguments in made)
+        {
+            await harness.RunGitAsync(temp.Path, arguments, Token);
+        }
+
+        if (on == "merging")
+        {
+            await EveryChangeAsync(harness, temp);
+        }
+
+        var branch = await git.GetBranchAsync(temp.Path, Token);
+        var heads = await git.ListMergeHeadsAsync(temp.Path, Token);
+        var ((said, merging), gits) = await AskedAsync(counted, () => git.GetBranchAndMergeHeadsAsync(temp.Path, Token));
+
+        Assert.Equal((branch, on == "none"), (said, said is null));
+        Assert.Equal(heads, merging);
+        Assert.Equal(on == "merging" ? 1 : 0, merging.Count);
+        Assert.Equal(byOne ? ["git rev-parse"] : ["git rev-parse", "git symbolic-ref", "git rev-parse"], gits);
+    }
+
+    /// <summary>
+    /// The remotes and the one each branch tracks, told together, are those git lists and says one by one: names with a dot, a space and capitals, one with no address,
+    /// a setting of no remote, one git passes by, a branch set twice, one that tracks the repository itself, and none at all.
+    /// </summary>
+    [Fact]
+    public async Task TheRemotesNamed_AreThoseGitLists_AndSaysOfEachBranch()
+    {
+        using var temp = new TempDirectory();
+        var (harness, counted) = await PrepareAsync(temp);
+        var git = harness.GitClient;
+
+        var none = await git.RemotesAsync(temp.Path, Token);
+        Assert.Empty(none.Names);
+        Assert.Empty(none.Tracked);
+
+        await File.AppendAllTextAsync(
+            temp.Combine(".git", "config"),
+            "[remote \"up.stream\"]\n\turl = u\n\tfetch = +refs/heads/*:refs/remotes/up/*\n[remote \"Fork\"]\n\tprune = true\n[remote \"a b\"]\n\turl = v\n[remote]\n\tpushDefault = nowhere\n"
+                + "[remote \"/passed\"]\n\turl = w\n[branch \"work/one.two\"]\n\tremote = Fork\n\tremote = up.stream\n\tmerge = refs/heads/x\n[branch \"own\"]\n\tremote = .\n[branch \"bare\"]\n\tmerge = refs/heads/x\n",
+            Token);
+
+        var (told, gits) = await AskedAsync(counted, () => git.RemotesAsync(temp.Path, Token));
+
+        Assert.Equal(["git config"], gits);
+        Assert.Equal(["Fork", "a b", "up.stream"], told.Names);
+        Assert.Equal((await harness.RunGitAsync(temp.Path, ["remote"], Token)).OutputLines, told.Names);
+        Assert.Equal([("own", "."), ("work/one.two", "up.stream")], told.Tracked.Select(branch => (branch.Key, branch.Value)).Order());
+
+        foreach (var (branch, remote) in told.Tracked)
+        {
+            Assert.Equal([remote], (await harness.RunGitAsync(temp.Path, ["config", "--get", $"branch.{branch}.remote"], Token)).OutputLines);
+        }
     }
 
     /// <summary>The working files told with HEAD are those told alone, and the commit is HEAD's, by one git.</summary>

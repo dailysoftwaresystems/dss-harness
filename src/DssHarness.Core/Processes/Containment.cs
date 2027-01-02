@@ -457,7 +457,7 @@ internal static class Containment
     /// </para>
     /// <para>
     /// On Windows, where nothing is held still, each process is ended as it is found - the root first, so it starts no
-    /// other - and kept by a handle, which keeps its id its own: every process its caller holds the handle it was created
+    /// other, and a console's host once nothing more is found, for a program starting without it fails (<see cref="EndJob"/>) - and kept by a handle, which keeps its id its own: every process its caller holds the handle it was created
     /// with for (<paramref name="created"/>) - the root, where its caller started it, and the program the tool's own step
     /// created for it - by a copy of that handle, which ends and waits for it whatever its own security refuses another;
     /// any other opened by its id. A child is one Windows' list of every process names as created by a process of the
@@ -723,6 +723,9 @@ internal static class Containment
         /// </summary>
         private readonly HashSet<(int Id, long Created)> _passed = [];
 
+        /// <summary>The console hosts of the tree, kept and not ended yet: ended once a walk found nothing more, as a job's are (<see cref="EndJob"/>).</summary>
+        private readonly List<KeptProcess> _hosts = [];
+
         /// <summary>Whether a reading of the list failed and was said: said once, however many readings fail.</summary>
         private bool _unlisted;
 
@@ -778,6 +781,16 @@ internal static class Containment
         /// <param name="root">A root that could not be ended, by its id: walked from in the first reading alone, as it names it.</param>
         /// <returns>How many it found.</returns>
         public int Walk(Action<Exception> said, int? root = null)
+        {
+            var found = EndButConsoleHosts(said, root);
+
+            _hosts.ForEach(ended.End);
+            _hosts.Clear();
+            return found;
+        }
+
+        /// <summary><see cref="Walk"/>, its console hosts kept alone.</summary>
+        private int EndButConsoleHosts(Action<Exception> said, int? root)
         {
             var found = 0;
 
@@ -894,7 +907,15 @@ internal static class Containment
             var kept = new KeptProcess(child.Id, handle, child.Created);
 
             _ = ended.Keep(kept);
-            ended.End(kept);
+
+            if (IsConsoleHost(kept))
+            {
+                _hosts.Add(kept);
+            }
+            else
+            {
+                ended.End(kept);
+            }
 
             _members[child.Id] = made;
             return (made, true);
@@ -1423,6 +1444,10 @@ internal static class Containment
     /// another its end is waited for all the same - and listed again once each kept one has gone, the job ended again for
     /// any found then, made while it was being ended.
     /// </summary>
+    /// <remarks>
+    /// Every member but the console hosts is ended first, each by its own handle, for Windows ends a job's members in an order of its own: a program that is starting as its console's host goes
+    /// fails with 0xC0000142, which it shows in a window where its creator left it the system's own error mode, as ctest leaves its tests.
+    /// </remarks>
     /// <param name="job">The job, held by whoever made it.</param>
     /// <param name="ended">What keeps each process ended.</param>
     public static void EndJob(SafeWaitHandle job, EndedProcesses ended)
@@ -1430,12 +1455,12 @@ internal static class Containment
         ArgumentNullException.ThrowIfNull(job);
         ArgumentNullException.ThrowIfNull(ended);
 
-        _ = KeepMembers(job, ended);
+        _ = EndButConsoleHosts(job, ended);
         ended.EndJob(job);
         ended.LookAgainWith(
             () =>
             {
-                var found = KeepMembers(job, ended);
+                var found = EndButConsoleHosts(job, ended);
 
                 if (found > 0)
                 {
@@ -1446,27 +1471,64 @@ internal static class Containment
             });
     }
 
-    /// <summary>Keeps every member of <paramref name="job"/> not kept yet; how many it kept.</summary>
-    private static int KeepMembers(SafeWaitHandle job, EndedProcesses ended)
+    /// <summary>
+    /// Keeps every member of <paramref name="job"/> not kept yet, and ends each but a console host; the members are listed again, for one made meanwhile, until a listing finds none to end, or
+    /// no fewer than the one before: programs that start others as fast as they are ended are left to the job's own end. How many it kept.
+    /// </summary>
+    private static int EndButConsoleHosts(SafeWaitHandle job, EndedProcesses ended)
     {
-        var kept = 0;
+        var (kept, before) = (0, int.MaxValue);
+
+        while (true)
+        {
+            var found = KeepMembers(job, ended);
+            var ending = found.FindAll(member => !IsConsoleHost(member));
+
+            ending.ForEach(ended.End);
+            kept += found.Count;
+
+            if (ending.Count == 0 || ending.Count >= before)
+            {
+                return kept;
+            }
+
+            before = ending.Count;
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="process"/>, kept, is the host of a console, on Windows, by the name of its program: what its console's programs cannot start without. Read by the handle it is
+    /// kept by; one whose name cannot be read is taken for none.
+    /// </summary>
+    internal static bool IsConsoleHost(KeptProcess process)
+        => process.Handle is { } handle && WindowsProcesses.ProgramOf(handle) is { } program
+            && Path.GetFileName(program) is var name
+            && (name.Equals("conhost.exe", StringComparison.OrdinalIgnoreCase) || name.Equals("OpenConsole.exe", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>Keeps every member of <paramref name="job"/> not kept yet: those it kept.</summary>
+    private static List<KeptProcess> KeepMembers(SafeWaitHandle job, EndedProcesses ended)
+    {
+        var kept = new List<KeptProcess>();
 
         foreach (var id in Members(job).Where(id => ended.Kept(id) is null))
         {
-            if (Opened(id, Windows.WaitAndRead, out _) is not { } handle)
+            // One whose own security refuses its end is waited for all the same: the job's end ends it.
+            if ((Opened(id, Windows.EndAndWait, out _) ?? Opened(id, Windows.WaitAndRead, out _)) is not { } handle)
             {
                 continue;
             }
 
-            if (!Windows.IsProcessInJob(handle, job, out var member) || !member)
+            if (!Windows.IsProcessInJob(handle, job, out var held) || !held)
             {
                 handle.Dispose();
                 continue;
             }
 
-            if (ended.Keep(new KeptProcess(id, handle, CreatedOf(handle))))
+            var member = new KeptProcess(id, handle, CreatedOf(handle));
+
+            if (ended.Keep(member))
             {
-                kept++;
+                kept.Add(member);
             }
         }
 
@@ -1586,7 +1648,7 @@ internal static class Containment
 
     /// <summary>
     /// A job object that counts what its members take and ends none of them, on Windows: what one operation's children
-    /// join beside the job that holds them (<see cref="ChildrenMemory"/>).
+    /// join beside the job that holds them (<see cref="ChildrenTake"/>).
     /// </summary>
     /// <param name="name">The job's name, unique to this run of this tool.</param>
     /// <returns>The job's one lasting handle.</returns>
@@ -1619,23 +1681,56 @@ internal static class Containment
         }
     }
 
+    /// <summary>The processors' time every process that was ever in <paramref name="job"/> used, as Windows keeps it; <see langword="null"/> where it will not say.</summary>
+    /// <param name="job">The job.</param>
+    internal static TimeSpan? WorkedIn(SafeWaitHandle job)
+    {
+        var size = Marshal.SizeOf<Windows.JobObjectBasicAccountingInformation>();
+        var kept = Marshal.AllocHGlobal(size);
+
+        try
+        {
+            return Windows.QueryInformationJobObject(job, Windows.JobObjectBasicAccounting, kept, (uint)size, out _)
+                && Marshal.PtrToStructure<Windows.JobObjectBasicAccountingInformation>(kept) is var used
+                ? TimeSpan.FromTicks(used.TotalUserTime + used.TotalKernelTime)
+                : null;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(kept);
+        }
+    }
+
+    /// <summary>Whether what a process holds can be read here, as this one's is now: on Windows the system keeps it of each job.</summary>
+    internal static bool OwnMemoryReads() => OperatingSystem.IsWindows() || (ChildrenByParent() is { } children && MemoryOfTrees([Environment.ProcessId], children) > 0);
+
+    /// <summary>The processes of this machine by the one that started each, on Linux and macOS, in one pass over its table; <see langword="null"/> where that could not be read.</summary>
+    internal static ILookup<int, int>? ChildrenByParent() => Parents()?.ToLookup(process => process.Parent, process => process.Id);
+
     /// <summary>
     /// What the processes of the trees <paramref name="roots"/> lead hold now, in bytes, each counted once, on Linux and
     /// macOS: of each its own memory, never what it shares with others (<see cref="ProcessKernel.OwnMemory(int)"/>);
-    /// <see langword="null"/> where the table could not be read. One pass over the table, and one over the trees.
+    /// one pass over the trees.
     /// </summary>
     /// <param name="roots">The leaders, each a process that stands.</param>
-    internal static long? MemoryOfTrees(IEnumerable<int> roots)
-    {
-        if (Parents() is not { } table)
-        {
-            return null;
-        }
+    /// <param name="children">What each process started (<see cref="ChildrenByParent"/>).</param>
+    internal static long MemoryOfTrees(IEnumerable<int> roots, ILookup<int, int> children) => OfTrees(roots, children, id => Kernel.OwnMemory(id));
 
-        var children = table.ToLookup(process => process.Parent, process => process.Id);
+    /// <summary>
+    /// The processors' time the processes of the trees <paramref name="roots"/> lead used, on Linux and macOS, each counted
+    /// once (<see cref="ProcessKernel.Worked"/>).
+    /// </summary>
+    /// <param name="roots">The leaders, each a process that stands.</param>
+    /// <param name="children">What each process started (<see cref="ChildrenByParent"/>).</param>
+    internal static TimeSpan WorkedByTrees(IEnumerable<int> roots, ILookup<int, int> children)
+        => TimeSpan.FromTicks(OfTrees(roots, children, id => Kernel.Worked(id)?.Ticks));
+
+    /// <summary>What <paramref name="of"/> gives of each process of the trees <paramref name="roots"/> lead, added up, one that gives nothing left out.</summary>
+    private static long OfTrees(IEnumerable<int> roots, ILookup<int, int> children, Func<int, long?> of)
+    {
         var counted = new HashSet<int>();
         var left = new Stack<int>(roots);
-        var held = 0L;
+        var sum = 0L;
 
         while (left.TryPop(out var id))
         {
@@ -1644,7 +1739,7 @@ internal static class Containment
                 continue;
             }
 
-            held += Kernel.OwnMemory(id) ?? 0;
+            sum += of(id) ?? 0;
 
             foreach (var child in children[id])
             {
@@ -1652,7 +1747,7 @@ internal static class Containment
             }
         }
 
-        return held;
+        return sum;
     }
 
     /// <summary>
@@ -2284,6 +2379,9 @@ internal static class Containment
         /// <summary>The class of information a job's limits are set through.</summary>
         public const int JobObjectExtendedLimit = 9;
 
+        /// <summary><c>JobObjectBasicAccountingInformation</c>: what a job's members used.</summary>
+        public const int JobObjectBasicAccounting = 1;
+
         /// <summary>Every right a job object takes.</summary>
         public const uint JobAllAccess = 0x1F001F;
 
@@ -2542,6 +2640,20 @@ internal static class Containment
             public nuint Affinity;
             public uint PriorityClass;
             public uint SchedulingClass;
+        }
+
+        /// <summary>What the processes that were ever in a job used, times in hundreds of nanoseconds.</summary>
+        [StructLayout(LayoutKind.Sequential)]
+        public struct JobObjectBasicAccountingInformation
+        {
+            public long TotalUserTime;
+            public long TotalKernelTime;
+            public long ThisPeriodTotalUserTime;
+            public long ThisPeriodTotalKernelTime;
+            public uint TotalPageFaultCount;
+            public uint TotalProcesses;
+            public uint ActiveProcesses;
+            public uint TotalTerminatedProcesses;
         }
 
         /// <summary>The limits a job object is given, with what is counted beside them.</summary>

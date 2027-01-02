@@ -27,9 +27,10 @@ internal sealed record VisualStudioRecords(IReadOnlyList<NinjaEdge> Edges, IRead
     /// <param name="fileSystem">Reads them.</param>
     /// <param name="directory">A directory CMake generated Visual Studio's projects in, whole.</param>
     /// <param name="tree">The tree it is built of, whole.</param>
+    /// <param name="configuration">The configuration that is built there; null where that is not known, and each is read.</param>
     /// <exception cref="IOException">What CMake generated, or a record, is not there or not as it is known to be.</exception>
     /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
-    internal static VisualStudioRecords In(IFileSystem fileSystem, string directory, string tree)
+    internal static VisualStudioRecords In(IFileSystem fileSystem, string directory, string tree, string? configuration)
     {
         ArgumentNullException.ThrowIfNull(fileSystem);
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
@@ -41,7 +42,7 @@ internal sealed record VisualStudioRecords(IReadOnlyList<NinjaEdge> Edges, IRead
         var built = new List<(VisualStudioProject Project, string Kept)>();
         var spelt = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        foreach (var project in VisualStudioSteps.ProjectsIn(fileSystem, directory))
+        foreach (var project in VisualStudioSteps.ProjectsIn(fileSystem, directory, configuration))
         {
             Work.Step();
             edges.AddRange(project.Own);
@@ -51,7 +52,7 @@ internal sealed record VisualStudioRecords(IReadOnlyList<NinjaEdge> Edges, IRead
                 _ = spelt.TryAdd(named, named);
             }
 
-            // Each configuration that was built has its own.
+            // Each configuration has its own.
             var places = project.Objects.Select(objects => SpeltPath.WholeOrThrow(objects, project.Directory)).Where(fileSystem.IsDirectoryOrUnlooked).ToList();
 
             foreach (var stands in Work.Each(places.SelectMany(objects => fileSystem.EnumerateFiles(objects, recursive: false))))

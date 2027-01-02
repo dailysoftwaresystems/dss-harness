@@ -66,7 +66,7 @@ public sealed class ProcessRunnerTests
         var (name, status) = ProcessRunner.InTheFirstThatTakesIt(
             [deep, "/tmp"],
             place => Path.Combine(place, $"dh-{Guid.NewGuid():N}"[..12]),
-            name => new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly),
+            ProcessRunner.StatusListener,
             "/usr/bin/cc");
 
         using (status)
@@ -1899,24 +1899,35 @@ public sealed class ProcessRunnerTests
     /// beat at its far end will give this process up. Passed over, as the child ceasing to read its input always was,
     /// that left whoever started it with a run stopped for a machine that had gone, and nothing here to say why.
     /// However soon the child ends after: the system is asked, as the beat fails, whether the child is in its exit - a
-    /// child going on for less than the two seconds once given to be "found exiting" stopped hearing this process all the
-    /// same. A child that takes its input with it as it exits has lost no beat
+    /// child that ends as soon as that was asked, long before the two seconds once given to be "found exiting", stopped
+    /// hearing this process all the same. The child goes on until it was asked, so no row hangs on how soon a beat comes. A child that takes its input with it as it exits has lost no beat
     /// (<see cref="RunAsync_WritesABeatOnAnInputHeldOpen_UntilTheChildExits_AndNoneOnOneThatIsNot"/>).
     /// </summary>
     [Theory]
     [InlineData("4000")]
-    [InlineData("600")]
+    [InlineData("0")]
     public async Task RunAsync_SaysABeatWasLost_WhereAChildStillRunningStoppedTakingIt(string runsFor)
     {
         // A child that takes its request, closes its own end of its input and goes on: this build's own on Windows, and
         // a shell elsewhere, where the runtime keeps a second descriptor of its input that closing the first does not
         // close. It takes the request first because one it closed its input on is the child ceasing to read, not a beat.
+        using var temp = new TempDirectory();
+        var asked = temp.Combine("asked");
         var seconds = (int.Parse(runsFor, CultureInfo.InvariantCulture) / 1000.0).ToString("0.###", CultureInfo.InvariantCulture);
         var child = OperatingSystem.IsWindows()
-            ? TestHost.ChildRequest("close-input-then-sleep", runsFor)
-            : new ProcessRequest { FileName = "sh", Arguments = ["-c", $"read request; exec <&-; sleep {seconds}"] };
+            ? TestHost.ChildRequest("close-input-then-sleep", runsFor, asked)
+            : new ProcessRequest { FileName = "sh", Arguments = ["-c", $"read request; exec <&-; while [ ! -e \"$1\" ]; do sleep 0.02; done; sleep {seconds}", "sh", asked] };
+        var runner = new ProcessRunner(new HostPlatform(), FilePermissionsFactory.Create())
+        {
+            Going = process =>
+            {
+                var going = ProcessGoing.IsGoing(process);
+                File.WriteAllText(asked, string.Empty);
+                return going;
+            },
+        };
 
-        var result = await CreateRunner().RunAsync(
+        var result = await runner.RunAsync(
             child with
             {
                 StandardInput = "request\n",

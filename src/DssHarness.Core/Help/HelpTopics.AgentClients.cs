@@ -254,8 +254,8 @@ public static partial class HelpTopics
         AppendWrapped(
             builder,
             "The requests of one provider and one key go through one lane of the gate: at most "
-            + $"agentClients.<client>.maxParallel of them under way at once ({string.Join(", ", Agents.ClientGateSettings.BuiltIn.Select(bound => $"{bound.Key} {bound.Value}"))} "
-            + "where the entry says none; a client that signs in with a login is one lane by its client, and two keys of one "
+            + "agentClients.<client>.maxParallel of them under way at once (no bound of the lane's own "
+            + "where the entry says none, so that a run's maxReasoningAgents alone says how many work; a client that signs in with a login is one lane by its client, and two keys of one "
             + "provider two lanes, keyed by a hash of the key). The API clients enter the lane for each request they send, "
             + $"its input counted as it enters (estimated, its bytes over {Codebase.EstimatedTokens.BytesPerToken}); claude-code, "
             + "whose requests the engine cannot see one by one, is held in the lane for each launch. Beside it the API "
@@ -269,7 +269,7 @@ public static partial class HelpTopics
             + "cool-down past the client's maxRetryWaitSeconds is waited by no client - an API client meets it as the limit "
             + "it is, which moves the step as a 429 naming that wait does, and a claude-code launch it holds is not begun, "
             + "the step moved to an entry the cool-down does not hold. Left out, the provider's answers pace the "
-            + "client; the orchestrator's maxReasoningAgents bounds agents beside the gate, and both apply.");
+            + "client; the orchestrator's maxReasoningAgents bounds agents beside the gate, and where both are said both apply.");
         builder.AppendLine();
         builder.AppendLine("This build checks configurations and definitions against these sections and writes them with");
         builder.AppendLine($"init (and '{ToolPackage.Command} init' writes the prices it holds, as read on their date).");

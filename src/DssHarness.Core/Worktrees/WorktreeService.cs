@@ -197,6 +197,16 @@ public interface IWorktreeService : IUseCase
     Task<CopiesLeft> RemoveCopiesUnderAsync(string mainCheckoutRoot, string directory);
 
     /// <summary>
+    /// The copies <see cref="CreateCopyAsync"/> made that stand in the run's directory <paramref name="directory"/>, each told by the mark this tool
+    /// wrote in it: never a worktree or a clone of somebody's own there.
+    /// </summary>
+    /// <param name="mainCheckoutRoot">The main checkout, whose objects the copies borrow.</param>
+    /// <param name="directory">The directory the copies were made in.</param>
+    /// <exception cref="IOException">The directory, or a mark, could not be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not read one.</exception>
+    IReadOnlyList<string> CopiesUnder(string mainCheckoutRoot, string directory);
+
+    /// <summary>
     /// Asks each host holding a copy of a tree that was at <paramref name="directory"/>, or inside it, to remove it, once
     /// that tree is taken away here (<see cref="RemoveCopyAsync"/>, <see cref="RemoveCopiesUnderAsync"/>): what the legs run
     /// in a run's own copies left where they ran (<see cref="IHostCopyRemover.RemoveUnderAsync"/>). Never under the main
@@ -339,6 +349,9 @@ public sealed record WorktreeOutcome(CommandOutcome Outcome, string Name, string
     /// or not: <see langword="null"/> when it could not be read, and for anything but a creation.
     /// </summary>
     public string? BaseCommit { get; init; }
+
+    /// <summary>What the removal of a copy freed, added up as each file went; null for anything else.</summary>
+    public long? FreedBytes { get; init; }
 
     /// <summary>What is said of each submodule the commit of an agent's worktree records: that it was placed, or that it is empty there, why, and what brings it. Empty where it records none, and for anything but a creation.</summary>
     public IReadOnlyList<string> Submodules { get; init; } = [];
@@ -656,7 +669,8 @@ public sealed class WorktreeService(
         //
         // That commit is read once, for the room its files take and for the making of an agent's tree at it, with
         // what else that making asks of the checkout: the tree is made at the very commit whose files were counted.
-        int files;
+        TreePathLengths files;
+        var reserves = PathReserves.None;
         string? head = null;
         var repositories = new AgentRepositories(_gitClient, _fileSystem);
         AgentRepositorySource? source = null;
@@ -667,28 +681,27 @@ public sealed class WorktreeService(
             {
                 source = address.IsNested ? await repositories.SourceAsync(layout.MainCheckoutRoot, commit, cancellationToken).ConfigureAwait(false) : null;
                 head = source?.Head ?? await _gitClient.ResolveCommitAsync(layout.MainCheckoutRoot, commit ?? "HEAD", cancellationToken).ConfigureAwait(false);
+                reserves = await PathReserves.ReadAsync(context, _gitClient, _fileSystem, _platform, line => _output.Warn(CreateCommand, line), cancellationToken).ConfigureAwait(false);
             }
 
             files = head is not null
                 ? await WorktreeRoom.ForFilesAsync(_gitClient, _fileSystem, layout.MainCheckoutRoot, head, cancellationToken, agents: address.IsNested).ConfigureAwait(false)
-                : 0;
+                : TreePathLengths.None;
         }
         catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
             return Failed(ex, ex.Message);
         }
 
-        PathBudgetResult Budget(int reserve) => _pathBudget.Check(
-            path,
-            Math.Max(files, WorktreeRoom.ForBuilds(context.Config, _platform.PlatformKey, reserve)),
-            settings.PathBudgetMargin,
-            settings.PathLimit);
-
-        var budget = Budget(settings.PathBudgetReserve);
-
-        if (!budget.IsWithinBudget)
+        if (WorktreeRoom.TooLong(_pathBudget, context.Config, _platform.PlatformKey, path, files.Longest, reserves) is { } tooLong)
         {
-            return WorktreeOutcome.Failed(CommandOutcome.Refused(budget.Describe(path) + PathReserve.Mend(settings, budget, Budget)));
+            return WorktreeOutcome.Failed(CommandOutcome.Refused(tooLong) with { Cause = OutcomeCause.PathTooLong });
+        }
+
+        // An agent's tree borrows the main checkout's objects, which no limit of the repository's own lengthens the path of.
+        if (address.IsNested && WorktreeRoom.TooLongForGit(_platform.PlatformKey, layout.MainCheckoutRoot, [path], files.Submodule) is { } unfollowed)
+        {
+            return WorktreeOutcome.Failed(CommandOutcome.Refused(unfollowed));
         }
 
         _fileSystem.CreateDirectory(parent);
@@ -728,7 +741,7 @@ public sealed class WorktreeService(
 
             if (!result.Succeeded)
             {
-                return WorktreeOutcome.Failed(GitFailure.Answer($"git refused to create the worktree: {result.FailureSentence}"));
+                return WorktreeOutcome.Failed(GitFailure.Answer($"git refused to create the worktree: {result.FailureSentence}", met: result));
             }
 
             // git's exit code is not taken as proof the tree exists. A hook, a filter
@@ -977,8 +990,13 @@ public sealed class WorktreeService(
                 return taken;
             }
 
-            // Gone already - deleted by hand, or by a deletion before - and so no tree the session knows.
+            // Gone already - deleted by hand, or by a deletion before - and so no tree the session knows, nor one any record names.
             SessionTrees.Forget(path);
+
+            if (!measureOnly)
+            {
+                _gitClient.TakenAway(path);
+            }
 
             var (record, unclearable) = await RecordToClearAsync(layout, worktreeName, path, force, inspector, records, cancellationToken)
                 .ConfigureAwait(false);
@@ -1021,10 +1039,23 @@ public sealed class WorktreeService(
             return (await AndItsHostCopiesAsync(context, address, path, treeConfig: null, cleared, records, cancellationToken).ConfigureAwait(false)) with { Unforgotten = unforgotten };
         }
 
+        // What a deletion that was cut off left is finished as it began: its checks passed then, and git tells nothing of what is
+        // left. By the tool's own note of that very directory alone, no link on the way to it, as the look above says.
+        bool begun;
+
+        try
+        {
+            begun = new AgentRepositories(_gitClient, _fileSystem).DeletionBegan(layout.MainCheckoutRoot, address, path);
+        }
+        catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
+        {
+            return Failed(ex.ExitCode, $"{ReportText.Sentence(ex.Message)} Nothing was deleted.");
+        }
+
         // Before git is asked anything, because it is about files git was never told about. Asked
         // afterwards, a git that cannot answer reports "unchecked" and this refusal — the one with
         // the --delete-evidence remedy attached — is never the one the reader sees.
-        if (!force && !deleteEvidence && DescribeEvidence(path, settings.EvidenceRoots) is { } holdsEvidence)
+        if (!force && !begun && !deleteEvidence && DescribeEvidence(path, settings.EvidenceRoots) is { } holdsEvidence)
         {
             return Refused(
                 $"Worktree '{worktreeName}' was not deleted, because {holdsEvidence}. "
@@ -1036,7 +1067,9 @@ public sealed class WorktreeService(
 
         try
         {
-            identity = await inspector.IdentifyAsync(layout.MainCheckoutRoot, address, path, cancellationToken).ConfigureAwait(false);
+            identity = begun
+                ? new WorktreeIdentity(WorktreeMembership.BeingDeleted, null)
+                : await inspector.IdentifyAsync(layout.MainCheckoutRoot, address, path, cancellationToken).ConfigureAwait(false);
         }
         catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode) && force)
         {
@@ -1069,7 +1102,7 @@ public sealed class WorktreeService(
             kept = Kept(worktreeName, measured, "Nothing was removed") ?? RefusedWhereHeld(worktreeName, OwnLockAsked(layout, path, within, measured));
         }
 
-        if (kept is { Outcome.Cause: var cause } && !cause.IsWaited())
+        if (kept is { Outcome.Cause: var cause } && (begun || !cause.IsWaited()))
         {
             return kept;
         }
@@ -1079,7 +1112,7 @@ public sealed class WorktreeService(
         // Whether git counts the worktree as holding submodules, whose files a checkout of its index alone never puts back.
         var holdsSubmodules = false;
 
-        if (!force)
+        if (!force && !begun)
         {
             switch (identity.Membership)
             {
@@ -1131,8 +1164,8 @@ public sealed class WorktreeService(
         // On Windows, the removal stops at the first entry another program holds, with some of the worktree's files
         // already gone. So each entry is opened first as the removal will open it, and a worktree anything holds is
         // refused whole, with nothing removed. Forced, nothing is asked: the removal goes as far as it can, and says
-        // what it left.
-        if (!force)
+        // what it left - and so does one that is finished, which waits for each holder as it comes to it.
+        if (!force && !begun)
         {
             IReadOnlyList<HeldEntry> held;
 
@@ -1498,7 +1531,7 @@ public sealed class WorktreeService(
                     worktreeName,
                     () => ForgettingAsync(
                         path,
-                        () => identity.Membership == WorktreeMembership.AgentRepository
+                        () => identity.Membership is WorktreeMembership.AgentRepository or WorktreeMembership.BeingDeleted
                             ? RemoveRepositoryAsync(removing with { HostCopies = workers.HostCopies }, checksRan: !force)
                             : force
                             ? RemoveForcedAsync(layout.MainCheckoutRoot, worktreeName, path, identity.AdministrativeDirectory, inspector, $"run '{ToolPackage.Command} {DeleteCommand} {worktreeName} --force'")
@@ -2072,6 +2105,11 @@ public sealed class WorktreeService(
                     return true;
                 }
 
+                if (SaidBeingDeleted())
+                {
+                    return true;
+                }
+
                 if (!WorktreeInspector.HoldsOwnGit(_fileSystem, directory))
                 {
                     return false;
@@ -2083,11 +2121,30 @@ public sealed class WorktreeService(
                     return true;
                 }
 
+                // Begun as git was asked, which is why it is none any more.
+                if (SaidBeingDeleted())
+                {
+                    return true;
+                }
+
                 recorded = await inspector.MovedFromAsync(context.Layout.MainCheckoutRoot, directory, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (KnownCauses.UnplacedOrPlace(ex) && IsThatDirectorys(ex))
             {
                 return SaidUntold(address, ex);
+            }
+
+            bool SaidBeingDeleted()
+            {
+                if (!repositories.DeletionBegan(context.Layout.MainCheckoutRoot, address, directory))
+                {
+                    return false;
+                }
+
+                _output.Warn(
+                    ListCommand,
+                    $"'{address.Name}' is not listed: its deletion has begun and is not finished. Where no command is at it, '{ToolPackage.Command} {DeleteCommand} {address.Name}' finishes it.");
+                return true;
             }
 
             if (recorded is not null)
@@ -2304,7 +2361,7 @@ public sealed class WorktreeService(
 
     /// <summary>What <paramref name="ended"/> ended, in its code and <paramref name="message"/>, with whether git did not answer it.</summary>
     private static WorktreeOutcome Failed(HarnessException ended, string message)
-        => WorktreeOutcome.Failed(CommandOutcome.Failed(ended.ExitCode, message) with { GitFailed = ended.GitFailed });
+        => WorktreeOutcome.Failed(CommandOutcome.Failed(ended.ExitCode, message) with { GitFailed = ended is { GitFailed: true, GitNotAsked: false }, GitHeldBy = LaunchHold.Of(ended) });
 
     /// <summary>
     /// A removal <paramref name="stop"/> stopped part way, said by <paramref name="said"/> from why it stopped: a file
@@ -2461,35 +2518,82 @@ public sealed class WorktreeService(
     /// what changed in it and what was committed in it since (<see cref="RefusedSinceTheChecksAsync"/>) - a file an agent
     /// still running wrote meanwhile refuses it, nothing removed - as a linked worktree's removal asks. git has no removal
     /// of its own for one, so the directory is deleted - everything in it but its own git directory first, then the rest,
-    /// so one stopped part way is still a repository, every commit made in it still there; its read-only object files with
+    /// so its commits go last; its read-only object files with
     /// it, a link or junction in it as the link it is, never what it leads to, however far past 260 characters a path in it
-    /// runs - and then looked for. No interruption stops it part way: it is past its point of no return.
+    /// runs - and then looked for. No interruption stops it part way: it is past its point of no return. Its mirror is held alone first, once every git of the tool's has let go of it: one that wrote the tree since that
+    /// last look - a commit it was waited for to make - has it looked at once more. Held, and before anything goes, that it began is noted where no work writes
+    /// (<see cref="IGitClient.DeletionBegins"/>), so one cut off is finished by the next deletion, asking git nothing, and one that ends in the wait leaves the tree as it was, noted nowhere. A file another program
+    /// holds is then waited for (<see cref="FileHolds.RemoveTreeAsync"/>).
     /// </summary>
     /// <param name="removal">The repository, and what its checks let through.</param>
     /// <param name="checksRan">Whether every check passed before it began, which makes finishing it with --force safe.</param>
     private async Task<WorktreeOutcome> RemoveRepositoryAsync(TreeRemoval removal, bool checksRan)
     {
         var (name, path) = (removal.Name, removal.Path);
+        var begun = removal.Identity.Membership == WorktreeMembership.BeingDeleted;
+        var noted = begun;
+        var stop = FileHolds.StopOf(CancellationToken.None);
+        IDisposable? held = null;
 
-        if (checksRan && await RefusedSinceTheChecksAsync(removal).ConfigureAwait(false) is { } refused)
+        try
         {
-            return refused;
+            bool written;
+
+            do
+            {
+                long? writes = null;
+
+                if (checksRan && !begun)
+                {
+                    writes = await _gitClient.MirrorWritesAsync(path, stop).ConfigureAwait(false);
+
+                    if (await RefusedSinceTheChecksAsync(removal).ConfigureAwait(false) is { } refused)
+                    {
+                        return refused;
+                    }
+                }
+
+                (written, held) = await _gitClient.HoldMirrorAsync(path, writes, stop).ConfigureAwait(false);
+            }
+            while (written);
+
+            noted = begun || _gitClient.DeletionBegins(path, removal.Layout.MainCheckoutRoot, name);
+        }
+        catch (Exception ex) when (KnownCauses.Unplaced(ex))
+        {
+            held?.Dispose();
+
+            return Failed(
+                KnownCauses.UnplacedCode(ex),
+                $"Worktree '{name}', an agent's repository, was not deleted: {ReportText.Sentence(ex.Message)} Nothing {(begun ? "more " : string.Empty)}of it was removed.");
         }
 
-        var finish = $"{(checksRan ? "Every check passed before removal began, so run" : "Run")} '{ToolPackage.Command} {DeleteCommand} {name} --force' to finish deleting it";
+        using var alone = held;
+
+        var finish = noted
+            ? $"That its deletion began is noted, so run '{ToolPackage.Command} {DeleteCommand} {name}' again to finish it"
+            : $"{(checksRan ? "Every check passed before removal began, so run" : "Run")} '{ToolPackage.Command} {DeleteCommand} {name} --force' to finish deleting it";
         var files = true;
 
         try
         {
-            _fileSystem.EmptyDirectory(path, [GitDirectoryName]);
-            files = false;
-            _fileSystem.DeleteDirectory(path);
+            await FileHolds.RemoveTreeAsync(
+                path,
+                () =>
+                {
+                    _fileSystem.EmptyDirectory(path, [GitDirectoryName]);
+                    files = false;
+                    _fileSystem.DeleteDirectory(path);
+                },
+                Waits.Told,
+                Clock,
+                CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
         {
             return StoppedPartWay(ex, why =>
                 $"Worktree '{name}', an agent's repository, was not deleted whole: {ReportText.Sentence(why)} "
-                + (files
+                + (files && removal.Identity.Membership == WorktreeMembership.AgentRepository
                     ? "Some of its files may already be gone, and its own git directory, every commit made in it with it, is still there. "
                     : "Its files are gone, and part of its own git directory may be. ")
                 + $"Close whatever holds its files open, then {char.ToLowerInvariant(finish[0])}{finish[1..]}.");
@@ -2862,6 +2966,11 @@ public sealed class WorktreeService(
                 return Refused($"'{ReportText.Printable(commit)}' names no commit of the repository, so no copy of it was made at '{ReportText.Printable(path)}'.");
             }
 
+            if (await UnfollowedAsync(mainCheckoutRoot, path, whole, cancellationToken).ConfigureAwait(false) is { } unfollowed)
+            {
+                return Refused($"The copy of commit {ReportText.Commit(commit)} at '{ReportText.Printable(path)}' was not made: {unfollowed}");
+            }
+
             made = await new AgentRepositories(_gitClient, _fileSystem).MakeAsync(mainCheckoutRoot, CopyAddress(mainCheckoutRoot, path), path, cancellationToken, commit: whole).ConfigureAwait(false);
         }
         catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
@@ -2876,6 +2985,16 @@ public sealed class WorktreeService(
             ? WorktreeOutcome.Failed(failure)
             : new WorktreeOutcome(CommandOutcome.Ok($"made a copy of commit {ReportText.Commit(commit)}", [path]), Path.GetFileName(Path.TrimEndingDirectorySeparator(path)), path) { BaseCommit = made.BaseCommit };
     }
+
+    /// <summary>Why git could not follow what the copy at <paramref name="path"/> would borrow at <paramref name="commit"/> (<see cref="WorktreeRoom.TooLongForGit"/>); null where it can, and on every system but Windows, where nothing is listed for it.</summary>
+    private async Task<string?> UnfollowedAsync(string mainCheckoutRoot, string path, string commit, CancellationToken cancellationToken)
+        => _platform.Current != PlatformId.Windows
+            ? null
+            : WorktreeRoom.TooLongForGit(
+                _platform.PlatformKey,
+                mainCheckoutRoot,
+                [path],
+                (await WorktreeRoom.ForFilesAsync(_gitClient, _fileSystem, mainCheckoutRoot, commit, cancellationToken).ConfigureAwait(false)).Submodule);
 
     /// <summary>The address of the copy at <paramref name="path"/> (<see cref="WorktreeAddress.OfCopy"/>).</summary>
     private WorktreeAddress CopyAddress(string mainCheckoutRoot, string path)
@@ -2914,6 +3033,11 @@ public sealed class WorktreeService(
         }
 
         commit = whole;
+
+        if (await UnfollowedAsync(mainCheckoutRoot, path, commit, cancellationToken).ConfigureAwait(false) is { } unfollowed)
+        {
+            return Refused($"The copy at '{ReportText.Printable(path)}' was not moved to commit {ReportText.Commit(commit)}: {unfollowed}");
+        }
 
         var kept = await WorktreeKeepalive.ReadBaseAsync(_gitClient, mainCheckoutRoot, address.Name, cancellationToken).ConfigureAwait(false);
 
@@ -2998,10 +3122,12 @@ public sealed class WorktreeService(
         }
 
         var repositories = new AgentRepositories(_gitClient, _fileSystem);
+        var freed = new HeldFreed();
 
         try
         {
-            repositories.DeleteDirectory(mainCheckoutRoot, path);
+            // Nothing is noted of a copy: none is ever asked of git before it is taken away, so one cut off is taken away by the next as any is.
+            await repositories.TreeGoneAsync(mainCheckoutRoot, address: null, path, begins: _ => { }, Clock, freed).ConfigureAwait(false);
         }
         catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
         {
@@ -3024,7 +3150,7 @@ public sealed class WorktreeService(
             _output.Warn(DeleteCommand, $"the copy '{ReportText.Printable(path)}' is taken away, but {Unforgotten(reference, why)}");
         }
 
-        return new WorktreeOutcome(CommandOutcome.Ok($"took away the copy '{ReportText.Printable(path)}'"), Path.GetFileName(Path.TrimEndingDirectorySeparator(path)), path);
+        return new WorktreeOutcome(CommandOutcome.Ok($"took away the copy '{ReportText.Printable(path)}'"), Path.GetFileName(Path.TrimEndingDirectorySeparator(path)), path) { FreedBytes = freed.Bytes };
     }
 
     /// <summary>What is said of a ref that kept a copy's commit alive and could not be removed.</summary>
@@ -3109,6 +3235,14 @@ public sealed class WorktreeService(
         return inside == 0 ? UnplacedCopy.Outside : inside == readings.Count ? UnplacedCopy.Inside : UnplacedCopy.Untold;
     }
 
+    public IReadOnlyList<string> CopiesUnder(string mainCheckoutRoot, string directory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckoutRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+
+        return new AgentRepositories(_gitClient, _fileSystem).CopiesIn(mainCheckoutRoot, directory, path => CopyAddress(mainCheckoutRoot, path));
+    }
+
     public async Task<CopiesLeft> RemoveCopiesUnderAsync(string mainCheckoutRoot, string directory)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckoutRoot);
@@ -3167,7 +3301,7 @@ public sealed class WorktreeService(
 
         try
         {
-            standing = new AgentRepositories(_gitClient, _fileSystem).CopiesIn(mainCheckoutRoot, directory, path => CopyAddress(mainCheckoutRoot, path));
+            standing = CopiesUnder(mainCheckoutRoot, directory);
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {

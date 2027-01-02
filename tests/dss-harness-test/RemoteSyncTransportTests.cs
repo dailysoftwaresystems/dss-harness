@@ -30,12 +30,17 @@ public sealed class RemoteSyncTransportTests
         var (said, _) = await UnreachedSaid.ByAsync(
             harness,
             stopped,
-            (stop, token) => new RemoteSyncTransport(
+            async (stop, token) =>
+            {
+                // The process is the connection's, whose end says it: every request over it is answered before.
+                await using var transport = new RemoteSyncTransport(
                     HostId.Ssh("vps"),
                     new HostSession(new HostConnection { Host = HostId.Local }, CliRunner.CliProgram),
                     new UnreachingHostCommands(new HostCommandRunner(harness.ProcessRunner), stop),
-                    harness.Output)
-                .CreateRootAsync(temp.Combine("copy"), cancellationToken: token));
+                    harness.Output);
+
+                await transport.CreateRootAsync(temp.Combine("copy"), cancellationToken: token);
+            });
 
         Assert.Equal([UnreachedSaid.Warned(SyncService.CommandName, "ssh vps")], said);
     }
@@ -55,7 +60,7 @@ public sealed class RemoteSyncTransportTests
         var cancellationToken = TestContext.Current.CancellationToken;
         var root = temp.Combine("copy");
         var place = new IsolatedPath(hidden.Path, Directory: true);
-        var transport = SyncKit.AgentHere(new HarnessFactory());
+        await using var transport = SyncKit.AgentHere(new HarnessFactory());
 
         await transport.CreateRootAsync(root, cancellationToken: cancellationToken);
         await File.WriteAllTextAsync(Path.Combine(elsewhere.Path, "a.txt"), "made", cancellationToken);
@@ -196,7 +201,9 @@ public sealed class RemoteSyncTransportTests
         var cancellationToken = TestContext.Current.CancellationToken;
         temp.WriteFile(Path.Combine("Src", "Lib", "a.c"), "a");
 
-        await SyncKit.AgentHere(new HarnessFactory()).RespellAsync(temp.Path, [new RespeltDirectory("Src/Lib", "src/lib")], _ => { }, cancellationToken);
+        await using var agent = SyncKit.AgentHere(new HarnessFactory());
+
+        await agent.RespellAsync(temp.Path, [new RespeltDirectory("Src/Lib", "src/lib")], _ => { }, cancellationToken);
 
         Assert.Equal(["src"], Directory.GetDirectories(temp.Path).Select(Path.GetFileName));
         Assert.Equal(["lib"], Directory.GetDirectories(temp.Combine("src")).Select(Path.GetFileName));
@@ -219,7 +226,9 @@ public sealed class RemoteSyncTransportTests
         Directory.CreateDirectory(temp.Combine("deep", "gone"));
         Directory.CreateDirectory(temp.Combine("other"));
 
-        var answer = await SyncKit.AgentHere(new HarnessFactory()).RemoveEmptyDirectoriesAsync(
+        await using var agent = SyncKit.AgentHere(new HarnessFactory());
+
+        var answer = await agent.RemoveEmptyDirectoriesAsync(
             temp.Path,
             [new PrunedDirectory("deep/gone", Hollow: false), new PrunedDirectory("other", Hollow: true)],
             directory => said.AddRange(directory.Chain()),
@@ -300,7 +309,7 @@ public sealed class RemoteSyncTransportTests
         using var temp = new TempDirectory();
         var cancellationToken = TestContext.Current.CancellationToken;
         var root = temp.Combine("copy");
-        var transport = SyncKit.AgentHere(new HarnessFactory());
+        await using var transport = SyncKit.AgentHere(new HarnessFactory());
 
         // What a file of arguments named '@notes' would hold, beside the copy, where the agent serves from.
         await File.WriteAllTextAsync(temp.Combine("notes"), "victim.txt\n", cancellationToken);
@@ -348,7 +357,7 @@ public sealed class RemoteSyncTransportTests
         var root = temp.Combine("copy");
         var harness = new HarnessFactory();
         var asked = new AskedOperations(new HostCommandRunner(harness.ProcessRunner));
-        ISyncTransport transport = atAHost ? SyncKit.AgentHere(harness, hosts: asked) : SyncKit.Transport(harness);
+        await using ISyncTransport transport = atAHost ? SyncKit.AgentHere(harness, hosts: asked) : SyncKit.Transport(harness);
         var answered = new List<FileDeletion>();
 
         await transport.CreateRootAsync(root, cancellationToken: cancellationToken);
@@ -802,7 +811,7 @@ public sealed class RemoteSyncTransportTests
         const string said = "A piece of 'big.bin' sent to '/home/dev/repo' did not follow what arrived before it: it starts at byte 8, and 4 byte(s) had arrived. Nothing of it was kept.";
 
         var refusal = await Assert.ThrowsAsync<HarnessException>(() => Answering(SyncServe.ArrivedOtherwiseLine(said), [], host)
-            .WritePieceAsync("/home/dev/repo", "big.bin", 8, "ijkl"u8.ToArray(), TestContext.Current.CancellationToken));
+            .WritePieceAsync("/home/dev/repo", "big.bin", SyncKit.AnyContent, 8, "ijkl"u8.ToArray(), TestContext.Current.CancellationToken));
 
         Assert.Equal(
             (HarnessExit.HostUnavailable, $"{host}: {said}", wsl ? typeof(HostCallEnd.Ended) : typeof(HostCallEnd.Lost)),
@@ -836,7 +845,7 @@ public sealed class RemoteSyncTransportTests
         var root = temp.Combine("copy");
         var harness = new HarnessFactory();
         var asked = new AskedOperations(new HostCommandRunner(harness.ProcessRunner));
-        var transport = SyncKit.AgentHere(harness, pieceBytes: 4, asked);
+        await using var transport = SyncKit.AgentHere(harness, pieceBytes: 4, asked);
         var large = "abcdefghij"u8.ToArray();
 
         await transport.CreateRootAsync(root, cancellationToken: cancellationToken);
@@ -850,6 +859,7 @@ public sealed class RemoteSyncTransportTests
         Assert.Equal(
             [
                 $"write-many a.txt {FileContentHash.Of("a"u8)}",
+                "begin-pieces big.bin 10",
                 "write-piece big.bin 0",
                 "write-piece big.bin 4",
                 "write-piece big.bin 8",
@@ -975,11 +985,11 @@ public sealed class RemoteSyncTransportTests
 
         Assert.Equal(
             (HarnessExit.HostUnavailable,
-                $"ssh vps: '{SyncServe.WritePiece}' never reported how it finished, so it may not have run, or run only in part; the "
+                $"ssh vps: '{SyncServe.BeginPieces}' never reported how it finished, so it may not have run, or run only in part; the "
                 + $"connection ended with exit {HarnessExit.UsageError}: host-agent: FAIL - the request speaks protocol "
                 + $"{HostAgentProtocol.Version}, and DssHarness 0.6.21 on this host speaks {BeforePieces}"),
             (refusal.ExitCode, refusal.Message));
-        Assert.Equal([SyncServe.WritePiece, SyncServe.DropPieces], asked);
+        Assert.Equal([SyncServe.BeginPieces], asked);
     }
 
     /// <summary>

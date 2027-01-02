@@ -121,6 +121,31 @@ public sealed partial class LegRunServiceTests
         Assert.NotNull(came!.RunDirectory);
     }
 
+    /// <summary>
+    /// A leg an ask names to be built is built though its changes reach no test of it: a failure of that build is what the work is there to mend, and
+    /// nothing else says whether it is gone. Red where it is passed over as any other leg nothing is chosen on.
+    /// </summary>
+    [Fact]
+    public async Task ALegItsAskNamesToBuild_IsBuilt_ThoughItsChangesReachNoTest()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var builds = Substitute.For<IBuildService>();
+        var config = OneLeg(harness);
+        config.Projects.Add(new ProjectConfig { Name = "shop", Type = "dotnet", Path = "Shop.csproj" });
+
+        var outcome = await OutcomeAsync(
+            temp,
+            harness,
+            config,
+            SshAndLocal(harness),
+            new LegRunRequest(temp.Path, null, Json: true) { Workload = LegWorkload.Copy },
+            through: (runs, loader, run, stop) => Affected(harness, builds, runs, loader, new AffectedAsk(CheckoutAffected.Item, "what changed", [], AffectedAnswer.None) { Builds = ["native"] })
+                .RunAsync(new TestLegsRequest { Directory = temp.Path, Json = true, Since = new AffectedSince(null) }, run, stop));
+
+        Assert.True(builds.ReceivedCalls().Any(), $"{outcome.ExitCode}: {outcome.Message} {string.Join(' ', outcome.Data)} {harness.StandardError}");
+    }
+
     /// <summary>The test use case over <paramref name="runs"/>, what the checkout changed being <paramref name="ask"/>.</summary>
     private static TestLegs Affected(HarnessFactory harness, IBuildService builds, LegRunService runs, IHarnessContextLoader loader, AffectedAsk ask)
     {

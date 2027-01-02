@@ -1,6 +1,8 @@
 using System.CommandLine;
 using DssHarness.Cli;
+using DssHarness.Core.Application;
 using DssHarness.Core.Execution;
+using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
@@ -24,7 +26,15 @@ var parsing = new ParserConfiguration { ResponseFileTokenReplacer = null };
 RootCommands commands = null!;
 commands = new(RunInAsync);
 
-return await RunAsync(args, atTheTerminal: true, CancellationToken.None).ConfigureAwait(false);
+try
+{
+    return await RunAsync(args, atTheTerminal: true, CancellationToken.None).ConfigureAwait(false);
+}
+finally
+{
+    // Whatever the command came to, what it told every other process of its launches ends with it.
+    DssHarnessHost.ProcessEnds();
+}
 
 async Task<int> RunAsync(string[] arguments, bool atTheTerminal, CancellationToken cancellationToken)
 {

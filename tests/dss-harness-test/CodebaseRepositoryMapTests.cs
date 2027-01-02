@@ -56,6 +56,19 @@ public sealed class CodebaseRepositoryMapTests
         Assert.Equal("Count", central[2].Name);
     }
 
+    /// <summary>The declarations are ranked with no card of any made, for a card walks its node's callers and callees. Red where one is made for a node ranked, or for one that binds to it.</summary>
+    [Fact]
+    public async Task TheRankingOfTheDeclarations_MakesNoCard()
+    {
+        using var tree = await TreeAsync();
+        var view = await QueriesAsync(tree);
+
+        var ranked = view.CentralIds("total");
+
+        Assert.Equal(0, view.CardsMade);
+        Assert.Equal(view.Central("total").Select(card => card.Id), ranked);
+    }
+
     /// <summary>
     /// No declaration of a file that declares a test is ranked: the test, its class and what stands beside it. Every other is,
     /// the tree's project at its root (<see cref="CodebaseGraphTree.RepositoryProject"/>) and each property it declares among them.

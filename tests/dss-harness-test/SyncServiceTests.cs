@@ -67,7 +67,8 @@ public sealed class SyncServiceTests
 
         try
         {
-            var result = await service.SyncAsync(temp.Path, SyncKit.AgentHere(harness), copy, new SyncOptions(), cancellationToken);
+            await using var agent = SyncKit.AgentHere(harness);
+            var result = await service.SyncAsync(temp.Path, agent, copy, new SyncOptions(), cancellationToken);
 
             Assert.True(result.Created);
             Assert.True(result.Verified);
@@ -93,7 +94,8 @@ public sealed class SyncServiceTests
         var cancellationToken = TestContext.Current.CancellationToken;
         var (harness, service) = await PrepareAsync(temp, cancellationToken);
         var hostCopy = SyncKit.CopyPath(temp);
-        ISyncTransport Transport() => throughAnAgent ? SyncKit.AgentHere(harness) : SyncKit.Transport(harness);
+        await using ISyncTransport reached = throughAnAgent ? SyncKit.AgentHere(harness) : SyncKit.Transport(harness);
+        ISyncTransport Transport() => reached;
         var own = HarnessLayout.InSlot(hostCopy, HarnessLayout.LegsDirectoryName, "abc1234");
 
         try
@@ -441,7 +443,7 @@ public sealed class SyncServiceTests
 
         await File.WriteAllTextAsync(big, "abcdefghij", cancellationToken);
 
-        var transport = new RecordingTransport(SyncKit.AgentHere(harness, pieceBytes: 4))
+        await using var transport = new RecordingTransport(SyncKit.AgentHere(harness, pieceBytes: 4))
         {
             AfterPiece = (path, offset) =>
             {
@@ -800,31 +802,29 @@ public sealed class SyncServiceTests
     /// The file system, but that it ends the opening of the file at <paramref name="at"/>, or the listing of the directory
     /// there once it has listed what it holds, as <paramref name="raised"/> says: the <paramref name="time"/>th it is asked.
     /// </summary>
-    private sealed class UnreadAt(IFileSystem inner, string at, Exception raised, int time) : PassThroughFileSystem(inner)
+    private sealed class UnreadAt(IFileSystem inner, string at, Exception raised, int time) : HeldThrough(inner, new Native(at, raised, time))
     {
-        private int _asked;
-
-        public override Stream OpenRead(string path) => Asked(path) ? throw raised : base.OpenRead(path);
-
-        public override IEnumerable<string> EnumerateFiles(string path, bool recursive)
+        private sealed class Native(string at, Exception raised, int time) : PassThroughNative
         {
-            var ends = !recursive && Asked(path);
+            private int _asked;
 
-            foreach (var file in base.EnumerateFiles(path, recursive))
+            public override Microsoft.Win32.SafeHandles.SafeFileHandle OpenFile(Microsoft.Win32.SafeHandles.SafeFileHandle parent, string name, string path)
+                => Asked(path) ? throw raised : base.OpenFile(parent, name, path);
+
+            public override IReadOnlyList<HeldName> Entries(Microsoft.Win32.SafeHandles.SafeFileHandle directory, string path)
             {
-                yield return file;
+                var held = base.Entries(directory, path);
+
+                return Asked(path) ? throw raised : held;
             }
 
-            if (ends)
-            {
-                throw raised;
-            }
+            private bool Asked(string path) => SamePlace(path, at) && ++_asked == time;
         }
-
-        private bool Asked(string path)
-            => string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(at)), StringComparison.OrdinalIgnoreCase)
-                && ++_asked == time;
     }
+
+    /// <summary>Whether two paths spell one place, whatever the letter case and a separator at the end.</summary>
+    private static bool SamePlace(string path, string other)
+        => string.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(path)), Path.TrimEndingDirectorySeparator(Path.GetFullPath(other)), StringComparison.OrdinalIgnoreCase);
 
     /// <summary>This system's way of acting on held directories, but that it ends the opening of <paramref name="file"/> as <paramref name="raised"/> says.</summary>
     private sealed class Unopened(string file, Exception raised) : PassThroughNative
@@ -870,7 +870,7 @@ public sealed class SyncServiceTests
 
         if (site == "place")
         {
-            await SyncKit.Transport(harness).WritePieceAsync(copy.Path, "out/a.txt", 0, "a"u8.ToArray(), cancellationToken);
+            await SyncKit.Transport(harness).WritePieceAsync(copy.Path, "out/a.txt", FileContentHash.Of("a"u8), 0, "a"u8.ToArray(), cancellationToken);
         }
         else if (site == "history")
         {
@@ -880,7 +880,7 @@ public sealed class SyncServiceTests
         Func<Task> write = site switch
         {
             "file" => () => unwritable.WriteFileAsync(copy.Path, "out/a.txt", "a"u8.ToArray(), cancellationToken),
-            "piece" => () => unwritable.WritePieceAsync(copy.Path, "out/a.txt", 0, "a"u8.ToArray(), cancellationToken),
+            "piece" => () => unwritable.WritePieceAsync(copy.Path, "out/a.txt", SyncKit.AnyContent, 0, "a"u8.ToArray(), cancellationToken),
             "place" => () => unwritable.PlacePiecesAsync(copy.Path, "out/a.txt", new FileContent(1, FileContentHash.Of("a"u8)), cancellationToken),
             "root" => () => SyncKit.Transport(harness, new Unmade(harness.FileSystem, raised)).CreateRootAsync(copy.Combine("copy"), CopyMark.Unfinished, cancellationToken),
             "marker" => () => unwritable.CreateRootAsync(copy.Path, CopyMark.Unfinished, cancellationToken),
@@ -921,11 +921,11 @@ public sealed class SyncServiceTests
         var cancellationToken = TestContext.Current.CancellationToken;
         var transport = SyncKit.Transport(new HarnessFactory());
         var file = copy.Combine("out", "a.txt");
-        var pieces = Path.Combine(copy.Path, HarnessLayout.SyncPiecesDirectoryRelative.Replace('/', Path.DirectorySeparatorChar), FileContentHash.OfText("out/a.txt"));
+        var pieces = Path.Combine(copy.Path, HarnessLayout.SyncPiecesDirectoryRelative.Replace('/', Path.DirectorySeparatorChar), FileContentHash.OfText("out/a.txt"), SyncKit.AnyContent);
 
         if (site == "place")
         {
-            await transport.WritePieceAsync(copy.Path, "out/a.txt", 0, "a"u8.ToArray(), cancellationToken);
+            await transport.WritePieceAsync(copy.Path, "out/a.txt", FileContentHash.Of("a"u8), 0, "a"u8.ToArray(), cancellationToken);
         }
 
         var link = site == "piece" ? copy.Combine(HarnessLayout.DirectoryName) : copy.Combine("out");
@@ -938,7 +938,7 @@ public sealed class SyncServiceTests
         var refused = await Assert.ThrowsAsync<HarnessException>(() => site switch
         {
             "file" => transport.WriteFileAsync(copy.Path, "out/a.txt", "a"u8.ToArray(), cancellationToken),
-            "piece" => transport.WritePieceAsync(copy.Path, "out/a.txt", 0, "a"u8.ToArray(), cancellationToken),
+            "piece" => transport.WritePieceAsync(copy.Path, "out/a.txt", SyncKit.AnyContent, 0, "a"u8.ToArray(), cancellationToken),
             _ => transport.PlacePiecesAsync(copy.Path, "out/a.txt", new FileContent(1, FileContentHash.Of("a"u8)), cancellationToken),
         });
         var through = $"'{(site == "piece" ? pieces : file)}' is reached through the link '{link}', which the tool never follows in a place an isolated process writes.";
@@ -982,7 +982,7 @@ public sealed class SyncServiceTests
         var copy = site is "root" or "piece-root" or "file-root" ? temp.Combine("notes", "copy") : temp.Path;
         var harnessDirectory = temp.Combine(HarnessLayout.DirectoryName);
         var marker = Path.Combine(harnessDirectory, LocalSyncTransport.MarkerFileName);
-        var pieces = Path.Combine(temp.Path, HarnessLayout.SyncPiecesDirectoryRelative.Replace('/', Path.DirectorySeparatorChar), FileContentHash.OfText("out/a.txt"));
+        var pieces = Path.Combine(temp.Path, HarnessLayout.SyncPiecesDirectoryRelative.Replace('/', Path.DirectorySeparatorChar), FileContentHash.OfText("out/a.txt"), FileContentHash.Of("a"u8));
         var pack = new string('a', 40);
         var kept = Path.Combine(temp.Path, ".git", "dssharness-incoming");
         var elsewhere = Path.Combine(hidden.Path, ".git", "dssharness-incoming", pack);
@@ -1015,7 +1015,7 @@ public sealed class SyncServiceTests
         var refused = await Assert.ThrowsAsync<HarnessException>(() => site switch
         {
             "root" or "marker" => transport.CreateRootAsync(copy, CopyMark.Unfinished, cancellationToken),
-            "piece-root" => transport.WritePieceAsync(copy, "out/a.txt", 0, "a"u8.ToArray(), cancellationToken),
+            "piece-root" => transport.WritePieceAsync(copy, "out/a.txt", SyncKit.AnyContent, 0, "a"u8.ToArray(), cancellationToken),
             "file-root" => transport.WriteFileAsync(copy, "out/a.txt", "a"u8.ToArray(), cancellationToken),
             "pieces" => transport.PlacePiecesAsync(copy, "out/a.txt", new FileContent(1, FileContentHash.Of("a"u8)), cancellationToken),
             _ => new GitClient(harness.ProcessRunner, harness.Output, harness.Windows, localVariables: harness.LocalVariables, fileSystem: harness.FileSystem)
@@ -1869,7 +1869,7 @@ public sealed class SyncServiceTests
                 Directory.CreateDirectory(copy.Combine("gone"));
                 break;
             case "drop":
-                await SyncKit.Transport(harness).WritePieceAsync(copy.Path, "out/a.txt", 0, "a"u8.ToArray(), cancellationToken);
+                await SyncKit.Transport(harness).WritePieceAsync(copy.Path, "out/a.txt", SyncKit.AnyContent, 0, "a"u8.ToArray(), cancellationToken);
                 break;
             default:
                 await harness.RunGitAsync(copy.Path, ["init", "--quiet", "."], cancellationToken);
@@ -2147,7 +2147,7 @@ public sealed class SyncServiceTests
         Assert.Contains(
             Prose.Words(
                 $"from what the system raised (`{nameof(LinkOnTheWayException)}`, `{nameof(NoDirectoryOnTheWayException)}`, "
-                + $"`{nameof(HeldIsADirectoryException)}`, `{nameof(NotTheHeldDirectoryException)}`, `{nameof(HistoryElsewhereException)}`)"),
+                + $"`{nameof(HeldIsADirectoryException)}`, `{nameof(NotTheHeldDirectoryException)}`, `{nameof(HistoryElsewhereException)}`, `{nameof(WorkTreeElsewhereException)}`)"),
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }
@@ -2390,14 +2390,15 @@ public sealed class SyncServiceTests
 
         try
         {
-            Assert.True((await service.SyncAsync(temp.Path, SyncKit.AgentHere(harness, hosts: asked), copy, new SyncOptions(), cancellationToken)).Verified);
+            await using var agent = SyncKit.AgentHere(harness, hosts: asked);
+            Assert.True((await service.SyncAsync(temp.Path, agent, copy, new SyncOptions(), cancellationToken)).Verified);
 
             Array.ForEach(gone, path => File.Delete(temp.Combine(path)));
             asked.Operations.Clear();
 
             var before = harness.StandardOutput.ToString().Length;
 
-            Assert.True((await service.SyncAsync(temp.Path, SyncKit.AgentHere(harness, hosts: asked), copy, new SyncOptions(), cancellationToken)).Verified);
+            Assert.True((await service.SyncAsync(temp.Path, agent, copy, new SyncOptions(), cancellationToken)).Verified);
 
             Assert.Equal([$"{SyncServe.Delete} {gone[0]} {gone[1]}"], asked.Operations.Where(operation => operation.StartsWith(SyncServe.Delete + " ", StringComparison.Ordinal)));
             Assert.Equal(gone.Select(path => $"ssh vps: deleted {path}"), Deletions(harness, before));
@@ -3371,12 +3372,16 @@ public sealed class SyncServiceTests
     /// The real file system, save that one file, listed as ever, is gone when it is opened - or, where
     /// <paramref name="withItsDirectory"/>, the directory it was in is, which is raised as no kind of the other.
     /// </summary>
-    private sealed class GoneWhenOpened(Core.FileSystem.IFileSystem inner, string gone, bool withItsDirectory = false) : PassThroughFileSystem(inner)
+    private sealed class GoneWhenOpened(Core.FileSystem.IFileSystem inner, string gone, bool withItsDirectory = false)
+        : HeldThrough(inner, new Native(gone, withItsDirectory))
     {
-        public override Stream OpenRead(string path)
-            => !string.Equals(Path.GetFullPath(path), Path.GetFullPath(gone), StringComparison.OrdinalIgnoreCase) ? base.OpenRead(path)
-                : withItsDirectory ? throw new DirectoryNotFoundException($"Could not find a part of the path '{path}'.")
-                : throw new FileNotFoundException($"Could not find file '{path}'.", path);
+        private sealed class Native(string gone, bool withItsDirectory) : PassThroughNative
+        {
+            public override Microsoft.Win32.SafeHandles.SafeFileHandle OpenFile(Microsoft.Win32.SafeHandles.SafeFileHandle parent, string name, string path)
+                => !SamePlace(path, gone) ? base.OpenFile(parent, name, path)
+                    : withItsDirectory ? throw new DirectoryNotFoundException($"Could not find a part of the path '{path}'.")
+                    : throw new FileNotFoundException($"Could not find file '{path}'.", path);
+        }
     }
 
     [Fact]
@@ -3408,6 +3413,46 @@ public sealed class SyncServiceTests
         finally
         {
             SyncKit.DeleteIfPresent(copy);
+        }
+    }
+
+    [Fact]
+    public async Task ACopyThatHoldsTheTreeAlready_IsReadOnce_AndOneCarriedIntoIsReadBack()
+    {
+        // The reading a sync's plan is made from says every byte of the copy: where nothing is carried after it, a second one
+        // says nothing more, and costs a whole tree's bytes on every unchanged build. What was carried is read back.
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var (harness, service) = await PrepareAsync(temp, cancellationToken);
+        var copy = SyncKit.CopyPath(temp);
+
+        try
+        {
+            Assert.Equal((1, 1), await ReadsAsync());
+            Assert.Equal((1, 0), await ReadsAsync());
+
+            await File.WriteAllTextAsync(Path.Combine(temp.Path, "src", "a.c"), "changed\n", cancellationToken);
+            Assert.Equal((2, 1), await ReadsAsync());
+
+            // Written in the copy itself since: the one reading sees it, and it is put right and read back.
+            await File.WriteAllTextAsync(Path.Combine(copy, "src", "b.c"), "another's\n", cancellationToken);
+            Assert.Equal((2, 1), await ReadsAsync());
+            Assert.Equal((1, 0), await ReadsAsync());
+        }
+        finally
+        {
+            SyncKit.DeleteIfPresent(copy);
+        }
+
+        // How often the copy's files were read, and whether anything was carried into it.
+        async Task<(int Reads, int Carried)> ReadsAsync()
+        {
+            var transport = new RecordingTransport(SyncKit.Transport(harness));
+            var synced = await service.SyncAsync(temp.Path, transport, copy, new SyncOptions(), cancellationToken);
+
+            Assert.True(synced.Verified);
+
+            return (transport.ManifestsRead, synced.Plan.IsUpToDate ? 0 : 1);
         }
     }
 
@@ -5937,7 +5982,8 @@ public sealed class SyncServiceTests
         TestLinks.DirectoryLink(temp.Combine("out", "linked"), elsewhere.Path);
 
         var served = await CliRunner.RunAsync(["sync-serve", SyncServe.List, SyncServe.OperandsFollow, temp.Path, "out"], cancellationToken);
-        var asked = await SyncKit.AgentHere(new HarnessFactory()).ListFilesAsync(temp.Path, "out", null, cancellationToken);
+        await using var agent = SyncKit.AgentHere(new HarnessFactory());
+        var asked = await agent.ListFilesAsync(temp.Path, "out", null, cancellationToken);
 
         Assert.Equal(0, served.ExitCode);
         Assert.Equal(
@@ -6589,7 +6635,7 @@ public sealed class SyncServiceTests
             Assert.Empty(Directory.EnumerateFiles(left, "*", SearchOption.AllDirectories));
 
             // Through a host's agent too, whose answer carries what the reading names.
-            ISyncTransport next = how == "made" ? SyncKit.AgentHere(harness) : SyncKit.Transport(harness);
+            await using ISyncTransport next = how == "made" ? SyncKit.AgentHere(harness) : SyncKit.Transport(harness);
             var (said, warned) = (harness.StandardOutput.ToString().Length, harness.StandardError.ToString().Length);
 
             Assert.True((await service.SyncAsync(temp.Path, next, copy, new SyncOptions(), cancellationToken)).Verified);
@@ -6681,7 +6727,8 @@ public sealed class SyncServiceTests
         var copy = SyncKit.CopyPath(temp);
         var sub = Path.Combine(temp.Path, "src", "sub");
         var there = Path.Combine(copy, "src", "sub");
-        ISyncTransport Transport() => throughAnAgent ? SyncKit.AgentHere(harness) : SyncKit.Transport(harness);
+        await using ISyncTransport reached = throughAnAgent ? SyncKit.AgentHere(harness) : SyncKit.Transport(harness);
+        ISyncTransport Transport() => reached;
 
         // Enough besides that the one deletion is well inside the bound.
         await File.WriteAllTextAsync(Path.Combine(temp.Path, "README.md"), "r\n", cancellationToken);
@@ -8211,6 +8258,12 @@ public sealed class SyncServiceTests
     [InlineData(".harness-config/runner/actions/corpus/Build/x.o", true)]
     [InlineData(".harness-config/config.json", true)]
     [InlineData(".harness-config/sshItems/vps/item.env", true)]
+    [InlineData(".Harness-Config/sshItems/vps/item.env", true)]
+    [InlineData(".harne\u017f\u017f-config/sshItems/vps/item.env", true)]
+    [InlineData(".Harness-Config", false)]
+    [InlineData(".Harness-Config/Runner/Actions/corpus/corpus.yml", false)]
+    [InlineData(".Harness-Config/Runner/Actions/corpus/build/x.o", true)]
+    [InlineData(".harness-configs/sshItems/vps/item.env", false)]
     [InlineData(".harness-config/runner/.secrets/ci.env", true)]
     [InlineData(".harness-config/runner/.env/values.env", true)]
     [InlineData(".harness-config/lock.json", true)]
@@ -8345,6 +8398,42 @@ public sealed class SyncServiceTests
 
             Assert.False(File.Exists(Path.Combine(copy, ".harness-config", "sshItems", "vps", "item.env")));
             Assert.True(File.Exists(hostLock), "the host's own lock is its own");
+        }
+        finally
+        {
+            SyncKit.DeleteIfPresent(copy);
+        }
+    }
+
+    /// <summary>
+    /// A credential slot under the harness's directory spelt otherwise, as a file system may take it for the directory, stays
+    /// on its machine too, whatever git ignores: this tree's is not sent, and the host's own is not taken away.
+    /// </summary>
+    /// <param name="directory">The harness's directory, spelt otherwise.</param>
+    [Theory]
+    [InlineData(".Harness-Config")]
+    [InlineData(".harne\u017f\u017f-config")]
+    public async Task ASlotUnderTheHarnessDirectorySpeltOtherwise_OnEitherSide_StaysOnItsMachine(string directory)
+    {
+        using var temp = new TempDirectory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var (harness, service) = await PrepareAsync(temp, cancellationToken);
+        var copy = SyncKit.CopyPath(temp);
+
+        temp.WriteFile($"{directory}/sshItems/vps/item.env", "HOST=example.invalid\n");
+
+        try
+        {
+            await service.SyncAsync(temp.Path, SyncKit.Transport(harness), copy, new SyncOptions(), cancellationToken);
+
+            var own = Path.Combine(copy, directory, "sshItems", "own", "item.env");
+            Directory.CreateDirectory(Path.GetDirectoryName(own)!);
+            await File.WriteAllTextAsync(own, "HOST=own.invalid\n", cancellationToken);
+
+            await service.SyncAsync(temp.Path, SyncKit.Transport(harness), copy, new SyncOptions(), cancellationToken);
+
+            Assert.False(File.Exists(Path.Combine(copy, directory, "sshItems", "vps", "item.env")));
+            Assert.True(File.Exists(own), "the host's own slot is its own");
         }
         finally
         {
@@ -8910,7 +8999,7 @@ public sealed class SyncServiceTests
         using var temp = new TempDirectory();
         var cancellationToken = TestContext.Current.CancellationToken;
         var harness = new HarnessFactory();
-        var transport = SyncKit.AgentHere(harness);
+        await using var transport = SyncKit.AgentHere(harness);
         var copy = SyncKit.CopyPath(temp);
         var reading = new CopyReading("20261012-150233-1a2b3c4d", "1a2b3c4d5e6f1a2b3c4d5e6f1a2b3c4d5e6f1a2b", 2);
 
@@ -8946,7 +9035,7 @@ public sealed class SyncServiceTests
         using var temp = new TempDirectory();
         var cancellationToken = TestContext.Current.CancellationToken;
         var harness = new HarnessFactory();
-        ISyncTransport transport = throughAnAgent ? SyncKit.AgentHere(harness) : SyncKit.Transport(harness);
+        await using ISyncTransport transport = throughAnAgent ? SyncKit.AgentHere(harness) : SyncKit.Transport(harness);
         var main = temp.Combine("repo");
         var copy = main + HostCopies.WorktreeSuffix + "feature";
         var reading = new CopyReading(null, null, 0);
@@ -9101,49 +9190,21 @@ public sealed class SyncServiceTests
         }
     }
 
-    /// <summary>
-    /// The real file system, save that <paramref name="move"/> runs once, as the tree's root is listed again after its
-    /// files began to be hashed: as the second look begins, every hash taken.
-    /// </summary>
-    private sealed class MovesBeforeTheSecondLook(Core.FileSystem.IFileSystem inner, string root, Action move) : PassThroughFileSystem(inner)
-    {
-        private bool _listed;
-        private bool _hashing;
-        private bool _moved;
-
-        public override Stream OpenRead(string path)
-        {
-            // Read once the root was first listed: a file of the tree being hashed, never a setting read before the listing.
-            _hashing |= _listed;
-            return base.OpenRead(path);
-        }
-
-        public override IEnumerable<string> EnumerateFiles(string path, bool recursive)
-        {
-            if (_hashing && !_moved && !recursive
-                && string.Equals(Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase))
-            {
-                _moved = true;
-                move();
-            }
-
-            _listed |= !recursive
-                && string.Equals(Path.GetFullPath(path).TrimEnd(Path.DirectorySeparatorChar), Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
-
-            return base.EnumerateFiles(path, recursive);
-        }
-    }
-
     /// <summary>The real file system, dating every file to the even second below its time, as a coarse one does.</summary>
-    private sealed class CoarseTimes(Core.FileSystem.IFileSystem inner) : PassThroughFileSystem(inner)
+    private sealed class CoarseTimes(Core.FileSystem.IFileSystem inner) : HeldThrough(inner, new Native())
     {
-        public override Core.FileSystem.FileStanding? StandingOf(string path)
-            => base.StandingOf(path) is { } standing
-                ? standing with { Written = Coarse(standing.Written), Created = Coarse(standing.Created) }
-                : null;
+        private sealed class Native : PassThroughNative
+        {
+            public override HeldStanding? StandingAt(Microsoft.Win32.SafeHandles.SafeFileHandle parent, string name, string path)
+                => base.StandingAt(parent, name, path) is { } standing ? Coarse(standing) : null;
 
-        private static DateTime? Coarse(DateTime? time)
-            => time is { } at ? new DateTime(at.Ticks - (at.Ticks % (2 * TimeSpan.TicksPerSecond)), at.Kind) : null;
+            public override HeldStanding StandingOf(Microsoft.Win32.SafeHandles.SafeFileHandle handle, string path) => Coarse(base.StandingOf(handle, path));
+
+            private static HeldStanding Coarse(HeldStanding standing)
+                => standing with { Written = Coarse(standing.Written), Created = Coarse(standing.Created), Changed = Coarse(standing.Changed) };
+
+            private static DateTime Coarse(DateTime at) => new(at.Ticks - (at.Ticks % (2 * TimeSpan.TicksPerSecond)), at.Kind);
+        }
     }
 
     /// <summary>
@@ -9554,7 +9615,7 @@ public sealed class SyncServiceTests
         {
             BeforeReadStatus = asked == "status" ? _ => throw unanswered! : null,
             PackFailure = asked == "pack" ? unanswered : null,
-            ResolveCommitFails = asked == "resolve" ? (directory, _) => string.Equals(
+            ResolveCommitFails = asked == "resolve" ? (directory, reference) => reference != "HEAD" && string.Equals(
                 Path.GetFullPath(directory).TrimEnd(Path.DirectorySeparatorChar),
                 Path.GetFullPath(temp.Path).TrimEnd(Path.DirectorySeparatorChar),
                 StringComparison.OrdinalIgnoreCase) : null,

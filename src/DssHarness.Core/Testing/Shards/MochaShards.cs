@@ -116,6 +116,9 @@ public sealed class MochaShards : ITestShardStrategy
     public string Runner => "mocha";
 
     /// <inheritdoc/>
+    public string? TakesWhole => null;
+
+    /// <inheritdoc/>
     /// <remarks>mocha has one reporter, the <c>json</c> one a shard's report is written by: its console holds no summary.</remarks>
     public bool PrintsItsSummary => false;
 

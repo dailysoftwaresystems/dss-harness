@@ -7,6 +7,7 @@ using DssHarness.Core.Legs;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing;
 
 namespace DssHarness.Tests;
 
@@ -1121,7 +1122,9 @@ public sealed class LegAdmissionTests
 
         using var mine = await AdmissionKit.Admission(slots, gauge, clock).AdmitAsync(request, TestContext.Current.CancellationToken);
 
-        Assert.Equal(waits ? AdmissionSettings.DefaultPollSeconds : 0, mine.Fact.WaitedSeconds);
+
+        // Told in the record of the starts that the other took its memory, it looks again at its next second, never a poll later.
+        Assert.Equal(waits ? LegAdmission.LooksEvery.TotalSeconds : 0, mine.Fact.WaitedSeconds);
         Assert.EndsWith($", and it takes ~{DiskSpace.Size(takes * AdmissionKit.Gibibyte)} by its runs before", mine.Fact.Memory, StringComparison.Ordinal);
         Assert.Equal(waits, said.Exists(line => line.Contains($"~{DiskSpace.Size(30 * AdmissionKit.Gibibyte)} still to be taken by {before.Entry.Describe()}", StringComparison.Ordinal)));
         Assert.DoesNotContain(said, line => line.Contains("to show in the memory", StringComparison.Ordinal));
@@ -1539,7 +1542,7 @@ public sealed class LegAdmissionTests
 
     /// <summary>
     /// What a leg takes is the most of its newest runs in its own tree, and of its repository's other trees only where it
-    /// never ran in its own; never another repository's, nor another variant's. A run that did not pass is kept only
+    /// never ran in its own; never another repository's, nor another variant's. A run that did not reach its end is kept only
     /// where it took more, and never first.
     /// </summary>
     [Fact]
@@ -1576,6 +1579,432 @@ public sealed class LegAdmissionTests
 
         Assert.Equal(30, peaks.Expected(name, tree));
         Assert.Equal(90, peaks.Expected(name, other));
+    }
+
+    /// <summary>
+    /// A leg none of whose runs did this work is weighed by a guess: the most any other work of its leg took, else the most any leg of its repository did, and
+    /// never another repository's. Its own runs, once one is kept, are what it is weighed by, however much less.
+    /// </summary>
+    [Fact]
+    public void ALegWithoutARunOfItsWork_IsWeighedByAGuess()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var peaks = new UnitPeaks(harness.FileSystem, harness.Output, temp.Combine("admission.peaks"));
+        var name = new PeakName("/src/one", "test", "gcc", "x86_64-gcc-debug", "affected");
+        var tree = temp.Path;
+        var at = new DateTimeOffset(2026, 12, 29, 8, 0, 0, TimeSpan.Zero);
+
+        Assert.Null(peaks.Weighed(name, tree));
+
+        peaks.Record(name with { Repository = "/src/two" }, tree, 900, whole: true, at);
+        Assert.Null(peaks.Weighed(name, tree));
+
+        peaks.Record(name with { Unit = "clang" }, tree, 70, whole: true, at);
+        Assert.Equal((70L, true), Of(peaks.Weighed(name, tree)));
+
+        peaks.Record(name with { Work = "whole" }, tree, 50, whole: true, at);
+        peaks.Record(name with { Command = "build", Work = "" }, tree, 40, whole: true, at);
+        Assert.Equal((50L, true), Of(peaks.Weighed(name, tree)));
+
+        peaks.Record(name, tree, 5, whole: true, at);
+        Assert.Equal(new PeakWeight(5, "by its runs before", Guess: false), peaks.Weighed(name, tree));
+
+        static (long, bool) Of(PeakWeight? weight) => (weight!.Bytes, weight.Guess);
+    }
+
+    /// <summary>
+    /// The memory of a leg is at rest once it has not grown by a tenth for the settle's least, and grows again as its tests do after its build: each told once.
+    /// </summary>
+    [Fact]
+    public void MemoryRests_OnceItHasNotGrown_AndIsToldAgainWhereItGrows()
+    {
+        var growth = new MemoryGrowth(TimeSpan.FromSeconds(15));
+
+        Assert.Null(Look(0, 60));
+        Assert.Equal((100, false), Look(100, 61));
+        Assert.Null(Look(105, 70));
+        Assert.Equal((200, false), Look(200, 75));
+        Assert.Null(Look(210, 89));
+        Assert.Equal((200, true), Look(210, 90));
+        Assert.Null(Look(215, 500));
+        Assert.Equal((900, false), Look(900, 501));
+        Assert.Equal((900, true), Look(900, 516));
+
+        (long, bool)? Look(long peak, int seconds) => growth.Look(peak, TimeSpan.FromSeconds(seconds));
+    }
+
+    /// <summary>
+    /// A leg let start on a guess is waited for by none that fits beside that guess, and by one that does not for as long as its memory grows, at most a settle; a leg
+    /// nothing is known of is waited for only until its memory rests. And where the first on a guess grew far past it, the next is weighed by that. Red where each is
+    /// waited for a whole settle.
+    /// </summary>
+    /// <param name="guess">What the leg let start is guessed to take, in GiB of 100; none where nothing says.</param>
+    /// <param name="holds">What it already holds as the next asks.</param>
+    /// <param name="rests">After how many seconds it rests; it never does where 0.</param>
+    /// <param name="waits">How long the next, which is guessed to take 5 GiB, waits at 40 % in use with a limit of 76.</param>
+    /// <param name="restsWith">What it holds as it rests, in GiB: far less than its guess, it has not begun what that is of.</param>
+    [Theory]
+    [InlineData(20, 0, 0, 0)]
+    [InlineData(37, 0, 10, 10, 20)]
+    [InlineData(35, 0, 10, AdmissionSettings.DefaultSettleMostSeconds)]
+    [InlineData(35, 0, 0, AdmissionSettings.DefaultSettleMostSeconds)]
+    [InlineData(null, 0, 10, 10)]
+    [InlineData(null, 0, 0, AdmissionSettings.DefaultSettleMostSeconds)]
+    [InlineData(5, 30, 0, 0)]
+    [InlineData(5, 37, 0, int.MaxValue)]
+    public async Task ALegLetStartOnAGuess_IsWaitedForOnlyWhereItMatters(int? guess, int holds, int rests, int waits, int restsWith = 1)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new ManualClock();
+        var slots = Starts(harness, temp.Combine("admission.json"), clock);
+        var request = AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 4, maxMemoryPercent: 76, maxWaitMinutes: 5), []) with { Work = "affected" };
+
+        using var before = slots.Ask("run-before", "build", "before", "local", "/src/before", null, 4, repository: "/src/before");
+        Assert.True(slots.Look(before).Holding);
+        slots.Start(before, guess * AdmissionKit.Gibibyte, guessed: guess is not null);
+
+        if (holds > 0)
+        {
+            slots.Took(before, holds * AdmissionKit.Gibibyte);
+        }
+
+        using (var kept = slots.Ask("run-kept", request.Command, request.Leg, "local", request.Tree, request.Variant, 4, repository: request.Repository, work: "whole"))
+        {
+            slots.KeepPeak(kept, 5 * AdmissionKit.Gibibyte, whole: true, expected: null);
+        }
+
+        var rested = false;
+        using var mine = await AdmissionKit.Admission(slots, new ScriptedGauge(40) { Whole = 100 * AdmissionKit.Gibibyte }, clock, onWait: () =>
+            {
+                if (rests > 0 && !rested && clock.Moved >= TimeSpan.FromSeconds(rests))
+                {
+                    rested = true;
+                    slots.Took(before, restsWith * AdmissionKit.Gibibyte, rests: true);
+                }
+            })
+            .AdmitAsync(request, TestContext.Current.CancellationToken);
+
+        Assert.Equal(waits != int.MaxValue, mine.Fact.Admitted);
+
+        if (mine.Fact.Admitted)
+        {
+            Assert.InRange(mine.Fact.WaitedSeconds, waits, waits + (waits == AdmissionSettings.DefaultSettleMostSeconds ? AdmissionSettings.DefaultPollSeconds : 2));
+            Assert.Contains("at a guess, as other work of the leg did", mine.Fact.Memory, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// A leg whose memory nothing counts, a WSL distribution's, is weighed by no guess, which no run would ever correct: the next waits for its start to show. Red where
+    /// four such legs each start at once on the need of a smaller one.
+    /// </summary>
+    /// <param name="counted">Whether the first leg's memory is counted.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALegWhoseMemoryIsNotCounted_IsWeighedByNoGuess(bool counted)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new ManualClock();
+        var slots = Starts(harness, temp.Combine("admission.json"), clock);
+        var gauge = new ScriptedGauge(40) { Whole = 100 * AdmissionKit.Gibibyte };
+        var rule = AdmissionKit.Rule(heavyLegs: 4, maxMemoryPercent: 76, maxWaitMinutes: 5);
+        var first = AdmissionKit.Request(rule, [], "first", repository: "/src/one") with { MemoryCounted = counted };
+        var next = AdmissionKit.Request(rule, [], "next", repository: "/src/one");
+
+        using (var kept = slots.Ask("run-kept", "test", "small", "local", "/src/small", null, 4, repository: "/src/one"))
+        {
+            slots.KeepPeak(kept, 3 * AdmissionKit.Gibibyte, whole: true, expected: null);
+        }
+
+        using var one = await AdmissionKit.Admission(slots, gauge, clock).AdmitAsync(first, TestContext.Current.CancellationToken);
+        Assert.Equal((true, 0), (one.Fact.Admitted, one.Fact.WaitedSeconds));
+        Assert.Equal(counted, one.Fact.Memory!.Contains("at a guess", StringComparison.Ordinal));
+
+        using (var counting = one.Counted())
+        {
+            Assert.Equal(counted, counting is not null);
+        }
+
+        // What it starts is told of it either way.
+        using (var told = one.Tells())
+        {
+            Assert.NotNull(told);
+        }
+
+        using var two = await AdmissionKit.Admission(slots, gauge, clock).AdmitAsync(next, TestContext.Current.CancellationToken);
+        Assert.True(two.Fact.Admitted, two.Refusal);
+        Assert.InRange(two.Fact.WaitedSeconds, counted ? 0 : AdmissionSettings.DefaultSettleMostSeconds, counted ? 0 : AdmissionSettings.DefaultSettleMostSeconds + AdmissionSettings.DefaultPollSeconds);
+    }
+
+    /// <summary>
+    /// An arm of a sweep is weighed by no guess while no arm of its leg ended, and by the most any took after: of one sweep the most stands for all, however many smaller ones
+    /// ended since. What an arm that runs has taken is in the reading, and claimed by it no more. Red where the repository's largest leg holds the first arm back, where
+    /// a sweep's last arms are all that is kept, or where an arm is held to what another holds already.
+    /// </summary>
+    [Fact]
+    public async Task AnArm_IsWeighedByTheArmsThatEnded_AndByNoGuess()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new ManualClock();
+        var slots = Starts(harness, temp.Combine("admission.json"), clock);
+        var gauge = new ScriptedGauge(60) { Whole = 100 * AdmissionKit.Gibibyte };
+        var rule = AdmissionKit.Rule(heavyLegs: 9, maxMemoryPercent: 76, maxWaitMinutes: 5);
+        var token = TestContext.Current.CancellationToken;
+
+        using (var kept = slots.Ask("run-kept", "test", "large", "local", "/src/large", null, 9, repository: "/src/one"))
+        {
+            slots.KeepPeak(kept, 50 * AdmissionKit.Gibibyte, whole: true, expected: null);
+        }
+
+        using var running = slots.Ask("run-other", "test", "other", "local", "/src/other", null, 9, repository: "/src/two");
+        Assert.True(slots.Look(running).Holding);
+        slots.Start(running, AdmissionKit.Gibibyte);
+
+        using (var first = await AdmissionKit.Admission(slots, gauge, clock).AdmitAsync(Arm("a1"), token))
+        {
+            Assert.Equal((true, 0), (first.Fact.Admitted, first.Fact.WaitedSeconds));
+            Assert.DoesNotContain("it takes", first.Fact.Memory, StringComparison.Ordinal);
+        }
+
+        // Twelve arms of the sweep: the second took the most.
+        foreach (var takes in new[] { 4, 10, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 })
+        {
+            using var ended = slots.Ask("run-sweep", "check-mutations", "native/ended", "local", "/src/native", "x", 9, repository: "/src/one", countedAs: "native/arms");
+            slots.KeepPeak(ended, takes * AdmissionKit.Gibibyte, whole: true, expected: null);
+        }
+
+        // 60 in use, of which the second arm holds its 10: with the 10 of the third it is 70, below 76, and 80 were they claimed again.
+        using var second = await AdmissionKit.Admission(slots, gauge, clock).AdmitAsync(Arm("a2"), token);
+        Assert.Contains("it takes ~10 GiB by its runs before", second.Fact.Memory, StringComparison.Ordinal);
+        var place = Assert.Single(slots.LetStart(running), start => start.Holder.Leg == "native/a2");
+        Assert.Equal(10 * AdmissionKit.Gibibyte, place.ClaimedBeside(0));
+        slots.Took(running, AdmissionKit.Gibibyte);
+        using var heard = second.Counted(hears: true)!;
+
+        // It waits until the second is heard to have taken its own.
+        var looks = 0;
+
+        using (var third = await AdmissionKit.Admission(slots, gauge, clock, onWait: () =>
+            {
+                if (++looks == 3)
+                {
+                    heard.Hears(new MemoryNote(10 * AdmissionKit.Gibibyte));
+                }
+            })
+            .AdmitAsync(Arm("a3"), token))
+        {
+            Assert.True(third.Fact.Admitted, third.Refusal);
+            Assert.True(looks >= 3, $"it started after {looks} looks");
+
+            // And the next until the third, which took nothing yet, has ended.
+            looks = 0;
+
+            using var fourth = await AdmissionKit.Admission(slots, gauge, clock, onWait: () =>
+                {
+                    if (++looks == 3)
+                    {
+                        third.Dispose();
+                    }
+                })
+                .AdmitAsync(Arm("a4"), token);
+            Assert.True(fourth.Fact.Admitted, fourth.Refusal);
+            Assert.True(looks >= 3, $"it started after {looks} looks");
+        }
+
+        // One about to start has claimed nothing yet: a known arm behind it waits for that start, and then for what it claims.
+        using var about = slots.Ask("run-sweep", "check-mutations", "native/about", "local", "/src/native", "x", 9, repository: "/src/one", countedAs: "native/arms");
+        Assert.True(slots.Look(about).Holding);
+        _ = slots.StandToStart(about, [running.Entry]);
+        looks = 0;
+
+        using var fifth = await AdmissionKit.Admission(slots, gauge, clock, onWait: () =>
+            {
+                looks++;
+
+                if (looks == 3)
+                {
+                    slots.Start(about, 10 * AdmissionKit.Gibibyte);
+                }
+                else if (looks == 6)
+                {
+                    slots.Took(about, 10 * AdmissionKit.Gibibyte);
+                }
+            })
+            .AdmitAsync(Arm("a5"), token);
+        Assert.True(fifth.Fact.Admitted, fifth.Refusal);
+        Assert.True(looks >= 6, $"it started after {looks} looks");
+
+        AdmissionRequest Arm(string arm) => AdmissionKit.Request(rule, [], $"native/{arm}", repository: "/src/one") with
+        {
+            Command = "check-mutations",
+            RunId = "run-sweep",
+            Tree = "/src/native",
+            Variant = "x",
+            Settle = false,
+            MemoryCounted = true,
+            CountedAs = "native/arms",
+        };
+    }
+
+    /// <summary>
+    /// One about to start has claimed nothing yet: a unit that settles waits for that start, and so does an arm whose need is known; an arm of which nothing is known does not, nor
+    /// does any unit that settles by a rule that waits for none. Red where every unit waits for it, or an arm that is known does not.
+    /// </summary>
+    /// <param name="settles">Whether the unit settles: an arm after its sweep's first does not.</param>
+    /// <param name="known">Whether what it takes is known.</param>
+    /// <param name="settleMost">The settle's most seconds.</param>
+    /// <param name="waits">Whether it waits.</param>
+    [Theory]
+    [InlineData(true, false, AdmissionSettings.DefaultSettleMostSeconds, true)]
+    [InlineData(false, true, AdmissionSettings.DefaultSettleMostSeconds, true)]
+    [InlineData(false, false, AdmissionSettings.DefaultSettleMostSeconds, false)]
+    [InlineData(true, false, 0, false)]
+    [InlineData(true, true, 0, false)]
+    public async Task OneAboutToStart_IsWaitedForByWhatSettlesOrIsKnown(bool settles, bool known, int settleMost, bool waits)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new ManualClock();
+        var slots = Starts(harness, temp.Combine("admission.json"), clock);
+        var gauge = new ScriptedGauge(40) { Whole = 100 * AdmissionKit.Gibibyte };
+        var request = AdmissionKit.Request(AdmissionKit.Rule(heavyLegs: 4, maxMemoryPercent: 76, settleMost: settleMost), []) with { Settle = settles };
+
+        if (known)
+        {
+            using var kept = slots.Ask("run-kept", request.Command, request.Leg, "local", request.Tree, request.Variant, 4, repository: request.Repository);
+            slots.KeepPeak(kept, AdmissionKit.Gibibyte, whole: true, expected: null);
+        }
+
+        using var about = slots.Ask("run-about", "build", "about", "local", "/src/about", null, 4, repository: "/src/about");
+        Assert.True(slots.Look(about).Holding);
+        Assert.Empty(slots.StandToStart(about, [about.Entry]));
+        var looks = 0;
+
+        using var mine = await AdmissionKit.Admission(slots, gauge, clock, onWait: () =>
+            {
+                if (++looks == 3)
+                {
+                    slots.Start(about, AdmissionKit.Gibibyte);
+                }
+            })
+            .AdmitAsync(request, TestContext.Current.CancellationToken);
+
+        Assert.True(mine.Fact.Admitted, mine.Refusal);
+        Assert.Equal(waits, looks >= 3);
+        Assert.Equal(waits, looks > 0);
+    }
+
+    /// <summary>
+    /// A leg that stood to start and then waits for the memory to fall stands before no other: one that comes meanwhile starts without it. Red where it keeps its number, and
+    /// every later leg waits as long as it does.
+    /// </summary>
+    [Fact]
+    public async Task ALegThatStoodToStart_AndWaitsForTheMemory_HoldsNoLaterOneBack()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new ManualClock();
+        var slots = Starts(harness, temp.Combine("admission.json"), clock);
+        var gauge = new ScriptedGauge(40, 90, 40) { Whole = 100 * AdmissionKit.Gibibyte };
+        var rule = AdmissionKit.Rule(heavyLegs: 4, maxMemoryPercent: 76);
+
+        using var before = slots.Ask("run-before", "build", "before", "local", "/src/before", null, 4, repository: "/src/before");
+        Assert.True(slots.Look(before).Holding);
+        slots.Start(before);
+
+        using var later = slots.Ask("run-later", "build", "later", "local", "/src/later", null, 4, repository: "/src/later");
+        IReadOnlyList<string>? whileItSettled = null;
+        IReadOnlyList<string>? whileItWaited = null;
+
+        using var mine = await AdmissionKit.Admission(slots, gauge, clock, onWait: () =>
+            {
+                if (gauge.Reads == 1)
+                {
+                    whileItSettled ??= StandsBehind();
+                }
+                else if (gauge.Reads == 2)
+                {
+                    whileItWaited ??= StandsBehind();
+                }
+            })
+            .AdmitAsync(AdmissionKit.Request(rule, []), TestContext.Current.CancellationToken);
+
+        Assert.True(mine.Fact.Admitted, mine.Refusal);
+        Assert.Equal(["before", "mine"], whileItSettled!);
+        Assert.Equal(["before"], whileItWaited!);
+
+        IReadOnlyList<string> StandsBehind()
+        {
+            Assert.True(slots.Look(later).Holding);
+            IReadOnlyList<string> starts = [.. slots.StandToStart(later, []).Select(start => start.Holder.Leg).Order(StringComparer.Ordinal)];
+            slots.StandBack(later);
+            return starts;
+        }
+    }
+
+    /// <summary>
+    /// What runs within a leg is held in that leg's need only where the need is known: a guess is of other work, which may have started nothing like it. Red where a
+    /// leg known to take much starts within one guessed to take little, and nobody claims it.
+    /// </summary>
+    /// <param name="guessed">Whether the outer leg's need is a guess.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task WhatRunsWithinAGuessedLeg_IsClaimedItself(bool guessed)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var clock = new ManualClock();
+        var slots = Starts(harness, temp.Combine("admission.json"), clock);
+        var gauge = new ScriptedGauge(65) { Whole = 100 * AdmissionKit.Gibibyte };
+        var rule = AdmissionKit.Rule(heavyLegs: 4, maxMemoryPercent: 76, maxWaitMinutes: 5);
+        var token = TestContext.Current.CancellationToken;
+
+        using var outer = slots.Ask("run-outer", "run", "outer", "local", "/src/outer", null, 4, repository: "/src/outer");
+        Assert.True(slots.Look(outer).Holding);
+        slots.Start(outer, 2 * AdmissionKit.Gibibyte, guessed);
+        slots.Took(outer, 2 * AdmissionKit.Gibibyte, rests: guessed);
+
+        using var inner = await AdmissionKit.Admission(slots, gauge, clock, within: HeavyLegTold.Of(slots.Location, outer.Entry)).AdmitAsync(Known("inner", 10), token);
+        Assert.Equal((true, 0), (inner.Fact.Admitted, inner.Fact.WaitedSeconds));
+
+        // 65 % in use and 5 of its own are below 76; with the 10 the inner one is still to take they are not.
+        using var third = await AdmissionKit.Admission(slots, gauge, clock).AdmitAsync(Known("third", 5), token);
+        Assert.Equal(!guessed, third.Fact.Admitted);
+
+        AdmissionRequest Known(string leg, int takes)
+        {
+            var request = AdmissionKit.Request(rule, [], leg);
+            using var kept = slots.Ask("run-kept", request.Command, request.Leg, "local", request.Tree, request.Variant, 4, repository: request.Repository);
+            slots.KeepPeak(kept, takes * AdmissionKit.Gibibyte, whole: true, expected: null);
+            return request;
+        }
+    }
+
+    /// <summary>
+    /// A leg whose tests ended red did all of its work, so what it took is known for its next run as a green one's is; one that did not build, was stopped, or
+    /// whose reports are not whole did not. Red where only green runs are kept: while its tests are red a repository's legs then each wait out a settle.
+    /// </summary>
+    [Fact]
+    public void ALegWhoseTestsEndedRed_RanToItsEnd()
+    {
+        LegRedTest[] red = [new("a.t", "a")];
+
+        Assert.True(Ran(LegVerdict.Passed, null));
+        Assert.True(Ran(LegVerdict.Failed, new LegRed(red)));
+        Assert.True(Ran(LegVerdict.Failed, new LegRed([], LegRed.NoReport), tests: 7));
+        Assert.False(Ran(LegVerdict.Failed, new LegRed(red), cutShort: true));
+        Assert.False(Ran(LegVerdict.Failed, null));
+        Assert.False(Ran(LegVerdict.Failed, new LegRed([], LegRed.NoReport)));
+        Assert.False(Ran(LegVerdict.Failed, new LegRed(red, "its shard was ended")));
+        Assert.False(Ran(LegVerdict.Stopped, new LegRed(red)));
+        Assert.False(Ran(LegVerdict.InputsMoved, null));
+
+        static bool Ran(LegVerdict verdict, LegRed? red, int? tests = null, bool cutShort = false) => new LegEntry { Leg = "a", Verdict = verdict, Red = red, TestCount = tests, CutShort = cutShort }.RanToItsEnd;
     }
 
     /// <summary>The slots kept at <paramref name="record"/>, whose starts are dated by <paramref name="clock"/>, the test's own.</summary>

@@ -103,7 +103,7 @@ public sealed class RootLitterService(
         {
             throw GitFailure.Of(
                 $"git could not report the status of '{root}', so whether its root is clean is unknown: "
-                + status.FailureSentence);
+                + status.FailureSentence, met: status);
         }
 
         var untracked = status.StandardOutput

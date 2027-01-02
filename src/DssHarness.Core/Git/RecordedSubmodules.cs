@@ -27,19 +27,18 @@ internal sealed record RecordedSubmodule(string Path, string Commit, NestedRepos
 /// </summary>
 internal static class RecordedSubmodules
 {
-    /// <summary>What the tree's index lists, and every submodule recorded in it at any depth, each after the one it is in; and, where asked for, the repositories no index records.</summary>
+    /// <summary>What the tree's index lists, and every submodule recorded in it at any depth, each after the one it is in.</summary>
     /// <param name="gitClient">Lists the indexes.</param>
     /// <param name="fileSystem">Finds each submodule's repository, through no link.</param>
     /// <param name="root">The tree's root.</param>
     /// <param name="warn">Says what the reading of a submodule's index met and passed over.</param>
     /// <param name="passes">Which submodules are looked at, by path: one that is not is left out with all in it. Every one where null.</param>
     /// <param name="cancellationToken">Stops the walk.</param>
-    /// <param name="others">
-    /// Every directory below the root that holds a repository, for an asker that wants those no index records too: each comes
-    /// after all that are recorded, with what its own index records after it, but one this walk already met by
-    /// <paramref name="names"/>.
+    /// <param name="byRecordAlone">
+    /// Whether a submodule whose own repository cannot be read - another program holds its <c>.git</c>, or git reads no index
+    /// there - is taken by the entry that records it, with no repository and nothing in it listed, for an asker that wants
+    /// where submodules are and not what they hold; it ends the reading where false.
     /// </param>
-    /// <param name="names">How the tree's disk finds a name; as spelt where null.</param>
     /// <exception cref="HarnessException">
     /// git could not list the tree's index; or a submodule's repository could not be looked at, a file failure the harness met.
     /// </exception>
@@ -50,10 +49,45 @@ internal static class RecordedSubmodules
         Action<string> warn,
         Func<string, bool>? passes,
         CancellationToken cancellationToken,
-        IReadOnlyList<string>? others = null,
-        StringComparer? names = null)
+        bool byRecordAlone = false)
     {
         var own = await gitClient.ListIndexAsync(root, cancellationToken).ConfigureAwait(false);
+
+        return (own, await OfIndexAsync(gitClient, fileSystem, root, own, warn, passes, cancellationToken, byRecordAlone: byRecordAlone).ConfigureAwait(false));
+    }
+
+    /// <summary>Every submodule <paramref name="own"/>, what the tree's index lists, records, as the reading that lists it finds them; and, where asked for, the repositories no index records.</summary>
+    /// <param name="gitClient">Lists each submodule's index.</param>
+    /// <param name="fileSystem">Finds each submodule's repository, through no link.</param>
+    /// <param name="root">The tree's root.</param>
+    /// <param name="own">What the tree's own index lists, as its asker was told it.</param>
+    /// <param name="warn">Says what the reading of a submodule's index met and passed over.</param>
+    /// <param name="passes">Which submodules are looked at, by path: one that is not is left out with all in it. Every one where null.</param>
+    /// <param name="cancellationToken">Stops the walk.</param>
+    /// <param name="others">
+    /// Every directory below the root that holds a repository, for an asker that wants those no index records too: each comes
+    /// after all that are recorded, with what its own index records after it, but one this walk already met by
+    /// <paramref name="names"/>.
+    /// </param>
+    /// <param name="names">How the tree's disk finds a name; as spelt where null.</param>
+    /// <param name="byRecordAlone">
+    /// Whether a submodule whose own repository cannot be read - another program holds its <c>.git</c>, or git reads no index
+    /// there - is taken by the entry that records it, with no repository and nothing in it listed, for an asker that wants
+    /// where submodules are and not what they hold; it ends the reading where false.
+    /// </param>
+    /// <exception cref="HarnessException">A submodule's repository could not be looked at, a file failure the harness met.</exception>
+    public static async Task<IReadOnlyList<RecordedSubmodule>> OfIndexAsync(
+        IGitClient gitClient,
+        IFileSystem fileSystem,
+        string root,
+        IReadOnlyList<GitIndexEntry> own,
+        Action<string> warn,
+        Func<string, bool>? passes,
+        CancellationToken cancellationToken,
+        IReadOnlyList<string>? others = null,
+        StringComparer? names = null,
+        bool byRecordAlone = false)
+    {
         var found = new List<RecordedSubmodule>();
         var files = new NestedRepositoryFiles(gitClient, fileSystem, root, warn);
 
@@ -74,7 +108,7 @@ internal static class RecordedSubmodules
             }
         }
 
-        return (own, found);
+        return found;
 
         async Task WalkAsync()
         {
@@ -113,6 +147,11 @@ internal static class RecordedSubmodules
                     repository = await NestedRepository.AtAsync(fileSystem, directory, cancellationToken).ConfigureAwait(false);
                     index = await files.ListIndexAsync(repository, cancellationToken).ConfigureAwait(false);
                 }
+            }
+            catch (Exception ex) when (byRecordAlone && (KnownCauses.FileFailure(ex) || (ex is HarnessException unread && KnownCauses.Answerable(unread))))
+            {
+                repository = null;
+                index = [];
             }
             catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {

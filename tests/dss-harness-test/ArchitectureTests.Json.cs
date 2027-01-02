@@ -1,6 +1,8 @@
 using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Git;
 using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
@@ -53,6 +55,41 @@ public sealed partial class ArchitectureTests
 
     /// <summary>The names of <see cref="Walking"/>, whatever declares them: what is bound to tell.</summary>
     private static readonly HashSet<string> WalkingNames = Walking.Select(member => member[(member.IndexOf('.', StringComparison.Ordinal) + 1)..]).ToHashSet(StringComparer.Ordinal);
+
+    /// <summary>
+    /// The record of what launches write in git directories holds the keys the reader of release 0.8.4 knows, and no other: that release may run beside this
+    /// one on one account, and refuses every git where the file holds a key it does not know. A new fact of a launch goes into the file beside it
+    /// (<see cref="GitWorkRecords.LaunchesName"/>), whose reader passes over what it does not know. The list below grows only once no release that
+    /// lacks the key can stand beside this one.
+    /// </summary>
+    [Fact]
+    public void TheRecordOfGitDirectories_HoldsTheKeysTheReaderOfRelease084Knows_AndNoOther()
+    {
+        var keys = new SortedSet<string>(StringComparer.Ordinal);
+        var types = new Queue<Type>([typeof(GitWorkRecordFile)]);
+
+        while (types.TryDequeue(out var type))
+        {
+            foreach (var member in JsonStateFile.Options.GetTypeInfo(type).Properties)
+            {
+                var held = member.PropertyType.IsGenericType ? member.PropertyType.GetGenericArguments()[0] : member.PropertyType;
+
+                if (keys.Add($"{type.Name}.{member.Name}") && held.Assembly == typeof(GitWorkRecordFile).Assembly)
+                {
+                    types.Enqueue(held);
+                }
+            }
+        }
+
+        Assert.Equal(
+            [
+                "GitWorkPin.commonDirectory", "GitWorkPin.gitDirectory", "GitWorkPin.hidden", "GitWorkPin.mark", "GitWorkPin.tree", "GitWorkPin.writesGit", "GitWorkPin.written",
+                "GitWorkRecord.machine", "GitWorkRecord.namesGit", "GitWorkRecord.pins", "GitWorkRecord.processId", "GitWorkRecord.processStamp", "GitWorkRecord.sealed", "GitWorkRecord.system", "GitWorkRecord.writes",
+                "GitWorkRecordFile.records",
+                "IsolatedPath.directory", "IsolatedPath.path",
+            ],
+            keys);
+    }
 
     /// <summary>
     /// A node, an element or a document of JSON is read, written, copied and compared at any depth, by the one owner of each

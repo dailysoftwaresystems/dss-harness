@@ -83,7 +83,14 @@ public static class CiFailuresReports
     /// </summary>
     private static IEnumerable<IReadOnlyList<string>> Causes(CiFailuresReport report)
     {
-        foreach (var rows in report.Failures.Where(failure => failure.Test is not null).GroupBy(failure => (Method: MethodOf(failure.Test!), failure.Outcome, Place: failure.At ?? failure.Message)))
+        // Where no place of a failure is known, what the test said stands for one: all it said, on whichever machine, so a row that
+        // failed otherwise is a cause of its own.
+        var said = report.Failures
+            .Where(failure => failure is { Test: not null, At: null })
+            .GroupBy(failure => (failure.Test, failure.Outcome))
+            .ToDictionary(test => test.Key, test => string.Join('\0', test.Select(failure => FailureWords.AnyMachines(failure.Message ?? string.Empty)).Distinct(StringComparer.Ordinal)));
+
+        foreach (var rows in report.Failures.Where(failure => failure.Test is not null).GroupBy(failure => (Method: MethodOf(failure.Test!), failure.Outcome, Place: failure.At ?? said[(failure.Test, failure.Outcome)])))
         {
             yield return [.. OfATest(report, [.. rows])];
         }
@@ -94,9 +101,9 @@ public static class CiFailuresReports
         }
 
         // A job said by its failures alone is not said again; one with more to say of it, or with nothing else, is.
-        var said = report.Failures.SelectMany(failure => failure.In).Select(one => one.Job).ToHashSet();
+        var named = report.Failures.SelectMany(failure => failure.In).Select(one => one.Job).ToHashSet();
 
-        foreach (var (at, job) in report.Jobs.Index().Where(one => !said.Contains(one.Index) || one.Item.Check.Overran || one.Item.Check.Unread is not null))
+        foreach (var (at, job) in report.Jobs.Index().Where(one => !named.Contains(one.Index) || one.Item.Check.Overran || one.Item.Check.Unread is not null))
         {
             var why = job.SaidWhy.Count > 0 ? job.SaidWhy : job.LastLines;
 
@@ -105,8 +112,9 @@ public static class CiFailuresReports
     }
 
     /// <summary>
-    /// The rows of one test that failed alike at one place: the first of them with each of its messages, what they share told
-    /// once (<see cref="FailureWords"/>), and how many more there are, with the item each is read whole by and every job.
+    /// The rows of one test that failed alike at one place: the first of them with its message and every job that said the same,
+    /// then the others, those that said the same together, with what no job before them said (<see cref="FailureWords.More"/>), and how many more rows there are,
+    /// with the item each is read whole by.
     /// </summary>
     private static IEnumerable<string> OfATest(CiFailuresReport report, IReadOnlyList<CiFailure> failures)
     {
@@ -118,16 +126,28 @@ public static class CiFailuresReports
 
         yield return $"{first.Test} {first.Outcome}{(first.At is { } at ? $" at {at}" : string.Empty)}{(rows > 0 ? $", and so did {ReportText.Counted(rows, "other row")} of it" : string.Empty)}";
 
-        foreach (var failure in shown)
+        foreach (var line in first.Message is { } message ? words.Of(message) : [])
         {
-            foreach (var line in failure.Message is { } message ? words.Of(message) : [])
-            {
-                yield return $"  {line}";
-            }
+            yield return $"  {line}";
+        }
 
-            if (rows == 0)
+        // The machines that said the same stand together, whichever of them is first: none is named beside words it did not say.
+        var alike = shown.GroupBy(failure => failure.Message is { } its ? FailureWords.AnyMachines(its) : null).Select(same => same.ToList()).ToList();
+
+        if (rows == 0 || alike.Count > 1)
+        {
+            yield return $"  in {In(report, alike[0].SelectMany(failure => failure.In).Select(one => one.Job))}{Items(report, alike[0])}";
+        }
+
+        foreach (var same in alike.Skip(1))
+        {
+            var more = same[0].Message is { } its ? words.More(its) : [];
+
+            yield return $"  in {In(report, same.SelectMany(failure => failure.In).Select(one => one.Job))}{Items(report, same)} {(more.Count > 0 ? "also:" : "less of the same")}";
+
+            foreach (var line in more)
             {
-                yield return $"  in {In(report, failure.In.Select(one => one.Job))}{Items(report, [failure])}";
+                yield return $"    {line}";
             }
         }
 

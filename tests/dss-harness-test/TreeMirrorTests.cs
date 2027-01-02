@@ -1024,7 +1024,7 @@ public sealed class TreeMirrorTests
             opened = witness.Release();
         }
 
-        var borrowed = Path.Combine(place, "borrowed", HeldDirectory.KeyOf(objects));
+        var borrowed = Path.Combine(place, "borrowed", HeldDirectory.ShortKeyOf(objects));
         Assert.Equal((0, 1), (opened, native.Opened));
         Assert.Equal($"{borrowed}\n{Path.Combine(place, "git", "objects")}\n", named);
         Assert.Equal(["ab/cdef", "info/alternates"], Files(borrowed));
@@ -1073,7 +1073,7 @@ public sealed class TreeMirrorTests
             objects: () => [new GitObjectStore(spelt, main, Written: true)],
             workWrites: _ => WrittenAnswer.Unwritten);
 
-        var borrowed = Path.Combine(place, "borrowed", HeldDirectory.KeyOf(objects));
+        var borrowed = Path.Combine(place, "borrowed", HeldDirectory.ShortKeyOf(objects));
         var named = new List<string>();
 
         foreach (var spelling in new[] { objects, Path.Combine(temp.Combine("MAIN"), ".git", "objects") })
@@ -1128,8 +1128,8 @@ public sealed class TreeMirrorTests
         mirror.SyncGit(Token);
 
         var alternates = Path.Combine(place, "git", "objects", "info", "alternates");
-        var borrowedLent = Path.Combine(place, "borrowed", HeldDirectory.KeyOf(lent));
-        var borrowed = Path.Combine(place, "borrowed", HeldDirectory.KeyOf(objects));
+        var borrowedLent = Path.Combine(place, "borrowed", HeldDirectory.ShortKeyOf(lent));
+        var borrowed = Path.Combine(place, "borrowed", HeldDirectory.ShortKeyOf(objects));
         Assert.Equal(borrowedLent + "\n", File.ReadAllText(alternates));
         Assert.Equal($"{borrowed}\n{reference}\n", File.ReadAllText(Path.Combine(borrowedLent, "info", "alternates")));
         Assert.Equal(["ab/cdef"], Files(borrowed));
@@ -1198,7 +1198,7 @@ public sealed class TreeMirrorTests
             [".git", .. Enumerable.Range(1, Stores).Select(at => $"s{at}"), "written", "x"],
             reading.Opened.Select(path => Path.GetFileName(Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(path)))!)));
 
-        string Mirrored(string objects) => Path.Combine(place, "borrowed", HeldDirectory.KeyOf(objects));
+        string Mirrored(string objects) => Path.Combine(place, "borrowed", HeldDirectory.ShortKeyOf(objects));
 
         Assert.Equal(Mirrored(chain[0]) + "\n", File.ReadAllText(Path.Combine(place, "git", "objects", "info", "alternates")));
         Assert.Equal(
